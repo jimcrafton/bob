@@ -1,0 +1,110 @@
+# expect-exit: 0
+program asyncMessages, 0.1.0
+{
+    record Span { low: int64; high: int64; }
+
+    # An extension message on a value: self is a copy, so it can run elsewhere.
+    extends Span {
+        @[async] msg sum [int64] {
+            total: int64 := 0;
+            for i in low to: high {
+                total := total + i;
+            }
+            return total;
+        }
+    }
+
+    class Worker {
+        @[static, async] msg square: n:int64 [int64] { return n * n; }
+    }
+
+    extends asyncMessages {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static, async] msg sumTo: n:int64 [int64] {
+            total: int64 := 0;
+            for i in 1 to: n {
+                total := (total + i) % 1000000007;
+            }
+            return total;
+        }
+
+        @[static, async] msg repeat: word:string times: n:int32 [string] {
+            out := "";
+            n timesRepeat: { out := out + word; };
+            return out;
+        }
+
+        @[static, async] msg words: count:int32 [array of: string] {
+            list: array of: string;
+            for i in 1 to: count {
+                list add: "w" + i printString;
+            }
+            return list;
+        }
+
+        @[static, async] msg tally: items:[array of: string] {
+            unused := items count;
+        }
+
+        # Async sends from async code: each level starts the next on its own thread.
+        @[static, async] msg fib: n:int32 [int64] {
+            if (n < 2) {
+                return n asInt64;
+            }
+            a := self fib: n - 1;
+            b := self fib: n - 2;
+            return a wait + b wait;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            # A send answers a Task at once; wait gets the result.
+            t := self sumTo: 100000;
+            failures := failures + (self check: t wait = 5000050000 % 1000000007 id: 1);
+
+            # Arguments are copied when the send starts the task.
+            word := "ab";
+            r := self repeat: word times: 3;
+            word := "zz";
+            failures := failures + (self check: r wait = "ababab" and word = "zz" id: 2);
+
+            # Containers come back intact.
+            list := (self words: 4) wait;
+            failures := failures + (self check: list count = 4 and (list at: 3) = "w4" id: 3);
+
+            # Class-side messages and extension messages on values.
+            failures := failures + (self check: (Worker square: 12) wait = 144 id: 4);
+            span := Span low: 1 high: 100;
+            failures := failures + (self check: span sum wait = 5050 id: 5);
+
+            # Many at once, and a message with no result.
+            jobs: array of: [Task of: int64];
+            for i in 1 to: 8 {
+                jobs add: (self sumTo: 1000 + i);
+            }
+            total: int64 := 0;
+            for job in jobs {
+                total := total + job wait;
+            }
+            failures := failures + (self check: total = 4040120 id: 6);
+            quiet := self tally: list;
+            quiet wait;
+            failures := failures + (self check: quiet isDone id: 7);
+
+            failures := failures + (self check: (self fib: 10) wait = 55 id: 8);
+
+            # Async sends inside a group.
+            sum := Tasks run: { [group]
+                a := group start: { (self sumTo: 10) wait };
+                b := self sumTo: 20;
+                a wait + b wait
+            };
+            failures := failures + (self check: sum = 55 + 210 id: 9);
+            return failures;
+        }
+    }
+}
