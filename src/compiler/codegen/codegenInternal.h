@@ -236,6 +236,15 @@ private:
     llvm::Constant* stringLiteral(const std::string& text);
     llvm::Value* printString(llvm::Value* value, const Type* type);
     llvm::Value* emitStringSend(const Node* node, const sema::SendInfo& send);
+    // `a + b + c`: the operands of a chain of string concatenations, left to right.
+    void collectConcatParts(const Node* node, std::vector<const Node*>& parts) const;
+    // The parts (borrowed) in a stack array, for bobStringConcatN / bobStringAppend.
+    llvm::Value* emitStringParts(const std::vector<const Node*>& parts, size_t first);
+    // `s := s + …` on a string local: append in place (bobStringAppend). False when the assignment isn't that shape.
+    bool emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local);
+    // A string's byte count (0 for null) and its bytes, read inline.
+    llvm::Value* stringCount(llvm::Value* string);
+    llvm::Value* stringByte(llvm::Value* string, llvm::Value* index);
     // `obj class` and the `Class` messages (codegenReflection.cpp); null if not one.
     llvm::Value* emitReflectionSend(const Node* node, const sema::SendInfo& send);
     // The class's BobClassMeta, or null below the `introspect` level.
@@ -264,6 +273,21 @@ private:
     llvm::Value* emitHardwareSend(const Node* node, const sema::SendInfo& send);
     // A call to side-effecting inline asm (AT&T syntax) with LLVM constraints.
     llvm::Value* emitInlineAsm(llvm::Type* result, const char* text, const char* constraints, const std::vector<llvm::Value*>& args);
+    // `@[interrupt]` handlers (design §6.8): the entry stub's function, declared on first use, and its body.
+    llvm::Function* interruptStub(const sema::MessageInfo* handler);
+    void emitInterruptStub(const sema::MessageInfo* handler);
+    // A freestanding program's runtime hooks (design §6.4): the `extends Platform`
+    // messages behind C entry points, or defaults for the ones it leaves out.
+    void emitPlatformHooks();
+    // Tasks and durations (codegenTasks.cpp, design §10.4).
+    llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
+    llvm::Function* emitTaskThunk(const Type* blockType);
+    // Console, Clock and File sends (codegenIo.cpp, design §10.3).
+    llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
+    llvm::Value* emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,
+                               const std::function<llvm::Value*()>& success);
+    // The bytes and count of a string, byte array, fixed byte array or byte slice argument.
+    std::pair<llvm::Value*, llvm::Value*> ioBytes(const Node* argument, bool writable);
     // Pointer and slice sends (codegenPointers.cpp); null if not one.
     llvm::Value* emitPointerSend(const Node* node, const sema::SendInfo& send);
     // Whether a field place (`p.x`, `r.a.b`) is reached through a volatilePointer; `align` is its alignment.

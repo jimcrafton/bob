@@ -101,7 +101,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 **Declaring**
 - `class Name [inherits Base] [implements P, Q] { public { … } private { … } msg … }`.
 - Messages without `@[static]` are instance messages, where `self` is the receiver. `@[static]` messages are class-side (`Point x: 1 y: 2`).
-- `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit.
+- `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit, exactly as if declared in the class. For other types, see Extensions.
 - A concrete class can be subclassed only in its own module (design §5.4).
 
 **Creating**
@@ -287,7 +287,9 @@ There's no `new` (design §4.3a).
 - `ifNotNil:`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap any optional. The two-block forms produce a value when both blocks end in expressions of a common type: `n := (d at: "k") ifNil: { 0 } ifNotNil: { [v] v };`.
 
 ## Strings (phase 5)
-- `string` is an immutable, reference-counted UTF-8 buffer, so copying is free and there's nothing to copy on write. Its bytes are always valid UTF-8.
+- `string` is a value: a reference-counted UTF-8 buffer that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. The buffer stores its byte count (strings aren't NUL-terminated and may contain zero bytes).
+- `s := s + a + b …` on a string variable compiles to one `bobStringAppend`. If nothing else holds the string (count 1, not a literal, not one of the parts), it grows in place, doubling its room, so appending in a loop is linear. Otherwise it's copied first. Any other `a + b + c …` chain is one `bobStringConcatN`: one allocation for the whole result.
+- `=`/`<>` compare byte counts first. Comparing, hashing and copying work 8 bytes at a time. `s bytes count`, `s bytes at:` and `for b in s bytes` read the buffer inline, with no runtime call.
 - The empty string is a null pointer. Literals are immortal constants in read-only data: no allocation and no refcount traffic.
 - `char` is a Unicode scalar value (`'é'`, stored as `uint32`): `c value`, `c asString`, `char fromValue: n` (`char?`), and comparisons.
 - There's no `size`, `length`, `count` or integer `at:` on a string (`sema.unknownMessage` says which view to use). Pick a view:
@@ -435,7 +437,7 @@ The model is Object Pascal's units (design §11.5).
 - Imported objects can be placed on the stack when the interface's escape summaries allow it.
 - Compile-time code can call imported messages and build imported objects; the JIT loads the imported libraries.
 - A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
-- `extends` on an imported class isn't supported yet.
+- `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
 - Selectors are emitted once per module and merged by the linker, so protocol sends work across modules.
 
@@ -566,12 +568,196 @@ The model is Object Pascal's units (design §11.5).
 **More code from assembly**
 - `bobc` takes `.obj` and `.lib` inputs after the `.bob` (or `.ll`) one. A program links them; a module adds `.obj` files to its static library, so its importers link nothing extra (a `.lib` given for a module is an error: link it into the program). `-c` takes none. Their C functions are imported with `@[extern: "C"]` (§ C functions).
 
+## Interrupt handlers (phase 9e, design §6.8)
+```
+class Kernel {
+    @[interrupt] msg timer: frame:[pointer to: InterruptFrame] { … }
+    @[interrupt: 14] msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 { … }
+}
+entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
+```
+**Declaration** (`sema.invalidInterrupt` unless noted)
+- `@[interrupt]` or `@[interrupt: n]` with n from 0 to 255 (else `sema.invalidAttribute`) on a message of a class. It's class-side without `@[static]`. Not on the program, not in a protocol, not with `@[extern:]` or `@[compiletime]`. It returns nothing.
+- `InterruptFrame` is a built-in record `{ rip; cs; rflags; rsp; ss }` of `uint64`, the frame the CPU pushes. Unlike `CpuidResult` it can be named, and a declaration of the same name shadows it. Interfaces spell it unqualified.
+- Parameters: `frame:[pointer to: InterruptFrame]`, then `errorCode:uint64` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
+- Sending the message from bob is `sema.interruptCall`; the error points to `interruptEntry:`.
+- `C interruptEntry: "name"` (safe code) is a `uint64`: the address of the stub for the handler whose first keyword is `name`. The argument must be a string literal (`sema.invalidInterrupt`), naming an interrupt handler of `C` (`sema.unknownInterrupt`, which lists them). It works on imported classes too.
+
+**Inferred check** (`sema.interruptUnsafe`). It runs once the unit has no other errors. The handler, and every bob message it calls statically (through any depth, recursion included), must not:
+- declare or produce a value that needs retain/release: class instances, strings and string views, containers, block values (optionals and fixed arrays of these too).
+- create an object (`x: C;`, constructors, `new`).
+- make a non-inlined block (a closure). Capture-free C function literals are fine.
+- send through a vtable or `bob_msgSend`, or use reflection.
+- call a bob message from another module, whose body can't be checked.
+
+The error is placed at the offending code and names the path, as in `tick: → log: → format: makes a string`. C imports are allowed (the unsafe call vouches for them), as are pointers, ports, `Cpu`, reals and traps.
+
+**Code generation**
+- The handler compiles as an ordinary Windows x64 function `(frame, errorCode)`. Next to it is a naked stub `<symbol>.interrupt`, with the handler's linkage. The stub pushes `rax rcx rdx r8–r11 rbp`, aligns `rsp` to 16 and saves `xmm0–xmm5`, runs `cld`, passes `rcx` = the frame (and `rdx` = the error code). It reserves 32 bytes of shadow space and calls the handler, then restores everything, drops the error code and runs `iretq`. Interrupts stay as the gate left them, off for an interrupt gate.
+- The stub's address is used only by `interruptEntry:`, so the optimiser never changes the handler's calling convention.
+- Not done: `swapgs` / entry from user mode, IST stacks, saving the full register state.
+
+## Freestanding programs (phase 9f, design §6.4)
+```
+extends Platform {
+    @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] { … }
+    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
+    msg write: bytes:[slice of: uint8] stream:int32 { … }
+    msg halt: reason:int32 { … }
+}
+```
+**Profiles.** `--profile=hosted` (the default) is a Windows console program. `--profile=freestanding --entry=<symbol>` and `--profile=uefi` (entry `efi_main`, output `.efi`) build a program with no OS layer.
+- A freestanding program has no `main` (`sema.invalidMain`). It starts at the `@[extern: "C"]` export whose C symbol is the entry (`sema.noEntry` if there's none). Without `-c`, `--profile=freestanding` needs `--entry=`, and `--entry=` is rejected for hosted builds.
+
+**`extends Platform`** (only in a freestanding program unit; hosted: `sema.platformHosted`; a module: `sema.invalidPlatform`)
+- The messages are class-side without `@[static]` and have no `self`. They can't be `@[extern:]` or `@[compiletime]` (`sema.invalidPlatform`), and bob code can't send them.
+- Only the four hooks above exist (`sema.unknownPlatformHook` lists them), with exactly those parameter and result types (`sema.invalidPlatform` shows the declaration). Parameter names are free.
+- Each is optional:
+  - no `allocatePages:`: every allocation traps "out of memory" (also when it returns nil).
+  - no `freePages:count:`: pages the runtime gives back are dropped.
+  - no `write:stream:`: output is thrown away.
+  - no `halt:`: nothing happens before the runtime runs `cli; hlt` forever, and it does the same after `halt:` returns.
+- A user class or record named `Platform` shadows the built-in, and `extends Platform` then adds messages to it as usual.
+- **Inferred check** (`sema.platformUnsafe`): the same rule and message format as interrupt handlers (§ Interrupt handlers), applied to each hook and what it calls statically. The runtime calls hooks from inside its allocator and its traps.
+
+**Runtime and code generation**
+- The program links `bobrtFreestanding.lib` (no `kernel32`), with `/subsystem:efi_application` (uefi) or `/subsystem:native` and `/entry:<symbol>`.
+- The compiler always emits the C functions `bobPlatformAllocatePages(count)`, `bobPlatformFreePages(pages, count)`, `bobPlatformWrite(stream, bytes, count)` and `bobPlatformHalt(reason)`. Each one calls the hook, or does the default.
+- The runtime's allocator asks for 16 pages at a time (4096 bytes each) for blocks up to 4 KB, in size classes of 32 to 4096 bytes. Bigger blocks get their own run of pages, given back through `freePages:count:`. Pages needn't be zeroed: the runtime zeroes them. A growing large block is moved to a new run (allocate, copy, free). It assumes one processor and no reentrancy. Hosted programs use the same allocator over the process heap (`docs/porting.md`).
+- A trap writes `bob: runtime trap: <reason>` through `write:` (stream 2), then calls `halt:` with the reason number (`abi::TrapReason`, e.g. 8 for index out of range).
+
+## Console, File and Clock (design §10.3)
+```
+Console printLine: "n = " + n printString;
+line := Console readLine;                                     # string?, nil at the end of input
+text := File readText: path ifFailed: { [e] return 2; };      # string; e: IoError
+log := File open: path mode: FileMode append ifFailed: { [e] … };
+log write: "entry\n";
+buffer: array of: uint8 by: [0 to: 4095];
+n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
+spent := Clock nanosecondsToRun: { self work };
+```
+**Names.** `Console`, `Clock` and `File` are built-ins like `Cpu`. `File`, `IoError` and `FileMode` are created the first time a unit uses them, unless it declares those names itself (then its own wins).
+- `IoError` is an enum: `notFound accessDenied alreadyExists invalidUtf8 closed other`.
+- `FileMode` is an enum:
+  - `read`: an existing file;
+  - `write`: create or truncate;
+  - `append`: create, every write goes to the end;
+  - `readWrite`: an existing file.
+
+**Failures are values, never traps.** Every operation that can fail has two forms:
+- **plain:** answers an optional (`string?`, `[array of: uint8]?`, `File?`, `int64?`), or `bool` (true on success) when it has no result;
+- **`…ifFailed: { [e] … }`:** answers the plain result type. When the operation fails, the block runs with `e` (the `IoError`), and its value stands in for the result. The block may leave instead (`return`, `break`). Its parameter may be written `[e: IoError]`. It needs a block literal with one parameter (`sema.inlinedNeedsBlock`).
+
+| Send | Result (plain form) | Notes |
+|---|---|---|
+| `Console print: s`, `printLine: s`, `error: s` | — | stdout, stdout plus `"\n"`, stderr; never fail |
+| `Console readLine` | `string?` | One line of stdin without `\n`/`\r\n`; nil at the end. Invalid UTF-8 becomes U+FFFD. A console's input is converted from UTF-16 |
+| `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter) |
+| `Clock wallNanoseconds` | `int64` | Since 1970-01-01 UTC |
+| `Clock nanosecondsToRun: { … }` | `int64` | The block is inlined |
+| `File readText: path` | `string?` | The whole file; not valid UTF-8 → `invalidUtf8` |
+| `File readBytes: path` | `[array of: uint8]?` | The whole file |
+| `File write: bytes to: path` | `bool` | Creates or truncates |
+| `File open: path mode: m` | `File?` | |
+| `f readInto: target` | `int64?` | Bytes read, 0 at the end. `target` is a fixed array of `uint8` (a variable: its bytes are written in place) or a `slice of: uint8` |
+| `f write: bytes` | `bool` | All of them |
+| `f seek: offset` | `bool` | From the start |
+| `f size` | `int64?` | No `ifFailed:` form |
+| `f isOpen` | `bool` | |
+| `f close` | — | |
+
+- **Bytes to write:** a `string`, an `array of: uint8`, a fixed array of `uint8`, or a `slice of: uint8`. An array literal there is bytes (`File write: [104, 105] to: p`). Anything else is `sema.typeMismatch`.
+- **Paths** are UTF-8 strings (converted to UTF-16 on Windows). An empty path is `notFound`.
+- **Closing.** A `File` is an object (`File?` is nil-able, it can sit in fields and containers). It has one private field, its handle. Its last release closes the handle, so files close deterministically, like RAII. `close` does it early.
+  - After `close`, and on a default-constructed `File`, every operation fails with `closed`.
+  - Windows opens files shared for reading, so a second open for writing while one is held fails with `accessDenied`.
+- **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
+- **Freestanding** (`--profile=freestanding|uefi`):
+  - `Console` writes through the `write:` hook, and `readLine` is always nil.
+  - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds [int64]`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
+  - `File` is `sema.platformHosted`.
+- **Compile-time code** can use all of them. Its console output is collected by the compiler.
+- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code comes back in a stack slot, and the result branches on it. The OS work is `platform.h`'s (`docs/porting.md`).
+
+## Tasks and durations (design §10.4, stage 1)
+```
+t := { self sumTo: n } start;                  # Task of: int64, running on another thread
+total := t wait;                               # blocks until done
+maybe := t wait: 500 milliseconds;             # int64?, nil if still running
+total := t wait: 2 seconds ifTimedOut: { 0 };  # or the block's value (or it leaves)
+jobs: array of: [Task of: string];
+```
+**`{ … } start`** runs the block on a new thread and answers a `Task of: R`, where `R` is the block's result. A block with no result gives a bare `Task`.
+- The receiver must be a block literal without parameters (`sema.startNeedsBlock`), so the compiler can see what it uses.
+- **It copies what it captures** when it starts: the environment of a started block holds values, never shared variables. Assigning or changing (`add:`, `at:put:`, `remove…`) a captured variable inside it is `sema.startedBlockAssigns`. Changes made by the starting code after `start` aren't seen.
+- **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
+  - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, and `Task`s;
+  - not shareable: objects (including `self` in an instance message), blocks, pointers and slices.
+- `{ … } value` still runs a block in place.
+
+**`Task of: T`** is a reference-counted value: it can be held in variables, fields, containers and optionals (`[Task of: T]?` is one word).
+- `t wait`: blocks until the task is done and answers its result (a copy, so every `wait` gets its own reference; waiting again is fine).
+- `t wait: d`: an optional result, nil if still running after `d`. For a `Task` with no result it answers `bool`, whether it finished.
+- `t wait: d ifTimedOut: { … }`: answers the result; on timeout the block's value stands in for it, or the block leaves.
+- A timeout doesn't stop the task.
+- `t isDone`: polls without waiting.
+- **Arguments:** the `Duration` argument can't be a bare literal (`sema.durationNeedsUnit`: write `5 milliseconds`). Other messages are `sema.unknownMessage`.
+
+**`Duration`** is a built-in distinct `int64` of nanoseconds.
+- `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
+- `d asNanoseconds` gets the `int64` back.
+- As a distinct type it mixes only with itself.
+
+**Runtime.**
+- Each `start` is one OS thread (`CreateThread`) running a compiler-generated thunk, which calls the block and stores its result in the task. Completion is a manual-reset event, so `wait: d` maps to `WaitForSingleObject` with the timeout rounded up to milliseconds.
+- Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
+- At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
+- Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.
+
+## Extensions (design §4.8)
+`extends T { msg … }`, where T isn't a class of the same unit, adds messages to T. A class of the same unit takes its extensions as its own messages (see Classes).
+- **T must be one of:**
+  - a class of an imported module;
+  - a record, an enum, or a distinct type or subrange;
+  - `bool`, an integer or real type, `char` or `string`.
+  
+  Anything else is `sema.cannotExtend`, which also covers protocols of other modules. Aliases resolve first. An unknown name is `sema.unknownType`.
+- **Members** are instance messages and `@[static]` messages. These are rejected with `sema.cannotExtend`:
+  - binary selectors;
+  - `init`;
+  - `@[extern]`, `@[interrupt]` and `@[compiletime]` messages.
+- **`implements P`** on an extension of an imported class or a value type is `sema.cannotExtend`.
+- **Clashes:**
+  - A selector T already understands is `sema.extensionClash`. The check covers:
+    - fields and accessors;
+    - the class's messages (inherited and protocol defaults included) and its constructor keywords;
+    - the record constructor;
+    - `class`, `copy`, `isOnStack`, `meta`, `printString`, `address`;
+    - the built-in messages of T's kind (string views and predicates, numeric conversions `asX`, `max:`, `to:do:`, the duration units, enum `value`/`ordinal`/`succ`/`pred`/`name`, `fromValue:`…).
+  - The same selector from two extensions of T is `sema.redeclared`.
+- **Inside an instance message:**
+  - `self` is the receiver, of type T.
+  - In a record extension, bare field names read `self`'s fields. Assigning one is `sema.assignToReadOnly`: `self` is a copy.
+  - In an imported class's extension, bare names reach its public fields (read and write). Private fields aren't visible.
+  - In a `@[static]` message, `self` is T's class side (`self unit`, `self square: 2`).
+- **Sends:**
+  - An instance message is a direct call with the receiver passed as self: `SendKind::extensionCall`, operandType T. A value type is passed by value, a class as its reference.
+  - A class-side message is a `classStaticCall`.
+  - Extension lookup comes before the built-in messages. The clash rule makes the order unobservable.
+  - Lookup uses the receiver's exact type, then the superclasses for classes. An untyped integer literal is an `int32` (`5 squared` needs `extends int32`).
+- **Symbols:** `bob.<unit>.ext.<T>.<selector>`, with `.class.` for class-side messages.
+- **Modules:**
+  - Exported extension messages are written to the interface as `extends <T> { … }`, with T qualified (`extends textkit.Span`).
+  - Their parameter and result types, and T itself, must be interface types (`sema.privateInInterface`).
+  - Extensions in `implementation` are private to the module.
+
 ## Overflow and traps
 - `+ - *`, `negated`, `abs` and `shl` follow the overflow mode: `trap` (default), `wrap` or `saturate`. It's set with `@[overflow: …]` on the unit, a message, a statement group or a parenthesised expression, and the innermost wins.
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
-- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, and `invalid pointer (null or misaligned)` (`asPointer`).
+- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, and `invalid pointer (null or misaligned)` (`asPointer`).
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:

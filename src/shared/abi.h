@@ -8,6 +8,44 @@ inline constexpr const char* entrySymbol = "bobStart";
 inline constexpr const char* mainSymbol = "bobMain";
 inline constexpr const char* runtimeLibraryName = "bobrt.lib";
 inline constexpr const char* kernel32LibraryName = "kernel32.lib";
+inline constexpr const char* freestandingRuntimeLibraryName = "bobrtFreestanding.lib";
+inline constexpr const char* uefiEntrySymbol = "efi_main";
+
+// The freestanding runtime's hooks (design §6.4), C functions the compiler
+// generates from the program's `extends Platform { … }` (or defaults):
+//   void* allocatePages(uint64 count); void freePages(void* pages, uint64 count);
+//   void write(int32 stream, const uint8* bytes, uint64 count); void halt(int32 reason).
+inline constexpr const char* platformAllocatePagesSymbol = "bobPlatformAllocatePages";
+inline constexpr const char* platformFreePagesSymbol = "bobPlatformFreePages";
+inline constexpr const char* platformWriteSymbol = "bobPlatformWrite";
+inline constexpr const char* platformHaltSymbol = "bobPlatformHalt";
+//   int64 nanoseconds(): optional; without it `Clock nanoseconds` counts processor timestamp ticks.
+inline constexpr const char* platformNanosecondsSymbol = "bobPlatformNanoseconds";
+
+// Built-in I/O (Console, File, Clock): the runtime reports failures through an
+// int32* out-parameter, 0 for success. The built-in enum IoError has these
+// members in this order, so a member's value is its code - 1.
+enum class IoError : int32_t {
+    none = 0,
+    notFound = 1,
+    accessDenied = 2,
+    alreadyExists = 3,
+    invalidUtf8 = 4,
+    closed = 5,
+    other = 6,
+};
+inline constexpr const char* ioErrorNames[] = {"notFound", "accessDenied", "alreadyExists", "invalidUtf8", "closed", "other"};
+
+// The built-in enum FileMode, values in order: read (existing file), write
+// (create or truncate), append (create, writes go to the end), readWrite (existing file).
+enum class FileMode : int32_t {
+    read = 0,
+    write = 1,
+    append = 2,
+    readWrite = 3,
+};
+inline constexpr const char* fileModeNames[] = {"read", "write", "append", "readWrite"};
+inline constexpr uint64_t platformPageSize = 4096;
 
 enum class StreamId : int32_t {
     out = 1,

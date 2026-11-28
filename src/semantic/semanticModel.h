@@ -130,6 +130,8 @@ struct MessageInfo {
     std::string symbolName;
     OverflowMode overflow = OverflowMode::trap;
     bool isMain = false;
+    // Added by `extends T` to a type other than a class of the same unit (owner is null then).
+    const struct ExtensionInfo* extension = nullptr;
 
     // Class messages. Instance messages take (self, params...);
     // class-side (@[static]) messages take only their params.
@@ -150,6 +152,10 @@ struct MessageInfo {
     bool externC = false;
     bool externImport = false;
     std::string cSymbol;
+    // `@[interrupt]` / `@[interrupt: n]` (design §6.8): class-side, entered only through
+    // its compiler-generated stub; params are `frame:` and, when vector n pushes one, `errorCode:`.
+    bool isInterrupt = false;
+    int interruptVector = -1;
     // What the body uses directly, for ordering compile-time evaluation
     // (filled during checking; vtable and protocol sends list their target).
     std::vector<const MessageInfo*> calls;
@@ -204,6 +210,16 @@ struct ClassInfo {
     int witnessSlotOf(const std::string& selector) const;
     // Class: every protocol it conforms to, directly, by refinement or through a superclass.
     std::vector<const ClassInfo*> conformedProtocols() const;
+};
+
+// `extends T { … }` where T is a record, enum, distinct type, built-in scalar or
+// string, or a class of another module (design §4.8): messages added to T, always
+// called directly. A class of the same unit gets its extensions as its own messages.
+struct ExtensionInfo {
+    const Type* type = nullptr;
+    std::unordered_map<std::string, MessageInfo*> methods;
+    std::unordered_map<std::string, MessageInfo*> classMethods;
+    std::vector<MessageInfo*> messageList;
 };
 
 struct EnumMemberInfo {
@@ -443,6 +459,16 @@ enum class SendKind : uint8_t {
     portAdvance,       // `p advancedBy: n`; traps outside 0 to: 65535
     portToInteger,     // `p asUInt16`
     cpuInstruction,    // `Cpu halt`, `Cpu readMsr: n` …: `op` is the selector
+    interruptEntry,    // `Kernel interruptEntry: "timer"`: the handler's stub address (target) as uint64
+    // Console, Clock and File messages (design §10.3): `op` is the selector,
+    // `operandType` the receiver (Console/Clock meta, File meta, or a File).
+    ioOperation,
+    // Tasks and durations (design §10.4): `op` is the selector; `operandType` the
+    // receiver (an integer for `n milliseconds`, a Duration, a block, a Task).
+    taskOperation,
+    // An instance message added by an extension: a direct call of `target` with the
+    // receiver (converted to `operandType`, the extended type) as self.
+    extensionCall,
 };
 
 // How a send node is implemented. `operandType` is the type every operand is
@@ -500,6 +526,16 @@ class SemanticModel {
 public:
     TypeTable types;
     ProgramInfo program;
+    // `--profile=freestanding|uefi` (design §6.4).
+    bool freestanding = false;
+    // The built-in `File` class (one private `handle: int64`, 0 = not open) and the
+    // enums `IoError` and `FileMode` (design §10.3), created on first use unless the
+    // unit declares those names itself.
+    ClassInfo* fileClass = nullptr;
+    EnumInfo* ioErrorEnum = nullptr;
+    EnumInfo* fileModeEnum = nullptr;
+    // `extends Platform { … }`: the freestanding runtime's hooks (no `main`, not sendable).
+    ProgramInfo platform;
     std::vector<std::unique_ptr<RecordInfo>> records;
     std::vector<std::unique_ptr<MessageInfo>> messages;
     std::vector<std::unique_ptr<LocalInfo>> locals;
@@ -507,6 +543,8 @@ public:
     std::vector<std::unique_ptr<ClassInfo>> classes;
     std::vector<std::unique_ptr<EnumInfo>> enums;
     std::vector<std::unique_ptr<NamedTypeInfo>> namedTypes;
+    // In declaration order (imported modules' first), so interfaces are written stably.
+    std::vector<std::unique_ptr<ExtensionInfo>> extensions;
 
     std::unordered_map<ast::NodeId, const Type*> expressionTypes;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
@@ -538,6 +576,8 @@ public:
     // `CpuidResult { eax; ebx; ecx; edx }`, what `Cpu cpuid:` returns; kept out of `records`
     // so it never appears in an interface.
     std::unique_ptr<RecordInfo> cpuidRecord;
+    // `InterruptFrame { rip; cs; rflags; rsp; ss }` (uint64 each), what the CPU pushes; kept out like cpuidRecord.
+    std::unique_ptr<RecordInfo> interruptFrameRecord;
     // The unit, or a module it imports, acts through reflection (`perform:`,
     // `set:of:to:`, `new`, `Class named:`), so its program's main needs a Reflector.
     bool needsReflector = false;
@@ -553,6 +593,9 @@ public:
     std::unordered_set<const LocalInfo*> boxedLocals;
     // Capture-free block literals that become plain C functions (design §6.6).
     std::unordered_set<const BlockInfo*> cFunctionBlocks;
+    // Blocks sent `start` (design §10.4): heap closures that copy what they
+    // capture, so the task never shares a variable with the code that started it.
+    std::unordered_set<const BlockInfo*> startedBlocks;
 
     const Type* typeOf(const ast::Node* node) const;
     const LocalInfo* localOf(const ast::Node* node) const;
@@ -565,6 +608,8 @@ public:
     ModuleInfo* moduleNamed(std::string_view name) const;
     EnumInfo* enumNamed(std::string_view name) const;
     const NamedTypeInfo* namedType(std::string_view name) const;
+    // The extension of exactly this (canonical) type, or null.
+    const ExtensionInfo* extensionOf(const Type* type) const;
 };
 
 }

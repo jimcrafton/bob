@@ -6,6 +6,8 @@
 #include "objectModel.h"
 #include "runtimeInternal.h"
 
+#include <cstring>
+
 namespace {
 
 constexpr uint64_t emptyHash = 0;
@@ -184,12 +186,14 @@ void releasePointer(void* element)
 bool elementsEqual(const BobElementType* type, const void* a, const void* b)
 {
     if (type->kind == 1) {
-        return bobStringCompare(*static_cast<void* const*>(a), *static_cast<void* const*>(b)) == 0;
+        return bobStringEquals(*static_cast<void* const*>(a), *static_cast<void* const*>(b));
     }
     return sameBytes(a, b, type->size);
 }
 
-// FNV-1a over the key's bytes (a string's contents for strings).
+// Over the key's bytes (a string's contents for strings), eight at a time:
+// multiply-xorshift per word, the length mixed in, then MurmurHash3's fmix64
+// finalizer so the low bits the probe uses depend on every input bit.
 uint64_t elementHash(const BobElementType* type, const void* element)
 {
     const uint8_t* bytes = static_cast<const uint8_t*>(element);
@@ -199,10 +203,30 @@ uint64_t elementHash(const BobElementType* type, const void* element)
         bytes = stringBytes(s);
         count = stringCount(s);
     }
-    uint64_t hash = 14695981039346656037ull;
-    for (uint64_t i = 0; i < count; ++i) {
-        hash = (hash ^ bytes[i]) * 1099511628211ull;
+    constexpr uint64_t multiplier = 0x9E3779B97F4A7C15ull;
+    uint64_t hash = count * multiplier;
+    uint64_t left = count;
+    while (left >= 8) {
+        uint64_t word;
+        std::memcpy(&word, bytes, 8);
+        hash = (hash ^ word) * multiplier;
+        hash ^= hash >> 29;
+        bytes += 8;
+        left -= 8;
     }
+    if (left > 0) {
+        uint64_t word = 0;
+        for (uint64_t i = 0; i < left; ++i) {
+            word |= static_cast<uint64_t>(bytes[i]) << (8 * i);
+        }
+        hash = (hash ^ word) * multiplier;
+        hash ^= hash >> 29;
+    }
+    hash ^= hash >> 33;
+    hash *= 0xFF51AFD7ED558CCDull;
+    hash ^= hash >> 33;
+    hash *= 0xC4CEB9FE1A85EC53ull;
+    hash ^= hash >> 33;
     return hash;
 }
 

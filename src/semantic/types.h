@@ -61,6 +61,12 @@ enum class TypeKind : uint8_t {
     ioPort,
     // `Cpu`: the receiver of the processor's own instructions (design §6.7).
     cpu,
+    // `Console` and `Clock`: receivers of built-in class-side messages (design §10.3).
+    console,
+    clock,
+    // `Task of: T` (design §10.4): a block running on another thread; `inner` is T
+    // (void for a task with no result). Reference counted, like an object.
+    task,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -162,6 +168,11 @@ public:
     const Type* sliceOf(const Type* element);
     const Type* portOf(const Type* data);
     const Type* cpu() const { return cpu_; }
+    const Type* console() const { return console_; }
+    const Type* clock() const { return clock_; }
+    // `Duration`: a distinct int64 of nanoseconds (design §10.4).
+    const Type* duration() const { return duration_; }
+    const Type* taskOf(const Type* result);
     const Type* cFunction(std::vector<const Type*> params, const Type* result);
     // A container whose element (and key) types are still to be inferred.
     Type* pendingContainer(TypeKind kind);
@@ -189,6 +200,9 @@ private:
     const Type* classObject_ = nullptr;
     const Type* reflector_ = nullptr;
     const Type* cpu_ = nullptr;
+    const Type* console_ = nullptr;
+    const Type* clock_ = nullptr;
+    const Type* duration_ = nullptr;
     std::unordered_map<const Type*, const Type*> metaInfos_;
     std::map<std::vector<const Type*>, const Type*> blockShapes_;
     std::map<std::vector<const Type*>, const Type*> cFunctions_;
@@ -226,6 +240,7 @@ bool isValueOptional(const Type* type);
 bool isPointer(const Type* type);
 bool isSlice(const Type* type);
 bool isCFunction(const Type* type);
+bool isTask(const Type* type);
 bool isPort(const Type* type);
 // Never null and with no default (pointers, C functions): records and fixed arrays hold optional ones.
 bool isNonNullWord(const Type* type);

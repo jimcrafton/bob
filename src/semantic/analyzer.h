@@ -16,6 +16,10 @@ struct AnalyzeOptions {
     std::vector<std::string> modulePaths;
     // `--reflect-max=`: the most reflection metadata the unit's classes emit (design §9).
     ReflectLevel reflectMax = ReflectLevel::invoke;
+    // `--profile=freestanding|uefi` (design §6.4): no `main`, `extends Platform`
+    // hooks allowed, and `entrySymbol` must be one of the program's C exports.
+    bool freestanding = false;
+    std::string entrySymbol;
 };
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);

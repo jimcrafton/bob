@@ -50,6 +50,12 @@ TypeTable::TypeTable()
     builtins_["Reflector"] = reflector_;
     cpu_ = own({TypeKind::cpu, "Cpu"});
     builtins_["Cpu"] = cpu_;
+    console_ = own({TypeKind::console, "Console"});
+    builtins_["Console"] = console_;
+    clock_ = own({TypeKind::clock, "Clock"});
+    builtins_["Clock"] = clock_;
+    duration_ = distinct(integer(64, true), "Duration");
+    builtins_["Duration"] = duration_;
 
     const char* viewNames[] = {"string bytes", "string codepoints", "string graphemes"};
     const Type* viewElements[] = {integer(8, false), character_, string_};
@@ -175,6 +181,19 @@ const Type* TypeTable::portOf(const Type* data)
     }
     Type* type = own({TypeKind::ioPort, "port of: " + elementName(data), 16, false});
     type->inner = data;
+    containers_[key] = type;
+    return type;
+}
+
+const Type* TypeTable::taskOf(const Type* result)
+{
+    auto key = std::make_pair(static_cast<int>(TypeKind::task) * 2, std::make_pair(result, static_cast<const Type*>(nullptr)));
+    auto it = containers_.find(key);
+    if (it != containers_.end()) {
+        return it->second;
+    }
+    Type* type = own({TypeKind::task, result->kind == TypeKind::voidType ? std::string("Task") : "Task of: " + elementName(result)});
+    type->inner = result;
     containers_[key] = type;
     return type;
 }
@@ -475,9 +494,9 @@ bool isManaged(const Type* type)
         return false;
     }
     if (isOptional(type)) {
-        return isClass(type->inner);
+        return isClass(type->inner) || isTask(type->inner);
     }
-    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type);
+    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type) || isTask(type);
 }
 
 bool needsCleanup(const Type* type)
@@ -497,7 +516,13 @@ bool needsCleanup(const Type* type)
 
 bool isValueOptional(const Type* type)
 {
-    return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner);
+    return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner) && !isTask(type->inner);
+}
+
+bool isTask(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::task;
 }
 
 bool isCFunction(const Type* type)
@@ -557,7 +582,7 @@ bool isSlice(const Type* type)
 bool isWordOptional(const Type* type)
 {
     type = canonical(type);
-    return isOptional(type) && (isClass(type->inner) || isNonNullWord(type->inner));
+    return isOptional(type) && (isClass(type->inner) || isTask(type->inner) || isNonNullWord(type->inner));
 }
 
 bool isPointee(const Type* type)
@@ -618,6 +643,7 @@ bool isValueType(const Type* type)
     case TypeKind::slice:
     case TypeKind::cFunction:
     case TypeKind::ioPort:
+    case TypeKind::task:
         return true;
     default:
         return false;

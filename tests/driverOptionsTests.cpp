@@ -101,3 +101,41 @@ TEST(DriverOptions, DefaultOutputPath)
     options.outputPath = "x.obj";
     EXPECT_EQ(defaultOutputPath(options), "x.obj");
 }
+
+TEST(DriverOptions, Profiles)
+{
+    DriverOptions hosted;
+    EXPECT_FALSE(parse({"kernel.bob"}, hosted));
+    EXPECT_EQ(hosted.profile, bob::driver::Profile::hosted);
+    EXPECT_FALSE(bob::driver::isFreestanding(hosted));
+
+    DriverOptions uefi;
+    EXPECT_FALSE(parse({"--profile=uefi", "boot.bob"}, uefi));
+    EXPECT_EQ(uefi.profile, bob::driver::Profile::uefi);
+    EXPECT_EQ(uefi.entrySymbol, "efi_main");
+    EXPECT_EQ(defaultOutputPath(uefi), "boot.efi");
+
+    DriverOptions freestanding;
+    EXPECT_FALSE(parse({"--profile=freestanding", "--entry=kernelStart", "kernel.bob"}, freestanding));
+    EXPECT_TRUE(bob::driver::isFreestanding(freestanding));
+    EXPECT_EQ(freestanding.entrySymbol, "kernelStart");
+    EXPECT_EQ(defaultOutputPath(freestanding), "kernel.exe");
+
+    struct Case {
+        std::vector<std::string> args;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {{"--profile=freestanding", "kernel.bob"}, "needs --entry=<symbol>"},
+        {{"--entry=start", "kernel.bob"}, "--entry is for --profile=freestanding"},
+        {{"--profile=embedded", "kernel.bob"}, "--profile takes hosted, freestanding or uefi"},
+    };
+    for (const Case& c : cases) {
+        DriverOptions options;
+        std::optional<std::string> error = parse(c.args, options);
+        ASSERT_TRUE(error) << c.expected;
+        EXPECT_NE(error->find(c.expected), std::string::npos) << *error;
+    }
+    DriverOptions object;
+    EXPECT_FALSE(parse({"--profile=freestanding", "-c", "kernel.bob"}, object));
+}

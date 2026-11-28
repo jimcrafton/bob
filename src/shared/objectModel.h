@@ -156,9 +156,25 @@ struct BobTable {
     uint8_t* entries;
 };
 
+// A `Task` (design §10.4). `done` goes 0 → 1 once, after `result` is written.
+// `run` is the compiler's thunk for the start site: it calls the block
+// (`function`, `environment`) and stores its result, owned, at offset 64.
+struct BobTask {
+    BobObjectHeader header;
+    volatile uint32_t done;
+    uint32_t resultSize;
+    int64_t event;
+    void (*run)(void* task);
+    void* function;
+    void* environment;
+    const BobElementType* resultType;
+    uint8_t result[8];
+};
+
 extern BobClass bobStringClass;
 extern BobClass bobArrayClass;
 extern BobClass bobTableClass;
+extern BobClass bobTaskClass;
 
 }
 
@@ -178,5 +194,8 @@ inline constexpr uint32_t stringCountOffset = 16;
 inline constexpr uint32_t stringBytesOffset = 24;
 inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
+inline constexpr uint32_t taskFunctionOffset = 40;
+inline constexpr uint32_t taskEnvironmentOffset = 48;
+inline constexpr uint32_t taskResultOffset = 64;
 
 }

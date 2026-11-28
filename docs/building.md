@@ -34,10 +34,12 @@ Visual Studio opens the folder directly and picks up the presets.
 | File | What |
 |---|---|
 | `bobc.exe` | compiler driver |
-| `bobrt.lib` | runtime, freestanding (no CRT) |
+| `bobrt.lib` | runtime for Windows programs (no CRT, only `kernel32`) |
+| `bobrtFreestanding.lib` | the same core for `--profile=freestanding` and `--profile=uefi`: no OS, memory and output through the program's `extends Platform` hooks |
 | `bobrtHosted.lib` | the same runtime core built for the compiler's own process; linked into `bobc` so compile-time code (ORC JIT) runs against it. Not shipped with programs |
 | `kernel32.lib` | import library generated from `src/runtime/platform/win64/kernel32.def` by `llvm-dlltool` |
 | `bobTests.exe` | GoogleTest unit and end-to-end tests |
+| `bobBench.exe`, `bench/*.exe` | bob vs C++ benchmarks and their C++ counterparts (`docs/benchmarks.md`) |
 
 `bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`.
 
@@ -50,6 +52,8 @@ bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
+bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
+bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native
 bobc --syntax-only prog.bob        # report syntax errors only (exit 1 if any)
 bobc --dump-tokens prog.bob        # token stream
 bobc --dump-ast prog.bob           # syntax tree, text
@@ -68,6 +72,10 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 ## Test programs
 `tests/programs/run/*.bob` are compiled and run by `bobTests` at `-O0` and `-O2`. Each declares its outcome in header comments: `# expect-exit: <code>` and optionally `# expect-stderr: <text>`. Every program must also exit without a leak report, unless its expected stderr is the leak report itself. To add a test, drop in a new file. No other registration is needed.
+
+`Freestanding.UefiHelloBootsUnderQemu` builds `tests/programs/uefi/uefiHello.bob` with `--profile=uefi` and boots it under QEMU with OVMF. It looks for `qemu-system-x86_64` on PATH, then in `C:\Program Files\qemu`, and for `share\edk2-x86_64-code.fd` next to it. Without them the test is skipped. QEMU is optional: install it from qemu.org (the Windows build ships the edk2 firmware).
+
+Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 `tests/programs/unicode/GraphemeBreakTest.txt` is Unicode's conformance data for grapheme clusters. `Unicode.GraphemeBreakConformance` runs every case against the runtime's segmenter (`src/runtime/core/unicode.cpp`, compiled into `bobTests` too).
 

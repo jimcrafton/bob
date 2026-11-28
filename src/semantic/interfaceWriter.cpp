@@ -64,6 +64,17 @@ public:
         if (!messages.str().empty()) {
             out_ << "    extends " << unit_->name << " {\n" << messages.str() << "    }\n";
         }
+        for (const auto& extension : model_.extensions) {
+            std::ostringstream added;
+            for (const MessageInfo* message : extension->messageList) {
+                if (message->origin.exported) {
+                    added << "        " << signature(*message, false) << ";\n";
+                }
+            }
+            if (!added.str().empty()) {
+                out_ << "    extends " << spell(extension->type, false) << " {\n" << added.str() << "    }\n";
+            }
+        }
         out_ << "}\n";
         return out_.str();
     }
@@ -96,6 +107,9 @@ private:
         }
         switch (type->kind) {
         case TypeKind::record:
+            if (type->record == model_.interruptFrameRecord.get()) {
+                return type->record->name;
+            }
             return moduleOf(type->record->origin) + "." + type->record->name;
         case TypeKind::classType:
             return moduleOf(type->classInfo->origin) + "." + type->classInfo->name;
@@ -249,11 +263,14 @@ private:
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
-        if (isProgram || (message.owner != nullptr && !message.isInstance)) {
+        if (isProgram || ((message.owner != nullptr || message.extension != nullptr) && !message.isInstance)) {
             attributes.push_back("static");
         }
         if (message.compileTimeOnly) {
             attributes.push_back("compiletime");
+        }
+        if (message.isInterrupt) {
+            attributes.push_back(message.interruptVector < 0 ? "interrupt" : "interrupt: " + std::to_string(message.interruptVector));
         }
         if (message.isProtocolDefault) {
             attributes.push_back("default");

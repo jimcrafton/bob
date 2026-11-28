@@ -1,5 +1,7 @@
+#include "abi.h"
 #include "bobRuntime.h"
 #include "objectModel.h"
+#include "platform.h"
 #include "win64Platform.h"
 
 #include <Windows.h>
@@ -129,12 +131,23 @@ void* commandLineArguments()
 
 }
 
+namespace bob::runtime {
+
+void platformTrapExit(int32_t)
+{
+    ExitProcess(static_cast<UINT>(bob::abi::trapExitCode));
+}
+
+}
+
 extern "C" void bobStart()
 {
     bob::runtime::win64::consoleInit();
     void* args = commandLineArguments();
     int32_t result = bobMain(args);
     bobRelease(args);
-    bobRuntimeReportLeaks();
+    if (bobTasksQuiesce()) {
+        bobRuntimeReportLeaks();
+    }
     ExitProcess(static_cast<UINT>(result));
 }

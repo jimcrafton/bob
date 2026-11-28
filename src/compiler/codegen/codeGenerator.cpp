@@ -54,6 +54,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (evaluating_ != nullptr) {
         emitThunk();
     }
+    else if (model_.freestanding && unit->unitKind == ast::UnitKind::program) {
+        emitPlatformHooks();
+    }
     else if (model_.program.main != nullptr) {
         emitEntryPoint();
     }
@@ -242,7 +245,8 @@ llvm::FunctionType* Generator::methodType(const sema::MessageInfo* message)
 {
     std::vector<llvm::Type*> params;
     if (message->isInstance) {
-        params.push_back(builder_.getPtrTy());
+        // An extension message on a value type takes self by value.
+        params.push_back(message->extension != nullptr ? llvmType(message->self->type) : builder_.getPtrTy());
     }
     for (const sema::LocalInfo* param : message->params) {
         params.push_back(llvmType(param->type));
@@ -292,6 +296,11 @@ void Generator::emitClass(const sema::ClassInfo* info)
     // destroy: release the object's reference fields
     function_ = destroyFunctions_.at(info);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
+    if (info == model_.fileClass) {
+        // The built-in File closes its handle when its last owner lets go (design §10.3).
+        llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
+        builder_.CreateCall(runtimeFunction("bobFileClose", builder_.getVoidTy(), {builder_.getInt64Ty()}), {handle});
+    }
     for (const sema::FieldInfo& field : info->fields) {
         if (sema::needsCleanup(field.type)) {
             dropHeld(builder_.CreateLoad(llvmType(field.type), fieldAddress(function_->getArg(0), &field)), field.type, field.ownership);
@@ -688,6 +697,9 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::classObject:
     case TypeKind::reflector:
     case TypeKind::cpu:
+    case TypeKind::console:
+    case TypeKind::clock:
+    case TypeKind::task:
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::nilType:
@@ -792,6 +804,9 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     }
     if (message->externC) {
         emitExport(message);
+    }
+    if (message->isInterrupt) {
+        emitInterruptStub(message);
     }
 }
 
@@ -901,6 +916,9 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::assignment: {
         auto assignment = static_cast<const Assignment*>(statement);
         const sema::LocalInfo* local = model_.localOf(assignment->target);
+        if (local != nullptr && model_.implicitDeclarations.count(assignment->id) == 0 && emitStringAppend(assignment, local)) {
+            break;
+        }
         if (local != nullptr) {
             auto stack = model_.stackObjects.find(assignment->id);
             llvm::Value* value = stack != model_.stackObjects.end() ? emitStackObject(assignment, stack->second)
@@ -1181,6 +1199,12 @@ llvm::Value* Generator::emitAddress(const Node* expression)
 {
     if (expression->kind == NodeKind::identifier) {
         auto field = model_.selfFieldRefs.find(expression->id);
+        if (field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
+            // A record extension's self is the record value in its slot.
+            const sema::RecordInfo* record = message_->self->type->record;
+            return builder_.CreateStructGEP(structType(record), addressOf(message_->self), recordSlot(record, field->second->index),
+                                            field->second->name);
+        }
         if (field != model_.selfFieldRefs.end()) {
             return fieldAddress(selfValue(), field->second);
         }
@@ -1464,6 +1488,23 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         return builder_.CreateCall(functions_.at(send.target), args);
     }
+    case SendKind::extensionCall: {
+        const Node* receiver = nullptr;
+        std::vector<Node*> arguments;
+        if (auto unary = nodeCast<UnarySend>(node)) {
+            receiver = unary->receiver;
+        }
+        else {
+            auto keyword = static_cast<const KeywordSend*>(node);
+            receiver = keyword->receiver;
+            arguments = keyword->arguments;
+        }
+        std::vector<llvm::Value*> args{emitAs(receiver, type)};
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            args.push_back(emitAs(arguments[i], send.target->params[i]->type));
+        }
+        return builder_.CreateCall(functions_.at(send.target), args);
+    }
     case SendKind::directMethodCall:
     case SendKind::superCall:
     case SendKind::vtableCall:
@@ -1552,7 +1593,12 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::portAdvance:
     case SendKind::portToInteger:
     case SendKind::cpuInstruction:
+    case SendKind::interruptEntry:
         return emitHardwareSend(node, send);
+    case SendKind::ioOperation:
+        return emitIoSend(node, send);
+    case SendKind::taskOperation:
+        return emitTaskSend(node, send);
     default:
         if (llvm::Value* value = emitEnumSend(node, send)) {
             return value;

@@ -387,6 +387,17 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.pointerTo(canonical(pointee), container == "volatilePointer");
     }
+    if (container == "Task" && message->selector == "of:") {
+        const Type* result = resolveType(message->arguments[0]);
+        if (result == types_.error()) {
+            return result;
+        }
+        if (!isValueType(result) || result->pending) {
+            error(message->arguments[0], "sema.invalidElementType", "'" + typeName(result) + "' can't be a task's result");
+            return types_.error();
+        }
+        return types_.taskOf(result);
+    }
     if (container == "port" && message->selector == "of:") {
         const Type* data = resolveType(message->arguments[0]);
         if (data == types_.error()) {
@@ -600,8 +611,8 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
 bool Analyzer::isAssignableTarget(const Node* node) const
 {
     if (auto identifier = nodeCast<Identifier>(node)) {
-        if (model_.selfFieldRefs.count(identifier->id) != 0) {
-            return true;
+        if (auto field = model_.selfFieldRefs.find(identifier->id); field != model_.selfFieldRefs.end()) {
+            return field->second->owner != nullptr;
         }
         const LocalInfo* local = model_.localOf(identifier);
         return local != nullptr && !local->readOnly;

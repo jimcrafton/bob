@@ -1,15 +1,16 @@
 #include "abi.h"
 #include "bobRuntime.h"
 #include "objectModel.h"
+#include "atomics.h"
+#include "platform.h"
 #include "runtimeInternal.h"
 
-#include <Windows.h>
-#include <intrin.h>
+namespace atomic = bob::runtime::atomic;
 
 namespace {
 
-volatile long long liveObjects = 0;
-volatile long long liveBytes = 0;
+volatile int64_t liveObjects = 0;
+volatile int64_t liveBytes = 0;
 
 struct CacheEntry {
     const char* selector;
@@ -26,6 +27,8 @@ struct BobMethodCache {
 namespace {
 
 constexpr uint64_t cacheCapacity = 64;
+
+bob::runtime::SpinLock cacheLock;
 
 void writeError(const char* text)
 {
@@ -77,26 +80,27 @@ void writeNumber(long long value)
     writeError(text);
 }
 
-volatile long* flagsOf(BobObjectHeader* header)
+volatile uint32_t* flagsOf(BobObjectHeader* header)
 {
-    return reinterpret_cast<volatile long*>(&header->flags);
+    return &header->flags;
 }
 
 void freeObject(BobObjectHeader* header)
 {
     BobClass* cls = header->isa;
-    _InterlockedDecrement64(&liveObjects);
-    uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : HeapSize(GetProcessHeap(), 0, header);
-    _InterlockedExchangeAdd64(&liveBytes, -static_cast<long long>(size));
-    HeapFree(GetProcessHeap(), 0, header);
+    atomic::fetchAdd(&liveObjects, -1);
+    uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
+    atomic::fetchAdd(&liveBytes, -static_cast<int64_t>(size));
+    bob::runtime::platformFree(header);
 }
 
 BobMethodCache* cacheOf(BobClass* cls)
 {
     if (cls->cache == nullptr) {
         uint64_t size = sizeof(BobMethodCache) + (cacheCapacity - 1) * sizeof(CacheEntry);
-        auto* cache = static_cast<BobMethodCache*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size));
+        auto* cache = static_cast<BobMethodCache*>(bob::runtime::platformAllocate(size));
         cache->mask = cacheCapacity - 1;
+        atomic::compilerBarrier();
         cls->cache = cache;
     }
     return cls->cache;
@@ -108,14 +112,14 @@ extern "C" {
 
 void* bobAllocObject(BobClass* cls)
 {
-    auto* header = static_cast<BobObjectHeader*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cls->instanceSize));
+    auto* header = static_cast<BobObjectHeader*>(bob::runtime::platformAllocate(cls->instanceSize));
     if (header == nullptr) {
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
     }
     header->isa = cls;
     header->refCount = 1;
-    _InterlockedIncrement64(&liveObjects);
-    _InterlockedExchangeAdd64(&liveBytes, static_cast<long long>(cls->instanceSize));
+    atomic::fetchAdd(&liveObjects, 1);
+    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(cls->instanceSize));
     return header;
 }
 
@@ -123,32 +127,32 @@ void* bobAllocObject(BobClass* cls)
 // varies, so it comes from the heap.
 void* bobAllocBuffer(BobClass* cls, uint64_t size)
 {
-    auto* header = static_cast<BobObjectHeader*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size));
+    auto* header = static_cast<BobObjectHeader*>(bob::runtime::platformAllocate(size));
     if (header == nullptr) {
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
     }
     header->isa = cls;
     header->refCount = 1;
-    _InterlockedIncrement64(&liveObjects);
-    _InterlockedExchangeAdd64(&liveBytes, static_cast<long long>(size));
+    atomic::fetchAdd(&liveObjects, 1);
+    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(size));
     return header;
 }
 
 void* bobGrowBuffer(void* buffer, uint64_t size)
 {
-    uint64_t old = HeapSize(GetProcessHeap(), 0, buffer);
-    void* grown = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, buffer, size);
+    uint64_t old = bob::runtime::platformBlockSize(buffer);
+    void* grown = bob::runtime::platformReallocate(buffer, size);
     if (grown == nullptr) {
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
     }
-    _InterlockedExchangeAdd64(&liveBytes, static_cast<long long>(size) - static_cast<long long>(old));
+    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(size) - static_cast<int64_t>(old));
     return grown;
 }
 
 void bobRetain(void* object)
 {
     if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectImmortal) == 0) {
-        _InterlockedIncrement(reinterpret_cast<volatile long*>(&static_cast<BobObjectHeader*>(object)->refCount));
+        atomic::fetchAdd(&static_cast<BobObjectHeader*>(object)->refCount, 1);
     }
 }
 
@@ -161,13 +165,13 @@ void bobRelease(void* object)
     if ((header->flags & bobObjectImmortal) != 0) {
         return;
     }
-    if (_InterlockedDecrement(reinterpret_cast<volatile long*>(&header->refCount)) != 0) {
+    if (atomic::fetchAdd(&header->refCount, static_cast<uint32_t>(-1)) != 1) {
         return;
     }
     // Hold the memory while destroying: the object's own fields may drop the
     // last weak reference to it.
-    _InterlockedExchangeAdd(flagsOf(header), static_cast<long>(bobWeakCountUnit));
-    _InterlockedOr(flagsOf(header), static_cast<long>(bobObjectDestroyed));
+    atomic::fetchAdd(flagsOf(header), bobWeakCountUnit);
+    atomic::fetchOr(flagsOf(header), bobObjectDestroyed);
     BobClass* cls = header->isa;
     if (cls->destroy != nullptr) {
         cls->destroy(object);
@@ -178,7 +182,7 @@ void bobRelease(void* object)
 void bobWeakRetain(void* object)
 {
     if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectImmortal) == 0) {
-        _InterlockedExchangeAdd(flagsOf(static_cast<BobObjectHeader*>(object)), static_cast<long>(bobWeakCountUnit));
+        atomic::fetchAdd(flagsOf(static_cast<BobObjectHeader*>(object)), bobWeakCountUnit);
     }
 }
 
@@ -191,8 +195,8 @@ void bobWeakRelease(void* object)
     if ((header->flags & bobObjectImmortal) != 0) {
         return;
     }
-    long after = _InterlockedExchangeAdd(flagsOf(header), -static_cast<long>(bobWeakCountUnit)) - static_cast<long>(bobWeakCountUnit);
-    if ((static_cast<uint32_t>(after) >> bobWeakCountShift) == 0 && (after & bobObjectDestroyed) != 0) {
+    uint32_t after = atomic::fetchAdd(flagsOf(header), 0u - bobWeakCountUnit) - bobWeakCountUnit;
+    if ((after >> bobWeakCountShift) == 0 && (after & bobObjectDestroyed) != 0) {
         freeObject(header);
     }
 }
@@ -207,10 +211,10 @@ void* bobWeakLoad(void* object)
         return object;
     }
     // Retain only while the count is above 0: once it reaches 0 the object is gone for good.
-    auto* count = reinterpret_cast<volatile long*>(&header->refCount);
-    long seen = *count;
+    volatile uint32_t* count = &header->refCount;
+    uint32_t seen = *count;
     while (seen != 0) {
-        long previous = _InterlockedCompareExchange(count, seen + 1, seen);
+        uint32_t previous = atomic::compareExchange(count, seen, seen + 1);
         if (previous == seen) {
             return object;
         }
@@ -264,19 +268,27 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
                     writeError("' by reflection; declare it @[reflect: invoke]\n");
                     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::doesNotUnderstand));
                 }
+                // msgSend.asm reads the cache without a lock. Entries go from empty to
+                // filled, imp first, so a reader that sees the selector sees its imp; a
+                // full cache is only flushed while the program has one thread.
+                bob::runtime::LockScope scope(cacheLock);
                 BobMethodCache* cache = cacheOf(cls);
                 uint64_t slot = (reinterpret_cast<uint64_t>(selector) >> 3) & cache->mask;
                 bool stored = false;
                 for (uint64_t probe = 0; probe < cache->mask && !stored; ++probe) {
                     CacheEntry& entry = cache->entries[(slot + probe) & cache->mask];
-                    if (entry.selector == nullptr || entry.selector == selector) {
+                    if (entry.selector == selector) {
+                        stored = true;
+                    }
+                    else if (entry.selector == nullptr) {
                         entry.imp = imp;
+                        atomic::compilerBarrier();
                         entry.selector = selector;
                         stored = true;
                     }
                 }
                 // Keep at least one empty entry so the probe loop in msgSend.asm terminates.
-                if (!stored) {
+                if (!stored && !bob::runtime::multithreaded) {
                     for (uint64_t k = 0; k <= cache->mask; ++k) {
                         cache->entries[k].selector = nullptr;
                         cache->entries[k].imp = nullptr;

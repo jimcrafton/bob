@@ -323,12 +323,14 @@ void Analyzer::checkExports(const Unit* unit)
         }
         switch (type->kind) {
         case TypeKind::record:
-            return type->record->origin.module != nullptr || type->record->origin.exported;
+            return type->record->origin.module != nullptr || type->record->origin.exported ||
+                   type->record == model_.interruptFrameRecord.get();
         case TypeKind::classType:
             return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
-                   type->classInfo == model_.messageMetaClass;
+                   type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
         case TypeKind::enumType:
-            return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported;
+            return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
+                   type->enumInfo == model_.fileModeEnum;
         case TypeKind::stringView:
         case TypeKind::metaInfo:
             return false;
@@ -421,6 +423,14 @@ void Analyzer::checkExports(const Unit* unit)
         if (!writable(constant->type)) {
             error(constant->nameRange, "sema.privateInInterface",
                   "an exported constant can't hold a dictionary or hashtable yet; keep '" + constant->name + "' in 'implementation'");
+        }
+    }
+    for (const auto& extension : model_.extensions) {
+        for (const MessageInfo* message : extension->messageList) {
+            if (message->origin.exported) {
+                require(extension->type, message->decl->selectorRange, "the extension message '" + message->selector + "'");
+                checkMessage(message, "'" + typeName(extension->type) + " ");
+            }
         }
     }
     for (const MessageInfo* message : model_.program.messages) {

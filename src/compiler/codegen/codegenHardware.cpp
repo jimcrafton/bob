@@ -87,6 +87,8 @@ llvm::Value* Generator::emitHardwareSend(const Node* node, const sema::SendInfo&
     }
     case SendKind::cpuInstruction:
         break;
+    case SendKind::interruptEntry:
+        return builder_.CreatePtrToInt(interruptStub(send.target), i64);
     default:
         return nullptr;
     }
@@ -148,6 +150,122 @@ llvm::Value* Generator::emitHardwareSend(const Node* node, const sema::SendInfo&
         return result;
     }
     return nullptr;
+}
+
+llvm::Function* Generator::interruptStub(const sema::MessageInfo* handler)
+{
+    std::string name = handler->symbolName + ".interrupt";
+    if (llvm::Function* stub = module_->getFunction(name)) {
+        return stub;
+    }
+    llvm::Function* target = functions_.at(handler);
+    auto linkage = target->hasLocalLinkage() ? llvm::GlobalValue::InternalLinkage : llvm::GlobalValue::ExternalLinkage;
+    llvm::FunctionType* type = llvm::FunctionType::get(builder_.getVoidTy(), false);
+    return llvm::Function::Create(type, linkage, name, module_.get());
+}
+
+// The entry stub of design §6.8: the CPU jumps here with interrupts off and
+// [error code,] rip, cs, rflags, rsp, ss on the stack. It saves what the
+// Windows x64 ABI lets the handler clobber, calls it as an ordinary function
+// (rcx = frame, rdx = error code), restores and returns with iretq.
+void Generator::emitInterruptStub(const sema::MessageInfo* handler)
+{
+    llvm::Function* stub = interruptStub(handler);
+    stub->addFnAttr(llvm::Attribute::Naked);
+    stub->addFnAttr(llvm::Attribute::NoInline);
+    stub->addFnAttr(llvm::Attribute::NoUnwind);
+    bool errorCode = handler->params.size() == 2;
+    // Eight pushes put the CPU's frame (or the error code before it) at 64(%rbp).
+    std::string text =
+        "pushq %rax\n\tpushq %rcx\n\tpushq %rdx\n\tpushq %r8\n\tpushq %r9\n\tpushq %r10\n\tpushq %r11\n\tpushq %rbp\n\t"
+        "movq %rsp, %rbp\n\tsubq $$96, %rsp\n\tandq $$-16, %rsp\n\t";
+    for (int i = 0; i < 6; ++i) {
+        text += "movaps %xmm" + std::to_string(i) + ", " + std::to_string(i * 16) + "(%rsp)\n\t";
+    }
+    text += "cld\n\t";
+    text += errorCode ? "movq 64(%rbp), %rdx\n\tleaq 72(%rbp), %rcx\n\t" : "leaq 64(%rbp), %rcx\n\t";
+    text += "subq $$32, %rsp\n\tcallq ${0:P}\n\taddq $$32, %rsp\n\t";
+    for (int i = 0; i < 6; ++i) {
+        text += "movaps " + std::to_string(i * 16) + "(%rsp), %xmm" + std::to_string(i) + "\n\t";
+    }
+    text += "movq %rbp, %rsp\n\tpopq %rbp\n\tpopq %r11\n\tpopq %r10\n\tpopq %r9\n\tpopq %r8\n\tpopq %rdx\n\tpopq %rcx\n\tpopq %rax\n\t";
+    text += errorCode ? "addq $$8, %rsp\n\tiretq" : "iretq";
+
+    llvm::IRBuilderBase::InsertPointGuard guard(builder_);
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", stub));
+    llvm::Function* target = functions_.at(handler);
+    llvm::FunctionType* asmType = llvm::FunctionType::get(builder_.getVoidTy(), {target->getType()}, false);
+    builder_.CreateCall(asmType, llvm::InlineAsm::get(asmType, text, "i,~{memory}", true), {target});
+    builder_.CreateUnreachable();
+}
+
+// Signatures in abi.h. Defaults: no pages (allocation traps "out of memory"),
+// output thrown away, and halt returns so the runtime stops the processor.
+void Generator::emitPlatformHooks()
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    llvm::Type* voidType = builder_.getVoidTy();
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    llvm::Function* savedFunction = function_;
+
+    auto hook = [&](const char* selector) -> llvm::Function* {
+        auto found = model_.platform.bySelector.find(selector);
+        if (found == model_.platform.bySelector.end() || functions_.count(found->second) == 0) {
+            return nullptr;
+        }
+        return functions_.at(found->second);
+    };
+    auto define = [&](const char* name, llvm::Type* result, std::vector<llvm::Type*> params) {
+        llvm::Function* entry =
+            llvm::Function::Create(llvm::FunctionType::get(result, params, false), llvm::GlobalValue::ExternalLinkage, name, module_.get());
+        function_ = entry;
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
+        return entry;
+    };
+
+    llvm::Function* entry = define(abi::platformAllocatePagesSymbol, ptr, {i64});
+    if (llvm::Function* body = hook("allocatePages:")) {
+        builder_.CreateRet(builder_.CreateCall(body, {entry->getArg(0)}));
+    }
+    else {
+        builder_.CreateRet(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+    }
+
+    entry = define(abi::platformFreePagesSymbol, voidType, {ptr, i64});
+    if (llvm::Function* body = hook("freePages:count:")) {
+        builder_.CreateCall(body, {entry->getArg(0), entry->getArg(1)});
+    }
+    builder_.CreateRetVoid();
+
+    entry = define(abi::platformWriteSymbol, voidType, {i32, ptr, i64});
+    if (llvm::Function* body = hook("write:stream:")) {
+        llvm::Type* sliceType = llvm::StructType::get(context_, {ptr, i64});
+        llvm::Value* slice = llvm::UndefValue::get(sliceType);
+        slice = builder_.CreateInsertValue(slice, entry->getArg(1), {0});
+        slice = builder_.CreateInsertValue(slice, entry->getArg(2), {1});
+        builder_.CreateCall(body, {slice, entry->getArg(0)});
+    }
+    builder_.CreateRetVoid();
+
+    entry = define(abi::platformHaltSymbol, voidType, {i32});
+    if (llvm::Function* body = hook("halt:")) {
+        builder_.CreateCall(body, {entry->getArg(0)});
+    }
+    builder_.CreateRetVoid();
+
+    define(abi::platformNanosecondsSymbol, i64, {});
+    if (llvm::Function* body = hook("nanoseconds")) {
+        builder_.CreateRet(builder_.CreateCall(body, {}));
+    }
+    else {
+        llvm::Function* counter = llvm::Intrinsic::getOrInsertDeclaration(module_.get(), llvm::Intrinsic::readcyclecounter);
+        builder_.CreateRet(builder_.CreateCall(counter, {}));
+    }
+
+    function_ = savedFunction;
+    builder_.restoreIP(savedPoint);
 }
 
 }

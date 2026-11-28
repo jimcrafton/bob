@@ -593,6 +593,69 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     EXPECT_NE(output.find("a module's static library takes .obj files only"), std::string::npos) << output;
 }
 
+// The stubs can't take a real interrupt in user mode, but iretq to the same
+// privilege level works: raiseInterrupt.asm pushes a CPU-style frame, jumps to
+// the stub and checks that every volatile register comes back unchanged.
+TEST_F(Modules, InterruptHandlersRunThroughTheirStubs)
+{
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> source =
+        llvm::MemoryBuffer::getFile(std::string(BOB_TEST_PROGRAMS_DIR) + "/interrupts.bob");
+    ASSERT_TRUE(static_cast<bool>(source));
+    write("interrupts.bob", std::string((*source)->getBuffer()));
+    for (int optLevel : {0, 2}) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath("interrupts.bob");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.dumpLlvm = true;
+        std::string ir;
+        {
+            llvm::raw_string_ostream out(ir);
+            llvm::raw_string_ostream err(ir);
+            bob::driver::Driver driver(out, err);
+            ASSERT_EQ(driver.run(options), 0) << ir;
+        }
+        EXPECT_NE(ir.find("@\"bob.interrupts.Kernel.class.pageFault:errorCode:.interrupt\"() #"), std::string::npos) << ir;
+        EXPECT_NE(ir.find("cld\\0A\\09movq 64(%rbp), %rdx\\0A\\09leaq 72(%rbp), %rcx"), std::string::npos) << ir;
+        EXPECT_NE(ir.find("addq $$8, %rsp\\0A\\09iretq\""), std::string::npos) << ir;
+        EXPECT_NE(ir.find("cld\\0A\\09leaq 64(%rbp), %rcx"), std::string::npos) << ir;
+        EXPECT_NE(ir.find("naked"), std::string::npos) << ir;
+
+        options.dumpLlvm = false;
+        options.outputPath = workPath(optLevel == 0 ? "interrupts0.exe" : "interrupts2.exe");
+        options.linkInputs = {BOB_TEST_INTERRUPT_OBJECT};
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(output);
+        bob::driver::Driver driver(out, err);
+        ASSERT_EQ(driver.run(options), 0) << output;
+        RunResult run = runExe(options.outputPath);
+        EXPECT_EQ(run.exitCode, 0) << "-O" << optLevel << ": " << run.stdOut;
+    }
+}
+
+// An exported handler keeps its attribute in the interface; an importer takes its stub's address.
+TEST_F(Modules, InterruptHandlersInAnInterface)
+{
+    std::string output;
+    write("irqs.bob", "module irqs, 1.0.0\n{\n    interface {\n"
+                      "        class Handlers { @[interrupt: 13] msg protection: frame:[pointer to: InterruptFrame] errorCode:uint64 { } }\n"
+                      "    }\n}\n");
+    ASSERT_EQ(build("irqs.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("irqs.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[static, interrupt: 13] msg protection: frame:[pointer to: InterruptFrame] errorCode: errorCode:uint64;"), std::string::npos)
+        << bobi;
+    write("useIrqs.bob", "program useIrqs, 1.0.0\nimport irqs;\n{\n    extends useIrqs {\n"
+                         "        @[static] msg main: args:array [int32] {\n"
+                         "            entry := irqs.Handlers interruptEntry: \"protection\";\n"
+                         "            return (entry <> 0) ifTrue: { 0 } ifFalse: { 1 };\n"
+                         "        }\n    }\n}\n");
+    ASSERT_EQ(build("useIrqs.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("useIrqs.exe")).exitCode, 0);
+}
+
 TEST_F(Modules, PointersInAnInterface)
 {
     std::string output;
@@ -672,4 +735,98 @@ TEST_F(Modules, InterfaceRules)
                           "    extends sections { @[static] msg main: args:array [int32] { return 0; } }\n}\n");
     EXPECT_NE(build("sections.bob", output), 0);
     EXPECT_NE(output.find("a program's declarations are all its own"), std::string::npos) << output;
+}
+
+// Extensions across modules (design §4.8): an interface extension reaches every
+// importer; one in the implementation stays private; a program can add messages
+// to an imported class, called directly.
+TEST_F(Modules, ExtensionsAcrossModules)
+{
+    std::string output;
+    write("textkit.bob", "module textkit, 1.0.0\n{\n    interface {\n"
+                         "        record Span { first: int32; length: int32; }\n"
+                         "        class Counter { public { count: int32; } msg bump { count := count + 1; } }\n"
+                         "        extends Span { msg limit [int32] { return first + length; } }\n"
+                         "        extends string {\n"
+                         "            msg shout [string] { return self whispered + \"!\"; }\n"
+                         "            @[static] msg banner: s:string [string] { return \"** \" + s + \" **\"; }\n"
+                         "        }\n"
+                         "    }\n"
+                         "    implementation { extends string { msg whispered [string] { return self; } } }\n"
+                         "}\n");
+    ASSERT_EQ(build("textkit.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("textkit.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("extends textkit.Span {\n        msg limit [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[static] msg banner: s:string [string];"), std::string::npos) << bobi;
+    EXPECT_EQ(bobi.find("whispered"), std::string::npos) << bobi;
+
+    const std::string head = "program reader, 1.0.0\nimport textkit;\n{\n"
+                             "    extends Counter {\n"
+                             "        msg bumpTwice { self bump; self bump; }\n"
+                             "        msg isBig [bool] { return count > 1; }\n"
+                             "    }\n"
+                             "    extends reader {\n        @[static] msg main: args:array [int32] {\n";
+    write("reader.bob", head + "            s := Span first: 2 length: 3;\n"
+                               "            c := Counter count: 0;\n"
+                               "            c bumpTwice;\n"
+                               "            ok := s limit = 5 and \"hi\" shout = \"hi!\" and (string banner: \"x\") = \"** x **\";\n"
+                               "            return (ok and c isBig and c count = 2) ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    write("reader.bob", head + "            n := \"x\" whispered;\n            return 0;\n        }\n    }\n}\n");
+    EXPECT_NE(build("reader.bob", output), 0);
+    EXPECT_NE(output.find("doesn't understand 'whispered'"), std::string::npos) << output;
+
+    write("reader.bob", "program reader, 1.0.0\nimport textkit;\n{\n    @[protocol] class Named { msg name [string]; }\n"
+                        "    extends Counter implements Named { msg name [string] { return \"c\"; } msg bump [int32] { return 0; } }\n"
+                        "    extends reader { @[static] msg main: args:array [int32] { return 0; } }\n}\n");
+    EXPECT_NE(build("reader.bob", output), 0);
+    EXPECT_NE(output.find("only its own module can make it implement a protocol"), std::string::npos) << output;
+    EXPECT_NE(output.find("'Counter' already understands 'bump'"), std::string::npos) << output;
+}
+
+// Console, File and Clock (design §10.3): io.bob gets a scratch directory as its
+// argument and four lines on standard input; it checks itself and exits 0.
+TEST_F(EndToEnd, ConsoleFileAndClock)
+{
+    std::string input = workPath("input.txt");
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream file(input, ec);
+        file << "first\r\nsecond\n\nlast";
+    }
+    for (int optLevel : {0, 2}) {
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/io/io.bob";
+        options.outputPath = workPath(optLevel == 0 ? "io0.exe" : "io2.exe");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        std::string diagnostics;
+        {
+            llvm::raw_string_ostream out(diagnostics);
+            llvm::raw_string_ostream err(diagnostics);
+            bob::driver::Driver driver(out, err);
+            ASSERT_EQ(driver.run(options), 0) << diagnostics;
+        }
+        std::string outPath = workPath("io.out");
+        std::string errPath = workPath("io.err");
+        std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(input), llvm::StringRef(outPath), llvm::StringRef(errPath)};
+        std::string directory(workDir_);
+        llvm::StringRef args[] = {options.outputPath, directory};
+        std::string error;
+        int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
+        auto read = [](const std::string& path) {
+            llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
+            return buffer ? std::string((*buffer)->getBuffer()) : std::string();
+        };
+        std::string stdErr = read(errPath);
+        EXPECT_EQ(exitCode, 0) << "-O" << optLevel << ": failed check " << exitCode << "\n" << stdErr << error;
+        EXPECT_EQ(read(outPath), "out:hello\n");
+        EXPECT_EQ(stdErr, "err:hello\n") << "no leak report or trap expected";
+    }
 }

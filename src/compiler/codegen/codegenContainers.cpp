@@ -91,11 +91,23 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
     auto keyword = nodeCast<KeywordSend>(node);
     const Node* receiver = unary != nullptr ? unary->receiver : binary != nullptr ? binary->receiver : keyword != nullptr ? keyword->receiver : nullptr;
     switch (send.kind) {
-    case SendKind::stringConcat:
-        return builder_.CreateCall(runtimeFunction("bobStringConcat", ptr, {ptr, ptr}), {emitAs(receiver, string), emitAs(binary->argument, string)});
+    case SendKind::stringConcat: {
+        std::vector<const Node*> parts;
+        collectConcatParts(node, parts);
+        if (parts.size() == 2) {
+            return builder_.CreateCall(runtimeFunction("bobStringConcat", ptr, {ptr, ptr}), {emitAs(parts[0], string), emitAs(parts[1], string)});
+        }
+        llvm::Value* array = emitStringParts(parts, 0);
+        return builder_.CreateCall(runtimeFunction("bobStringConcatN", ptr, {ptr, i64}), {array, builder_.getInt64(parts.size())});
+    }
     case SendKind::stringCompare: {
-        llvm::Value* order = builder_.CreateCall(runtimeFunction("bobStringCompare", i32, {ptr, ptr}),
-                                                 {emitAs(receiver, string), emitAs(binary->argument, string)});
+        llvm::Value* left = emitAs(receiver, string);
+        llvm::Value* right = emitAs(binary->argument, string);
+        if (send.op == "=" || send.op == "<>") {
+            llvm::Value* same = builder_.CreateCall(runtimeFunction("bobStringEquals", i8(builder_), {ptr, ptr}), {left, right});
+            return send.op == "=" ? builder_.CreateICmpNE(same, builder_.getInt8(0)) : builder_.CreateICmpEQ(same, builder_.getInt8(0));
+        }
+        llvm::Value* order = builder_.CreateCall(runtimeFunction("bobStringCompare", i32, {ptr, ptr}), {left, right});
         return compare(send.op, order, builder_.getInt32(0), model_.types.int32());
     }
     case SendKind::stringView: {
@@ -105,14 +117,17 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::stringViewCount: {
         llvm::Value* value = emitAs(receiver, send.operandType);
-        const char* name = send.op == "bytes" ? "bobStringByteCount" : send.op == "codepoints" ? "bobStringCodepointCount" : "bobStringGraphemeCount";
+        if (send.op == "bytes") {
+            return stringCount(value);
+        }
+        const char* name = send.op == "codepoints" ? "bobStringCodepointCount" : "bobStringGraphemeCount";
         return builder_.CreateCall(runtimeFunction(name, i64, {ptr}), {value});
     }
     case SendKind::stringByteAt: {
         llvm::Value* value = emitAs(receiver, model_.typeOf(receiver));
         llvm::Value* index = emitAs(keyword->arguments[0], send.operandType);
-        index = send.operandType->isSigned ? builder_.CreateSExtOrTrunc(index, i64) : builder_.CreateZExtOrTrunc(index, i64);
-        return builder_.CreateCall(runtimeFunction("bobStringByteAt", i8(builder_), {ptr, i64}), {value, index});
+        llvm::Value* wide = checkedIndex(index, send.operandType, stringCount(value));
+        return stringByte(value, wide);
     }
     case SendKind::stringIsEmpty:
         return builder_.CreateICmpEQ(emitAs(receiver, string), llvm::ConstantPointerNull::get(builder_.getPtrTy()));
@@ -181,6 +196,74 @@ llvm::Value* Generator::arrayCount(llvm::Value* array)
     phi->addIncoming(builder_.getInt64(0), before);
     phi->addIncoming(count, load);
     return phi;
+}
+
+llvm::Value* Generator::stringCount(llvm::Value* string)
+{
+    llvm::Value* isEmpty = builder_.CreateICmpEQ(string, llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+    llvm::BasicBlock* before = builder_.GetInsertBlock();
+    llvm::BasicBlock* load = llvm::BasicBlock::Create(context_, "bytes.count", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "bytes.counted", function_);
+    builder_.CreateCondBr(isEmpty, done, load);
+    builder_.SetInsertPoint(load);
+    llvm::Value* address = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), string, abi::stringCountOffset);
+    llvm::Value* count = builder_.CreateLoad(builder_.getInt64Ty(), address, "byteCount");
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    llvm::PHINode* phi = builder_.CreatePHI(builder_.getInt64Ty(), 2);
+    phi->addIncoming(builder_.getInt64(0), before);
+    phi->addIncoming(count, load);
+    return phi;
+}
+
+llvm::Value* Generator::stringByte(llvm::Value* string, llvm::Value* index)
+{
+    llvm::Value* bytes = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), string, abi::stringBytesOffset);
+    return builder_.CreateLoad(builder_.getInt8Ty(), builder_.CreateInBoundsGEP(builder_.getInt8Ty(), bytes, {index}), "byte");
+}
+
+void Generator::collectConcatParts(const Node* node, std::vector<const Node*>& parts) const
+{
+    auto binary = nodeCast<BinarySend>(node);
+    const sema::SendInfo* send = binary != nullptr ? model_.sendOf(binary) : nullptr;
+    if (send != nullptr && send->kind == SendKind::stringConcat) {
+        collectConcatParts(binary->receiver, parts);
+        collectConcatParts(binary->argument, parts);
+        return;
+    }
+    parts.push_back(node);
+}
+
+llvm::Value* Generator::emitStringParts(const std::vector<const Node*>& parts, size_t first)
+{
+    auto* arrayType = llvm::ArrayType::get(builder_.getPtrTy(), parts.size() - first);
+    llvm::AllocaInst* array = entryAlloca(arrayType, "parts");
+    for (size_t i = first; i < parts.size(); ++i) {
+        llvm::Value* part = emitAs(parts[i], model_.types.string());
+        builder_.CreateStore(part, builder_.CreateConstInBoundsGEP2_32(arrayType, array, 0, static_cast<unsigned>(i - first)));
+    }
+    return array;
+}
+
+bool Generator::emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local)
+{
+    if (!sema::isString(local->type) || local->ownership != sema::Ownership::strong || isStackOnly(local)) {
+        return false;
+    }
+    auto binary = nodeCast<BinarySend>(assignment->value);
+    const sema::SendInfo* send = binary != nullptr ? model_.sendOf(binary) : nullptr;
+    if (send == nullptr || send->kind != SendKind::stringConcat) {
+        return false;
+    }
+    std::vector<const Node*> parts;
+    collectConcatParts(binary, parts);
+    if (model_.localOf(parts[0]) != local || nodeCast<Identifier>(parts[0]) == nullptr) {
+        return false;
+    }
+    llvm::Value* array = emitStringParts(parts, 1);
+    builder_.CreateCall(runtimeFunction("bobStringAppend", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy(), builder_.getInt64Ty()}),
+                        {addressOf(local), array, builder_.getInt64(parts.size() - 1)});
+    return true;
 }
 
 llvm::Value* Generator::arrayElementAddress(llvm::Value* array, llvm::Value* index, const Type* element)
@@ -463,7 +546,7 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
     std::function<void()> advance;
 
     if (sema::isStringView(type)) {
-        limit = builder_.CreateCall(runtimeFunction("bobStringByteCount", i64, {ptr}), {source});
+        limit = type->count == 0 ? stringCount(source) : builder_.CreateCall(runtimeFunction("bobStringByteCount", i64, {ptr}), {source});
         builder_.CreateStore(builder_.getInt64(0), position);
         builder_.CreateBr(condition);
         builder_.SetInsertPoint(condition);
@@ -471,7 +554,8 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         builder_.SetInsertPoint(bodyBlock);
         llvm::Value* at = builder_.CreateLoad(i64, position);
         if (type->count == 0) {
-            bind(locals[0], builder_.CreateCall(runtimeFunction("bobStringByteAt", builder_.getInt8Ty(), {ptr, i64}), {source, at}), type->inner);
+            // In range by the loop test, so no check here.
+            bind(locals[0], stringByte(source, at), type->inner);
             builder_.CreateStore(builder_.CreateAdd(at, builder_.getInt64(1)), position);
         }
         else if (type->count == 1) {

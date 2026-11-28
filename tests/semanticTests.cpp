@@ -988,6 +988,286 @@ TEST(Semantic, PortAndCpuRules)
     EXPECT_EQ(localNamed(*a, "b")->type->name, "uint32");
 }
 
+TEST(Semantic, InterruptHandlerDeclarations)
+{
+    const std::string frame = "frame:[pointer to: InterruptFrame]";
+    auto a = analyzeMain("K ok: 0;\ne := K interruptEntry: \"ok\";\nf := K interruptEntry: \"df\";\nK interruptEntry: \"nope\";\n"
+                         "name := \"ok\";\nK interruptEntry: name;\nreturn 0;",
+                         "@[interrupt] @[static] msg progIrq: " + frame + " { }",
+                         "class K {\n"
+                         "@[interrupt: 14] msg pf: " + frame + " { }\n"
+                         "@[interrupt: 3] msg bp: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt] msg irq: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt: 300] msg big: " + frame + " { }\n"
+                         "@[interrupt] msg ret: " + frame + " [int32] { return 0; }\n"
+                         "@[interrupt: 8] msg df: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt] msg ok: " + frame + " { }\n"
+                         "}\n"
+                         "@[protocol] class P { @[interrupt] msg x: " + frame + "; }");
+    auto has = [&](const char* text) { return a->text().find(text) != std::string::npos; };
+    EXPECT_TRUE(has("declared as 'msg pf: frame:[pointer to: InterruptFrame] errorCode:uint64': the CPU pushes an error code for vector 14"))
+        << a->text();
+    EXPECT_TRUE(has("the CPU pushes no error code for vector 3")) << a->text();
+    EXPECT_TRUE(has("a plain '@[interrupt]' handler (IRQs and software interrupts) gets no error code")) << a->text();
+    EXPECT_TRUE(has("'@[interrupt: n]' takes the vector, from 0 to 255")) << a->text();
+    EXPECT_TRUE(has("an interrupt handler returns nothing")) << a->text();
+    EXPECT_TRUE(has("a protocol can't declare interrupt handlers")) << a->text();
+    EXPECT_TRUE(has("an interrupt handler is a class-side message of a class, not of the program")) << a->text();
+    EXPECT_TRUE(has("'ok:' is an interrupt handler: the CPU enters it through the IDT, so bob code can't call it")) << a->text();
+    EXPECT_TRUE(has("'K' has no interrupt handler 'nope'")) << a->text();
+    EXPECT_TRUE(has("'interruptEntry:' takes the handler's name as a string literal")) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 10u) << a->text();
+    EXPECT_EQ(localNamed(*a, "e")->type->name, "uint64");
+    const bob::sema::MessageInfo* df = a->model.classNamed("K")->classMethods.at("df:errorCode:");
+    EXPECT_TRUE(df->isInterrupt);
+    EXPECT_EQ(df->interruptVector, 8);
+    EXPECT_FALSE(df->isInstance);
+    EXPECT_EQ(a->model.classNamed("K")->classMethods.at("ok:")->interruptVector, -1);
+}
+
+TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
+{
+    const std::string handler = "@[unsafe] @[interrupt] msg tick: frame:[pointer to: InterruptFrame] { ";
+    auto analyzeHandler = [&](const std::string& body, const std::string& more = "") {
+        return analyzeMain("return 0;", "",
+                           "class C { public { n: int32; } }\n"
+                           "class K {\n" + handler + body + " }\n" + more + "\n}\n"
+                           "class Port { @[extern: \"C\"] msg poke: v:uint64; }");
+    };
+    // Plain data, pointers, reals, Cpu instructions, C imports and static calls of clean code are all fine.
+    auto clean = analyzeHandler("rip := frame.rip; half: real64 := rip asReal64 / 2.0; Port poke: (K twice: rip) + half asUInt64; Cpu pause;",
+                                "@[static] msg twice: v:uint64 [uint64] { return v * 2; }");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+
+    struct Case {
+        const char* body;
+        const char* more;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"s := \"hello\";", "", "interrupt handler 'tick:' must not allocate or touch reference counting"},
+        {"K log: 3;", "@[static] msg log: n:int32 { K format: n; }\n@[static] msg format: n:int32 { t := n printString; }",
+         "tick: → log: → format: makes a string"},
+        {"c: C;", "", "tick: uses a class instance"},
+        {"xs: array of: int32;", "", "tick: uses a container"},
+        {"f: { int32 [int32] } := { [x] x + 1 };", "", "tick: uses a block value"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeHandler(c.body, c.more);
+        EXPECT_TRUE(a->hasCode("sema.interruptUnsafe")) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << "\n" << a->text();
+    }
+}
+
+namespace {
+
+std::unique_ptr<Analyzed> analyzeFreestanding(const std::string& items, const std::string& programMessages, bool freestanding = true)
+{
+    auto result = std::make_unique<Analyzed>();
+    result->source = "program k, 1.0.0\n{\n" + items + "\nextends k {\n" + programMessages + "\n}\n}\n";
+    result->parsed = bob::parser::parseSource(result->source, result->diagnostics);
+    EXPECT_EQ(result->diagnostics.errorCount(), 0u) << result->text();
+    bob::sema::AnalyzeOptions options;
+    options.freestanding = freestanding;
+    options.entrySymbol = freestanding ? "kernelStart" : "";
+    bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, options);
+    return result;
+}
+
+const char* const kernelEntry = "@[extern: \"C\"] msg kernelStart: info:uint64 [uint64] { return info; }";
+
+}
+
+TEST(Semantic, PlatformHooks)
+{
+    const std::string hooks = "extends Platform {\n"
+                              "    @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] { return (count * 4096) asPointer; }\n"
+                              "    msg freePages: pages:[pointer to: uint8] count:uint64 { }\n"
+                              "    msg write: bytes:[slice of: uint8] stream:int32 { for b in bytes { } }\n"
+                              "    msg halt: reason:int32 { Cpu pause; }\n"
+                              "}";
+    auto clean = analyzeFreestanding(hooks, kernelEntry);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(clean->model.platform.messages.size(), 4u);
+    EXPECT_TRUE(clean->model.freestanding);
+    EXPECT_EQ(clean->model.platform.bySelector.at("halt:")->symbolName, "bob.Platform.halt:");
+
+    // No hooks at all is fine: the compiler supplies the defaults.
+    auto none = analyzeFreestanding("", kernelEntry);
+    EXPECT_EQ(none->diagnostics.errorCount(), 0u) << none->text();
+
+    struct Case {
+        std::string items;
+        std::string messages;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"extends Platform { msg reboot { } }", kernelEntry, "sema.unknownPlatformHook",
+         "'Platform' has no hook 'reboot'; its hooks are allocatePages:, freePages:count:, write:stream:, halt:, nanoseconds"},
+        {"extends Platform { msg write: bytes:string stream:int32 { } }", kernelEntry, "sema.invalidPlatform",
+         "the runtime calls 'write:stream:' as 'msg write: bytes:[slice of: uint8] stream:int32'"},
+        {"extends Platform { msg halt: reason:int32 [int32] { return reason; } }", kernelEntry, "sema.invalidPlatform",
+         "as 'msg halt: reason:int32'"},
+        {"extends Platform { @[extern: \"C\"] msg halt: reason:int32 { } }", kernelEntry, "sema.invalidPlatform", "can't be a C function"},
+        {"extends Platform { msg halt: reason:int32 { k log: reason; } }",
+         kernelEntry + std::string("\n@[static] msg log: n:int32 { t := n printString; }"), "sema.platformUnsafe",
+         "Platform hook 'halt:' must not allocate or touch reference counting (the runtime calls it from inside its allocator and its traps): "
+         "halt: → log: makes a string"},
+        {"", "@[static] msg main: args:array [int32] { return 0; }\n" + std::string(kernelEntry), "sema.invalidMain",
+         "a freestanding program has no 'main'"},
+        {"", "@[static] msg helper [int32] { return 0; }", "sema.noEntry", "has no entry point 'kernelStart'; export it"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeFreestanding(c.items, c.messages);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.items << "\n" << a->text();
+    }
+
+    // Hosted programs have no Platform; a class of that name is still an ordinary class.
+    auto hosted = analyzeMain("return 0;", "", "extends Platform { msg halt: reason:int32 { } }");
+    EXPECT_TRUE(hosted->hasCode("sema.platformHosted")) << hosted->text();
+    auto own = analyzeMain("return 0;", "", "class Platform { }\nextends Platform { @[static] msg halt: reason:int32 { } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
+}
+
+TEST(Semantic, ConsoleFileAndClockRules)
+{
+    auto clean = analyzeMain("Console printLine: \"hi\";\n"
+                             "t := File readText: \"a.txt\" ifFailed: { [e] \"\" };\n"
+                             "b := File readBytes: \"a.bin\";\n"
+                             "ok := File write: [1, 2] to: \"b.bin\";\n"
+                             "f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; };\n"
+                             "buffer: array of: uint8 by: [0 to: 7];\n"
+                             "n := f readInto: buffer ifFailed: { [e] 0 };\n"
+                             "f close;\n"
+                             "ns := Clock nanosecondsToRun: { x := 1; };\n"
+                             "return 0;");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    ASSERT_NE(clean->model.fileClass, nullptr);
+    EXPECT_EQ(localNamed(*clean, "t")->type, clean->model.types.string());
+    EXPECT_EQ(localNamed(*clean, "b")->type->kind, bob::sema::TypeKind::optional);
+    EXPECT_EQ(localNamed(*clean, "ok")->type, clean->model.types.boolType());
+    EXPECT_EQ(localNamed(*clean, "f")->type, clean->model.fileClass->type);
+    EXPECT_EQ(localNamed(*clean, "n")->type, clean->model.types.int64());
+    EXPECT_EQ(localNamed(*clean, "ns")->type, clean->model.types.int64());
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"Console shout: \"x\"; return 0;", "sema.unknownMessage", "it understands print:, printLine:, error: and readLine"},
+        {"File write: 3 to: \"p\"; return 0;", "sema.typeMismatch", "'write:to:' writes a string, an 'array of: uint8'"},
+        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; n := f readInto: [1, 2]; return 0;", "sema.typeMismatch",
+         "'readInto:' reads into a fixed array of uint8"},
+        {"t := File readText: \"a\" ifFailed: { 0 }; return 0;", "sema.inlinedNeedsBlock", "needs a block literal with one parameter, the IoError"},
+        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; f rewind; return 0;", "sema.unknownMessage",
+         "'File' doesn't understand 'rewind'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+
+    // A unit's own File is an ordinary class; freestanding programs have no File.
+    auto own = analyzeMain("return File answer;", "", "class File { @[static] msg answer [int32] { return 42; } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
+    EXPECT_EQ(own->model.fileClass, nullptr);
+    auto bare = analyzeFreestanding("", kernelEntry + std::string("\n@[static] msg log { Console print: \"x\"; t := File readText: \"a\"; }"));
+    EXPECT_TRUE(bare->hasCode("sema.platformHosted")) << bare->text();
+    EXPECT_EQ(bare->diagnostics.errorCount(), 1u) << bare->text();
+}
+
+TEST(Semantic, TasksAndDurations)
+{
+    auto clean = analyzeMain("n := 5;\n"
+                             "t := { n * 2 } start;\n"
+                             "r := t wait;\n"
+                             "m := t wait: 500 milliseconds;\n"
+                             "k := t wait: 2 seconds ifTimedOut: { 0 };\n"
+                             "q: Task of: int32 := t;\n"
+                             "none := { x := 1; } start;\n"
+                             "ok := none wait: 1 seconds;\n"
+                             "ns := (3 microseconds) asNanoseconds;\n"
+                             "return r;");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "t")->type, clean->model.types.taskOf(clean->model.types.int32()));
+    EXPECT_EQ(localNamed(*clean, "r")->type, clean->model.types.int32());
+    EXPECT_EQ(localNamed(*clean, "m")->type, clean->model.types.optionalOf(clean->model.types.int32()));
+    EXPECT_EQ(localNamed(*clean, "ok")->type, clean->model.types.boolType());
+    EXPECT_EQ(localNamed(*clean, "ns")->type, clean->model.types.int64());
+    EXPECT_EQ(clean->model.startedBlocks.size(), 2u);
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"c: C; t := { c n } start; return 0;", "sema.notShareable", "a started block can't use 'c' (a 'C'): it's an object"},
+        {"n := 1; t := { n := 2; } start; return 0;", "sema.startedBlockAssigns", "works on its own copy of 'n', so it can't change it"},
+        {"xs := [1]; t := { xs add: 2; } start; return 0;", "sema.startedBlockAssigns", "own copy of 'xs'"},
+        {"t := { C n: 1 } start; return 0;", "sema.notShareable", "can't answer a 'C'"},
+        {"b := { 1 }; t := b start; return 0;", "sema.startNeedsBlock", "'start' needs a block literal without parameters"},
+        {"t := { 1 } start; r := t wait: 5; return 0;", "sema.durationNeedsUnit", "write the unit: '5 milliseconds'"},
+        {"t := { 1 } start; n: int64 := 5; r := t wait: n; return 0;", "sema.typeMismatch", "'Duration'"},
+        {"t := { 1 } start; t cancel; return 0;", "sema.unknownMessage", "it understands wait, wait:, wait:ifTimedOut: and isDone"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", "class C { public { n: int32; } }");
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
+TEST(Semantic, Extensions)
+{
+    auto clean = analyzeMain("s := Size w: 2 h: 3;\n"
+                             "a := s area;\n"
+                             "t := \"hi\" shout;\n"
+                             "n: int32 := 4;\n"
+                             "q := n squared;\n"
+                             "u := Size unit;\n"
+                             "return a;",
+                             "", "record Size { w: int32; h: int32; }\n"
+                                 "extends Size { msg area [int32] { return w * h; } @[static] msg unit [Size] { return Size w: 1 h: 1; } }\n"
+                                 "extends string { msg shout [string] { return self + \"!\"; } }\n"
+                                 "extends int32 { msg squared [int32] { return self * self; } }\n");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "a")->type, clean->model.types.int32());
+    EXPECT_EQ(localNamed(*clean, "t")->type, clean->model.types.string());
+    EXPECT_EQ(clean->model.extensions.size(), 3u);
+
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"extends string { msg isEmpty [bool] { return true; } }", "sema.extensionClash", "'string' already understands 'isEmpty'"},
+        {"extends int32 { msg asInt64 [int64] { return 0; } }", "sema.extensionClash", "already understands 'asInt64'"},
+        {"extends Size { msg w [int32] { return 0; } }", "sema.extensionClash", "'Size' already understands 'w'"},
+        {"extends Size { @[static] msg w: a:int32 h: b:int32 [Size] { return Size w: a h: b; } }", "sema.extensionClash", "on its class side"},
+        {"extends Size { msg grow { w := w + 1; } }", "sema.assignToReadOnly", "a copy of the record"},
+        {"extends Size implements P { }", "sema.cannotExtend", "only classes implement protocols"},
+        {"extends Size { msg + other:Size [Size] { return self; } }", "sema.cannotExtend", "binary operators are built in"},
+        {"extends string { msg a [int32] { return 1; } }\nextends string { msg a [int32] { return 2; } }", "sema.redeclared",
+         "already has 'a' from an extension"},
+        {"extends Console { msg a [int32] { return 1; } }", "sema.cannotExtend", "can't be extended"},
+        {"extends Nope { msg a [int32] { return 1; } }", "sema.unknownType", "Nope"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", "", std::string("record Size { w: int32; h: int32; }\n@[protocol] class P { msg m; }\n") + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ReflectionLevelDefaultsAndTheBuildCap)
 {
     bob::sema::AnalyzeOptions capped;

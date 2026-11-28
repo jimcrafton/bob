@@ -14,8 +14,20 @@ enum class AstDumpFormat {
     json,
 };
 
+// `--profile=` (design §6.4): hosted is a Windows console program; freestanding
+// has no OS layer (the program supplies `extends Platform` hooks and its own
+// entry); uefi is freestanding linked as an EFI application entered at efi_main.
+enum class Profile {
+    hosted,
+    freestanding,
+    uefi,
+};
+
 struct DriverOptions {
     std::string inputPath;
+    Profile profile = Profile::hosted;
+    // `--entry=`: the C symbol a freestanding image starts at (uefi: efi_main).
+    std::string entrySymbol;
     // `.obj` and `.lib` inputs (assembled code, import libraries): linked into a
     // program, or (objects only) added to a module's static library.
     std::vector<std::string> linkInputs;
@@ -42,6 +54,8 @@ struct DriverOptions {
 std::optional<std::string> parseDriverArguments(std::span<const std::string> args, DriverOptions& options);
 
 std::string defaultOutputPath(const DriverOptions& options);
+
+bool isFreestanding(const DriverOptions& options);
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

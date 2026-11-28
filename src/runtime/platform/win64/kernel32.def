@@ -1,15 +1,29 @@
 LIBRARY kernel32.dll
 EXPORTS
+    CloseHandle
+    CreateEventW
+    CreateFileW
+    CreateThread
     ExitProcess
     GetCommandLineW
     GetConsoleMode
+    GetFileSizeEx
+    GetLastError
     GetProcessHeap
     GetStdHandle
+    GetSystemTimePreciseAsFileTime
     HeapAlloc
     HeapFree
     HeapReAlloc
     HeapSize
     MultiByteToWideChar
+    QueryPerformanceCounter
+    QueryPerformanceFrequency
+    ReadConsoleW
+    ReadFile
+    SetEvent
+    SetFilePointerEx
+    WaitForSingleObject
     WideCharToMultiByte
     WriteConsoleW
     WriteFile

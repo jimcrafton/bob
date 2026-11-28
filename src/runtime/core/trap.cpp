@@ -1,7 +1,7 @@
 #include "abi.h"
 #include "bobRuntime.h"
+#include "platform.h"
 
-#include <Windows.h>
 
 namespace {
 
@@ -58,5 +58,5 @@ extern "C" void bobRuntimeTrap(int32_t reason)
     writeError("bob: runtime trap: ");
     writeError(reasonText(reason));
     writeError("\n");
-    ExitProcess(static_cast<UINT>(bob::abi::trapExitCode));
+    bob::runtime::platformTrapExit(reason);
 }

@@ -1,36 +1,73 @@
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
-add_library(bobrt STATIC
+# The OS-independent core (docs/porting.md). Everything it needs from an OS is
+# declared in platform/platform.h and implemented once per platform below.
+set(BOB_RUNTIME_CORE_SOURCES
     core/arrays.cpp
+    core/io.cpp
     core/objects.cpp
     core/strings.cpp
     core/tables.cpp
-    core/trap.cpp
+    core/tasks.cpp
     core/unicode.cpp
-    crt/crtSupport.cpp
-    platform/win64/win64Console.cpp
-    platform/win64/win64Entry.cpp
+)
+# The image's own CRT pieces: what MSVC/LLVM code calls implicitly (mem*, _fltused).
+set(BOB_RUNTIME_CRT_SOURCES crt/crtSupport.cpp)
+# Windows x64 ABI assembly: the msgSend trampoline and the stack probe.
+set(BOB_RUNTIME_WIN64_ABI_SOURCES
     platform/win64/chkstk.asm
     platform/win64/msgSend.asm
 )
 
-target_include_directories(bobrt
-    PUBLIC include
-    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" platform/win64 core
+# Platforms: one list each, with platform.h's functions, bobRuntimeWrite and the entry.
+set(BOB_RUNTIME_WIN64_SOURCES
+    platform/common/pageHeap.cpp
+    platform/win64/win64Console.cpp
+    platform/win64/win64Entry.cpp
+    platform/win64/win64Io.cpp
+    platform/win64/win64Memory.cpp
+    platform/win64/win64Threads.cpp
+)
+# --profile=freestanding|uefi (design §6.4): no OS. Memory, output and halting
+# go through the program's `extends Platform` hooks.
+set(BOB_RUNTIME_FREESTANDING_SOURCES
+    platform/common/pageHeap.cpp
+    platform/freestanding/freestandingPlatform.cpp
 )
 
-# Freestanding: no CRT, no security cookies, no RTTI/EH, no runtime checks,
+add_library(bobrt STATIC
+    ${BOB_RUNTIME_CORE_SOURCES} core/trap.cpp ${BOB_RUNTIME_CRT_SOURCES} ${BOB_RUNTIME_WIN64_ABI_SOURCES} ${BOB_RUNTIME_WIN64_SOURCES}
+)
+target_include_directories(bobrt
+    PUBLIC include
+    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform platform/win64
+)
+
+add_library(bobrtFreestanding STATIC
+    ${BOB_RUNTIME_CORE_SOURCES} core/trap.cpp ${BOB_RUNTIME_CRT_SOURCES} ${BOB_RUNTIME_WIN64_ABI_SOURCES} ${BOB_RUNTIME_FREESTANDING_SOURCES}
+)
+target_include_directories(bobrtFreestanding
+    PUBLIC include
+    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform
+)
+
+# No CRT, no security cookies, no RTTI/EH, no runtime checks,
 # no thread-safe statics (those call CRT helpers).
-set_target_properties(bobrt PROPERTIES
-    MSVC_RUNTIME_LIBRARY "MultiThreaded"
-    MSVC_RUNTIME_CHECKS ""
-)
-target_compile_options(bobrt PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:/GS- /Zl /GR- /EHs-c- /Oi /Zc:threadSafeInit- /W4 /permissive- /utf-8>
-)
-target_compile_definitions(bobrt PRIVATE
-    _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
-)
+foreach(runtime bobrt bobrtFreestanding)
+    set_target_properties(${runtime} PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded"
+        MSVC_RUNTIME_CHECKS ""
+    )
+    # The release preset is RelWithDebInfo, whose /Ob1 inlines only `inline`
+    # functions; generated code calls into the runtime on hot paths, so it gets /Ob2.
+    target_compile_options(${runtime} PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:/GS- /Zl /GR- /EHs-c- /Oi /Zc:threadSafeInit- /W4 /permissive- /utf-8>
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CONFIG:Debug>>>:/Ob2>
+    )
+    target_compile_definitions(${runtime} PRIVATE
+        _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
+    )
+endforeach()
 
 set(BOB_KERNEL32_DEF "${CMAKE_CURRENT_SOURCE_DIR}/platform/win64/kernel32.def")
 set(BOB_KERNEL32_LIB "${BOB_OUTPUT_DIR}/kernel32.lib")
@@ -50,20 +87,19 @@ endif()
 add_dependencies(bobrt bobImportLibs)
 
 # The runtime built for the compiler's own process: compile-time code is JIT
-# compiled and runs against it (design §8.2). Same core; the hosted layer
-# replaces the platform entry, console and trap, and the CRT supplies mem*.
+# compiled and runs against it (design §8.2). Same core and the host's memory;
+# the hosted layer replaces the entry, console and trap, and the CRT supplies mem*.
 add_library(bobrtHosted STATIC
-    core/arrays.cpp
-    core/objects.cpp
-    core/strings.cpp
-    core/tables.cpp
-    core/unicode.cpp
+    ${BOB_RUNTIME_CORE_SOURCES}
     hosted/hostedRuntime.cpp
+    platform/win64/win64HeapBlocks.cpp
+    platform/win64/win64Io.cpp
+    platform/win64/win64Threads.cpp
     platform/win64/msgSend.asm
 )
 target_include_directories(bobrtHosted
     PUBLIC include hosted
-    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" platform/win64 core
+    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform platform/win64
 )
 target_compile_options(bobrtHosted PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc /W4 /permissive- /utf-8>)
 target_compile_definitions(bobrtHosted PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)

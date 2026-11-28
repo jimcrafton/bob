@@ -63,6 +63,22 @@ private:
     void resolveRecord(RecordInfo* record);
     void declareProgramMessages(const ExtendsDecl* decl);
     void declareMessage(const MessageDecl* decl);
+    // Extensions (design §4.8, analyzerExtensions.cpp): `extends T` for any type but a
+    // class of the same unit; collected first, declared once every type is resolved.
+    struct PendingExtension {
+        const ExtendsDecl* decl = nullptr;
+        ModuleInfo* module = nullptr;
+        bool exporting = false;
+    };
+    void declareExtensions();
+    void declareExtension(const ExtendsDecl* decl);
+    void declareExtensionMessage(ExtensionInfo* extension, const MessageDecl* decl);
+    std::string extensionProblem(const Type* type) const;
+    bool builtinUnderstands(const Type* type, const std::string& selector, bool classSide) const;
+    // The extension message `selector` for this receiver, called directly; null if none.
+    const Type* checkExtensionSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                   SourceRange selectorRange);
+    const FieldInfo* extensionSelfField(const MessageInfo* message, const std::string& name) const;
 
     void declareClass(const ClassDecl* decl);
     // `@[reflect: level]`; false (with an error) if the value isn't a level.
@@ -288,6 +304,32 @@ private:
     const Type* checkPortKeyword(const KeywordSend* send, const Type* receiver);
     const Type* checkCpuSend(const Node* send, const std::string& selector, const std::vector<const Node*>& arguments, SourceRange selectorRange);
     const Type* cpuidResultType();
+    // Interrupt handlers (design §6.8, analyzerHardware.cpp).
+    const Type* interruptFrameType();
+    void applyInterrupt(MessageInfo* message, const MessageDecl* decl);
+    const Type* checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments);
+    // Each handler, and what it calls statically, must not allocate or touch reference counting.
+    void checkInterruptHandlers();
+    // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
+    const Type* checkTaskUnary(const UnarySend* send, const Type* receiver);
+    const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver);
+    // Why `type` can't cross into another task, or empty when it can (design §10.4 decision 5).
+    std::string notShareable(const Type* type);
+    void checkStartedBlock(const BlockLiteral* literal, const BlockInfo* info);
+    // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
+    // ensureIoType creates File, IoError or FileMode the first time `name` is used.
+    void ensureIoType(const std::string& name, const Node* where);
+    EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);
+    const Type* checkIoUnary(const UnarySend* send, const Type* receiver);
+    const Type* checkIoKeyword(const KeywordSend* send, const Type* receiver);
+    bool checkIoBytes(const Node* argument, const char* selector, bool writable);
+    void checkFailureBlock(const Node* argument, const std::string& selector, const Type* result);
+    // Freestanding programs (design §6.4, analyzerHardware.cpp): `extends Platform`
+    // hooks, their fixed signatures and allocation-free bodies, and the entry export.
+    void declarePlatformHooks(const ExtendsDecl* decl);
+    void checkPlatformHookSignature(const MessageInfo* message);
+    void checkPlatformHooks();
+    void checkFreestandingEntry(const Unit* unit);
     // Pointer and slice messages (analyzerPointers.cpp); null when the send isn't one.
     const Type* checkPointerUnary(const UnarySend* send, const Type* receiver, const Type* expected);
     const Type* checkPointerKeyword(const KeywordSend* send, const Type* receiver);
@@ -305,6 +347,7 @@ private:
     // The unit whose declarations are being collected: the compiled one, or an
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
+    std::vector<PendingExtension> pendingExtensions_;
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
 };

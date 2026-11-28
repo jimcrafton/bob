@@ -82,6 +82,8 @@ void Analyzer::run(const Unit* unit)
     unit_ = unit;
     model_.program.name = unit->unitKind == UnitKind::fragment ? "" : unit->name;
     model_.program.type = types_.addProgram(&model_.program);
+    model_.freestanding = options_.freestanding;
+    model_.platform.name = "Platform";
     unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect"});
     for (const Attribute* attribute : unit->attributes) {
         if (attribute->name == "reflect") {
@@ -111,23 +113,9 @@ void Analyzer::run(const Unit* unit)
         unitProgram_ = unitModule_ != nullptr ? &unitModule_->program : &model_.program;
         declareClassMembers(info.get(), info->decl->members);
     }
+    declareExtensions();
     unitModule_ = nullptr;
     unitProgram_ = &model_.program;
-    for (const auto& [item, inInterface] : unitItems(unit)) {
-        exporting_ = inInterface;
-        auto decl = nodeCast<ExtendsDecl>(item);
-        auto target = decl != nullptr ? nodeCast<TypeName>(decl->target) : nullptr;
-        if (target != nullptr) {
-            ClassInfo* info = model_.classNamed(target->name);
-            if (info != nullptr && info->origin.module != nullptr) {
-                unsupported(decl->target, "adding messages to an imported class ('extends " + target->name + "')", "a later phase");
-            }
-            else if (info != nullptr) {
-                addProtocols(info, decl->protocols);
-                declareClassMembers(info, decl->members);
-            }
-        }
-    }
     exporting_ = false;
     completeClasses();
     for (const auto& info : model_.classes) {
@@ -147,6 +135,16 @@ void Analyzer::run(const Unit* unit)
     for (MessageInfo* message : model_.program.messages) {
         ensureChecked(message);
     }
+    for (MessageInfo* message : model_.platform.messages) {
+        ensureChecked(message);
+    }
+    for (const auto& extension : model_.extensions) {
+        for (MessageInfo* message : extension->messageList) {
+            if (!message->imported) {
+                ensureChecked(message);
+            }
+        }
+    }
     for (const auto& message : model_.messages) {
         if (message->owner != nullptr && !message->isRequired && message->decl != nullptr) {
             ensureChecked(message.get());
@@ -157,11 +155,18 @@ void Analyzer::run(const Unit* unit)
     checkExports(unit);
     checkReflector(unit);
     if (diagnostics_.errorCount() == 0) {
+        checkInterruptHandlers();
+        checkPlatformHooks();
+    }
+    if (diagnostics_.errorCount() == 0) {
         analyzeEscapes(model_, diagnostics_);
         checkCapturedAlignment();
     }
 
-    if (unit->unitKind == UnitKind::program && model_.program.main == nullptr) {
+    if (unit->unitKind == UnitKind::program && options_.freestanding) {
+        checkFreestandingEntry(unit);
+    }
+    else if (unit->unitKind == UnitKind::program && model_.program.main == nullptr) {
         error(unit->nameRange, "sema.noMain",
               "program '" + unit->name + "' has no entry point; add 'extends " + unit->name +
                   " { @[static] msg main: args:array [int32] { ... } }'");
@@ -201,15 +206,12 @@ void Analyzer::collect(const Unit* unit)
             if (!unitProgram_->name.empty() && name == unitProgram_->name) {
                 declareProgramMessages(decl);
             }
-            else if (model_.classNamed(name) != nullptr) {
-                // handled after the classes are resolved
-            }
-            else if (model_.recordNamed(name) != nullptr) {
-                unsupported(decl->target, "messages on records ('extends " + name + "')",
-                            "a later phase; whether records get messages at all is still an open design question");
+            else if (name == "Platform" && model_.recordNamed(name) == nullptr && model_.classNamed(name) == nullptr) {
+                declarePlatformHooks(decl);
             }
             else {
-                error(decl->target, "sema.unknownType", "'extends " + name + "' names neither this program nor a known type");
+                // Declared once every type is resolved.
+                pendingExtensions_.push_back({decl, unitModule_, exporting_});
             }
             break;
         }
@@ -619,7 +621,11 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
 
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
-    bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
+    bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern") || hasAttribute(decl, "interrupt");
+    if (info->isProtocol && hasAttribute(decl, "interrupt")) {
+        error(decl->selectorRange, "sema.invalidInterrupt", "a protocol can't declare interrupt handlers; declare them in a class");
+        return nullptr;
+    }
     // `init:`-style selectors too, so an init with arguments gets the explanation.
     if (decl->selector == "init" || decl->selector.rfind("init:", 0) == 0) {
         return declareInit(info, decl, isStatic);
@@ -651,7 +657,8 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     bool hasBody = decl->body != nullptr || (importing() && hasAttribute(decl, "default"));
     message->isProtocolDefault = info->isProtocol && hasBody;
     message->isRequired = info->isProtocol && !hasBody;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol"});
+    message->overflow =
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + decl->selector;
     message->origin = info->origin;
@@ -668,6 +675,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     }
     declareParams(message.get(), decl);
     applyExtern(message.get(), decl);
+    applyInterrupt(message.get(), decl);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -809,6 +817,9 @@ void Analyzer::checkFieldInitializers(ClassInfo* info)
 const FieldInfo* Analyzer::selfField(const std::string& name)
 {
     MessageInfo* message = context_.message;
+    if (message != nullptr && message->extension != nullptr) {
+        return extensionSelfField(message, name);
+    }
     if (message == nullptr || !message->isInstance || message->owner == nullptr || message->owner->isProtocol) {
         return nullptr;
     }
@@ -825,6 +836,9 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
                                          const std::vector<Node*>& arguments, SourceRange selectorRange)
 {
     auto it = info->classMethods.find(selector);
+    if (it == info->classMethods.end() && selector == "interruptEntry:") {
+        return checkInterruptEntry(send, info, arguments);
+    }
     if (it == info->classMethods.end()) {
         if (const Type* constructed = checkConstructor(send, const_cast<ClassInfo*>(info), selector, arguments, selectorRange)) {
             return constructed;
@@ -836,6 +850,15 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
         return types_.error();
     }
     MessageInfo* target = it->second;
+    if (target->isInterrupt) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.interruptCall",
+              "'" + selector + "' is an interrupt handler: the CPU enters it through the IDT, so bob code can't call it; its IDT address is '" +
+                  info->name + " interruptEntry: \"" + selector.substr(0, selector.find(':')) + "\"'");
+        return types_.error();
+    }
     ensureChecked(target);
     noteCall(send, target);
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -1081,7 +1104,17 @@ void Analyzer::declareProgramMessages(const ExtendsDecl* decl)
 void Analyzer::declareMessage(const MessageDecl* decl)
 {
     bool isExtern = hasAttribute(decl, "extern");
-    if (!hasAttribute(decl, "static") && !isExtern) {
+    bool platformHook = unitProgram_ == &model_.platform;
+    if (hasAttribute(decl, "interrupt")) {
+        error(decl->selectorRange, "sema.invalidInterrupt", "an interrupt handler is a class-side message of a class, not of the program");
+        return;
+    }
+    if (platformHook && (isExtern || hasAttribute(decl, "compiletime"))) {
+        error(decl->selectorRange, "sema.invalidPlatform",
+              std::string("a Platform hook is called by the runtime; it can't be ") + (isExtern ? "a C function" : "compile-time code"));
+        return;
+    }
+    if (!hasAttribute(decl, "static") && !isExtern && !platformHook) {
         error(decl->selectorRange, "sema.programMessageNotStatic",
               "messages on the program are class-side; mark '" + decl->selector + "' with @[static]");
     }
@@ -1100,7 +1133,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
     message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
-    message->isMain = !importing() && (decl->selector == "main" || decl->selector == "main:" || decl->selector == "main:reflector:");
+    message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();
 
     for (const Node* node : decl->params) {
@@ -1197,6 +1230,7 @@ const Type* Analyzer::resolveType(const Node* node)
             }
             return builtin;
         }
+        ensureIoType(name->name, name);
         if (const RecordInfo* record = model_.recordNamed(name->name)) {
             return record->type;
         }
@@ -1209,6 +1243,12 @@ const Type* Analyzer::resolveType(const Node* node)
         }
         if (const NamedTypeInfo* info = model_.namedType(name->name)) {
             return resolveNamedType(const_cast<NamedTypeInfo*>(info));
+        }
+        if (name->name == "Task") {
+            return types_.taskOf(types_.voidType());
+        }
+        if (name->name == "InterruptFrame") {
+            return interruptFrameType();
         }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
         return types_.error();
@@ -1751,6 +1791,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             lookupLocal("self");
             model_.selfFieldRefs[identifier->id] = field;
             remember(identifier, field->type);
+            if (field->owner == nullptr) {
+                error(identifier, "sema.assignToReadOnly",
+                      "'" + identifier->name + "' is a field of self, a copy of the record, so an extension can't change it; return a new value instead");
+            }
             const Type* valueType = check(assignment->value, field->type);
             requireAssignable(assignment->value, valueType, field->type, "assign");
             return;
@@ -2091,7 +2135,15 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         break;
     case NodeKind::selfExpr: {
         MessageInfo* message = context_.message;
-        if (message == nullptr || message->owner == nullptr) {
+        if (message != nullptr && message->extension != nullptr && message->isInstance) {
+            LocalInfo* self = lookupLocal("self");
+            model_.localRefs[node->id] = self;
+            type = self->type;
+        }
+        else if (message != nullptr && message->extension != nullptr) {
+            type = types_.metaOf(message->extension->type);
+        }
+        else if (message == nullptr || message->owner == nullptr) {
             type = model_.program.type;
         }
         else if (message->isInstance) {
@@ -2247,6 +2299,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         }
         return types_.compilerObject();
     }
+    ensureIoType(identifier->name, identifier);
     if (const RecordInfo* record = model_.recordNamed(identifier->name)) {
         return types_.metaOf(record->type);
     }
@@ -2367,7 +2420,16 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (receiver->kind == TypeKind::metaInfo) {
         return checkMetaQuery(send, receiver);
     }
+    if (const Type* result = checkExtensionSend(send, receiver, selector, {}, send->selectorRange)) {
+        return result;
+    }
     if (const Type* result = checkPortUnary(send, receiver, expected)) {
+        return result;
+    }
+    if (const Type* result = checkIoUnary(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkTaskUnary(send, receiver)) {
         return result;
     }
     if (const Type* result = checkReflectionUnary(send, receiver, expected)) {
@@ -2633,7 +2695,16 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);
     }
+    if (const Type* result = checkExtensionSend(send, receiver, selector, send->arguments, selectorRange)) {
+        return result;
+    }
     if (const Type* result = checkPortKeyword(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkIoKeyword(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkTaskKeyword(send, receiver)) {
         return result;
     }
     if (const Type* result = checkPointerKeyword(send, receiver)) {

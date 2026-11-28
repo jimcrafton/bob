@@ -94,6 +94,26 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.starts_with("--module-path=")) {
             options.modulePaths.push_back(std::string(arg.substr(14)));
         }
+        else if (arg.starts_with("--profile=")) {
+            std::string_view name = arg.substr(10);
+            if (name == "hosted") {
+                options.profile = Profile::hosted;
+            }
+            else if (name == "freestanding") {
+                options.profile = Profile::freestanding;
+            }
+            else if (name == "uefi") {
+                options.profile = Profile::uefi;
+            }
+            else {
+                return "--profile takes hosted, freestanding or uefi, not '" + std::string(name) + "'";
+            }
+        }
+        else if (takeValue(arg, "--entry=", options.entrySymbol)) {
+            if (options.entrySymbol.empty()) {
+                return std::string("--entry needs a symbol, as in --entry=kernelStart");
+            }
+        }
         else if (takeValue(arg, "--reflect-max=", options.reflectMax)) {
             if (options.reflectMax != "none" && options.reflectMax != "identity" && options.reflectMax != "introspect" &&
                 options.reflectMax != "invoke") {
@@ -123,7 +143,21 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
     if (options.compileOnly && !options.linkInputs.empty()) {
         return "-c doesn't link, so it takes no .obj or .lib inputs (got '" + options.linkInputs.front() + "')";
     }
+    if (options.profile == Profile::hosted && !options.entrySymbol.empty()) {
+        return std::string("--entry is for --profile=freestanding; a hosted program starts at its 'main'");
+    }
+    if (options.profile == Profile::uefi && options.entrySymbol.empty()) {
+        options.entrySymbol = "efi_main";
+    }
+    if (options.profile == Profile::freestanding && options.entrySymbol.empty() && !options.compileOnly) {
+        return std::string("--profile=freestanding needs --entry=<symbol>, the C export the image starts at");
+    }
     return std::nullopt;
+}
+
+bool isFreestanding(const DriverOptions& options)
+{
+    return options.profile != Profile::hosted;
 }
 
 std::string defaultOutputPath(const DriverOptions& options)
@@ -131,7 +165,10 @@ std::string defaultOutputPath(const DriverOptions& options)
     if (!options.outputPath.empty()) {
         return options.outputPath;
     }
-    return replaceExtension(options.inputPath, options.compileOnly ? ".obj" : ".exe");
+    if (options.compileOnly) {
+        return replaceExtension(options.inputPath, ".obj");
+    }
+    return replaceExtension(options.inputPath, options.profile == Profile::uefi ? ".efi" : ".exe");
 }
 
 const char* driverUsage()
@@ -146,8 +183,12 @@ const char* driverUsage()
            "                          a module's static library takes .obj files only\n"
            "\n"
            "options:\n"
-           "  -o <path>               output file (default: input name with .exe/.obj)\n"
+           "  -o <path>               output file (default: input name with .exe/.efi/.obj)\n"
            "  -c                      compile to an object file only, do not link\n"
+           "  --profile=<profile>     hosted (default): a Windows console program;\n"
+           "                          freestanding: no OS, the program supplies 'extends Platform' hooks;\n"
+           "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"
+           "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
            "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"

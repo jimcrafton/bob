@@ -14,15 +14,18 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     args.push_back(paths.linker);
     args.push_back("/nologo");
     args.push_back("/machine:x64");
-    args.push_back("/subsystem:console");
+    bool freestanding = !entrySymbol.empty();
+    args.push_back(!freestanding ? "/subsystem:console" : uefi ? "/subsystem:efi_application" : "/subsystem:native");
     args.push_back("/nodefaultlib");
-    args.push_back(std::string("/entry:") + abi::entrySymbol);
+    args.push_back("/entry:" + (freestanding ? entrySymbol : std::string(abi::entrySymbol)));
     args.push_back("/out:" + outputPath);
     for (const std::string& object : objects) {
         args.push_back(object);
     }
     args.push_back(paths.runtimeLibrary);
-    args.push_back(paths.kernel32Library);
+    if (!freestanding) {
+        args.push_back(paths.kernel32Library);
+    }
     return args;
 }
 

@@ -94,10 +94,13 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "construction of a '" + send.classInfo->name + "' (" + std::to_string(send.fields.size()) +
                " field(s) passed, then the other fields' initializers and each class's init)";
     case SendKind::classStaticCall:
-        return "tier 1, direct call to class-side '" + send.target->owner->name + " " + send.target->selector + "'";
+        return "tier 1, direct call to class-side '" +
+               (send.target->owner != nullptr ? send.target->owner->name : typeName(send.target->extension->type)) + " " + send.target->selector + "'";
     case SendKind::directMethodCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";
+    case SendKind::extensionCall:
+        return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'";
     case SendKind::superCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector + "' (super)";
     case SendKind::vtableCall:

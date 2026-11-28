@@ -10,13 +10,42 @@ namespace bob::runtime {
 
 void copyBytes(void* dest, const void* src, uint64_t count);
 bool sameBytes(const void* a, const void* b, uint64_t count);
+int32_t compareBytes(const uint8_t* x, const uint8_t* y, uint64_t count);
 const uint8_t* stringBytes(void* s);
 uint64_t stringCount(void* s);
 BobString* newString(uint64_t count);
+// A string of the bytes, each invalid UTF-8 byte replaced by U+FFFD; owned.
+void* stringFromBytesLossy(const uint8_t* bytes, uint64_t count);
 
 // Element callbacks for containers of strings or other single-pointer values.
 void retainPointer(void* element);
 void releasePointer(void* element);
+
+// Set (once, never cleared) when the first task starts another thread. Until
+// then the runtime's locks are free: a single-threaded program pays one branch.
+extern volatile bool multithreaded;
+
+// A spin lock that's a no-op while the program has one thread.
+class SpinLock {
+public:
+    void lock();
+    void unlock();
+
+private:
+    volatile uint32_t word_ = 0;
+    bool held_ = false;
+};
+
+class LockScope {
+public:
+    explicit LockScope(SpinLock& lock) : lock_(lock) { lock_.lock(); }
+    ~LockScope() { lock_.unlock(); }
+    LockScope(const LockScope&) = delete;
+    LockScope& operator=(const LockScope&) = delete;
+
+private:
+    SpinLock& lock_;
+};
 
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);

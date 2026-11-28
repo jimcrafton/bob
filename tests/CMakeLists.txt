@@ -14,6 +14,7 @@ add_executable(bobTests
     astTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
+    freestandingTests.cpp
     layoutTests.cpp
     lexerTests.cpp
     parserTests.cpp
@@ -30,9 +31,12 @@ target_link_libraries(bobTests PRIVATE bobCompiler GTest::gtest_main)
 target_compile_options(bobTests PRIVATE /wd4702)
 # An assembled object for bobc to link (design §6.7: code that needs real assembly).
 add_library(bobTestAsm OBJECT programs/asm/addTwo.asm)
+# Enters @[interrupt] stubs from user mode with a fake CPU frame (design §6.8).
+add_library(bobTestInterruptAsm OBJECT programs/asm/raiseInterrupt.asm)
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
     BOB_TEST_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
+    BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
 )
-add_dependencies(bobTests bobrt bobImportLibs bobTestAsm)
+add_dependencies(bobTests bobrt bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)

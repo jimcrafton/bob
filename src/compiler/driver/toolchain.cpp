@@ -132,9 +132,13 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
     }
     paths.linker = *linker;
 
-    paths.runtimeLibrary = joinPath(options_.runtimeDir, abi::runtimeLibraryName);
+    bool freestanding = isFreestanding(options_);
+    paths.runtimeLibrary = joinPath(options_.runtimeDir, freestanding ? abi::freestandingRuntimeLibraryName : abi::runtimeLibraryName);
     if (!isFile(paths.runtimeLibrary)) {
         return "runtime library not found at '" + paths.runtimeLibrary + "' (use --runtime-dir=<dir>)";
+    }
+    if (freestanding) {
+        return std::nullopt;
     }
 
     std::string generated = joinPath(options_.runtimeDir, abi::kernel32LibraryName);

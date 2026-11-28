@@ -72,15 +72,36 @@ uint8_t* bobArrayMakeUnique(void** slot, const BobElementType* type)
 
 void bobArrayPush(void** slot, const void* element, const BobElementType* type)
 {
-    bobArrayMakeUnique(slot, type);
     auto* array = static_cast<BobArray*>(*slot);
+    bool unique = array != nullptr && array->header.refCount == 1 && (array->header.flags & bobObjectImmortal) == 0;
+    if (!unique) {
+        bobArrayMakeUnique(slot, type);
+        array = static_cast<BobArray*>(*slot);
+    }
     if (array->count == array->capacity) {
         uint64_t capacity = array->capacity * 2;
         array = static_cast<BobArray*>(bobGrowBuffer(array, bytesFor(type, capacity)));
         array->capacity = capacity;
         *slot = array;
     }
-    bob::runtime::copyBytes(dataOf(array) + array->count * type->size, element, type->size);
+    uint8_t* end = dataOf(array) + array->count * type->size;
+    switch (type->size) {
+    case 8:
+        *reinterpret_cast<uint64_t*>(end) = *static_cast<const uint64_t*>(element);
+        break;
+    case 4:
+        *reinterpret_cast<uint32_t*>(end) = *static_cast<const uint32_t*>(element);
+        break;
+    case 2:
+        *reinterpret_cast<uint16_t*>(end) = *static_cast<const uint16_t*>(element);
+        break;
+    case 1:
+        *end = *static_cast<const uint8_t*>(element);
+        break;
+    default:
+        bob::runtime::copyBytes(end, element, type->size);
+        break;
+    }
     ++array->count;
 }
 

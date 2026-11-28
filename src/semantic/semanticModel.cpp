@@ -201,6 +201,16 @@ const NamedTypeInfo* SemanticModel::namedType(std::string_view name) const
     return findNamed(namedTypes, name);
 }
 
+const ExtensionInfo* SemanticModel::extensionOf(const Type* type) const
+{
+    for (const auto& extension : extensions) {
+        if (extension->type == type) {
+            return extension.get();
+        }
+    }
+    return nullptr;
+}
+
 const EnumMemberInfo* EnumInfo::member(std::string_view memberName) const
 {
     for (const EnumMemberInfo& m : members) {

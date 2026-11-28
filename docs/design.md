@@ -206,11 +206,12 @@ record Point {
 }
 
 extends Point {
-    msg + other:Point [Point] {
+    msg plus: other:Point [Point] {
         return Point x: x + other.x y: y + other.y;
     }
 }
 ```
+- `extends T { … }` adds messages to an existing type, Swift-style (§4.8).
 - Message declaration keeps the scratch-lang/plan form: `msg firstKeyword: p1:T1 kw2:T2 [Ret]`. The first keyword names the message; later parameter names *are* the keyword labels. Selector = `firstKeyword:kw2:`.
   **[Decided]** A later parameter can optionally rename itself with `label: name:Type`. The label goes into the selector, and the body uses the name:
   ```
@@ -295,7 +296,7 @@ import core.io;
      p.hdr.kind := 6;
      ```
      Later option (not committed): Go-style promoted access, so `p.kind` resolves to `p.hdr.kind` when it's unambiguous. Pure syntax sugar that doesn't affect layout.
-- Messages on records (via `extends`) are always statically dispatched.
+- **[Decided 2026-11-28]** A record declaration holds fields only. Messages come from `extends` (§4.8) and are always statically dispatched.
 
 ### 4.3 Classes (reference types)
 - Objects with a header (§6.2): on the heap by default, on the stack when they provably don't escape (§4.3a). Single inheritance (`inherits`), plus any number of `@[protocol]` classes (`implements`).
@@ -341,7 +342,7 @@ class Circle implements Shape, Printable {  # any module may do this
 Rules:
 - No fields: a `@[protocol]` class can't have `public`/`private` blocks, and it can't be constructed. Because there's no state, implementing several protocols has none of the diamond or layout problems of multiple inheritance.
 - A message declared with `;` instead of a body is *required*. A message with a body is a *default* that implementers may override. Default bodies can only use `self` sends, since there are no fields.
-- Classes conform with `implements` (any number, from any module). They can also conform retroactively through an `extends` block in another module (`extends Counter implements Printable { ... }`).
+- Classes conform with `implements` (any number, from any module). They can also conform retroactively through an `extends` block (`extends Counter implements Printable { ... }`), but only in the class's own module, where its witness tables are built (§4.8).
 - A `@[protocol]` class can `inherits` another `@[protocol]` class to refine it. It can't inherit a concrete class.
 - A value whose static type is a protocol is a reference to a conforming class instance. Sends through it are Tier 2 (itable dispatch since phase 8, §5.3). When the concrete type is known, sends stay static.
 - **[Decided]** Records can't implement protocols. Records are strictly for data (§4.2).
@@ -529,6 +530,41 @@ self mapPage: virt to: phys;        # swapping VirtAddr and PhysAddr arguments i
 - `extends PhysAddr { ... }` can add messages to a distinct type (statically dispatched, like primitives). Aliases can't be extended separately, because they *are* the base type.
 - Subranges are the exception to "distinct": a subrange still converts implicitly *out* to its base (see above), because it's a checked subset of the base, not a separate unit of meaning. `type` of a record or class makes a distinct type with the same layout or behaviour.
 
+### 4.8 Extensions **[Decided and built 2026-11-28]**
+`extends T { … }` adds messages to a type after it's declared, as Swift extensions do:
+```
+extends Size   { msg area [int32] { return w * h; } }          # a record: fields by name
+extends string { msg shout [string] { return self + "!"; } }   # self is the value
+extends int32  { msg squared [int32] { return self * self; } }
+extends Suit   { msg isRed [bool] { return self = Suit hearts or self = Suit diamonds; } }
+extends Meters { @[static] msg zero [Meters] { return Meters fromValue: 0; } }
+extends Counter { msg bumpTwice { self bump; self bump; } }    # a class of an imported module
+
+"hi" shout;   (Size w: 3 h: 4) area;   Meters zero;
+```
+- **Targets:**
+  - classes (this unit's or an imported module's);
+  - records, enums, and distinct types and subranges;
+  - `bool`, the number types, `char` and `string`.
+  
+  Containers, optionals, pointers, blocks and the built-in objects (`Console`, `File`, `Task` …) can't be extended (`sema.cannotExtend`). An alias extends the type it names.
+- **Contents:** instance messages and `@[static]` class-side messages.
+  - Extensions add no fields.
+  - They add no `init`, and no binary operators (those are built in).
+  - They can't be C functions or interrupt handlers.
+- **No replacing.** A selector the type already understands is rejected (`sema.extensionClash`). That covers:
+  - its own messages and field accessors;
+  - built-ins such as `isEmpty`, `asInt64`, `value`, `printString`;
+  - the record or class constructor.
+  
+  Two extensions adding the same selector to the same type are `sema.redeclared`.
+- **`self`:**
+  - In a record extension, `self` is a copy. Fields are read by bare name but can't be assigned (`sema.assignToReadOnly`), so a message answers a new value instead.
+  - In an imported class's extension, bare names reach the class's public fields.
+- **Dispatch.** Added messages are always direct calls (tier 1), so they never affect the closed-hierarchy analysis (§5.4). A subclass understands its superclass's extension messages.
+- **A class of the same unit** takes its extensions as its own messages, so they can override, use private fields, and add protocol conformance (`extends Point implements Describable`). An imported class can't gain a protocol from another module, because its witness tables are built in its own module.
+- **Visibility.** An extension in a module's `interface` section is written to the `.bobi` file and reaches every importer. One in `implementation` stays private to the module. An exported extension's messages may only use interface types.
+
 ---
 
 ## 5. Message resolution and dispatch
@@ -682,7 +718,7 @@ Size comes from the allocator's size class (small blocks) or a large-block recor
 - validation in debug builds (header magic, double-free detection),
 - typed deallocation (the destructor is found from `type`).
 
-Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a size-class allocator over `VirtualAlloc`. The platform layer exposes `pageAlloc`/`pageFree` so the freestanding profile can plug in a kernel page allocator.
+Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a size-class allocator over `VirtualAlloc`. The platform layer exposes `pageAlloc`/`pageFree` so the freestanding profile can plug in a kernel page allocator. **Built 2026-11-28:** `platform/common/pageHeap.cpp`, size classes from 32 bytes to 4 KB in 64 KB chunks, plus page runs for larger blocks. Its page source is `platformAllocatePages`/`FreePages`/`ReallocatePages`: the process heap on Windows (resized in place with `HeapReAlloc`) and the `Platform` hooks when freestanding. Debug validation and typed headers (the `BlockHeader` above) are not done yet: the block header is `{size, sizeClass, magic}`.
 
 ### 6.3 Safety rules
 - Bounds checks on all indexed access. The optimiser elides them when it can prove the index is in range.
@@ -693,6 +729,41 @@ Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a s
 ### 6.4 Systems / OS profile
 - `unsafe` gives typed pointers (`p: pointer to: uint32;`, same annotation style as `array of:`; see §6.5), `address`, reinterpret, volatile access through `volatilePointer to: T`, I/O ports and processor instructions (`port of: T`, `Cpu`; no free-form inline asm, see §6.7), `@[packed]`/`@[align:]` records, `@[extern: "C"]` and interrupt handlers (`@[interrupt]`, §6.8).
 - **Freestanding profile** (`bobc --profile=freestanding`): no OS layer. The program supplies the page allocator and output hooks. The runtime core (ARC, containers, strings, msgSend) still works.
+
+#### Freestanding hooks **[Decided 2026-11-28, built in phase 9f]**
+```
+extends Platform {
+    @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] { … }   # nil → "out of memory" trap
+    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
+    msg write: bytes:[slice of: uint8] stream:int32 { … }                    # traps' messages, leak reports
+    msg halt: reason:int32 { … }                                              # after a trap
+}
+extends hello {
+    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] { … }
+}
+```
+**Decisions**
+1. **The program supplies the hooks with `extends Platform { … }`.** There's no new syntax. `Platform` is a built-in that exists only under `--profile=freestanding|uefi` (hosted: `sema.platformHosted`). Its four messages have fixed signatures, checked the way protocol requirements are (`sema.invalidPlatform` shows the expected declaration, `sema.unknownPlatformHook` lists the hooks). Each one is optional:
+   - no `allocatePages:`: every allocation traps "out of memory".
+   - no `write:`: output is thrown away.
+   - no `halt:` (or one that returns): `cli; hlt` forever.
+2. **Hooks must not allocate or touch reference counting.** They run inside the allocator and inside traps, so they get 9e's inferred check through everything they call statically (`sema.platformUnsafe`, with the call chain).
+3. **The program supplies pages, not a `malloc`.** The runtime has its own allocator over them (`platform/freestanding/freestandingMemory.cpp`): size classes from 32 bytes to 4 KB carved from 16-page chunks, and page runs for anything bigger. It assumes one processor; interrupt handlers can't allocate (§6.8), so nothing re-enters it.
+4. **No `main`.** A freestanding image starts at the C export that `--entry=<symbol>` names. The analyzer checks that it exists (`sema.noEntry`), and a `main` is `sema.invalidMain`. `--profile=uefi` is freestanding with `efi_main` as the entry, linked with `/subsystem:efi_application` into a `.efi`. UEFI uses the Windows x64 calling convention, so 9c's exports fit it as they are.
+5. **Rejected:**
+   - Well-known C symbols (Embedded Swift's `posix_memalign`/`putchar`): unchecked signatures, runtime names in user code, and no allocation rule.
+   - Registering hooks at run time: anything that allocates before registration fails, and the order can't be checked.
+
+**As built.** The compiler always emits the four C entry points the runtime calls (`bobPlatformAllocatePages`, `bobPlatformFreePages`, `bobPlatformWrite`, `bobPlatformHalt`, `abi.h`), each around the program's hook or a default. `write:` gets its slice built from `(bytes, count)`. The link uses `bobrtFreestanding.lib` and no `kernel32`. The image has no imports and keeps its base relocations. `tests/programs/uefi/uefiHello.bob` boots under QEMU/OVMF: it reserves its heap pages from the firmware, allocates strings and a 2001-element array, writes to COM1 through `port of: uint8`, then ends with an index trap whose message goes out through `write:` and whose `halt:` leaves QEMU through `isa-debug-exit`.
+
+| | How hooks are supplied | Signature checked | No-allocation rule | Missing hook |
+|---|---|---|---|---|
+| Rust `no_std` | `#[panic_handler]` fn, `#[global_allocator]` static implementing `GlobalAlloc` | yes | no | compile error (panic), link error (alloc) |
+| Zig freestanding | `pub fn panic` in the root file overrides the default; allocators are passed explicitly | yes | no | default used |
+| Embedded Swift | well-known C symbols the user defines | no | no | link error |
+| **bob** | `extends Platform { … }` | yes | yes (§6.8's check) | defaults |
+
+Sources: [Rust panic handler](https://doc.rust-lang.org/nomicon/panic-handler.html), [GlobalAlloc](https://doc.rust-lang.org/std/alloc/trait.GlobalAlloc.html), [Rust UEFI targets](https://doc.rust-lang.org/rustc/platform-support/unknown-uefi.html), [Zig panic handler](https://ziglang.org/documentation/master/#Panic-Handler), [Embedded Swift user manual](https://github.com/swiftlang/swift/blob/main/docs/EmbeddedSwift/UserManual.md), [/SUBSYSTEM](https://learn.microsoft.com/en-us/cpp/build/reference/subsystem-specify-subsystem).
 
 ### 6.5 Pointers **[Decided 2026-11-27, built in phase 9a]**
 The guiding requirement was **reliability first, then understandability**. The design came out of a survey of how other systems languages handle raw pointers (the comparison and sources are below).
@@ -877,7 +948,7 @@ Left out for now: `cpuid` on other leaves' records (one `CpuidResult` for all), 
 - Go: [Go assembler guide](https://go.dev/doc/asm)
 - Free Pascal: [I/O port access (go32)](https://www.freepascal.org/daily/doc/rtl/go32/ioports.html), [`ports` unit](https://www.freepascal.org/~michael/docs-demo/ivory/ports/), [Lazarus hardware access](https://wiki.lazarus.freepascal.org/Hardware_Access)
 
-### 6.8 Interrupt handlers **[Decided 2026-11-28, to be built in phase 9e]**
+### 6.8 Interrupt handlers **[Decided 2026-11-28, built in phase 9e]**
 ```
 class Kernel {
     @[interrupt] msg timer: frame:[pointer to: InterruptFrame] { … }                         # IRQ: no error code
@@ -906,6 +977,8 @@ entry := Kernel interruptEntry: "pageFault";    # the uint64 address that goes i
    - send dynamically or use reflection.
 
    The allocator and reference counting aren't reentrant, so an interrupt arriving in the middle of either would corrupt the heap or deadlock. The error names the call chain, for example "pageFault → log: makes a string (line 40)". Imported C functions are allowed, because the `unsafe` call already says the programmer vouches for them.
+
+**As built.** The stub is a naked LLVM function holding one fixed inline asm block, which calls the handler through an `i` operand. It also saves `rbp`, because it uses `rbp` to find the CPU's frame after aligning the stack. The check runs over the semantic model after the unit has no other errors, and it's conservative: any value of a reference-counted type counts, even a stack-placed object, and calls into other modules' bob code are rejected because their bodies can't be seen. The end-to-end test enters the stubs from user mode with a fake frame (`iretq` to the same privilege level is allowed) and checks that the handler sees the frame and error code and that every volatile register survives. See semantics.md, "Interrupt handlers".
 
 Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the full register state for context switches (that stays in `.asm` files, §6.7), and turning interrupts back on inside a handler (they stay off for the whole handler).
 
@@ -1086,11 +1159,98 @@ src/runtime/
   containers/  array, dictionary (hashtable), set
   text/        string, UTF-8 codec, views, unicode tables (generated)
   reflect/     reflection API
-  platform/    win64/ (console, memory, args, exit, msgSend.asm, chkstk.asm), freestanding/
+  platform/    platform.h (the OS contract), win64/ (console, memory, args, exit, msgSend.asm, chkstk.asm),
+               freestanding/ (allocator over Platform hooks)
   crt/         memcpy/memset/memmove/memcmp, _fltused
 ```
+- The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h`. What a new platform (Linux, say) implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
 - Written in a freestanding subset of C++20 (templates, constexpr; no STL, exceptions or RTTI), exposing a C ABI (`bob_*` functions) to generated code.
 - Type descriptors and runtime structs that the compiler must agree on live in one header, `src/shared/abi.h`, used by both compiler and runtime. That fixes scratch-lang's duplicated enum.
+
+### 10.3 Console, File and Clock **[Decided 2026-11-28, built]**
+```
+Console printLine: "hello";
+text := File readText: "config.txt" ifFailed: { [e] return 2; };   # e: IoError
+log := File open: "big.log" mode: FileMode read ifFailed: { [e] … };
+n := log readInto: buffer ifFailed: { [e] 0 };                     # no allocation
+ns := Clock nanosecondsToRun: { work };
+```
+**Decisions**
+1. **Built-in names, no new syntax.** `Console`, `File` and `Clock` are built-ins like `Cpu`. A unit's own declaration of the same name wins.
+2. **Errors without exceptions.** A failing operation runs `ifFailed: { [e] … }` with an `IoError` enum value; the block's value stands in for the result, or the block leaves. This is the shape of `at:ifAbsent:`. The plain form answers an optional (or `bool`) for when the reason doesn't matter. Nothing traps.
+3. **`File` is an ARC object** that closes its handle on its last release, so closing is deterministic like RAII. `close` does it early, and operations on a closed file fail with `closed`.
+4. **No allocation on the streaming path.** `readInto:` and `write:` take fixed byte arrays and slices. `readText:`, `readBytes:` and `write:to:` are the convenient whole-file forms.
+5. **Strings stay valid UTF-8.** `readText:` fails with `invalidUtf8`; `Console readLine` replaces bad bytes with U+FFFD.
+6. **The OS work is behind `platform.h`:** open, read, write, seek, size, close, standard input, and two clocks. A port implements them once (`docs/porting.md`). Freestanding programs get `Console` through the `write:` hook and `Clock` through an optional `nanoseconds` hook. `File` needs an OS (`sema.platformHosted`).
+
+As built: `sema/analyzerIo.cpp`, `codegen/codegenIo.cpp`, `runtime/core/io.cpp`, `platform/win64/win64Io.cpp`. Semantics in `docs/semantics.md`; benchmark against `fstream` and `fopen`/`fread` in `docs/benchmarks.md`.
+
+| | Errors | Whole file | Streaming | Monotonic clock |
+|---|---|---|---|---|
+| Rust | `Result<T, io::Error>` | `fs::read`, `fs::read_to_string` | `File` + `Read::read(&mut [u8])` | `Instant::now()` |
+| Go | `(value, error)` | `os.ReadFile` | `f.Read(buf)` | `time.Now()` (monotonic reading) |
+| C++ | exceptions or `error_code` | none (streams) | `fstream`, `fread` | `steady_clock::now()` |
+| Smalltalk (Pharo) | exceptions | `contents` | `readStream` | `Time millisecondsToRun: [ … ]` |
+| **bob** | `ifFailed: { [e] }` or an optional | `readText:`, `readBytes:` | `readInto:` | `Clock nanoseconds`, `nanosecondsToRun:` |
+
+Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Instant](https://doc.rust-lang.org/std/time/struct.Instant.html), [Go os.ReadFile](https://pkg.go.dev/os#ReadFile), [Go monotonic clocks](https://pkg.go.dev/time#hdr-Monotonic_Clocks), [C++ steady_clock](https://en.cppreference.com/w/cpp/chrono/steady_clock), [Windows high-resolution time stamps](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps), [clock_gettime](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
+
+The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
+
+### 10.4 Concurrency **[Decided 2026-11-28; stage 1 built, stages 2–6 to come]**
+```
+t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
+r := t wait;                                       # waits for the result
+r := t wait: 500 milliseconds ifTimedOut: { 0 };   # or the block's value (or it leaves)
+maybe := t wait: 2 seconds;                        # plain form: nil on timeout
+
+Tasks run: { [group]                               # structured: waits for every task started in it
+    for c in chunks { group start: { self crunch: c }; }
+};
+
+@[async] msg fetch: url:string [string] { … }     # sending it starts it and answers a Task
+@[shareable] class Cache { … }                     # its messages run one at a time; other tasks' sends queue
+
+class Stats {
+    @[atomic] hits: int64;                         # hits add: 1; reads and := are atomic
+    @[mutex] totals: Totals;                       # totals use: { [t] … }; totals waitUntil: { [t] … } then: { [t] … }
+}
+slots := Semaphore count: 4;                       # slots use: { … }
+```
+**Decisions** (each one was taken with the user, one at a time)
+1. **Starting work: `{ … } start` → a `Task`; `t wait` → its result.** Not `fork`, which reads as Unix `fork()`; not `spawn`/`join`, which are jargon. `{ … } value` still runs a block in place, so the two can't be confused.
+2. **No function colouring.** There is no `await`. `@[async]` on a message makes a send start it and answer a `Task`; the caller decides when to `wait`. `wait` blocks the calling thread. Later the runtime can make `wait` inside a task suspend a lightweight task instead of an OS thread (as Go's goroutines and Java's virtual threads do) without any source change.
+3. **Timeouts are values.** `wait: d` answers an optional; `wait: d ifTimedOut: { … }` takes the block's value. A timeout doesn't stop the task: it keeps running, and can be waited for again. `t isDone` polls. Cancelling is a separate, cooperative feature, to be designed later.
+4. **`Duration`** is a distinct `int64` of nanoseconds, made by unary messages on integers: `n nanoseconds`, `microseconds`, `milliseconds`, `seconds`. `d asNanoseconds` gets the number back. A bare number can't be passed as one by mistake.
+5. **Data-race freedom, inferred.** Only *shareable* things cross between tasks: values (numbers, strings, containers and records of shareable things, which are copy-on-write with atomic counts), `Task`s, `Duration`s, `@[shareable]` objects and, later, immutable objects. A started block may read captured variables (it gets a copy) but not assign them. Capturing or passing a mutable class instance is an error that says how to fix it. This is Swift 6's `Sendable` and Pony's guarantee, but without annotations.
+6. **`@[shareable]` classes** (not `@[actor]`, which is jargon; not `@[shared]`, which suggests shared memory). Their messages run one at a time, in order, on the object's own queue. A send from another task is queued and answers a `Task`. The object's fields are only ever touched by one task at a time, with no locks to forget.
+7. **Low-level primitives own what they protect and are used through blocks.** They are storage attributes, like `@[weak]`:
+   - `@[atomic]` on integer, `bool` and pointer fields or captured locals. Reads are atomic loads and `:=` is an atomic store. `add:`, `compare:swap:` and `exchange:` read-modify-write. `x := x + 1` on one is an error pointing to `add:`.
+   - `@[mutex]`: the field can be reached only inside `use: { [v] … }` or `waitUntil: { [v] cond } then: { [v] … }`. The lock is released on every exit, including `return` and `break`, and the block parameter can't escape. The condition variable is built in: the runtime re-checks the condition, so there are no lost wake-ups and no `if`-instead-of-`while` bugs.
+   - `@[spinLock]` is the kernel form: `@[unsafe]`, with the interrupt-handler rules.
+   - `Semaphore count: n` with `use:` (and `acquire`/`release`) is a class, because it guards a number of uses rather than data.
+   - Not parameters, results or container elements, which would copy them. Share them inside an object.
+8. **The runtime builds on threads plus an event to wait on, behind `platform.h`.** Windows: `CreateThread`, events and `WaitForSingleObject` with a timeout. Linux: `clone`/pthreads and futexes. Once a second thread exists, the allocator and method caches take a lock; a single-threaded program pays one predictable branch.
+
+**Stages:**
+1. Threads, `Task`, `start`/`wait`/timeouts, `Duration`, and the capture check for started blocks (**built**).
+2. `Tasks run:`.
+3. `@[async]`.
+4. `@[shareable]`.
+5. The full sharing check, including message arguments and results.
+6. `@[atomic]`, `@[mutex]`, `@[spinLock]` and `Semaphore`.
+
+| | Model | Colouring | Data races | Async message | Mutex owns data |
+|---|---|---|---|---|---|
+| C# | `async`/`await`, `Task<T>` | yes | possible | `async` method | no |
+| Swift | `async`/`await`, actors, `Sendable` | yes | prevented (Swift 6) | actor methods | no |
+| Go | goroutines, channels | no | possible | `go f()` | no |
+| Rust | threads, `async`, `Send`/`Sync` | yes (async) | prevented | `async fn` | yes (`Mutex<T>`) |
+| Pony | actors, reference capabilities | no | prevented | behaviours (`be`) | n/a |
+| Ada | tasks, protected objects | no | prevented for protected data | entries | yes |
+| **bob** | `start`/`wait`, `@[async]`, `@[shareable]` | no | prevented, inferred | `@[async] msg` | yes (`@[mutex]`) |
+
+Sources: [Pony actors](https://tutorial.ponylang.io/types/actors.html), [Swift concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/), [Sendable](https://developer.apple.com/documentation/swift/sendable), [Rust Send and Sync](https://doc.rust-lang.org/nomicon/send-and-sync.html), [Rust Mutex](https://doc.rust-lang.org/std/sync/struct.Mutex.html), [Go concurrency](https://go.dev/doc/effective_go#concurrency), [JEP 444 virtual threads](https://openjdk.org/jeps/444), [C# async](https://learn.microsoft.com/en-us/dotnet/csharp/asynchronous-programming/), [What color is your function?](https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/), [Ada protected objects](https://learn.adacore.com/courses/intro-to-ada/chapters/tasking.html#protected-objects), [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject), [futex](https://man7.org/linux/man-pages/man2/futex.2.html).
 
 ---
 
@@ -1167,7 +1327,7 @@ import core, 1.0;
 - **No initialization sections.** Pascal units could run code at program start. bob doesn't, for the reasons constants are compile-time (§8).
 - **Classes across modules** follow §5.4:
   - Concrete classes are closed to their module, so an importer can't subclass them. Importers can implement imported protocols.
-  - `extends` on an imported class isn't supported yet.
+  - `extends` on an imported class adds statically dispatched messages (§4.8). An extension in a module's interface section reaches every importer; one in its implementation section stays private.
   - Selectors are merged across modules at link time, so protocol sends work across the boundary.
 - Compile-time code may use imported declarations. The JIT loads the imported libraries.
 ### 11.6 Repository layout
@@ -1212,7 +1372,7 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 | 6 ✅ | Compile-time execution via ORC; `compiler` object; `meta`; static asserts; constant tables. Revisit type-returning compile-time messages under the §4.5 leash rules | Compile-time CRC table and layout asserts work; decision made on `RingBuffer of: T`. **Done 2026-11-27:** unit-level constants (always compile-time, dependency-ordered, embedded as read-only data), `@[compiletime]` messages, expressions and blocks, the `compiler` object (`error:`/`warning:`/`note:` at the sending line), `meta` (size, alignment, typeName, name, type, count, members, elementType, fields), compile-time code JIT compiled with ORC against the hosted runtime (`bobrtHosted`), traps and endless loops reported as compile errors, layout rules shared by `meta` and checked against LLVM. A CRC-32 table generated at compile time checks `"123456789"`, and record layout asserts fail compilation at the asserting line. `RingBuffer of: T`: leash rules confirmed, built as a separate step after this phase. Not yet: compile-time unrolling and splicing over `meta fields`, `compiler target`/`readFile:`, synthesising messages and classes |
 | 7 ✅ | Modules/libraries: interface files, imports, separate compilation, versioning | Multi-module program with a static lib. **Done 2026-11-27:** the Object Pascal unit model (§11.5): `interface { }` / `implementation { }` sections, `bobc` builds a module or lib into a `.lib` (or `-c` `.obj`) plus a generated `.bobi` interface (bob syntax, no bodies, types and constants written out, escape summaries), imports found next to the source or on `--module-path=`, transitive, with semver checks and Pascal-style interface fingerprints (`recompile X`), unqualified names with module qualification on a clash, cross-module direct, vtable and protocol dispatch, stack placement and compile-time code through imported code. A program built from a module and a static lib passes; implementation-only changes keep the fingerprint. Not yet: `extends` on imported classes, dictionary constants in interfaces, dynamic libraries |
 | 8 ✅ | Reflection levels + Reflector capability; escaping closures; `weak`/`unowned`; a runtime query for whether an object is on the stack or the heap (a separate header flag bit, since string literals are immortal too) | Reflection tests per level, including denied access. **Done 2026-11-27, part 1:** escaping closures (inferred escape, stack environments vs ARC heap closures, shared boxes for mutable captures, block fields/results/optionals; block types later rewritten as `{ T [R] }`), `@[weak]`/`@[unowned]` fields and variables (zeroing weak, trapping unowned, weak counts in the header), the header's stack flag and `bobObjectIsOnStack`, all across modules; 195/195 tests in Debug and Release. **Part 2:** itable dispatch for protocol sends (`docs/proposals.md` §2, Stage 1): read-only witness tables per class and protocol, protocol messages may return records, `bob_msgSend` kept for reflection only, reaching messages through selector-dropping thunks (§2 Stage 2: instance messages take `(self, args…)`); as fast as a vtable send with one receiver, a tie with `bob_msgSend` when polymorphic; 200/200 tests. **Part 3 (8a):** reflection levels (`none`, `identity`, `introspect` default, `invoke`) per class, per unit and capped by `--reflect-max`; `Class` values (`obj class`, `Button class`, `name`, `superclass`, `isKindOf:`, `respondsTo:`, `=`); `obj isOnStack`; method-table thunks only at `invoke`; 204/204 tests. **Part 4 (8b):** per-class introspection tables (`BobClassMeta`) from `introspect`; `c fields` (the same `FieldMeta` as `T meta fields`, which now also works outside compile-time code), `c messages` (`MessageMeta` with signatures), `c protocols`, `c get:of:` typed by context and checked at compile time or at runtime (trap `reflection mismatch`); 207/207 tests. **Part 5 (8c):** `perform:on:with:…` (signature-checked, dispatched from the object's own class through the `.msgSend` thunks), `set:of:to:`, `c new`, `Class named:` (qualified or unique bare names; a program-wide registry built by the linker from the `.bobcls$m` COFF section), `c qualifiedName`, the `Reflector` on `main` (`sema.reflectorRequired`; modules record `reflector: "needed"` in their interface); 216/216 tests. **Part 6:** containers of blocks (array elements, dictionary/hashtable values; parameter types from the element type; one element type per block shape; not keys, set elements or fixed-array elements); 220/220 tests. Phase 8's planned work is complete |
-| 9 (in progress) | Systems profile: `unsafe`, pointers, volatile, packed/align, inline asm, freestanding target | Boots a UEFI "hello" or a minimal kernel under QEMU. **Part 1 (9a), 2026-11-27:** pointers per §6.5: non-null `pointer to: T`, `volatilePointer to: T`, optional `[pointer to: T]?`, bounds-checked `slice of: T`, `@[unsafe]` regions, `address`/`contents`/`p.x`/`advancedBy:`/`asPointer`/`slice:`, checked conversions (trap `invalid pointer`), frame-bound pointers checked by the escape analysis (`sema.pointerEscapes`); 229/229 tests. **Part 2 (9b):** `@[align: n]` (powers of two up to 4096) on records, record fields and variables; C layout, checked against LLVM; more than 16 bytes rejected where storage is heap (`sema.alignTooLarge`); not combined with `@[packed]` yet; 233/233 tests. **Bracketed block parameters** `{ [a, b] … }` replace `{ :a :b | … }` (§3.5); 235 tests. **Part 3 (9c):** `@[extern: "C"]` imports (bodiless messages, calls need `unsafe`) and exports, `@[symbol:]`, C types only, `cFunction { T [R] }` from capture-free block literals, Windows x64 C ABI for records (§6.6); 239/239 tests. **Part 4 (9d):** no free-form inline asm (§6.7): `port of: uint8|uint16|uint32` (one `in`/`out` per access), `Cpu` messages for single instructions (`cli`/`sti`/`hlt`/`pause`, `rdtsc`, control registers, MSRs, `invlpg`, `lgdt`/`lidt`, `cpuid`) as fixed inline asm with memory clobbers, and `.obj`/`.lib` inputs to bobc for assembly files (modules pack their `.obj`s); 247/247 tests. **Part 5 (9e), decided 2026-11-28, not built yet:** `@[interrupt]` / `@[interrupt: n]` handlers behind a compiler-generated entry stub, vector-checked error codes, `interruptEntry:` for the IDT address, and an inferred no-allocation/no-ARC check through calls (§6.8). Next: build 9e, then 9f freestanding/UEFI |
+| 9 (in progress) | Systems profile: `unsafe`, pointers, volatile, packed/align, inline asm, freestanding target | Boots a UEFI "hello" or a minimal kernel under QEMU. **Part 1 (9a), 2026-11-27:** pointers per §6.5: non-null `pointer to: T`, `volatilePointer to: T`, optional `[pointer to: T]?`, bounds-checked `slice of: T`, `@[unsafe]` regions, `address`/`contents`/`p.x`/`advancedBy:`/`asPointer`/`slice:`, checked conversions (trap `invalid pointer`), frame-bound pointers checked by the escape analysis (`sema.pointerEscapes`); 229/229 tests. **Part 2 (9b):** `@[align: n]` (powers of two up to 4096) on records, record fields and variables; C layout, checked against LLVM; more than 16 bytes rejected where storage is heap (`sema.alignTooLarge`); not combined with `@[packed]` yet; 233/233 tests. **Bracketed block parameters** `{ [a, b] … }` replace `{ :a :b | … }` (§3.5); 235 tests. **Part 3 (9c):** `@[extern: "C"]` imports (bodiless messages, calls need `unsafe`) and exports, `@[symbol:]`, C types only, `cFunction { T [R] }` from capture-free block literals, Windows x64 C ABI for records (§6.6); 239/239 tests. **Part 4 (9d):** no free-form inline asm (§6.7): `port of: uint8|uint16|uint32` (one `in`/`out` per access), `Cpu` messages for single instructions (`cli`/`sti`/`hlt`/`pause`, `rdtsc`, control registers, MSRs, `invlpg`, `lgdt`/`lidt`, `cpuid`) as fixed inline asm with memory clobbers, and `.obj`/`.lib` inputs to bobc for assembly files (modules pack their `.obj`s); 247/247 tests. **Part 5 (9e), 2026-11-28:** `@[interrupt]` / `@[interrupt: n]` handlers behind a compiler-generated naked entry stub (Windows x64 volatile registers and `xmm0`–`xmm5` saved, `cld`, `iretq`), vector-checked error codes, built-in `InterruptFrame`, `interruptEntry:` for the IDT address, and an inferred no-allocation/no-ARC check through static calls (§6.8). The stubs are tested by entering them in user mode with a fake frame (same-privilege `iretq`); 251/251 tests. **Part 6 (9f), 2026-11-28:** `--profile=freestanding|uefi` with `extends Platform` hooks (§6.4): `bobrtFreestanding` (the same core plus a size-class allocator over the program's pages), `--entry=`, and EFI applications with no imports. **A UEFI hello boots under QEMU**: it allocates, writes to COM1 and halts through the hooks. The runtime's OS layer is behind `platform/platform.h` and its atomics behind `core/atomics.h` (`docs/porting.md`); 255/255 tests |
 | 10 | Python bindings over the semantic model | Script enumerates classes/sends in a module |
 
 ---
@@ -1222,12 +1382,12 @@ Decided: `x := 4;` implicit declaration with inference (§3.3); block parameters
 
 Phase 8 choices (confirm or change): escape of blocks is inferred, no `@[escaping]`; capture is by reference everywhere (mutable captures of heap closures are boxed, read-only ones copied), and each loop pass declares a new variable; a block field with no initializer is required; a bare `block` is only inferred for parameters and initialized locals; `@[weak]`/`@[unowned]` are attributes, weak needs an optional type (inferred for `@[weak] x := …`), unowned fields are required; objects held weakly go on the heap; a destroyed object's memory lingers until its weak references are gone; `ifNotNil:` bindings are released when their block ends.
 
-Phase 7 decisions: modules follow Object Pascal units (§11.5): export by `interface { }` / `implementation { }` sections, generated interfaces with fingerprints, unqualified names that clash into an error (decided). Phase 7 choices (confirm or change): `module` and `lib` build the same way (a static `.lib` plus `.bobi`); the interface is text in bob syntax rather than binary; versions follow semver (same major, at least the requested minor.patch); a unit's own declarations shadow imports; `extends` on imported classes and dictionary/hashtable constants in interfaces aren't supported yet.
+Phase 7 decisions: modules follow Object Pascal units (§11.5): export by `interface { }` / `implementation { }` sections, generated interfaces with fingerprints, unqualified names that clash into an error (decided). Phase 7 choices (confirm or change): `module` and `lib` build the same way (a static `.lib` plus `.bobi`); the interface is text in bob syntax rather than binary; versions follow semver (same major, at least the requested minor.patch); a unit's own declarations shadow imports; dictionary/hashtable constants in interfaces aren't supported yet (`extends` on imported classes is built since 2026-11-28, §4.8).
 
 Phase 6 decisions: constants are declared `@[constant] NAME := expr;` or `@[constant] name: T := expr;` at unit level, always immutable and computed at compile time; other unit-level declarations are errors, leaving them free for mutable globals in phase 9 (decided); `RingBuffer of: T` keeps the §4.5 plan and is built as its own step (decided). Phase 6 choices (confirm or change): compile-time code doesn't see the variables of the message it's written in; `meta size` of a class is its object size, header included; `meta fields` is available only in compile-time code (FieldMeta objects can't be embedded); dictionary, hashtable and hash-set constants are rebuilt where they're used, while strings and arrays are shared read-only data; compile-time code is stopped after 20 seconds (docs/semantics.md).
 
 Phase 5 choices (confirm or change): arrays are **0-based**; an empty string or container is a null pointer (no allocation), so only class optionals are nullable pointers and every other `T?` is `{present, value}`; strings are immutable (sharing makes COW unnecessary for them); enum and subrange variables start at the first member or low bound, not 0; an inferred container takes its element type from the **first** store, and later stores must match (no widening to a protocol after the fact); message parameters must annotate container element types until per-call-site specialisation exists; `for` over a dictionary or hashtable is an error (use `keys`, `values`, `keysAndValuesDo:`), while `do:` visits values; `string + x` needs a string on both sides (`printString` otherwise) (docs/semantics.md).
 
 Still open:
-1. Can records have messages (statically dispatched helpers via `extends`, as in §3.6), or are they pure field layouts with no messages at all (§4.2)? Undecided, deferred. Leaning towards "no messages on records" (records strictly for data). The draft still shows record messages in §3.6 and §4.2 until this is decided.
+1. ~~Can records have messages?~~ **Decided 2026-11-28:** yes, through `extends` only (§4.8). The record declaration stays a pure field layout.
 2. Blocks as a unifying concept (§5.6): non-escaping closures are built (phase 3). Pre/post conditions, error-trapping blocks and thread blocks are still ideas only.

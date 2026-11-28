@@ -10,6 +10,9 @@ add_library(bobSemantic STATIC
     analyzerReflection.cpp
     analyzerPointers.cpp
     analyzerHardware.cpp
+    analyzerIo.cpp
+    analyzerTasks.cpp
+    analyzerExtensions.cpp
     analyzerConstruction.cpp
     analyzerEscape.cpp
     analyzerCompileTime.cpp
@@ -20,4 +23,6 @@ add_library(bobSemantic STATIC
 )
 
 target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# abi.h: the IoError/FileMode member lists shared with the runtime (header only).
+target_include_directories(bobSemantic PRIVATE "${PROJECT_SOURCE_DIR}/src/shared")
 target_link_libraries(bobSemantic PUBLIC bobSyntax)

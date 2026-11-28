@@ -1070,7 +1070,8 @@ private:
     void findBoxedLocals()
     {
         for (const auto& block : model_.blockInfos) {
-            if (block->inlined || model_.stackBlocks.count(block.get()) != 0) {
+            // A started block copies its captures, so they need no shared box.
+            if (block->inlined || model_.stackBlocks.count(block.get()) != 0 || model_.startedBlocks.count(block.get()) != 0) {
                 continue;
             }
             for (const LocalInfo* captured : block->captures) {

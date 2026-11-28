@@ -101,6 +101,8 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.modulePaths.push_back(sourceDirectory.empty() ? "." : std::string(sourceDirectory));
     analyzeOptions.modulePaths.insert(analyzeOptions.modulePaths.end(), options.modulePaths.begin(), options.modulePaths.end());
     sema::parseReflectLevel(options.reflectMax, analyzeOptions.reflectMax);
+    analyzeOptions.freestanding = isFreestanding(options);
+    analyzeOptions.entrySymbol = options.entrySymbol;
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;
@@ -237,6 +239,8 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         job.objects.insert(job.objects.end(), options.linkInputs.begin(), options.linkInputs.end());
         job.objects.insert(job.objects.end(), libraries.begin(), libraries.end());
         job.outputPath = outputPath;
+        job.entrySymbol = isFreestanding(options) ? options.entrySymbol : "";
+        job.uefi = options.profile == Profile::uefi;
         std::string commandLine;
         std::optional<std::string> linkError = runLink(job, paths, &commandLine);
         if (options.verbose) {

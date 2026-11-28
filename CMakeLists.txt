@@ -35,6 +35,11 @@ add_subdirectory(src/semantic)
 add_subdirectory(src/compiler)
 add_subdirectory(src/tools/bobc)
 
+option(BOB_BUILD_BENCHMARKS "Build bobBench and the C++ counterparts in bench/" ON)
+if(BOB_BUILD_BENCHMARKS)
+    add_subdirectory(bench)
+endif()
+
 option(BOB_BUILD_TESTS "Build the bobTests GoogleTest executable" ON)
 if(BOB_BUILD_TESTS)
     add_subdirectory(tests)

@@ -65,10 +65,36 @@ void bobRuntimeReportLeaks();
 void* bobAllocBuffer(BobClass* cls, uint64_t size);
 void* bobGrowBuffer(void* buffer, uint64_t size);
 
+// Console, File, Clock (design §10.3). `error` receives an abi::IoError code, 0 on success.
+void bobConsoleWrite(int32_t stream, void* text, int32_t newline);
+void* bobConsoleReadLine(int32_t* ok);
+int64_t bobFileOpen(void* path, int32_t mode, int32_t* error);
+void bobFileClose(int64_t handle);
+int64_t bobFileRead(int64_t handle, uint8_t* bytes, uint64_t count, int32_t* error);
+void bobFileWrite(int64_t handle, const uint8_t* bytes, uint64_t count, int32_t* error);
+void bobFileSeek(int64_t handle, int64_t offset, int32_t* error);
+int64_t bobFileSize(int64_t handle, int32_t* error);
+void* bobFileReadAll(void* path, int32_t asText, int32_t* error);
+void bobFileWriteAll(void* path, const uint8_t* bytes, uint64_t count, int32_t* error);
+int64_t bobClockNanoseconds();
+int64_t bobClockWallNanoseconds();
+
+// Tasks (design §10.4). Results are owned; the block value is borrowed.
+void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
+bool bobTaskIsDone(void* task);
+// For the exit path: waits for finished tasks to let go; false while any still runs.
+bool bobTasksQuiesce();
+
 // Strings. A null string is the empty string. Results are owned (+1).
 void* bobStringFromBytes(const uint8_t* bytes, uint64_t count);
 void* bobStringConcat(void* a, void* b);
+// `a + b + c …`: one allocation; parts borrowed.
+void* bobStringConcatN(void* const* parts, uint64_t partCount);
+// `s := s + a …`: appends to the variable in place when nothing else holds its string.
+void bobStringAppend(void** slot, void* const* parts, uint64_t partCount);
 int32_t bobStringCompare(void* a, void* b);
+bool bobStringEquals(void* a, void* b);
 int64_t bobStringByteCount(void* s);
 int64_t bobStringCodepointCount(void* s);
 int64_t bobStringGraphemeCount(void* s);
