@@ -46,16 +46,93 @@ llvm::Function* Generator::emitTaskThunk(const Type* blockType)
 }
 
 // bobTaskStart for a block value (borrowed): answers the task (+1).
-llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType)
+llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     const Type* resultType = sema::canonical(blockType->result);
     bool none = resultType->kind == TypeKind::voidType;
     uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
     llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
-    llvm::Function* start = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, builder_.getInt64Ty(), ptr});
+    llvm::Function* start = runtimeFunction(onNewThread ? "bobTaskStartThread" : "bobTaskStart", ptr, {ptr, ptr, ptr, builder_.getInt64Ty(), ptr});
     return builder_.CreateCall(start, {emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
                                        builder_.getInt64(size), descriptor});
+}
+
+// The environment is an object { header, arguments… } holding its own reference
+// to each argument; the task keeps it alive and its destroy lets them go.
+void Generator::emitAsyncStart(const sema::MessageInfo* message)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    llvm::Function* body = functions_.at(message);
+    llvm::Function* start = asyncStarts_.at(message);
+    std::vector<const Type*> types;
+    if (message->self != nullptr) {
+        types.push_back(message->self->type);
+    }
+    for (const sema::LocalInfo* param : message->params) {
+        types.push_back(param->type);
+    }
+    std::vector<llvm::Type*> fields{ptr, builder_.getInt32Ty(), builder_.getInt32Ty()};
+    for (llvm::Type* type : body->getFunctionType()->params()) {
+        fields.push_back(type);
+    }
+    llvm::StructType* layout = llvm::StructType::get(context_, fields);
+    auto field = [&](llvm::Value* environment, size_t i) { return builder_.CreateStructGEP(layout, environment, static_cast<unsigned>(i + 3)); };
+
+    llvm::Function* savedFunction = function_;
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    auto begin = [&](llvm::Function* function) {
+        function_ = function;
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+    };
+    auto voidOfPtr = llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false);
+
+    llvm::Function* destroy = llvm::Function::Create(voidOfPtr, llvm::GlobalValue::InternalLinkage, message->symbolName + ".arguments.destroy", module_.get());
+    begin(destroy);
+    for (size_t i = 0; i < types.size(); ++i) {
+        if (sema::needsCleanup(types[i])) {
+            releaseValue(builder_.CreateLoad(fields[i + 3], field(destroy->getArg(0), i)), types[i]);
+        }
+    }
+    builder_.CreateRetVoid();
+    llvm::GlobalVariable* environmentClass = plainClass(message->symbolName + ".arguments", layout, destroy);
+
+    llvm::Function* thunk = llvm::Function::Create(voidOfPtr, llvm::GlobalValue::InternalLinkage, message->symbolName + ".run", module_.get());
+    begin(thunk);
+    llvm::Value* task = thunk->getArg(0);
+    llvm::Value* environment = builder_.CreateLoad(ptr, builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), task, abi::taskEnvironmentOffset));
+    std::vector<llvm::Value*> args;
+    for (size_t i = 0; i < types.size(); ++i) {
+        args.push_back(builder_.CreateLoad(fields[i + 3], field(environment, i)));
+    }
+    llvm::Value* result = builder_.CreateCall(body, args);
+    const Type* resultType = sema::canonical(message->returnType);
+    bool none = resultType->kind == TypeKind::voidType;
+    if (!none) {
+        builder_.CreateStore(result, builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), task, abi::taskResultOffset));
+    }
+    builder_.CreateRetVoid();
+
+    begin(start);
+    llvm::Value* created = builder_.CreateCall(allocFunction_, {environmentClass}, "arguments");
+    for (size_t i = 0; i < types.size(); ++i) {
+        llvm::Value* argument = start->getArg(static_cast<unsigned>(i));
+        if (sema::needsCleanup(types[i])) {
+            retainValue(argument, types[i]);
+        }
+        builder_.CreateStore(argument, field(created, i));
+    }
+    uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
+    llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
+    llvm::Function* startTask = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, i64, ptr});
+    llvm::Value* started = builder_.CreateCall(startTask, {thunk, body, created, builder_.getInt64(size), descriptor});
+    // The task holds the environment now.
+    builder_.CreateCall(releaseFunction_, {created});
+    builder_.CreateRet(started);
+
+    function_ = savedFunction;
+    builder_.restoreIP(savedPoint);
 }
 
 // Waits for (and frees) the open groups a jump leaves: those begun inside the
@@ -103,7 +180,7 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
                 group = open.group;
             }
         }
-        llvm::Value* task = emitStartTask(emitAs(keyword->arguments[0], send.operandType), sema::canonical(send.operandType));
+        llvm::Value* task = emitStartTask(emitAs(keyword->arguments[0], send.operandType), sema::canonical(send.operandType), false);
         builder_.CreateCall(runtimeFunction("bobTaskGroupAdd", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy()}), {group, task});
         return task;
     }
@@ -136,8 +213,8 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         trapIf(builder_.CreateExtractValue(product, {1}), abi::TrapReason::integerOverflow);
         return builder_.CreateExtractValue(product, {0});
     }
-    if (op == "start") {
-        return emitStartTask(emitAs(receiver, send.operandType), operand);
+    if (op == "start" || op == "startOnNewThread") {
+        return emitStartTask(emitAs(receiver, send.operandType), operand, op == "startOnNewThread");
     }
 
     llvm::Value* task = emitAs(receiver, send.operandType);

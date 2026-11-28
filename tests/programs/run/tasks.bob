@@ -31,6 +31,16 @@ program tasks, 0.1.0
             return (words count + (counts at: 5 ifAbsent: { 0 })) printString + ":" + (text bytes count) printString;
         }
 
+        # Each level waits for the next from a pool worker: deeper than the pool is
+        # wide, so it only finishes because blocked workers are replaced.
+        @[static] msg chain: n:int64 [int64] {
+            if (n = 0) {
+                return 0;
+            }
+            t := { self chain: n - 1 } start;
+            return t wait + 1;
+        }
+
         @[static] msg main: args:array [int32] {
             failures := 0;
 
@@ -83,6 +93,20 @@ program tasks, 0.1.0
 
             # Durations.
             failures := failures + (self check: (2 seconds) asNanoseconds = 2000000000 and (1500 microseconds) asNanoseconds = 1500000 id: 10);
+
+            # The default pool: many small tasks, a blocking chain, and a thread of its own.
+            small: array of: [Task of: int32];
+            for i in 1 to: 500 {
+                small add: { i * 2 } start;
+            }
+            sum := 0;
+            for s in small {
+                sum := sum + s wait;
+            }
+            failures := failures + (self check: sum = 250500 id: 12);
+            failures := failures + (self check: (self chain: 64) = 64 id: 13);
+            own := { self sumTo: 1000 } startOnNewThread;
+            failures := failures + (self check: own wait = 500500 id: 14);
             return failures;
         }
     }

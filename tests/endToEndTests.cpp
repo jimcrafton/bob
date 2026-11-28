@@ -737,6 +737,36 @@ TEST_F(Modules, InterfaceRules)
     EXPECT_NE(output.find("a program's declarations are all its own"), std::string::npos) << output;
 }
 
+// An exported @[async] message: the interface says so, and importers' sends call
+// the module's `.start` wrapper, so they get a Task.
+TEST_F(Modules, AsyncMessagesAcrossModules)
+{
+    std::string output;
+    write("crunch.bob", "module crunch, 1.0.0\n{\n    interface {\n"
+                        "        extends crunch {\n"
+                        "            @[static, async] msg total: values:[array of: int64] [int64] {\n"
+                        "                sum: int64 := 0;\n"
+                        "                for v in values { sum := sum + v; }\n"
+                        "                return sum;\n"
+                        "            }\n"
+                        "        }\n"
+                        "    }\n"
+                        "}\n");
+    ASSERT_EQ(build("crunch.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("crunch.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[static, async] msg total: values:[array of: int64] [int64];"), std::string::npos) << bobi;
+
+    write("user.bob", "program user, 1.0.0\nimport crunch;\n{\n    extends user {\n        @[static] msg main: args:array [int32] {\n"
+                      "            t := crunch total: [1i64, 2i64, 3i64];\n"
+                      "            return (t wait = 6) ifTrue: { 0 } ifFalse: { 1 };\n"
+                      "        }\n    }\n}\n");
+    ASSERT_EQ(build("user.bob", output), 0) << output;
+    RunResult run = runExe(workPath("user.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // Extensions across modules (design §4.8): an interface extension reaches every
 // importer; one in the implementation stays private; a program can add messages
 // to an imported class, called directly.

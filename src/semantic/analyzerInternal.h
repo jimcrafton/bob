@@ -321,6 +321,11 @@ private:
     const Type* checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example);
     // `Tasks run: { [group] … }` (stage 2): inlined; waits for the group's tasks on every exit.
     const Type* checkTasksRun(const KeywordSend* send, const Type* expected);
+    // `@[async]` on a declaration (stage 3): checks where it may go and that what
+    // crosses to the other thread is shareable.
+    void applyAsync(MessageInfo* message, const MessageDecl* decl);
+    // What a send of `target` answers: its result, or a Task of it when async.
+    const Type* sentType(const Node* site, const MessageInfo* target);
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;

@@ -66,4 +66,45 @@ void platformEventClose(int64_t event)
     }
 }
 
+uint32_t platformProcessorCount()
+{
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwNumberOfProcessors == 0 ? 1 : info.dwNumberOfProcessors;
+}
+
+int64_t platformSemaphoreCreate()
+{
+    return reinterpret_cast<int64_t>(CreateSemaphoreW(nullptr, 0, 0x7fffffff, nullptr));
+}
+
+void platformSemaphoreRelease(int64_t semaphore)
+{
+    ReleaseSemaphore(reinterpret_cast<HANDLE>(semaphore), 1, nullptr);
+}
+
+void platformSemaphoreWait(int64_t semaphore)
+{
+    WaitForSingleObject(reinterpret_cast<HANDLE>(semaphore), INFINITE);
+}
+
+namespace {
+
+DWORD threadValueSlot = TLS_OUT_OF_INDEXES;
+
+}
+
+void* platformThreadValue()
+{
+    return threadValueSlot == TLS_OUT_OF_INDEXES ? nullptr : TlsGetValue(threadValueSlot);
+}
+
+void platformSetThreadValue(void* value)
+{
+    if (threadValueSlot == TLS_OUT_OF_INDEXES) {
+        threadValueSlot = TlsAlloc();
+    }
+    TlsSetValue(threadValueSlot, value);
+}
+
 }

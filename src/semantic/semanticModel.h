@@ -130,6 +130,9 @@ struct MessageInfo {
     std::string symbolName;
     OverflowMode overflow = OverflowMode::trap;
     bool isMain = false;
+    // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
+    // answers `Task of: returnType`. Only for class-side messages and value receivers.
+    bool isAsync = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).
     const struct ExtensionInfo* extension = nullptr;
 

@@ -680,7 +680,7 @@ spent := Clock nanosecondsToRun: { self work };
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code comes back in a stack slot, and the result branches on it. The OS work is `platform.h`'s (`docs/porting.md`).
 
-## Tasks and durations (design §10.4, stages 1–2)
+## Tasks and durations (design §10.4, stages 1–3)
 ```
 t := { self sumTo: n } start;                  # Task of: int64, running on another thread
 total := t wait;                               # blocks until done
@@ -688,7 +688,7 @@ maybe := t wait: 500 milliseconds;             # int64?, nil if still running
 total := t wait: 2 seconds ifTimedOut: { 0 };  # or the block's value (or it leaves)
 jobs: array of: [Task of: string];
 ```
-**`{ … } start`** runs the block on a new thread and answers a `Task of: R`, where `R` is the block's result. A block with no result gives a bare `Task`.
+**`{ … } start`** runs the block on the default pool and answers a `Task of: R`, where `R` is the block's result. A block with no result gives a bare `Task`. **`{ … } startOnNewThread`** is the same, on a thread of its own, for long or blocking work.
 - The receiver must be a block literal without parameters (`sema.startNeedsBlock`), so the compiler can see what it uses.
 - **It copies what it captures** when it starts: the environment of a started block holds values, never shared variables. Assigning or changing (`add:`, `at:put:`, `remove…`) a captured variable inside it is `sema.startedBlockAssigns`. Changes made by the starting code after `start` aren't seen.
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
@@ -712,6 +712,29 @@ total := Tasks run: { [group]
 - **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
 - Runtime: `bobTaskGroupCreate`, `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it, frees the group). The group is used only by the code running the block, so it takes no lock.
 
+**`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
+```
+@[static, async] msg total: values:[array of: int64] [int64] { … }
+t := self total: numbers;     # Task of: int64
+sum := t wait;
+```
+- **Allowed on:**
+  - program messages;
+  - `@[static]` class-side messages;
+  - extension messages, both class-side and instance ones on a value type, where `self` is a copy.
+- **`sema.invalidAsync` on:**
+  - instance messages of a class: `self` would be shared;
+  - `main` and Platform hooks;
+  - `@[compiletime]`, `@[extern]` and `@[interrupt]` messages;
+  - a send from compile-time code.
+- **Sharing:** the receiver, every parameter and the result must be shareable (`sema.notShareable`, naming which one).
+- **Arguments are copied** when the send starts the task, so later changes in the caller aren't seen.
+- **Codegen:** an `@[async]` message keeps its ordinary body function. Sends call `<symbol>.start` instead, which:
+  - copies the arguments (retained) into an environment object whose destroy releases them;
+  - calls `bobTaskStart` with a `<symbol>.run` thunk that calls the body and stores its result in the task.
+  
+  The interface writes `@[async]`, and importers call the module's `.start`.
+
 **`Task of: T`** is a reference-counted value: it can be held in variables, fields, containers and optionals (`[Task of: T]?` is one word).
 - `t wait`: blocks until the task is done and answers its result (a copy, so every `wait` gets its own reference; waiting again is fine).
 - `t wait: d`: an optional result, nil if still running after `d`. For a `Task` with no result it answers `bool`, whether it finished.
@@ -726,7 +749,12 @@ total := Tasks run: { [group]
 - As a distinct type it mixes only with itself.
 
 **Runtime.**
-- Each `start` is one OS thread (`CreateThread`) running a compiler-generated thunk, which calls the block and stores its result in the task. Completion is a manual-reset event, so `wait: d` maps to `WaitForSingleObject` with the timeout rounded up to milliseconds.
+- A compiler-generated thunk calls the block and stores its result in the task. Completion is a manual-reset event, so `wait: d` maps to `WaitForSingleObject` with the timeout rounded up to milliseconds.
+- **The default pool** (`bobTaskStart`): one worker per processor, started on the first `start`.
+  - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
+  - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
+  - `group start:` and `@[async]` sends use the pool too.
+- **`startOnNewThread`** (`bobTaskStartThread`) creates one thread for the task, which ends with it.
 - Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
 - Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.

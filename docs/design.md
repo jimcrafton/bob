@@ -1197,7 +1197,7 @@ Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Inst
 
 The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
 
-### 10.4 Concurrency **[Decided 2026-11-28; stages 1–2 built, stages 3–6 to come]**
+### 10.4 Concurrency **[Decided 2026-11-28; stages 1–3 built, stages 4–6 to come]**
 ```
 t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
 r := t wait;                                       # waits for the result
@@ -1231,11 +1231,16 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - `Semaphore count: n` with `use:` (and `acquire`/`release`) is a class, because it guards a number of uses rather than data.
    - Not parameters, results or container elements, which would copy them. Share them inside an object.
 8. **The runtime builds on threads plus an event to wait on, behind `platform.h`.** Windows: `CreateThread`, events and `WaitForSingleObject` with a timeout. Linux: `clone`/pthreads and futexes. Once a second thread exists, the allocator and method caches take a lock; a single-threaded program pays one predictable branch.
+9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
+   - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
+   - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.**
+   - **Still to settle, one at a time** (after stage 4, sharing its queue): `TaskPool threads: n` with `pool start: { … }`, where `threads: 1` runs tasks one at a time, in order; `group start: { … } on: pool`; and which pool `@[async]` uses.
+   - Measured: 20,000 tiny tasks take 42 ms on the pool and 570 ms with a thread each.
 
 **Stages:**
 1. Threads, `Task`, `start`/`wait`/timeouts, `Duration`, and the capture check for started blocks (**built**).
 2. `Tasks run:` (**built**). The block is inlined, and its value is the send's value. The group parameter can only start tasks (`group start: { … }`, same rules as `start`) directly in that block. It can't be stored, passed or captured. Every way out of the block waits for the group's tasks: the end, `return`, `break` and `continue`.
-3. `@[async]`.
+3. `@[async]` (**built**). It applies to messages on the program, class-side messages, and extension messages on values. A send answers `Task of: R` at once and runs the body on its own thread with copies of the arguments. Receivers, arguments and the result must be shareable. On an instance message of a class it is `sema.invalidAsync` until `@[shareable]` (stage 4) gives objects a safe way to be used from another task.
 4. `@[shareable]`.
 5. The full sharing check, including message arguments and results.
 6. `@[atomic]`, `@[mutex]`, `@[spinLock]` and `Semaphore`.

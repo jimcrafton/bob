@@ -658,7 +658,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isProtocolDefault = info->isProtocol && hasBody;
     message->isRequired = info->isProtocol && !hasBody;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + decl->selector;
     message->origin = info->origin;
@@ -676,6 +676,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     declareParams(message.get(), decl);
     applyExtern(message.get(), decl);
     applyInterrupt(message.get(), decl);
+    applyAsync(message.get(), decl);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -864,9 +865,10 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
     for (size_t i = 0; i < arguments.size(); ++i) {
         checkArgument(arguments[i], target->params[i]->type);
     }
-    addSend(send, SendKind::classStaticCall, selector, nullptr, target->returnType);
+    const Type* result = sentType(send, target);
+    addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     model_.sends[send->id].target = target;
-    return target->returnType;
+    return result;
 }
 
 // Chooses the dispatch tier for an instance send: a direct call when the closed
@@ -1131,7 +1133,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "async"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();
@@ -1203,6 +1205,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
         model_.program.main = message.get();
     }
 
+    applyAsync(message.get(), decl);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -2462,9 +2465,10 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         }
         ensureChecked(it->second);
         noteCall(send, it->second);
-        addSend(send, SendKind::staticCall, selector, nullptr, it->second->returnType);
+        const Type* result = sentType(send, it->second);
+        addSend(send, SendKind::staticCall, selector, nullptr, result);
         model_.sends[send->id].target = it->second;
-        return it->second->returnType;
+        return result;
     }
     receiver = canonical(receiver);
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr) {
@@ -2794,9 +2798,10 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
             }
             checkArgument(send->arguments[i], parameterType);
         }
-        addSend(send, SendKind::staticCall, selector, nullptr, target->returnType);
+        const Type* result = sentType(send, target);
+        addSend(send, SendKind::staticCall, selector, nullptr, result);
         model_.sends[send->id].target = target;
-        return target->returnType;
+        return result;
     }
 
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && receiver->instance->kind == TypeKind::record) {

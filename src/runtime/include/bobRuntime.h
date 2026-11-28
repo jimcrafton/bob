@@ -81,6 +81,8 @@ int64_t bobClockWallNanoseconds();
 
 // Tasks (design §10.4). Results are owned; the block value is borrowed.
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+// `startOnNewThread`: the same, on a thread of its own instead of the default pool.
+void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
 bool bobTaskIsDone(void* task);
 // `Tasks run: { [group] … }`: a group holds a reference to each task added to it;

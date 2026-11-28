@@ -152,6 +152,7 @@ std::vector<Symbol> runtimeSymbols()
         {"bobClockNanoseconds", reinterpret_cast<void*>(&bobClockNanoseconds)},
         {"bobClockWallNanoseconds", reinterpret_cast<void*>(&bobClockWallNanoseconds)},
         {"bobTaskStart", reinterpret_cast<void*>(&bobTaskStart)},
+        {"bobTaskStartThread", reinterpret_cast<void*>(&bobTaskStartThread)},
         {"bobTaskWait", reinterpret_cast<void*>(&bobTaskWait)},
         {"bobTaskIsDone", reinterpret_cast<void*>(&bobTaskIsDone)},
         {"bobTaskGroupCreate", reinterpret_cast<void*>(&bobTaskGroupCreate)},

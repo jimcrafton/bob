@@ -269,6 +269,9 @@ private:
         if (message.compileTimeOnly) {
             attributes.push_back("compiletime");
         }
+        if (message.isAsync) {
+            attributes.push_back("async");
+        }
         if (message.isInterrupt) {
             attributes.push_back(message.interruptVector < 0 ? "interrupt" : "interrupt: " + std::to_string(message.interruptVector));
         }

@@ -3,6 +3,7 @@ EXPORTS
     CloseHandle
     CreateEventW
     CreateFileW
+    CreateSemaphoreW
     CreateThread
     ExitProcess
     GetCommandLineW
@@ -11,6 +12,7 @@ EXPORTS
     GetLastError
     GetProcessHeap
     GetStdHandle
+    GetSystemInfo
     GetSystemTimePreciseAsFileTime
     HeapAlloc
     HeapFree
@@ -21,8 +23,12 @@ EXPORTS
     QueryPerformanceFrequency
     ReadConsoleW
     ReadFile
+    ReleaseSemaphore
     SetEvent
     SetFilePointerEx
+    TlsAlloc
+    TlsGetValue
+    TlsSetValue
     WaitForSingleObject
     WideCharToMultiByte
     WriteConsoleW

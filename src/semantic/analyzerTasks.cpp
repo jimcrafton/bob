@@ -161,8 +161,8 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
         }
         return nullptr;
     }
-    if (isBlock(type) && selector == "start") {
-        const Type* task = checkStartedLiteral(send->receiver, type, "start", "{ self crunch: chunk } start");
+    if (isBlock(type) && (selector == "start" || selector == "startOnNewThread")) {
+        const Type* task = checkStartedLiteral(send->receiver, type, selector.c_str(), "{ self crunch: chunk } start");
         if (task != types_.error()) {
             addSend(send, SendKind::taskOperation, selector, receiver, task);
         }
@@ -208,6 +208,67 @@ const Type* Analyzer::checkStartedLiteral(const Node* blockNode, const Type* blo
         checkStartedBlock(literal, info);
     }
     return types_.taskOf(result);
+}
+
+void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
+{
+    if (!hasAttribute(decl, "async")) {
+        return;
+    }
+    const char* problem = nullptr;
+    if (message->isMain) {
+        problem = "'main' is the program itself; it can't run as a task";
+    }
+    else if (message->compileTimeOnly) {
+        problem = "compile-time code runs inside the compiler, not on threads";
+    }
+    else if (message->externC) {
+        problem = "a C function is called synchronously by C";
+    }
+    else if (message->isInterrupt) {
+        problem = "an interrupt handler runs when the CPU enters it";
+    }
+    else if (unitProgram_ == &model_.platform) {
+        problem = "a Platform hook is called by the runtime";
+    }
+    if (problem != nullptr) {
+        error(decl->selectorRange, "sema.invalidAsync", std::string("'") + message->selector + "' can't be @[async]: " + problem);
+        return;
+    }
+    if (message->isInstance && message->owner != nullptr) {
+        error(decl->selectorRange, "sema.invalidAsync",
+              "an @[async] instance message would let another task use 'self' (a '" + message->owner->name +
+                  "') while this one does; make it @[static] and pass the values it needs");
+        return;
+    }
+    bool shareable = true;
+    auto require = [&](const Type* type, const std::string& what) {
+        std::string why = notShareable(type);
+        if (!why.empty()) {
+            error(decl->selectorRange, "sema.notShareable",
+                  "@[async] '" + message->selector + "' runs on another task, so " + what + " can't be a '" + typeName(type) + "': " + why);
+            shareable = false;
+        }
+    };
+    if (message->self != nullptr) {
+        require(message->self->type, "its receiver");
+    }
+    for (const LocalInfo* param : message->params) {
+        require(param->type, "the parameter '" + param->name + "'");
+    }
+    require(message->returnType, "its result");
+    message->isAsync = shareable;
+}
+
+const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
+{
+    if (!target->isAsync) {
+        return target->returnType;
+    }
+    if (context_.compileTime) {
+        error(site, "sema.invalidAsync", "compile-time code can't start tasks; '" + target->selector + "' is @[async]");
+    }
+    return types_.taskOf(canonical(target->returnType));
 }
 
 // The block runs in place with a fresh group; `group start: { … }` starts a task

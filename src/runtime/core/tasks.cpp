@@ -78,15 +78,106 @@ void taskMain(void* argument)
     atomic::fetchAdd(&tasksFinishing, static_cast<uint32_t>(-1));
 }
 
+// The default pool (design §10.4): one worker per processor, started on first use,
+// sleeping on a semaphore that counts queued tasks. A worker that blocks in
+// `wait` is replaced while it waits, so the runnable workers stay at `target`
+// and a task waiting for another queued task can't starve the pool; surplus
+// workers leave after their next task.
+SpinLock poolLock;
+volatile bool poolReady = false;
+bool poolFailed = false;
+int64_t poolSemaphore = 0;
+uint32_t poolTarget = 0;
+uint32_t poolWorkers = 0;
+uint32_t poolBlocked = 0;
+void** poolQueue = nullptr;
+uint32_t poolHead = 0;
+uint32_t poolCount = 0;
+uint32_t poolCapacity = 0;
+const char workerMark = 0;
+
+void* popTask()
+{
+    void* task = poolQueue[poolHead];
+    poolHead = (poolHead + 1) % poolCapacity;
+    --poolCount;
+    return task;
 }
 
-extern "C" {
+void pushTask(void* task)
+{
+    if (poolCount == poolCapacity) {
+        uint32_t capacity = poolCapacity == 0 ? 64 : poolCapacity * 2;
+        auto* grown = static_cast<void**>(platformAllocate(uint64_t(capacity) * sizeof(void*)));
+        for (uint32_t i = 0; i < poolCount; ++i) {
+            grown[i] = poolQueue[(poolHead + i) % poolCapacity];
+        }
+        if (poolQueue != nullptr) {
+            platformFree(poolQueue);
+        }
+        poolQueue = grown;
+        poolHead = 0;
+        poolCapacity = capacity;
+    }
+    poolQueue[(poolHead + poolCount) % poolCapacity] = task;
+    ++poolCount;
+}
 
-BobClass bobTaskClass = {nullptr, nullptr, 0, destroyTask, nullptr, 0, 0, nullptr};
+void poolWorker(void*)
+{
+    platformSetThreadValue(const_cast<char*>(&workerMark));
+    for (;;) {
+        platformSemaphoreWait(poolSemaphore);
+        poolLock.lock();
+        void* task = popTask();
+        poolLock.unlock();
+        taskMain(task);
+        poolLock.lock();
+        bool surplus = poolWorkers - poolBlocked > poolTarget;
+        if (surplus) {
+            --poolWorkers;
+        }
+        poolLock.unlock();
+        if (surplus) {
+            return;
+        }
+    }
+}
 
-// `function`/`environment` are the block value (borrowed: the task retains the
-// environment). `resultType` describes the block's result (null for none).
-void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
+// Called with poolLock held.
+void addWorker()
+{
+    if (platformThreadStart(poolWorker, nullptr)) {
+        ++poolWorkers;
+    }
+}
+
+bool ensurePool()
+{
+    if (poolReady) {
+        return true;
+    }
+    multithreaded = true;
+    LockScope scope(poolLock);
+    if (!poolReady && !poolFailed) {
+        platformSetThreadValue(nullptr);
+        poolSemaphore = platformSemaphoreCreate();
+        poolTarget = platformProcessorCount();
+        for (uint32_t i = 0; i < poolTarget; ++i) {
+            addWorker();
+        }
+        poolFailed = poolWorkers == 0;
+        poolReady = !poolFailed;
+    }
+    return poolReady;
+}
+
+bool onPoolWorker()
+{
+    return platformThreadValue() == &workerMark;
+}
+
+BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
     uint64_t room = resultSize < 8 ? 8 : resultSize;
     auto* task = static_cast<BobTask*>(bobAllocBuffer(&bobTaskClass, bob::abi::taskResultOffset + room));
@@ -98,24 +189,67 @@ void* bobTaskStart(void (*run)(void* task), void* function, void* environment, u
     bobRetain(environment);
     task->event = platformEventCreate();
     multithreaded = true;
-    // The thread's own reference, released when the block has run.
+    // The runner's own reference, released when the block has run.
     bobRetain(task);
     atomic::fetchAdd(&tasksRunning, 1);
-    if (!platformThreadStart(taskMain, task)) {
+    return task;
+}
+
+}
+
+extern "C" {
+
+BobClass bobTaskClass = {nullptr, nullptr, 0, destroyTask, nullptr, 0, 0, nullptr};
+
+// `function`/`environment` are the block value (borrowed: the task retains the
+// environment). `resultType` describes the block's result (null for none).
+// Queued on the default pool.
+void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
+{
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    if (!ensurePool()) {
         // No threads (freestanding): run it now, so wait finds it done.
+        taskMain(task);
+        return task;
+    }
+    poolLock.lock();
+    pushTask(task);
+    poolLock.unlock();
+    platformSemaphoreRelease(poolSemaphore);
+    return task;
+}
+
+// `startOnNewThread`: a thread of its own, for long or blocking work.
+void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
+{
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    if (!platformThreadStart(taskMain, task)) {
         taskMain(task);
     }
     return task;
 }
 
-// True when the task is done; `timeoutNanoseconds` < 0 waits for ever.
+// True when the task is done; `timeoutNanoseconds` < 0 waits for ever. A pool
+// worker that blocks is replaced for as long as it waits.
 bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
 {
     auto* task = static_cast<BobTask*>(object);
     if (task->done != 0) {
         return true;
     }
+    bool compensate = timeoutNanoseconds != 0 && onPoolWorker();
+    if (compensate) {
+        LockScope scope(poolLock);
+        ++poolBlocked;
+        if (poolWorkers - poolBlocked < poolTarget) {
+            addWorker();
+        }
+    }
     platformEventWait(task->event, timeoutNanoseconds);
+    if (compensate) {
+        LockScope scope(poolLock);
+        --poolBlocked;
+    }
     return task->done != 0;
 }
 

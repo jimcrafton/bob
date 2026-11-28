@@ -502,8 +502,10 @@ private:
         case SendKind::classStaticCall:
         case SendKind::extensionCall: {
             std::vector<const MessageInfo*> targets = implementations(*send);
-            bool selfKept = targets.empty();
-            std::vector<bool> kept(arguments.size(), targets.empty());
+            // An @[async] send copies its arguments into the task.
+            bool async = send->target != nullptr && send->target->isAsync;
+            bool selfKept = targets.empty() || async;
+            std::vector<bool> kept(arguments.size(), targets.empty() || async);
             for (const MessageInfo* target : targets) {
                 selfKept = selfKept || target->selfEscapes;
                 for (size_t i = 0; i < arguments.size() && i < target->paramEscapes.size(); ++i) {

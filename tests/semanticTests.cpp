@@ -1262,6 +1262,42 @@ TEST(Semantic, TaskGroups)
     }
 }
 
+TEST(Semantic, AsyncMessages)
+{
+    auto clean = analyzeMain("t := self work: 3;\n"
+                             "w := Worker double: 4;\n"
+                             "q := self quiet;\n"
+                             "return t wait + w wait;",
+                             "@[static, async] msg work: n:int32 [int32] { return n * 2; }\n"
+                             "@[static, async] msg quiet { }\n",
+                             "class Worker { @[static, async] msg double: n:int32 [int32] { return n + n; } }");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    auto& types = clean->model.types;
+    EXPECT_EQ(localNamed(*clean, "t")->type, types.taskOf(types.int32()));
+    EXPECT_EQ(localNamed(*clean, "w")->type, types.taskOf(types.int32()));
+    EXPECT_EQ(localNamed(*clean, "q")->type, types.taskOf(types.voidType()));
+
+    struct Case {
+        const char* messages;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"@[static, async] msg take: c:C [int32] { return 0; }", "sema.notShareable", "the parameter 'c' can't be a 'C'"},
+        {"@[static, async] msg make [C] { return C n: 1; }", "sema.notShareable", "its result can't be a 'C'"},
+        {"@[static, async, compiletime] msg early [int32] { return 1; }", "sema.invalidAsync", "compile-time code runs inside the compiler"},
+        {"@[async, extern: \"C\"] msg callback: x:int32 [int32] { return x; }", "sema.invalidAsync", "a C function"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", c.messages, "class C { public { n: int32; } }");
+        EXPECT_TRUE(a->hasCode(c.code)) << c.messages << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.messages << "\n" << a->text();
+    }
+    auto instance = analyzeMain("return 0;", "", "class C { public { n: int32; } @[async] msg grow [int32] { return n; } }");
+    EXPECT_TRUE(instance->hasCode("sema.invalidAsync")) << instance->text();
+    EXPECT_NE(instance->text().find("would let another task use 'self' (a 'C')"), std::string::npos) << instance->text();
+}
+
 TEST(Semantic, Extensions)
 {
     auto clean = analyzeMain("s := Size w: 2 h: 3;\n"

@@ -768,6 +768,15 @@ void Generator::declareMessage(const sema::MessageInfo* message)
         function->getArg(static_cast<unsigned>(i) + offset)->setName(message->params[i]->name);
     }
     functions_[message] = function;
+    if (message->isAsync) {
+        auto startType = llvm::FunctionType::get(builder_.getPtrTy(), function->getFunctionType()->params(), false);
+        asyncStarts_[message] = llvm::Function::Create(startType, linkage, message->symbolName + ".start", module_.get());
+    }
+}
+
+llvm::Function* Generator::callee(const sema::MessageInfo* message) const
+{
+    return message->isAsync ? asyncStarts_.at(message) : functions_.at(message);
 }
 
 void Generator::emitMessage(const sema::MessageInfo* message)
@@ -810,6 +819,9 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     }
     if (message->isInterrupt) {
         emitInterruptStub(message);
+    }
+    if (message->isAsync) {
+        emitAsyncStart(message);
     }
 }
 
@@ -1450,7 +1462,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
-        return builder_.CreateCall(functions_.at(send.target), args);
+        return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::recordConstructor: {
         auto keyword = static_cast<const KeywordSend*>(node);
@@ -1491,7 +1503,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
-        return builder_.CreateCall(functions_.at(send.target), args);
+        return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::extensionCall: {
         const Node* receiver = nullptr;
@@ -1508,7 +1520,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         for (size_t i = 0; i < arguments.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
-        return builder_.CreateCall(functions_.at(send.target), args);
+        return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::directMethodCall:
     case SendKind::superCall:
@@ -1535,7 +1547,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         llvm::FunctionType* signature = methodType(send.target);
         if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall) {
-            return builder_.CreateCall(functions_.at(send.target), args);
+            return builder_.CreateCall(callee(send.target), args);
         }
         llvm::LoadInst* isa = builder_.CreateLoad(builder_.getPtrTy(), self, "isa");
         if (send.kind == SendKind::dynamicSend) {

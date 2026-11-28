@@ -146,7 +146,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->decl = decl;
     message->extension = extension;
     message->isInstance = !isStatic;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async"});
     std::string typePart = type->name;
     for (char& c : typePart) {
         if (c == ' ' || c == ':') {
@@ -166,6 +166,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
         model_.locals.push_back(std::move(self));
     }
     declareParams(message.get(), decl);
+    applyAsync(message.get(), decl);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -308,14 +309,15 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
     for (size_t i = 0; i < arguments.size(); ++i) {
         checkArgument(arguments[i], target->params[i]->type);
     }
+    const Type* result = sentType(send, target);
     if (target->isInstance) {
-        addSend(send, SendKind::extensionCall, selector, target->self->type, target->returnType);
+        addSend(send, SendKind::extensionCall, selector, target->self->type, result);
     }
     else {
-        addSend(send, SendKind::classStaticCall, selector, nullptr, target->returnType);
+        addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     }
     model_.sends[send->id].target = target;
-    return target->returnType;
+    return result;
 }
 
 }

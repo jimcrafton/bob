@@ -117,6 +117,41 @@ void platformEventClose(int64_t)
 {
 }
 
+// No threads, so no pool: tasks run in place.
+uint32_t platformProcessorCount()
+{
+    return 1;
+}
+
+int64_t platformSemaphoreCreate()
+{
+    return 0;
+}
+
+void platformSemaphoreRelease(int64_t)
+{
+}
+
+void platformSemaphoreWait(int64_t)
+{
+}
+
+namespace {
+
+void* threadValue = nullptr;
+
+}
+
+void* platformThreadValue()
+{
+    return threadValue;
+}
+
+void platformSetThreadValue(void* value)
+{
+    threadValue = value;
+}
+
 // The program's `nanoseconds` hook, or processor timestamp ticks without one.
 int64_t platformMonotonicNanoseconds()
 {

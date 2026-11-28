@@ -282,7 +282,13 @@ private:
     // Tasks and durations (codegenTasks.cpp, design §10.4).
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
-    llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType);
+    llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread);
+    // `@[async]` messages: `<symbol>.start` takes the message's arguments, copies them
+    // into an environment object and starts a task that calls the body with them.
+    std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;
+    void emitAsyncStart(const sema::MessageInfo* message);
+    // What a direct send calls: the body, or its `.start` wrapper when @[async].
+    llvm::Function* callee(const sema::MessageInfo* message) const;
     // Groups of the `Tasks run:` blocks being emitted in this function, innermost
     // last, with how many loops were open when each began: leaving the block by
     // `return`, `break` or `continue` waits for the groups it leaves.
