@@ -1,0 +1,107 @@
+# Built with --profile=uefi and booted under QEMU (endToEndTests, Uefi.*):
+# output goes to COM1, and the halt hook leaves QEMU through isa-debug-exit,
+# whose exit status is (reason << 1) | 1.
+program uefiHello, 0.1.0
+{
+    # Pages for the runtime's allocator, reserved from the firmware at a fixed
+    # address; the first page keeps the address of the next free one.
+    @[constant] heapBase: uint64 := 0x4000000;
+    @[constant] heapPages: uint64 := 1024;
+
+    record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
+    record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: [AllocatePages]?; }
+    record SystemTable {
+        header: TableHeader;
+        vendor: uint64;
+        firmwareRevision: uint32;
+        consoleInHandle: uint64;
+        consoleIn: uint64;
+        consoleOutHandle: uint64;
+        consoleOut: uint64;
+        standardErrorHandle: uint64;
+        standardError: uint64;
+        runtimeServices: uint64;
+        bootServices: [pointer to: BootServices]?;
+    }
+
+    class Serial {
+        @[unsafe] @[static] msg put: b:uint8 {
+            data: port of: uint8 := 0x3F8 asPort;
+            lineStatus := data advancedBy: 5;
+            while (lineStatus contents and 0x20) = 0 {
+                Cpu pause;
+            }
+            data contents: b;
+        }
+
+        @[static] msg send: text:string {
+            for b in text bytes {
+                @[unsafe] (Serial put: b);
+            }
+        }
+    }
+
+    extends Platform {
+        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+            next: pointer to: uint64 := heapBase asPointer;
+            start := next contents;
+            if start + count * 4096 > heapBase + heapPages * 4096 {
+                return nil;
+            }
+            next contents: start + count * 4096;
+            return start asPointer;
+        }
+
+        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+            for b in bytes {
+                Serial put: b;
+            }
+        }
+
+        @[unsafe] msg halt: reason:int32 {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: reason asUInt32;
+        }
+    }
+
+    extends uefiHello {
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+            reserved := false;
+            @[unsafe] {
+                base: uint64 := heapBase;
+                table.bootServices ifNotNil: { [boot]
+                    boot.allocatePages ifNotNil: { [allocate]
+                        # AllocateAddress (2) of EfiLoaderData (2).
+                        reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
+                    };
+                };
+                if reserved {
+                    next: pointer to: uint64 := heapBase asPointer;
+                    next contents: heapBase + 4096;
+                }
+            }
+            if reserved not {
+                Serial send: "no heap\n";
+                return 1;
+            }
+
+            Serial send: "hello from bob, " + 42 printString + "\n";
+            items := [0];
+            for i in 1 to: 2000 {
+                items add: i;
+            }
+            total := 0;
+            for item in items {
+                total := total + item;
+            }
+            Serial send: "sum " + total printString + " of " + items count printString + "\n";
+
+            # Index out of range: the runtime writes its message through `write:`, then calls `halt: 8`.
+            if (items at: 5000) = 0 {
+                return 2;
+            }
+            return 3;
+        }
+    }
+}

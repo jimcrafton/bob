@@ -1,0 +1,89 @@
+# expect-exit: 0
+program tasks, 0.1.0
+{
+    record Pair { a: int64; b: int32; }
+
+    extends tasks {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg sumTo: n:int64 [int64] {
+            total: int64 := 0;
+            for i in 1 to: n {
+                total := (total + i) % 1000000007;
+            }
+            return total;
+        }
+
+        # Allocation-heavy work: strings, arrays and a table, built and dropped.
+        @[static] msg churn: seed:int64 [string] {
+            words: array of: string;
+            counts: hashtable keys: int64 values: int64;
+            for i in 1 to: 2000 {
+                words add: "w" + (seed * 10000 + i) printString;
+                counts at: i % 97 put: (counts at: i % 97 ifAbsent: { 0 }) + 1;
+            }
+            text := "";
+            for w in words {
+                text := text + w;
+            }
+            return (words count + (counts at: 5 ifAbsent: { 0 })) printString + ":" + (text bytes count) printString;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            # A result, waited for twice.
+            t := { self sumTo: 100000 } start;
+            failures := failures + (self check: t wait = 5000050000 % 1000000007 and t wait = 5000050000 % 1000000007 id: 1);
+            failures := failures + (self check: t isDone id: 2);
+
+            # Captures are copies, taken when the task starts.
+            x := 5;
+            doubled := { x * 2 } start;
+            x := 100;
+            failures := failures + (self check: doubled wait = 10 and x = 100 id: 3);
+
+            # Many tasks at once, each allocating; their results are strings.
+            jobs: array of: [Task of: string];
+            for i in 1 to: 8 {
+                jobs add: { self churn: i } start;
+            }
+            same := 0;
+            for job in jobs {
+                answer := job wait;
+                if (answer startsWith: "2021:") {
+                    same := same + 1;
+                }
+            }
+            failures := failures + (self check: same = 8 id: 4);
+
+            # Records and strings come back intact.
+            pair := { Pair a: 7 b: 8 } start;
+            p := pair wait;
+            word := { "sev" + "en" } start;
+            failures := failures + (self check: p.a = 7 and p.b = 8 and word wait = "seven" id: 5);
+
+            # Timeouts: a long task isn't done after no time at all, then is.
+            slow := { self sumTo: 300000000 } start;
+            early := slow wait: 0 nanoseconds;
+            failures := failures + (self check: early = nil id: 6);
+            fallback := slow wait: 1 nanoseconds ifTimedOut: { -1 };
+            failures := failures + (self check: fallback = -1 id: 7);
+            late := slow wait: 60 seconds ifTimedOut: { -2 };
+            failures := failures + (self check: late >= 0 and (slow wait: 0 nanoseconds) <> nil id: 8);
+
+            # A task with no result.
+            quiet := { unused := self sumTo: 1000; } start;
+            quiet wait;
+            finished := quiet wait: 1 milliseconds;
+            failures := failures + (self check: quiet isDone id: 9);
+            failures := failures + (self check: finished id: 11);
+
+            # Durations.
+            failures := failures + (self check: (2 seconds) asNanoseconds = 2000000000 and (1500 microseconds) asNanoseconds = 1500000 id: 10);
+            return failures;
+        }
+    }
+}

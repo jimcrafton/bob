@@ -1,0 +1,84 @@
+# expect-exit: 0
+program stringAppend, 0.1.0
+{
+    # `s := s + …` appends in place only when nothing else holds the string;
+    # every other holder must keep seeing its own value.
+    extends stringAppend {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg grown: s:string [string] {
+            t := s;
+            t := t + "!";
+            return t;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            # From a literal (immortal): copied, the literal is untouched.
+            s := "ab";
+            s := s + "cd";
+            failures := failures + (self check: s = "abcd" id: 1);
+
+            # A copy taken before appending keeps its value.
+            kept := s;
+            s := s + "ef" + "gh";
+            failures := failures + (self check: kept = "abcd" and s = "abcdefgh" id: 2);
+
+            # Appending a string to itself.
+            s := s + s;
+            failures := failures + (self check: s = "abcdefghabcdefgh" id: 3);
+
+            # Many appends: linear growth, still the right bytes.
+            long := "";
+            for i in 1 to: 1000 {
+                long := long + (i % 10) printString;
+            }
+            failures := failures + (self check: long bytes count = 1000 and (long bytes at: 0) = 49 and (long bytes at: 999) = 48 id: 4);
+
+            # A view held across an append sees the old string.
+            text := "xy" + "z";
+            view := text bytes;
+            text := text + "w";
+            failures := failures + (self check: view count = 3 and text bytes count = 4 id: 5);
+
+            # Iterating a string while appending to it in the loop body.
+            word := "ab" + "c";
+            n := 0;
+            for b in word bytes {
+                word := word + "x";
+                n := n + 1;
+            }
+            failures := failures + (self check: n = 3 and word = "abcxxx" id: 6);
+
+            # A parameter: the caller's string is unchanged.
+            base := "one" + "two";
+            more := self grown: base;
+            failures := failures + (self check: base = "onetwo" and more = "onetwo!" id: 7);
+
+            # Captured by a block that outlives nothing: both see the appends to the variable.
+            seen := "";
+            label := "p" + "q";
+            label := label + "r";
+            [1, 2] do: { [k] seen := seen + label; };
+            failures := failures + (self check: seen = "pqrpqr" id: 8);
+
+            # Empty parts and appending empty.
+            e := "";
+            e := e + "" + "";
+            failures := failures + (self check: e isEmpty id: 9);
+            e := e + "a";
+            failures := failures + (self check: e = "a" id: 10);
+
+            # Comparisons on the 8-byte paths: equal prefixes, differing tails, ordering.
+            p := "0123456789abcdef-tail-1";
+            q := "0123456789abcdef-tail-2";
+            failures := failures + (self check: p <> q and p < q and (q > p) id: 11);
+            failures := failures + (self check: ("0123456789abcdef" + "-tail-1") = p id: 12);
+            failures := failures + (self check: "abc" < "abcd" and "abd" > "abcz" id: 13);
+            return failures;
+        }
+    }
+}

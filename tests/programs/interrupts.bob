@@ -1,0 +1,39 @@
+program interrupts, 0.1.0
+{
+    # Built with tests/programs/asm/raiseInterrupt.asm, which enters the stubs
+    # in user mode with a fake CPU frame (iretq to the same privilege level).
+    class Asm {
+        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 [int64];
+        @[extern: "C"] msg bobTestNote: value:uint64;
+        @[extern: "C"] msg bobTestNoted [uint64];
+    }
+
+    class Kernel {
+        @[static] msg scaled: n:uint64 [uint64] {
+            half: real64 := n asReal64 / 2.0;
+            return (half * 4.0) asUInt64;
+        }
+
+        @[unsafe] @[interrupt: 14] msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 {
+            sane := frame.cs <> 0 and frame.ss <> 0 and frame.rsp <> 0 and frame.rip <> 0;
+            Asm bobTestNote: (sane ifTrue: { errorCode } ifFalse: { 0 });
+        }
+
+        @[unsafe] @[interrupt] msg timer: frame:[pointer to: InterruptFrame] {
+            Asm bobTestNote: (Kernel scaled: 21);
+        }
+    }
+
+    extends interrupts {
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            @[unsafe] {
+                kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "pageFault") errorCode: 5 withErrorCode: 1;
+                failures := failures + ((kept = 0 and Asm bobTestNoted = 5) ifTrue: { 0 } ifFalse: { 1 });
+                kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "timer") errorCode: 0 withErrorCode: 0;
+                failures := failures + ((kept = 0 and Asm bobTestNoted = 42) ifTrue: { 0 } ifFalse: { 2 });
+            }
+            return failures;
+        }
+    }
+}
