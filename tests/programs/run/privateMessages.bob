@@ -1,0 +1,36 @@
+# expect-exit: 0
+program privateMessages, 0.1.0
+{
+    class Counter {
+        public { total: int64 := 0; }
+        private {
+            steps: int64 := 0;
+            msg step: n:int64 { total := total + n; steps := steps + 1; }
+            @[static] msg unit [int64] { return 1; }
+        }
+        msg add: n:int64 { self step: n; }
+        msg addOne { self step: Counter unit; }
+        msg stepCount [int64] { return steps; }
+    }
+
+    # The override stays private and is reached through 'self' in the base's messages.
+    class Doubler inherits Counter {
+        private { msg step: n:int64 { super step: n * 2; } }
+    }
+
+    extends privateMessages {
+        @[static] msg run: c:Counter [int64] {
+            c add: 5;
+            c addOne;
+            return c total * 10 + c stepCount;
+        }
+
+        @[static] msg main: args:array [int32] {
+            plain := self run: (Counter total: 0);
+            doubled := self run: (Doubler total: 0);
+            if plain <> 62 { return 1; }
+            if doubled <> 122 { return 2; }
+            return 0;
+        }
+    }
+}
