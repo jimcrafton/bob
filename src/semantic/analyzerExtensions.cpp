@@ -1,0 +1,321 @@
+// Extensions (design §4.8): `extends T { … }` adds messages, instance and
+// class-side, to a record, enum, distinct type, bool, number, char or string, or
+// to a class of another module. They add no fields, replace no message the type
+// already understands, and are always called directly. A class of the same unit
+// takes its extensions as its own messages instead (analyzer.cpp), so they can
+// override and implement protocols.
+
+#include "analyzerInternal.h"
+
+#include <cctype>
+#include <set>
+
+namespace bob::sema::detail {
+
+namespace {
+
+const std::set<std::string> numberSelectors{
+    "negated", "abs", "max:", "min:", "wrapAdd:", "wrapSub:", "wrapMul:", "satAdd:", "satSub:", "satMul:", "to:", "to:do:", "timesRepeat:",
+    "asPointer", "asPointer:", "asPort", "asPort:", "asUIntPtr", "milliseconds", "seconds", "microseconds", "nanoseconds"};
+const std::set<std::string> boolSelectors{"not", "ifTrue:", "ifFalse:", "ifTrue:ifFalse:", "ifFalse:ifTrue:"};
+const std::set<std::string> stringSelectors{"bytes", "codepoints", "graphemes", "isEmpty", "toUtf8", "size", "length", "count",
+                                            "startsWith:", "endsWith:", "includesSubstring:", "split:", "join:"};
+const std::set<std::string> ordinalSelectors{"value", "ordinal", "succ", "pred", "name", "to:"};
+const std::set<std::string> ordinalClassSelectors{"first", "last", "count", "size", "fromValue:", "do:"};
+
+}
+
+void Analyzer::declareExtensions()
+{
+    for (const PendingExtension& pending : pendingExtensions_) {
+        unitModule_ = pending.module;
+        unitProgram_ = unitModule_ != nullptr ? &unitModule_->program : &model_.program;
+        exporting_ = pending.exporting;
+        const ExtendsDecl* decl = pending.decl;
+        auto target = nodeCast<TypeName>(decl->target);
+        ClassInfo* info = target != nullptr ? model_.classNamed(target->name) : nullptr;
+        if (info != nullptr && info->origin.module == unitModule_) {
+            addProtocols(info, decl->protocols);
+            declareClassMembers(info, decl->members);
+            continue;
+        }
+        declareExtension(decl);
+    }
+    pendingExtensions_.clear();
+}
+
+std::string Analyzer::extensionProblem(const Type* type) const
+{
+    switch (type->kind) {
+    case TypeKind::boolType:
+    case TypeKind::integer:
+    case TypeKind::real:
+    case TypeKind::character:
+    case TypeKind::string:
+    case TypeKind::record:
+    case TypeKind::enumType:
+    case TypeKind::subrange:
+        return "";
+    case TypeKind::classType:
+        if (type->classInfo->isProtocol) {
+            return "'" + type->name + "' is a protocol of module '" + type->classInfo->origin.module->name +
+                   "'; a protocol's messages and defaults belong to its own module";
+        }
+        return "";
+    default:
+        return "'extends' adds messages to a named type (a class, record, enum, distinct type, bool, number type, char or string); '" +
+               typeName(type) + "' can't be extended";
+    }
+}
+
+void Analyzer::declareExtension(const ExtendsDecl* decl)
+{
+    const Type* type = resolveType(decl->target);
+    if (type == types_.error()) {
+        return;
+    }
+    type = canonical(type);
+    std::string problem = extensionProblem(type);
+    if (!problem.empty()) {
+        error(decl->target, "sema.cannotExtend", problem);
+        return;
+    }
+    for (const Node* protocol : decl->protocols) {
+        if (isClass(type)) {
+            error(protocol, "sema.cannotExtend",
+                  "'" + type->name + "' is a class of module '" + type->classInfo->origin.module->name +
+                      "'; only its own module can make it implement a protocol (the class's witness tables are built there)");
+        }
+        else {
+            error(protocol, "sema.cannotExtend", "only classes implement protocols; a '" + typeName(type) + "' is a value, not an object");
+        }
+    }
+    ExtensionInfo* extension = const_cast<ExtensionInfo*>(model_.extensionOf(type));
+    if (extension == nullptr) {
+        auto created = std::make_unique<ExtensionInfo>();
+        created->type = type;
+        extension = created.get();
+        model_.extensions.push_back(std::move(created));
+    }
+    for (const Node* member : decl->members) {
+        if (auto message = nodeCast<MessageDecl>(member)) {
+            declareExtensionMessage(extension, message);
+        }
+    }
+}
+
+void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDecl* decl)
+{
+    const Type* type = extension->type;
+    bool isStatic = hasAttribute(decl, "static");
+    for (const char* attribute : {"extern", "interrupt", "compiletime"}) {
+        if (hasAttribute(decl, attribute)) {
+            error(decl->selectorRange, "sema.cannotExtend",
+                  std::string("an extension message can't be @[") + attribute + "]; declare it in a class or on the program");
+            return;
+        }
+    }
+    if (decl->messageKind == MessageKind::binary) {
+        error(decl->selectorRange, "sema.cannotExtend", "an extension adds unary and keyword messages; binary operators are built in");
+        return;
+    }
+    if (decl->selector == "init" || decl->selector.rfind("init:", 0) == 0) {
+        error(decl->selectorRange, "sema.cannotExtend", "an extension can't add 'init'; it runs when an object is created, so it belongs in the class");
+        return;
+    }
+    auto& table = isStatic ? extension->classMethods : extension->methods;
+    auto existing = table.find(decl->selector);
+    if (existing != table.end()) {
+        const ModuleInfo* module = existing->second->origin.module;
+        error(decl->selectorRange, "sema.redeclared",
+              "'" + typeName(type) + "' already has '" + decl->selector + "' from an extension" + (module != nullptr ? " in module '" + module->name + "'" : ""));
+        return;
+    }
+    if (builtinUnderstands(type, decl->selector, isStatic)) {
+        error(decl->selectorRange, "sema.extensionClash",
+              "'" + typeName(type) + "' already understands '" + decl->selector + "'" + (isStatic ? " on its class side" : "") +
+                  "; an extension adds new messages and can't replace one");
+        return;
+    }
+    if (decl->body == nullptr && !importing()) {
+        error(decl->selectorRange, "sema.missingBody", "'" + decl->selector + "' needs a body");
+    }
+
+    auto message = std::make_unique<MessageInfo>();
+    message->selector = decl->selector;
+    message->decl = decl;
+    message->extension = extension;
+    message->isInstance = !isStatic;
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe"});
+    std::string typePart = type->name;
+    for (char& c : typePart) {
+        if (c == ' ' || c == ':') {
+            c = '_';
+        }
+    }
+    message->symbolName = "bob." + unitProgram_->name + ".ext." + typePart + (isStatic ? ".class." : ".") + decl->selector;
+    message->origin = currentOrigin();
+    if (message->isInstance) {
+        auto self = std::make_unique<LocalInfo>();
+        self->name = "self";
+        self->type = type;
+        self->isParameter = true;
+        self->readOnly = true;
+        message->self = self.get();
+        message->locals.push_back(self.get());
+        model_.locals.push_back(std::move(self));
+    }
+    declareParams(message.get(), decl);
+    if (importing()) {
+        applyInterfaceAttributes(message.get(), decl);
+    }
+    MessageInfo* raw = message.get();
+    table[raw->selector] = raw;
+    extension->messageList.push_back(raw);
+    model_.messages.push_back(std::move(message));
+}
+
+// What the compiler already gives the type, so an extension can't silently shadow it.
+bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector, bool classSide) const
+{
+    if (selector == "meta") {
+        return true;
+    }
+    if (isClass(type)) {
+        const ClassInfo* info = type->classInfo;
+        if (classSide) {
+            if (info->classMethods.count(selector) != 0 || selector == "new" || selector == "class") {
+                return true;
+            }
+            // `Point x: 1 y: 2`: a keyword selector made of field names constructs one.
+            std::vector<std::string> parts = selectorParts(selector);
+            bool constructor = selector.back() == ':';
+            for (const std::string& part : parts) {
+                constructor = constructor && info->field(part.substr(0, part.size() - 1)) != nullptr;
+            }
+            return constructor;
+        }
+        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy") {
+            return true;
+        }
+        bool setter = selector.back() == ':' && selector.find(':') == selector.size() - 1;
+        return info->field(setter ? selector.substr(0, selector.size() - 1) : selector) != nullptr;
+    }
+    if (classSide) {
+        if (type->kind == TypeKind::record) {
+            return selector == type->record->constructorSelector() || selector == "new";
+        }
+        if (isEnum(type)) {
+            return type->enumInfo->member(selector) != nullptr || ordinalClassSelectors.count(selector) != 0;
+        }
+        if (isSubrange(type)) {
+            return ordinalClassSelectors.count(selector) != 0;
+        }
+        if (isString(type)) {
+            return selector == "fromUtf8:" || selector == "fromUtf8Lossy:";
+        }
+        return selector == "fromValue:" && (type->kind == TypeKind::character || type->distinctOf != nullptr);
+    }
+    if (selector == "printString" || selector == "address") {
+        return true;
+    }
+    if (type->distinctOf != nullptr && (selector == "value" || selector == "asNanoseconds")) {
+        return true;
+    }
+    switch (type->kind) {
+    case TypeKind::record:
+        return type->record->field(selector) != nullptr;
+    case TypeKind::enumType:
+    case TypeKind::subrange:
+        return ordinalSelectors.count(selector) != 0 || (isSubrange(type) && isInteger(type->inner) && numberSelectors.count(selector) != 0);
+    case TypeKind::boolType:
+        return boolSelectors.count(selector) != 0;
+    case TypeKind::character:
+        return selector == "value" || selector == "asString";
+    case TypeKind::string:
+        return stringSelectors.count(selector) != 0;
+    case TypeKind::integer:
+    case TypeKind::real: {
+        if (numberSelectors.count(selector) != 0) {
+            return true;
+        }
+        // `n asInt64`, `n asUInt8`, `x asReal32`: the numeric conversions.
+        if (selector.size() > 2 && selector.rfind("as", 0) == 0 && std::isupper(static_cast<unsigned char>(selector[2]))) {
+            std::string targetName = selector.substr(2);
+            if (targetName.rfind("UInt", 0) == 0) {
+                targetName = "uint" + targetName.substr(4);
+            }
+            else {
+                targetName[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(targetName[0])));
+            }
+            return isNumeric(types_.builtin(targetName));
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+const FieldInfo* Analyzer::extensionSelfField(const MessageInfo* message, const std::string& name) const
+{
+    const Type* type = message->extension->type;
+    if (!message->isInstance) {
+        return nullptr;
+    }
+    if (type->kind == TypeKind::record) {
+        return type->record->field(name);
+    }
+    if (isClass(type)) {
+        const FieldInfo* field = type->classInfo->field(name);
+        return field != nullptr && field->isPublic ? field : nullptr;
+    }
+    return nullptr;
+}
+
+const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                         SourceRange selectorRange)
+{
+    (void)selectorRange;
+    if (model_.extensions.empty()) {
+        return nullptr;
+    }
+    MessageInfo* target = nullptr;
+    const Type* type = canonical(receiver);
+    if (type->kind == TypeKind::meta && type->instance != nullptr) {
+        if (const ExtensionInfo* extension = model_.extensionOf(canonical(type->instance))) {
+            auto it = extension->classMethods.find(selector);
+            target = it != extension->classMethods.end() ? it->second : nullptr;
+        }
+    }
+    else {
+        // A subclass inherits its superclass's extension messages.
+        const ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
+        for (const Type* candidate = type; candidate != nullptr && target == nullptr;) {
+            if (const ExtensionInfo* extension = model_.extensionOf(candidate)) {
+                auto it = extension->methods.find(selector);
+                target = it != extension->methods.end() ? it->second : nullptr;
+            }
+            info = info != nullptr ? info->superclass : nullptr;
+            candidate = info != nullptr ? info->type : nullptr;
+        }
+    }
+    if (target == nullptr) {
+        return nullptr;
+    }
+    ensureChecked(target);
+    noteCall(send, target);
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        checkArgument(arguments[i], target->params[i]->type);
+    }
+    if (target->isInstance) {
+        addSend(send, SendKind::extensionCall, selector, target->self->type, target->returnType);
+    }
+    else {
+        addSend(send, SendKind::classStaticCall, selector, nullptr, target->returnType);
+    }
+    model_.sends[send->id].target = target;
+    return target->returnType;
+}
+
+}

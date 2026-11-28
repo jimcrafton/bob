@@ -1,0 +1,67 @@
+#pragma once
+
+#include <cstdint>
+
+// What the runtime core needs from an operating system: everything a port
+// (win64/, freestanding/, a future linux/) implements. See docs/porting.md.
+//
+// Besides these, a platform defines the C functions
+//   void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);  // stream: abi::StreamId
+// and, for a hosted program, the image entry (abi::entrySymbol) that sets up
+// output, builds the argument array, calls bobMain(args), reports leaks with
+// bobRuntimeReportLeaks() and exits with bobMain's result.
+namespace bob::runtime {
+
+// Zeroed, 16-byte aligned; nullptr when out of memory.
+void* platformAllocate(uint64_t size);
+// Growth is zero-filled; the old block is freed on success, kept on failure.
+void* platformReallocate(void* block, uint64_t size);
+// The size last asked for (allocate or reallocate).
+uint64_t platformBlockSize(void* block);
+void platformFree(void* block);
+// After a trap's message: ends the process with abi::trapExitCode (hosted)
+// or halts the processor (freestanding).
+[[noreturn]] void platformTrapExit(int32_t reason);
+
+// Files (Console, File: design §10.3). A handle is an opaque nonzero int64; 0 is
+// "not open". `error` receives an abi::IoError code on failure and is untouched on
+// success. Paths are UTF-8, not NUL-terminated.
+int64_t platformFileOpen(const uint8_t* path, uint64_t pathCount, int32_t mode, int32_t* error);
+// Bytes read (0 at the end), or -1 on failure.
+int64_t platformFileRead(int64_t handle, uint8_t* bytes, uint64_t count, int32_t* error);
+// Writes all of them; false on failure.
+bool platformFileWrite(int64_t handle, const uint8_t* bytes, uint64_t count, int32_t* error);
+// To `offset` bytes from the start.
+bool platformFileSeek(int64_t handle, int64_t offset, int32_t* error);
+// -1 on failure.
+int64_t platformFileSize(int64_t handle, int32_t* error);
+void platformFileClose(int64_t handle);
+// Standard input, as UTF-8 bytes (a console's input converted); 0 at the end.
+int64_t platformReadInput(uint8_t* bytes, uint64_t count);
+
+// Threads (Task, design §10.4). Start `entry(argument)` on a new thread; false when
+// the platform has none (the runtime then runs it in place).
+bool platformThreadStart(void (*entry)(void*), void* argument);
+// A manual-reset event, initially unset: created per task, set once when it's done.
+int64_t platformEventCreate();
+void platformEventSet(int64_t event);
+// Waits until set or `timeoutNanoseconds` pass (< 0: for ever); true when set.
+bool platformEventWait(int64_t event, int64_t timeoutNanoseconds);
+void platformEventClose(int64_t event);
+
+// Clocks (Clock): a monotonic count of nanoseconds from an arbitrary start, and
+// wall-clock nanoseconds since 1970-01-01 UTC.
+int64_t platformMonotonicNanoseconds();
+int64_t platformWallNanoseconds();
+
+// Only for platforms that build platform/common/pageHeap.cpp, which implements
+// the four block functions above over runs of pages (abi::platformPageSize each,
+// 16-byte aligned at least, **zeroed**: OSes hand out fresh pages zeroed for free).
+// nullptr when there are none.
+void* platformAllocatePages(uint64_t count);
+void platformFreePages(void* pages, uint64_t count);
+// Resize a run, keeping its contents and zeroing any new pages (in place when the
+// OS can: HeapReAlloc, mremap); nullptr on failure, with the old run kept.
+void* platformReallocatePages(void* pages, uint64_t oldCount, uint64_t newCount);
+
+}
