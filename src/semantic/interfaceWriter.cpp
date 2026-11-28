@@ -278,6 +278,10 @@ private:
         if (message.isProtocolDefault) {
             attributes.push_back("default");
         }
+        // Kept in the interface for the vtable layout; importers can't send it.
+        if (message.isPrivate) {
+            attributes.push_back("private");
+        }
         // An export is an ordinary message to importers; only an import needs the C ABI.
         if (message.externImport) {
             attributes.push_back("extern: \"C\"");

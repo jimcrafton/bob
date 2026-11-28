@@ -142,6 +142,8 @@ struct MessageInfo {
     bool isInstance = false;
     bool isProtocolDefault = false;
     bool isRequired = false;
+    // Declared in `private { }` (design §4.3): sendable only to self or super, from the class's own code.
+    bool isPrivate = false;
     LocalInfo* self = nullptr;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;

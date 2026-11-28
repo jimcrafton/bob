@@ -301,6 +301,15 @@ import core.io;
 ### 4.3 Classes (reference types)
 - Objects with a header (§6.2): on the heap by default, on the stack when they provably don't escape (§4.3a). Single inheritance (`inherits`), plus any number of `@[protocol]` classes (`implements`).
 - **[Decided]** A concrete class can only be subclassed inside its own module. That gives the compiler complete class-hierarchy knowledge, which is what makes most sends static (§5). Extension across modules goes through protocols (§4.4). See §5.4 for the full rationale.
+- **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). Any other send is `sema.privateMessage`.
+  - Subclasses can send it to `self`, since that's the same object, so there's no separate `protected`.
+  - An override of a private message stays private. Overriding a public message with a private one is an error, because base-typed callers rely on it.
+  - It can't fulfil a protocol requirement.
+  - Extensions in the same unit are the class's own messages, so they can use it. Extensions of imported classes can't, even with `extensionsInside` (they see only public fields too).
+  - An exported class's private messages are written to its interface marked `@[private]`. Importers need them for the vtable layout, but can't send them. Like private fields, their types must be interface types.
+  - Reflection doesn't list them, and `perform:` can't reach them.
+  - A private class-side message can be sent only from the class's own code, including subclasses.
+  - `msg` outside a section stays public. **Built.**
 - Non-optional class references are never `nil`. Optional: `Foo?`. `nil` is only assignable to optionals. Unwrap with messages: `x ifNotNil: { [v] ... }`, `x ifNil: { ... }`, `x ifNil: default`.
 
 ### 4.3a Creating objects **[Decided and built 2026-11-27, replaces `Name new`]**
@@ -1223,7 +1232,44 @@ slots := Semaphore count: 4;                       # slots use: { … }
 3. **Timeouts are values.** `wait: d` answers an optional; `wait: d ifTimedOut: { … }` takes the block's value. A timeout doesn't stop the task: it keeps running, and can be waited for again. `t isDone` polls. Cancelling is a separate, cooperative feature, to be designed later.
 4. **`Duration`** is a distinct `int64` of nanoseconds, made by unary messages on integers: `n nanoseconds`, `microseconds`, `milliseconds`, `seconds`. `d asNanoseconds` gets the number back. A bare number can't be passed as one by mistake.
 5. **Data-race freedom, inferred.** Only *shareable* things cross between tasks: values (numbers, strings, containers and records of shareable things, which are copy-on-write with atomic counts), `Task`s, `Duration`s, `@[shareable]` objects and, later, immutable objects. A started block may read captured variables (it gets a copy) but not assign them. Capturing or passing a mutable class instance is an error that says how to fix it. This is Swift 6's `Sendable` and Pony's guarantee, but without annotations.
-6. **`@[shareable]` classes** (not `@[actor]`, which is jargon; not `@[shared]`, which suggests shared memory). Their messages run one at a time, in order, on the object's own queue. A send from another task is queued and answers a `Task`. The object's fields are only ever touched by one task at a time, with no locks to forget.
+6. **`@[shareable]` classes** (not `@[actor]`, which is jargon; not `@[shared]`, which suggests shared memory). Their messages run one at a time, in the order they're sent. The object's fields are only ever touched by one task at a time, with no locks to forget. **[Send semantics decided 2026-11-28]**
+   - **A plain message is an ordinary call.** It runs on the caller's thread and answers its result directly (no `Task`, no `wait`). If another task is inside the object at that moment, the caller first waits for that message to finish. Uncontended, this costs one atomic instruction. Without the wait, two threads could change the fields at once.
+   - **An `@[async]` message** is queued on the object and answers `Task of: R` at once. Shareable classes are the one place `@[async]` instance messages are allowed.
+   - **Plain and `@[async]` messages share one order.** On `b2 hello; b2 goodbye`, `goodbye` starts only after `hello` finishes.
+   - **Sends to `self`** inside the object's own messages are direct calls.
+   - **The send's type depends only on the declaration, never on where it's sent from**, so there's no colouring. Not chosen: every outside send answering a `Task`, which puts `wait` at nearly every use.
+   - **Hazard:** two shareable objects that call each other synchronously at the same time can deadlock. It's documented; a runtime check may come later.
+   - **Later optimization:** an object the compiler proves never reaches another task can skip the check. The meaning is the same either way.
+   - **What crosses in or out must be shareable:** the parameters and result of every *public* message (checked at the declaration; private messages, §4.3, are unrestricted because only `self` can send them), and required fields set by the constructor. Otherwise the sender could keep a reference to what it passed in and change it while another task uses it. Fields the object creates itself can be any type.
+   - **Public fields are read-only from outside [decided 2026-11-28].** `c count` takes its turn like a message and answers a copy. `c count: 5` from outside is an error that points to writing a message: `c count: c count + 1` would be two turns, and another task's update in between would be lost. A public field's type must be shareable. Inside the object's own messages, fields are used directly. Swift actors do the same. Not chosen: no public fields at all (a getter for every read), or full accessors (the lost update).
+   - **Shareable covers the whole class chain [decided 2026-11-28].**
+     - A shareable class's base must be shareable, or it has none. An ordinary base's messages assume nobody else is inside the object, and they're compiled once for every subclass, shareable or not.
+     - A subclass of a shareable class is shareable automatically.
+     - The check is in the receiving message: each message of a shareable class takes the turn on entry and gives it up on every exit. Each has an unchecked entry for sends to `self` and `super`. So upcasts, protocol-typed references and sends from blocks can't bypass the check.
+     - To share an ordinary class, wrap it: a shareable class holds it in a private field.
+   - **Re-entry traps [decided 2026-11-28].**
+     - A send that comes back into an object on the thread already running one of its messages (A → B → A) is a runtime trap. It names both messages and suggests making the callback `@[async]`. The lock word records the owning thread, so the check costs nothing uncontended.
+     - Sends to `self`/`super` use the unchecked entry and are unaffected.
+     - Not chosen: reentrant (Java), which lets a message see the object half-updated; or a silent deadlock.
+     - Cross-thread cycles (A waits on a `Task` whose body sends to A) are ordinary deadlocks. A debug-build wait-for graph check is future work.
+   - **Extensions [decided 2026-11-28].** A shareable class in the same unit takes its extensions as its own messages. An extension of an *imported* shareable class is outside code by default:
+     - it takes no turn of its own, and each send or public-field read it makes takes one;
+     - writing a public field from it is the read-only error;
+     - it can be `@[async]`.
+     
+     The author's invariants stay the author's, and no unchecked entries are exported. A multi-send extension isn't atomic; one-step work belongs in the class.
+     - **`@[shareable, extensionsInside]`** (a second attribute; an error without `shareable`): the author lets every extension run inside the object's turn, as Swift does. Extensions can then write public fields (never private ones) and send to `self` directly, and the module exports the unchecked entries for them.
+     - Subclasses inherit the setting. The extender can't switch it on: only the author knows whether the public fields have invariants. `internal` was considered and rejected, because it reads as the Swift/C# access level.
+   - **`@[async]` sends to `self` are queued [decided 2026-11-28].**
+     - `self refresh` answers a `Task` and runs after the current message, keeping the order.
+     - Waiting on such a `Task` inside the object can never finish. It traps at runtime, because a queue's `Task` records its object and `wait` checks the objects the thread holds. The obvious case in one message is `sema.waitOnOwnQueue` at compile time.
+     - Not chosen: running `self` async sends directly, which would give the same expression two meanings.
+   - **No turn is taken by** class-side messages, `init` (the object isn't shared yet) or the last release.
+   - **Queued `@[async]` messages run on the default pool,** with one pool task draining an object's queue at a time.
+   - **Interrupt handlers can't send to a shareable object [decided 2026-11-28]** (`sema.interruptCannotWait`). The interrupted thread may hold the object, and it can't finish until the handler returns. An `@[async]` send would allocate and lock. The rule is the same under every profile.
+     - **Direction for stage 6 (VMS-style):**
+       - **The main answer is a deferred send,** like a VMS fork block, a Windows DPC or a Linux bottom half. An `@[async]` send from a handler would copy its arguments into a pre-reserved slot, push lock-free onto the object's queue and answer nothing. It runs once the interrupt has returned and the object is free. It needs something to drain the queue under the freestanding profile.
+       - **The fallback is holding the object with interrupts masked**, VMS `$SETAST`/IPL and `spin_lock_irqsave`, as the `@[unsafe]` `@[spinLock]` form. Not chosen: an ordinary base with checks only on overrides, which inherited messages would bypass (Java's `synchronized` pitfall).
 7. **Low-level primitives own what they protect and are used through blocks.** They are storage attributes, like `@[weak]`:
    - `@[atomic]` on integer, `bool` and pointer fields or captured locals. Reads are atomic loads and `:=` is an atomic store. `add:`, `compare:swap:` and `exchange:` read-modify-write. `x := x + 1` on one is an error pointing to `add:`.
    - `@[mutex]`: the field can be reached only inside `use: { [v] … }` or `waitUntil: { [v] cond } then: { [v] … }`. The lock is released on every exit, including `return` and `break`, and the block parameter can't escape. The condition variable is built in: the runtime re-checks the condition, so there are no lost wake-ups and no `if`-instead-of-`while` bugs.

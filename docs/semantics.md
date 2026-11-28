@@ -104,6 +104,18 @@ An untyped literal takes its type from context: the declared type, the parameter
 - `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit, exactly as if declared in the class. For other types, see Extensions.
 - A concrete class can be subclassed only in its own module (design §5.4).
 
+**Private messages** (design §4.3): a `msg` in the `private { }` section.
+- **Instance messages:** they can be sent only to `self` or `super`, from the class's code, its subclasses' code or its same-unit extensions. Any other receiver is `sema.privateMessage`, even another instance of the same class.
+- **Class-side (`@[static]`):** they can be sent only from code of the class or a subclass.
+- **Overriding:**
+  - An override must keep the visibility, in either direction (`sema.overrideMismatch`).
+  - A private message dispatches like any other: `self step: n` in a base message reaches a subclass's private override through the vtable.
+- **Not allowed:**
+  - meeting a protocol requirement (`sema.privateMessage`);
+  - `@[private]` written in source (`sema.invalidAttribute`): the section is the only way to declare one.
+- **Interfaces:** an exported class's private messages are written marked `@[private]`, so importers keep the same vtable layout but can't send them.
+- **Reflection:** `c messages` doesn't list them, and `perform:` reports `sema.unknownMessage`.
+
 **Creating**
 There's no `new` (design §4.3a).
 - `p: Point;` constructs a `Point` with every field defaulted. This is the only form that builds a default object; there's no expression for it.

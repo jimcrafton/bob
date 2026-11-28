@@ -494,7 +494,7 @@ Node* Parser::parseClassMember()
         group->visibility = atWord("public") ? Visibility::publicScope : Visibility::privateScope;
         advance();
         advance();
-        parseList(group->fields, [this]() { return parseField(); });
+        parseList(group->fields, [this, group]() { return parseGroupMember(group->visibility); });
         expect(TokenKind::rightBrace, "'}' to close the field group");
         group->range = rangeFrom(begin);
         member = group;
@@ -508,6 +508,51 @@ Node* Parser::parseClassMember()
     member->attributes = std::move(attributes);
     member->range.begin = begin;
     return member;
+}
+
+// A `private { }` group holds fields and private messages; a `public { }` one only fields.
+Node* Parser::parseGroupMember(Visibility visibility)
+{
+    if (!atWord("msg") && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
+        return parseField();
+    }
+    uint32_t begin = current().range.begin;
+    std::vector<Attribute*> attributes;
+    if (at(TokenKind::attributeOpen)) {
+        attributes = parseAttributes();
+    }
+    if (visibility == Visibility::publicScope) {
+        diagnostics_.error(current().range, "parse.messageInPublic",
+                           "messages are public already; write 'msg' outside 'public { }', or in 'private { }' to make it private");
+    }
+    Node* member = parseMessage();
+    member->attributes = std::move(attributes);
+    member->range.begin = begin;
+    return member;
+}
+
+bool Parser::attributedMessageAhead() const
+{
+    size_t depth = 0;
+    for (size_t offset = 0;; ++offset) {
+        const Token& token = peek(offset);
+        if (token.kind == TokenKind::endOfFile) {
+            return false;
+        }
+        if (token.kind == TokenKind::attributeOpen || token.kind == TokenKind::leftBracket) {
+            ++depth;
+        }
+        else if (token.kind == TokenKind::rightBracket) {
+            if (depth == 0) {
+                return false;
+            }
+            --depth;
+            if (depth == 0) {
+                const Token& next = peek(offset + 1);
+                return next.kind == TokenKind::identifier && next.text == "msg";
+            }
+        }
+    }
 }
 
 Node* Parser::parseField()

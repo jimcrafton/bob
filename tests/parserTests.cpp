@@ -537,3 +537,20 @@ TEST(Parser, EmptyInputReportsMissingBody)
     EXPECT_NE(parsed->diagnosticsText().find("parse.expected"), std::string::npos);
     ASSERT_NE(parsed->unit.unit, nullptr);
 }
+
+TEST(Parser, PrivateSectionTakesMessages)
+{
+    auto parsed = parse("{ class C { private { n: int32; @[static] msg seed [int32] { return 1; } msg bump { } } msg go { } } }");
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    ASSERT_EQ(classDecl->members.size(), 2u);
+    auto group = static_cast<bob::ast::FieldGroup*>(classDecl->members[0]);
+    ASSERT_EQ(group->fields.size(), 3u);
+    EXPECT_EQ(group->fields[0]->kind, bob::ast::NodeKind::fieldDecl);
+    EXPECT_EQ(group->fields[1]->kind, bob::ast::NodeKind::messageDecl);
+    EXPECT_EQ(group->fields[1]->attributes.size(), 1u);
+    EXPECT_EQ(group->fields[2]->kind, bob::ast::NodeKind::messageDecl);
+
+    auto inPublic = parse("{ class C { public { msg go { } } } }");
+    EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
+}

@@ -291,6 +291,7 @@ void Analyzer::checkUnambiguous(const std::string& name, SourceRange range)
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)
 {
     message->imported = true;
+    message->isPrivate = hasAttribute(decl, "private");
     message->paramEscapes.assign(message->params.size(), false);
     std::stringstream keeps(stringAttribute(decl, "keeps"));
     std::string name;

@@ -1298,6 +1298,50 @@ TEST(Semantic, AsyncMessages)
     EXPECT_NE(instance->text().find("would let another task use 'self' (a 'C')"), std::string::npos) << instance->text();
 }
 
+TEST(Semantic, PrivateMessages)
+{
+    const char* cache = "class Cache {\n"
+                        "    public { size: int32 := 0; }\n"
+                        "    private {\n"
+                        "        hits: int32 := 0;\n"
+                        "        msg bump: n:int32 { hits := hits + n; }\n"
+                        "        @[static] msg seed [int32] { return 7; }\n"
+                        "    }\n"
+                        "    msg touch [int32] { self bump: 1; return hits + Cache seed; }\n"
+                        "}\n"
+                        "class Big inherits Cache {\n"
+                        "    private { msg bump: n:int32 { super bump: n + 1; } }\n"
+                        "    msg twice { self bump: 2; }\n"
+                        "}\n";
+    auto clean = analyzeMain("c: Cache;\nreturn c touch;", "", cache);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_TRUE(clean->model.classNamed("Cache")->methods.at("bump:")->isPrivate);
+    EXPECT_FALSE(clean->model.classNamed("Cache")->methods.at("touch")->isPrivate);
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"c: Cache;\nc bump: 1;\nreturn 0;", "", "sema.privateMessage", "'bump:' is a private message of 'Cache'"},
+        {"return Cache seed;", "", "sema.privateMessage", "private class-side message of 'Cache'"},
+        {"return 0;", "class Other { msg poke: c:Cache { c bump: 1; } }", "sema.privateMessage", "only its own messages can send it"},
+        {"return 0;", "class Loud inherits Cache { msg bump: n:int32 { } }", "sema.overrideMismatch", "so it must be private too"},
+        {"return 0;", "class Quiet inherits Cache { private { msg touch [int32] { return 0; } } }", "sema.overrideMismatch",
+         "so it must be public too"},
+        {"return 0;", "@[protocol] class P { msg go; }\nclass Q implements P { private { msg go { } } }", "sema.privateMessage",
+         "required by protocol 'P'"},
+        {"return 0;", "class R { @[private] msg go { } }", "sema.invalidAttribute", "'private { }' section"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", std::string(cache) + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, Extensions)
 {
     auto clean = analyzeMain("s := Size w: 2 h: 3;\n"

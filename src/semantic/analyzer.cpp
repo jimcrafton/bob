@@ -658,7 +658,10 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isProtocolDefault = info->isProtocol && hasBody;
     message->isRequired = info->isProtocol && !hasBody;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private"});
+    if (!importing() && hasAttribute(decl, "private")) {
+        error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
+    }
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + decl->selector;
     message->origin = info->origin;
@@ -695,6 +698,20 @@ void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& me
     for (const Node* member : members) {
         if (auto message = nodeCast<MessageDecl>(member)) {
             declareMethod(info, message);
+            continue;
+        }
+        auto group = nodeCast<FieldGroup>(member);
+        if (group == nullptr || info->isProtocol) {
+            continue;
+        }
+        for (const Node* node : group->fields) {
+            auto message = nodeCast<MessageDecl>(node);
+            if (message == nullptr) {
+                continue;
+            }
+            if (MessageInfo* declared = declareMethod(info, message)) {
+                declared->isPrivate = group->visibility == Visibility::privateScope;
+            }
         }
     }
 }
@@ -733,6 +750,11 @@ void Analyzer::completeClass(ClassInfo* info)
                       "'" + message->selector + "' overrides '" + inherited->owner->name + " " + message->selector +
                           "' and must have the same parameter and return types");
             }
+            else if (inherited != nullptr && !inherited->isCopy && inherited->isPrivate != message->isPrivate) {
+                error(message->decl->selectorRange, "sema.overrideMismatch",
+                      "'" + message->selector + "' overrides " + (inherited->isPrivate ? "a private" : "a public") + " message of '" +
+                          inherited->owner->name + "', so it must be " + (inherited->isPrivate ? "private too" : "public too"));
+            }
         }
 
         std::vector<ClassInfo*> pending(info->protocols.begin(), info->protocols.end());
@@ -762,6 +784,10 @@ void Analyzer::completeClass(ClassInfo* info)
                 else if (!sameSignature(found, declared)) {
                     error(found->decl->selectorRange, "sema.overrideMismatch",
                           "'" + selector + "' must match the declaration in protocol '" + protocol->name + "'");
+                }
+                else if (found->isPrivate) {
+                    error(found->decl->selectorRange, "sema.privateMessage",
+                          "'" + selector + "' is required by protocol '" + protocol->name + "', which anyone can send it through, so it can't be private");
                 }
             }
         }
@@ -860,6 +886,14 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
                   info->name + " interruptEntry: \"" + selector.substr(0, selector.find(':')) + "\"'");
         return types_.error();
     }
+    if (target->isPrivate && (currentClass() == nullptr || !currentClass()->isKindOf(info))) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.privateMessage",
+              "'" + selector + "' is a private class-side message of '" + info->name + "'; only the messages of '" + info->name + "' can send it");
+        return types_.error();
+    }
     ensureChecked(target);
     noteCall(send, target);
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -933,6 +967,14 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     }
     if (!target->isInstance) {
         error(selectorRange, "sema.unknownMessage", "'" + selector + "' is a class-side message; send it to '" + info->name + "'");
+        return types_.error();
+    }
+    if (target->isPrivate && !isSuper && receiverNode->kind != NodeKind::selfExpr) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.privateMessage",
+              "'" + selector + "' is a private message of '" + target->owner->name + "'; only its own messages can send it, to 'self'");
         return types_.error();
     }
     ensureChecked(target);

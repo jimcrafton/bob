@@ -39,7 +39,8 @@ item        = [attributes] ( namespace | class | record | enum | typeAlias | ext
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName] ['implements' typeName {',' typeName}]
               '{' {classMember} '}'
-classMember = [attributes] ( ('public' | 'private') '{' {field} '}' | message )
+classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
+              # a message in 'public { }' is parse.messageInPublic: messages are public already
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {identifier [':=' expression] ';'} '}'

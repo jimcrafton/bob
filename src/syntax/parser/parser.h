@@ -77,6 +77,8 @@ private:
     ast::Node* parseEnumMember();
     ast::Node* parseTypeAlias();
     ast::Node* parseField();
+    ast::Node* parseGroupMember(ast::Visibility visibility);
+    bool attributedMessageAhead() const;
     ast::Node* parseMessage();
     ast::Node* parseTypeNameNode();
     void parseTypeNameList(std::vector<ast::Node*>& out);

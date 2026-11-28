@@ -236,7 +236,9 @@ std::vector<ChildRef> childrenOf(const Node* node)
         break;
     }
     case NodeKind::fieldGroup:
-        addAll(out, "field", static_cast<const FieldGroup*>(node)->fields);
+        for (Node* member : static_cast<const FieldGroup*>(node)->fields) {
+            addOne(out, member->kind == NodeKind::messageDecl ? "message" : "field", member);
+        }
         break;
     case NodeKind::fieldDecl: {
         auto n = static_cast<const FieldDecl*>(node);
