@@ -124,6 +124,49 @@ bool bobTaskIsDone(void* object)
     return static_cast<BobTask*>(object)->done != 0;
 }
 
+// Used only by the code that runs the `Tasks run:` block, so it needs no lock.
+struct BobTaskGroup {
+    void** tasks;
+    uint32_t count;
+    uint32_t capacity;
+};
+
+void* bobTaskGroupCreate()
+{
+    auto* group = static_cast<BobTaskGroup*>(platformAllocate(sizeof(BobTaskGroup)));
+    group->tasks = nullptr;
+    group->count = 0;
+    group->capacity = 0;
+    return group;
+}
+
+void bobTaskGroupAdd(void* object, void* task)
+{
+    auto* group = static_cast<BobTaskGroup*>(object);
+    if (group->count == group->capacity) {
+        uint32_t capacity = group->capacity == 0 ? 8 : group->capacity * 2;
+        uint64_t size = uint64_t(capacity) * sizeof(void*);
+        void* grown = group->tasks == nullptr ? platformAllocate(size) : platformReallocate(group->tasks, size);
+        group->tasks = static_cast<void**>(grown);
+        group->capacity = capacity;
+    }
+    bobRetain(task);
+    group->tasks[group->count++] = task;
+}
+
+void bobTaskGroupWait(void* object)
+{
+    auto* group = static_cast<BobTaskGroup*>(object);
+    for (uint32_t i = 0; i < group->count; ++i) {
+        bobTaskWait(group->tasks[i], -1);
+        bobRelease(group->tasks[i]);
+    }
+    if (group->tasks != nullptr) {
+        platformFree(group->tasks);
+    }
+    platformFree(group);
+}
+
 // At exit: let finished tasks complete their last release; true when no task
 // is still running (only then does the leak report mean anything).
 bool bobTasksQuiesce()

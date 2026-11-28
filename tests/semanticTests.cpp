@@ -1225,6 +1225,43 @@ TEST(Semantic, TasksAndDurations)
     }
 }
 
+TEST(Semantic, TaskGroups)
+{
+    auto clean = analyzeMain("r := Tasks run: { [g]\n"
+                             "    a := g start: { 2 };\n"
+                             "    for i in 1 to: 3 { g start: { i * 2 }; }\n"
+                             "    a wait\n"
+                             "};\n"
+                             "Tasks run: { [g] };\n"
+                             "return r;");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "r")->type, clean->model.types.int32());
+    EXPECT_EQ(localNamed(*clean, "a")->type, clean->model.types.taskOf(clean->model.types.int32()));
+    EXPECT_EQ(clean->model.startedBlocks.size(), 2u);
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"Tasks run: { 1 }; return 0;", "sema.inlinedNeedsBlock", "a block literal with one parameter, the group"},
+        {"Tasks start: { 1 }; return 0;", "sema.unknownMessage", "'Tasks' doesn't understand 'start:'"},
+        {"Tasks run: { [g] g wait; }; return 0;", "sema.unknownMessage", "a task group understands 'start: { … }'"},
+        {"Tasks run: { [g] b := { g start: { 1 }; }; b value; }; return 0;", "sema.groupOutsideRun", "directly inside its 'Tasks run:' block"},
+        {"Tasks run: { [g] g start: { g start: { 1 } }; }; return 0;", "sema.notShareable", "a group belongs to its 'Tasks run:' block"},
+        {"Tasks run: { [g] b := { 1 }; g start: b; }; return 0;", "sema.startNeedsBlock", "'start:' needs a block literal"},
+        {"c: C; Tasks run: { [g] g start: { c n }; }; return 0;", "sema.notShareable", "it's an object"},
+        {"n := 1; Tasks run: { [g] g start: { n := 2; }; }; return 0;", "sema.startedBlockAssigns", "own copy of 'n'"},
+        {"x: Tasks; return 0;", "sema.notAValue", "exists only as the parameter of 'Tasks run:"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", "class C { public { n: int32; } }");
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, Extensions)
 {
     auto clean = analyzeMain("s := Size w: 2 h: 3;\n"

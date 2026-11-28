@@ -442,7 +442,7 @@ private:
             return result;
         }
         if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall || send.kind == SendKind::staticCall ||
-            send.kind == SendKind::classStaticCall) {
+            send.kind == SendKind::classStaticCall || send.kind == SendKind::extensionCall) {
             if (!target->isRequired) {
                 result.push_back(target);
             }
@@ -499,7 +499,8 @@ private:
         case SendKind::dynamicSend:
         case SendKind::superCall:
         case SendKind::staticCall:
-        case SendKind::classStaticCall: {
+        case SendKind::classStaticCall:
+        case SendKind::extensionCall: {
             std::vector<const MessageInfo*> targets = implementations(*send);
             bool selfKept = targets.empty();
             std::vector<bool> kept(arguments.size(), targets.empty());
@@ -683,6 +684,15 @@ private:
             // As for a C import: C is trusted not to keep a pointer it's given (the call is unsafe).
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
+            return;
+        case SendKind::taskOperation:
+            if (send->op == "run:") {
+                // `Tasks run: { [group] … }` runs its block in place.
+                walkInlined(arguments[0], carriesEscape(send->resultType) ? effect : noEffect(), false);
+                return;
+            }
+            walkExpression(receiver, escapeEffect("used here"));
+            walkArguments(escapeEffect("stored in a container"));
             return;
         default:
             // Everything else (arithmetic, strings, containers ...) never takes an

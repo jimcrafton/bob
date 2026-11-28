@@ -83,6 +83,11 @@ int64_t bobClockWallNanoseconds();
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
 bool bobTaskIsDone(void* task);
+// `Tasks run: { [group] … }`: a group holds a reference to each task added to it;
+// wait waits for all of them, lets go of them and frees the group.
+void* bobTaskGroupCreate();
+void bobTaskGroupAdd(void* group, void* task);
+void bobTaskGroupWait(void* group);
 // For the exit path: waits for finished tasks to let go; false while any still runs.
 bool bobTasksQuiesce();
 

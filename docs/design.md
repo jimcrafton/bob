@@ -1197,7 +1197,7 @@ Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Inst
 
 The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
 
-### 10.4 Concurrency **[Decided 2026-11-28; stage 1 built, stages 2–6 to come]**
+### 10.4 Concurrency **[Decided 2026-11-28; stages 1–2 built, stages 3–6 to come]**
 ```
 t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
 r := t wait;                                       # waits for the result
@@ -1234,7 +1234,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
 
 **Stages:**
 1. Threads, `Task`, `start`/`wait`/timeouts, `Duration`, and the capture check for started blocks (**built**).
-2. `Tasks run:`.
+2. `Tasks run:` (**built**). The block is inlined, and its value is the send's value. The group parameter can only start tasks (`group start: { … }`, same rules as `start`) directly in that block. It can't be stored, passed or captured. Every way out of the block waits for the group's tasks: the end, `return`, `break` and `continue`.
 3. `@[async]`.
 4. `@[shareable]`.
 5. The full sharing check, including message arguments and results.

@@ -282,6 +282,17 @@ private:
     // Tasks and durations (codegenTasks.cpp, design §10.4).
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
+    llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType);
+    // Groups of the `Tasks run:` blocks being emitted in this function, innermost
+    // last, with how many loops were open when each began: leaving the block by
+    // `return`, `break` or `continue` waits for the groups it leaves.
+    struct OpenGroup {
+        const sema::LocalInfo* local;
+        llvm::Value* group;
+        size_t loops;
+    };
+    std::vector<OpenGroup> groups_;
+    void waitForGroups(size_t loopsKept, bool all);
     // Console, Clock and File sends (codegenIo.cpp, design §10.3).
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,

@@ -312,10 +312,18 @@ private:
     void checkInterruptHandlers();
     // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
     const Type* checkTaskUnary(const UnarySend* send, const Type* receiver);
-    const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver);
+    const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     // Why `type` can't cross into another task, or empty when it can (design §10.4 decision 5).
     std::string notShareable(const Type* type);
     void checkStartedBlock(const BlockLiteral* literal, const BlockInfo* info);
+    // `{ … } start` and `group start: { … }`: the block must be a literal without
+    // parameters; answers its Task type (or the error type).
+    const Type* checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example);
+    // `Tasks run: { [group] … }` (stage 2): inlined; waits for the group's tasks on every exit.
+    const Type* checkTasksRun(const KeywordSend* send, const Type* expected);
+    // Each group parameter and the function it belongs to: `group start:` must be sent
+    // there, not from inside another block that could outlive the group.
+    std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);

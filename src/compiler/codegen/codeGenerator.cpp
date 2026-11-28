@@ -628,6 +628,7 @@ void Generator::releaseLocals()
 // other paths) and owned locals, then return.
 void Generator::emitReturn(llvm::Value* value)
 {
+    waitForGroups(0, true);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
     }
@@ -648,6 +649,7 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     environment_ = nullptr;
     slots_.clear();
     loops_.clear();
+    groups_.clear();
     temporaries_.clear();
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     createSlots(locals);
@@ -700,6 +702,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::console:
     case TypeKind::clock:
     case TypeKind::task:
+    case TypeKind::taskGroup:
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::nilType:
@@ -996,9 +999,11 @@ void Generator::emitStatement(const Node* statement)
         emitFor(static_cast<const ForStmt*>(statement));
         break;
     case NodeKind::breakStmt:
+        waitForGroups(loops_.size(), false);
         builder_.CreateBr(loops_.back().breakTarget);
         break;
     case NodeKind::continueStmt:
+        waitForGroups(loops_.size(), false);
         builder_.CreateBr(loops_.back().continueTarget);
         break;
     case NodeKind::caseStmt:
@@ -1630,6 +1635,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::Value* savedEnvironment = environment_;
     auto savedSlots = std::move(slots_);
     auto savedLoops = std::move(loops_);
+    auto savedGroups = std::move(groups_);
+    groups_.clear();
     auto savedTemporaries = std::move(temporaries_);
     auto savedStack = std::move(stackSlots_);
     stackSlots_.clear();
@@ -1662,6 +1669,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_ = savedEnvironment;
     slots_ = std::move(savedSlots);
     loops_ = std::move(savedLoops);
+    groups_ = std::move(savedGroups);
     temporaries_ = std::move(savedTemporaries);
     stackSlots_ = std::move(savedStack);
     builder_.restoreIP(savedPoint);

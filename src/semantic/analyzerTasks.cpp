@@ -57,6 +57,8 @@ std::string Analyzer::notShareable(const Type* type)
     case TypeKind::pointer:
     case TypeKind::slice:
         return "it points at memory another task could change";
+    case TypeKind::taskGroup:
+        return "a group belongs to its 'Tasks run:' block; give the task its own 'Tasks run:' for nested work";
     case TypeKind::array:
     case TypeKind::set:
     case TypeKind::dictionary:
@@ -160,25 +162,16 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
         return nullptr;
     }
     if (isBlock(type) && selector == "start") {
-        auto literal = nodeCast<BlockLiteral>(send->receiver);
-        if (literal == nullptr || !literal->params.empty()) {
-            error(send->receiver, "sema.startNeedsBlock",
-                  "'start' needs a block literal without parameters, such as '{ self crunch: chunk } start', so the compiler can check what it uses");
-            return types_.error();
+        const Type* task = checkStartedLiteral(send->receiver, type, "start", "{ self crunch: chunk } start");
+        if (task != types_.error()) {
+            addSend(send, SendKind::taskOperation, selector, receiver, task);
         }
-        const BlockInfo* info = model_.blockOf(literal);
-        const Type* result = type->result != nullptr ? canonical(type->result) : types_.voidType();
-        std::string why = notShareable(result);
-        if (!why.empty()) {
-            error(send->receiver, "sema.notShareable", "a started block can't answer a '" + typeName(result) + "': " + why);
-        }
-        if (info != nullptr) {
-            model_.startedBlocks.insert(info);
-            checkStartedBlock(literal, info);
-        }
-        const Type* task = types_.taskOf(result);
-        addSend(send, SendKind::taskOperation, selector, receiver, task);
         return task;
+    }
+    if (type->kind == TypeKind::taskGroup || (type->kind == TypeKind::meta && type->instance == types_.taskGroup())) {
+        error(send->selectorRange, "sema.unknownMessage",
+              type->kind == TypeKind::meta ? "'Tasks' understands 'run: { [group] … }'" : "a task group understands 'start: { … }'");
+        return types_.error();
     }
     if (!isTask(type)) {
         return nullptr;
@@ -195,13 +188,107 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     return types_.error();
 }
 
-const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* receiver)
+const Type* Analyzer::checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example)
+{
+    auto literal = nodeCast<BlockLiteral>(blockNode);
+    if (literal == nullptr || !literal->params.empty()) {
+        error(blockNode, "sema.startNeedsBlock",
+              std::string("'") + selector + "' needs a block literal without parameters, such as '" + example +
+                  "', so the compiler can check what it uses");
+        return types_.error();
+    }
+    const BlockInfo* info = model_.blockOf(literal);
+    const Type* result = blockType->result != nullptr ? canonical(blockType->result) : types_.voidType();
+    std::string why = notShareable(result);
+    if (!why.empty()) {
+        error(blockNode, "sema.notShareable", "a started block can't answer a '" + typeName(result) + "': " + why);
+    }
+    if (info != nullptr) {
+        model_.startedBlocks.insert(info);
+        checkStartedBlock(literal, info);
+    }
+    return types_.taskOf(result);
+}
+
+// The block runs in place with a fresh group; `group start: { … }` starts a task
+// in it, and the group waits for all of them when the block is left, however
+// it's left (the end, `return`, `break`, `continue`).
+const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expected)
+{
+    auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
+    if (literal == nullptr || literal->params.size() != 1) {
+        check(send->arguments[0], nullptr);
+        error(send->arguments[0], "sema.inlinedNeedsBlock",
+              "'Tasks run:' needs a block literal with one parameter, the group: 'Tasks run: { [group] group start: { … }; }'");
+        return types_.error();
+    }
+    auto param = static_cast<const BlockParam*>(literal->params[0]);
+    if (param->type != nullptr && resolveType(param->type) != types_.taskGroup()) {
+        error(param, "sema.typeMismatch", "the parameter of 'Tasks run:' is the task group, a 'Tasks'");
+    }
+    BlockInfo* info = newBlockInfo(literal, true);
+    pushScope();
+    LocalInfo* group = declareLocal(param->name, types_.taskGroup(), param, param->range);
+    group->readOnly = true;
+    info->params.push_back(group);
+    model_.localRefs[param->id] = group;
+    taskGroupHomes_[group] = context_.block;
+    const Type* value = checkBlockValue(literal->statements, expected, false);
+    popScope();
+    remember(literal, value);
+    addSend(send, SendKind::taskOperation, send->selector, types_.taskGroup(), value);
+    return value;
+}
+
+const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* type = canonical(receiver);
+    const std::string& selector = send->selector;
+    if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
+        if (selector == "run:") {
+            return checkTasksRun(send, expected);
+        }
+        for (const Node* argument : send->arguments) {
+            check(argument, nullptr);
+        }
+        error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
+              "'Tasks' doesn't understand '" + selector + "'; it understands 'run: { [group] … }'");
+        return types_.error();
+    }
+    if (type->kind == TypeKind::taskGroup) {
+        const Type* block = check(send->arguments[0], nullptr);
+        if (selector != "start:") {
+            for (size_t i = 1; i < send->arguments.size(); ++i) {
+                check(send->arguments[i], nullptr);
+            }
+            error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
+                  "a task group doesn't understand '" + selector + "'; it understands 'start: { … }'");
+            return types_.error();
+        }
+        const LocalInfo* group = model_.localOf(send->receiver);
+        auto home = group != nullptr ? taskGroupHomes_.find(group) : taskGroupHomes_.end();
+        if (home == taskGroupHomes_.end() || home->second != context_.block) {
+            error(send->receiver, "sema.groupOutsideRun",
+                  "'start:' must be sent to the group directly inside its 'Tasks run:' block (inlined blocks such as 'do:' and 'ifTrue:' count), "
+                  "not from another block, which could outlive the group");
+            return types_.error();
+        }
+        if (block == types_.error()) {
+            return types_.error();
+        }
+        if (!isBlock(block)) {
+            error(send->arguments[0], "sema.startNeedsBlock", "'start:' needs a block literal without parameters, such as 'group start: { self crunch: chunk }'");
+            return types_.error();
+        }
+        const Type* task = checkStartedLiteral(send->arguments[0], canonical(block), "start:", "group start: { self crunch: chunk }");
+        if (task != types_.error()) {
+            addSend(send, SendKind::taskOperation, selector, canonical(block), task);
+        }
+        return task;
+    }
     if (!isTask(type)) {
         return nullptr;
     }
-    const std::string& selector = send->selector;
     const Type* result = canonical(type->inner);
     bool none = result->kind == TypeKind::voidType;
     // A bare literal would be nanoseconds, which nobody means: ask for the unit.

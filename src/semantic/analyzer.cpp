@@ -1413,6 +1413,10 @@ bool Analyzer::requireValueType(const Node* node, const Type* type)
         unsupported(node, "the type '" + type->name + "'", type->name == "int128" || type->name == "uint128" ? "a later phase" : "phase 9");
         return false;
     }
+    if (type->kind == TypeKind::taskGroup) {
+        error(node, "sema.notAValue", "a task group exists only as the parameter of 'Tasks run: { [group] … }'; it can't be stored or passed");
+        return false;
+    }
     return true;
 }
 
@@ -2704,7 +2708,7 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     if (const Type* result = checkIoKeyword(send, receiver)) {
         return result;
     }
-    if (const Type* result = checkTaskKeyword(send, receiver)) {
+    if (const Type* result = checkTaskKeyword(send, receiver, expected)) {
         return result;
     }
     if (const Type* result = checkPointerKeyword(send, receiver)) {

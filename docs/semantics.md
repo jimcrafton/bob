@@ -680,7 +680,7 @@ spent := Clock nanosecondsToRun: { self work };
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code comes back in a stack slot, and the result branches on it. The OS work is `platform.h`'s (`docs/porting.md`).
 
-## Tasks and durations (design §10.4, stage 1)
+## Tasks and durations (design §10.4, stages 1–2)
 ```
 t := { self sumTo: n } start;                  # Task of: int64, running on another thread
 total := t wait;                               # blocks until done
@@ -695,6 +695,22 @@ jobs: array of: [Task of: string];
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, and `Task`s;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices.
 - `{ … } value` still runs a block in place.
+
+**`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
+```
+total := Tasks run: { [group]
+    a := group start: { self sumTo: n };
+    b := group start: { self sumTo: m };
+    a wait + b wait
+};
+```
+- **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). Its value, when it ends in an expression, is the send's value.
+- **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
+- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `ifTrue:` count. From another block it is `sema.groupOutsideRun`.
+  - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
+  - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
+- **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
+- Runtime: `bobTaskGroupCreate`, `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it, frees the group). The group is used only by the code running the block, so it takes no lock.
 
 **`Task of: T`** is a reference-counted value: it can be held in variables, fields, containers and optionals (`[Task of: T]?` is one word).
 - `t wait`: blocks until the task is done and answers its result (a copy, so every `wait` gets its own reference; waiting again is fine).

@@ -67,6 +67,9 @@ enum class TypeKind : uint8_t {
     // `Task of: T` (design §10.4): a block running on another thread; `inner` is T
     // (void for a task with no result). Reference counted, like an object.
     task,
+    // `Tasks`: the receiver of `Tasks run:`, and the type of its block's group
+    // parameter, which exists only inside that block (not a value).
+    taskGroup,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -170,6 +173,7 @@ public:
     const Type* cpu() const { return cpu_; }
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
+    const Type* taskGroup() const { return taskGroup_; }
     // `Duration`: a distinct int64 of nanoseconds (design §10.4).
     const Type* duration() const { return duration_; }
     const Type* taskOf(const Type* result);
@@ -202,6 +206,7 @@ private:
     const Type* cpu_ = nullptr;
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;
+    const Type* taskGroup_ = nullptr;
     const Type* duration_ = nullptr;
     std::unordered_map<const Type*, const Type*> metaInfos_;
     std::map<std::vector<const Type*>, const Type*> blockShapes_;

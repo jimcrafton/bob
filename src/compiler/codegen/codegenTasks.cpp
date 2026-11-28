@@ -45,8 +45,68 @@ llvm::Function* Generator::emitTaskThunk(const Type* blockType)
     return thunk;
 }
 
+// bobTaskStart for a block value (borrowed): answers the task (+1).
+llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    const Type* resultType = sema::canonical(blockType->result);
+    bool none = resultType->kind == TypeKind::voidType;
+    uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
+    llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
+    llvm::Function* start = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, builder_.getInt64Ty(), ptr});
+    return builder_.CreateCall(start, {emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
+                                       builder_.getInt64(size), descriptor});
+}
+
+// Waits for (and frees) the open groups a jump leaves: those begun inside the
+// innermost `loopsKept` loops' bodies, or every one for a return.
+void Generator::waitForGroups(size_t loopsKept, bool all)
+{
+    llvm::Function* wait = runtimeFunction("bobTaskGroupWait", builder_.getVoidTy(), {builder_.getPtrTy()});
+    for (auto it = groups_.rbegin(); it != groups_.rend(); ++it) {
+        if (!all && it->loops < loopsKept) {
+            break;
+        }
+        builder_.CreateCall(wait, {it->group});
+    }
+}
+
 llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& send)
 {
+    if (send.op == "run:") {
+        auto keyword = static_cast<const KeywordSend*>(node);
+        auto literal = static_cast<const BlockLiteral*>(keyword->arguments[0]);
+        llvm::Value* group = builder_.CreateCall(runtimeFunction("bobTaskGroupCreate", builder_.getPtrTy(), {}), {}, "group");
+        groups_.push_back({model_.blockOf(literal)->params[0], group, loops_.size()});
+        const Type* answer = sema::canonical(send.resultType);
+        size_t mark = temporaries_.size();
+        llvm::Value* value = nullptr;
+        if (answer->kind == TypeKind::voidType) {
+            emitStatements(literal->statements);
+        }
+        else {
+            value = emitInlinedBody(literal, answer);
+        }
+        flushTemporaries(mark);
+        groups_.pop_back();
+        if (!blockTerminated()) {
+            builder_.CreateCall(runtimeFunction("bobTaskGroupWait", builder_.getVoidTy(), {builder_.getPtrTy()}), {group});
+        }
+        return value;
+    }
+    if (send.op == "start:") {
+        auto keyword = static_cast<const KeywordSend*>(node);
+        const sema::LocalInfo* local = model_.localOf(keyword->receiver);
+        llvm::Value* group = nullptr;
+        for (const OpenGroup& open : groups_) {
+            if (open.local == local) {
+                group = open.group;
+            }
+        }
+        llvm::Value* task = emitStartTask(emitAs(keyword->arguments[0], send.operandType), sema::canonical(send.operandType));
+        builder_.CreateCall(runtimeFunction("bobTaskGroupAdd", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy()}), {group, task});
+        return task;
+    }
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* i64 = builder_.getInt64Ty();
     const std::string& op = send.op;
@@ -77,14 +137,7 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         return builder_.CreateExtractValue(product, {0});
     }
     if (op == "start") {
-        llvm::Value* block = emitAs(receiver, send.operandType);
-        const Type* resultType = sema::canonical(operand->result);
-        bool none = resultType->kind == TypeKind::voidType;
-        uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
-        llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(builder_.getPtrTy())) : elementDescriptor(resultType);
-        llvm::Function* start = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, i64, ptr});
-        return builder_.CreateCall(start, {emitTaskThunk(operand), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
-                                           builder_.getInt64(size), descriptor});
+        return emitStartTask(emitAs(receiver, send.operandType), operand);
     }
 
     llvm::Value* task = emitAs(receiver, send.operandType);

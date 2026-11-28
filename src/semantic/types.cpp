@@ -56,6 +56,8 @@ TypeTable::TypeTable()
     builtins_["Clock"] = clock_;
     duration_ = distinct(integer(64, true), "Duration");
     builtins_["Duration"] = duration_;
+    taskGroup_ = own({TypeKind::taskGroup, "Tasks"});
+    builtins_["Tasks"] = taskGroup_;
 
     const char* viewNames[] = {"string bytes", "string codepoints", "string graphemes"};
     const Type* viewElements[] = {integer(8, false), character_, string_};
