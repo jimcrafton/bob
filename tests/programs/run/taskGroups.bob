@@ -1,0 +1,99 @@
+# expect-exit: 0
+program taskGroups, 0.1.0
+{
+    extends taskGroups {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg sumTo: n:int64 [int64] {
+            total: int64 := 0;
+            for i in 1 to: n {
+                total := (total + i) % 1000000007;
+            }
+            return total;
+        }
+
+        # Each task runs its own group: nested structured work.
+        @[static] msg sumHalves: n:int64 [int64] {
+            return Tasks run: { [group]
+                low := group start: { self sumTo: n / 2 };
+                high := group start: { self sumTo: n };
+                low wait + high wait
+            };
+        }
+
+        # Leaving by return still waits for the group's tasks.
+        @[static] msg startAndReturn [Task of: int64] {
+            Tasks run: { [group]
+                t := group start: { self sumTo: 20000000 };
+                return t;
+            };
+            return { 0i64 } start;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            # The block's value is the value of 'Tasks run:'.
+            total := Tasks run: { [group]
+                a := group start: { self sumTo: 1000 };
+                b := group start: { self sumTo: 2000 };
+                a wait + b wait
+            };
+            failures := failures + (self check: total = 500500 + 2001000 id: 1);
+
+            # Fan out; when the block ends every task is done, without waiting on each.
+            jobs: array of: [Task of: int64];
+            Tasks run: { [group]
+                for i in 1 to: 8 {
+                    jobs add: (group start: { self sumTo: 2000000 + i });
+                }
+            };
+            done := 0;
+            for job in jobs {
+                if (job isDone) {
+                    done := done + 1;
+                }
+            }
+            failures := failures + (self check: done = 8 id: 2);
+
+            # Tasks that run groups of their own.
+            nested := Tasks run: { [group]
+                x := group start: { self sumHalves: 100 };
+                y := group start: { self sumHalves: 10 };
+                x wait + y wait
+            };
+            failures := failures + (self check: nested = 1275 + 5050 + 15 + 55 id: 3);
+
+            # return, break and continue leave the block only after its tasks finish.
+            early := self startAndReturn;
+            failures := failures + (self check: early isDone id: 4);
+
+            kept: array of: [Task of: int64];
+            for i in 1 to: 3 {
+                Tasks run: { [group]
+                    kept add: (group start: { self sumTo: 10000000 });
+                    if (i = 2) {
+                        break;
+                    }
+                    continue;
+                };
+            }
+            finished := 0;
+            for k in kept {
+                if (k isDone) {
+                    finished := finished + 1;
+                }
+            }
+            failures := failures + (self check: kept count = 2 and finished = 2 id: 5);
+
+            # Tasks without results, and an empty group.
+            Tasks run: { [group]
+                group start: { unused := self sumTo: 1000; };
+            };
+            Tasks run: { [group] };
+            return failures;
+        }
+    }
+}
