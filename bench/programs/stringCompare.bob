@@ -1,0 +1,21 @@
+# bench: 4,000,000 = tests between 2,000 strings that share a 40-byte prefix
+program stringCompare, 1.0.0
+{
+    extends stringCompare {
+        @[static] msg main: args:array [int32] {
+            words: array of: string;
+            for i in 1 to: 2000 {
+                words add: "a-fairly-long-shared-prefix-for-testing-" + (i % 1000) printString;
+            }
+            same: int64 := 0;
+            for a in words {
+                for b in words {
+                    if a = b {
+                        same := same + 1;
+                    }
+                }
+            }
+            return (same % 1000003) asInt32;
+        }
+    }
+}

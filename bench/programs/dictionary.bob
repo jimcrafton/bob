@@ -1,0 +1,26 @@
+# bench: dictionary (string keys): build 200,000 keys "key<i>", insert them, then 10 lookup passes
+program dictionary, 1.0.0
+{
+    extends dictionary {
+        @[static] msg main: args:array [int32] {
+            count: int64 := 200000;
+            keys: array of: string;
+            for i in 1 to: count {
+                keys add: "key" + i printString;
+            }
+            table: dictionary of: int64;
+            i: int64 := 0;
+            for key in keys {
+                table at: key put: i;
+                i := i + 1;
+            }
+            total: int64 := 0;
+            for pass in 1 to: 10 {
+                for key in keys {
+                    total := total + (table at: key ifAbsent: { 0 });
+                }
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

@@ -1,0 +1,20 @@
+# bench: 100,000,000 strided at: reads (bounds-checked) from a 1,000,000-element int64 array
+program arrayIndex, 1.0.0
+{
+    extends arrayIndex {
+        @[static] msg main: args:array [int32] {
+            n: int64 := 1000000;
+            items: array of: int64;
+            for i in 0 to: n - 1 {
+                items add: i;
+            }
+            total: int64 := 0;
+            for pass in 1 to: 100 {
+                for i in 0 to: n - 1 {
+                    total := total + (items at: (i * 7919 + pass) % n);
+                }
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

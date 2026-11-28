@@ -1,0 +1,14 @@
+# bench: 2,000,000 short strings built as "item " + n printString + ";" (each fits C++'s small-string buffer)
+program stringConcat, 1.0.0
+{
+    extends stringConcat {
+        @[static] msg main: args:array [int32] {
+            total: int64 := 0;
+            for i in 1 to: 2000000 {
+                s := "item " + i printString + ";";
+                total := total + s bytes count;
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

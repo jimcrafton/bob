@@ -1,0 +1,18 @@
+# bench: append 20,000,000 int64s to an empty array (no reserve), then sum them with for-in
+program arrayPush, 1.0.0
+{
+    extends arrayPush {
+        @[static] msg main: args:array [int32] {
+            n: int64 := 20000000;
+            items: array of: int64;
+            for i in 1 to: n {
+                items add: i % 1000;
+            }
+            total: int64 := 0;
+            for x in items {
+                total := total + x;
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

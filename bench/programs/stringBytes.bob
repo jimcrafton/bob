@@ -1,0 +1,20 @@
+# bench: join 200,000 pieces into one ~1.5 MB string, then walk its bytes 20 times
+program stringBytes, 1.0.0
+{
+    extends stringBytes {
+        @[static] msg main: args:array [int32] {
+            pieces: array of: string;
+            for i in 1 to: 200000 {
+                pieces add: i printString;
+            }
+            text := "," join: pieces;
+            total: int64 := 0;
+            for pass in 1 to: 20 {
+                for b in text bytes {
+                    total := total + b;
+                }
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

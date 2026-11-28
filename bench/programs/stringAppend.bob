@@ -1,0 +1,17 @@
+# bench: grow one string by appending "ab" 50,000 times with s := s + "ab", then hash its bytes
+program stringAppend, 1.0.0
+{
+    extends stringAppend {
+        @[static] msg main: args:array [int32] {
+            s := "";
+            for i in 1 to: 50000 {
+                s := s + "ab";
+            }
+            total: int64 := 0;
+            for b in s bytes {
+                total := (total * 31 + b) % 1000003;
+            }
+            return (total + s bytes count) asInt32;
+        }
+    }
+}

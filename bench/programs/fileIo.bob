@@ -1,0 +1,36 @@
+# bench: write a 64 MB file in 64 KB chunks, read it back in 64 KB chunks, then read it whole (readBytes:) ×4
+program fileIo, 1.0.0
+{
+    extends fileIo {
+        @[static] msg main: args:array [int32] {
+            path := "bobBenchFileIo.tmp";
+            chunk: array of: uint8 by: [0 to: 65535];
+            for i in 0 to: 65535 {
+                chunk at: i put: (i % 251) asUInt8;
+            }
+            out := File open: path mode: FileMode write ifFailed: { [e] return 1; };
+            for part in 1 to: 1024 {
+                out write: chunk ifFailed: { [e] return 2; };
+            }
+            out close;
+
+            total: int64 := 0;
+            inp := File open: path mode: FileMode read ifFailed: { [e] return 3; };
+            buffer: array of: uint8 by: [0 to: 65535];
+            loop {
+                n := inp readInto: buffer ifFailed: { [e] return 4; };
+                if n = 0 {
+                    break;
+                }
+                total := total + n + (buffer at: 7);
+            }
+            inp close;
+            for pass in 1 to: 4 {
+                whole := File readBytes: path ifFailed: { [e] return 5; };
+                total := total + whole count + (whole at: 1000);
+            }
+            File write: "" to: path;
+            return (total % 1000003) asInt32;
+        }
+    }
+}
