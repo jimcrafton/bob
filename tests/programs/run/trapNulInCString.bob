@@ -1,0 +1,17 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: a string passed to C contains a NUL
+program trapNulInCString, 0.1.0
+{
+    extends trapNulInCString {
+        @[extern: "C"] msg bobLength8: p:[pointer to: uint8] [int64] {
+            return @[unsafe] ((string fromCString: p) bytes count);
+        }
+        @[extern: "C", symbol: "bobLength8"] msg length: s:string [int64];
+
+        @[static] msg main: args:array [int32] {
+            # C would see only "admin".
+            n := @[unsafe] (trapNulInCString length: "admin\0.txt");
+            return n asInt32;
+        }
+    }
+}
