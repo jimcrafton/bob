@@ -9,6 +9,7 @@ set(BOB_RUNTIME_CORE_SOURCES
     core/strings.cpp
     core/tables.cpp
     core/tasks.cpp
+    core/locks.cpp
     core/unicode.cpp
 )
 # The image's own CRT pieces: what MSVC/LLVM code calls implicitly (mem*, _fltused).

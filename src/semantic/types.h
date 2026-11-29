@@ -73,6 +73,8 @@ enum class TypeKind : uint8_t {
     // `TaskPool` (design §10.4 decision 9): workers that tasks can be started on.
     // Reference counted, like an object, and shareable.
     taskPool,
+    // `Semaphore` (design §10.4 decision 7): a count of uses, shared like a TaskPool.
+    semaphore,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -178,6 +180,7 @@ public:
     const Type* clock() const { return clock_; }
     const Type* taskGroup() const { return taskGroup_; }
     const Type* taskPool() const { return taskPool_; }
+    const Type* semaphore() const { return semaphore_; }
     // `Duration`: a distinct int64 of nanoseconds (design §10.4).
     const Type* duration() const { return duration_; }
     const Type* taskOf(const Type* result);
@@ -212,6 +215,7 @@ private:
     const Type* clock_ = nullptr;
     const Type* taskGroup_ = nullptr;
     const Type* taskPool_ = nullptr;
+    const Type* semaphore_ = nullptr;
     const Type* duration_ = nullptr;
     std::unordered_map<const Type*, const Type*> metaInfos_;
     std::map<std::vector<const Type*>, const Type*> blockShapes_;
@@ -252,6 +256,9 @@ bool isSlice(const Type* type);
 bool isCFunction(const Type* type);
 bool isTask(const Type* type);
 bool isTaskPool(const Type* type);
+bool isSemaphore(const Type* type);
+// TaskPool and Semaphore: runtime objects held by one reference-counted pointer.
+bool isRuntimeHandle(const Type* type);
 bool isPort(const Type* type);
 // Never null and with no default (pointers, C functions): records and fixed arrays hold optional ones.
 bool isNonNullWord(const Type* type);

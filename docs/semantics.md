@@ -705,7 +705,7 @@ jobs: array of: [Task of: string];
 - The receiver must be a block literal without parameters (`sema.startNeedsBlock`), so the compiler can see what it uses.
 - **It copies what it captures** when it starts: the environment of a started block holds values, never shared variables. Assigning or changing (`add:`, `at:put:`, `remove…`) a captured variable inside it is `sema.startedBlockAssigns`. Changes made by the starting code after `start` aren't seen.
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
-  - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s and `TaskPool`s;
+  - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
 - **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `@[unsafe]` code is outside the check.
 - `{ … } value` still runs a block in place.
@@ -740,6 +740,60 @@ t := io start: { file read };     # Task of: string
 - **Lifetime:** when the last reference goes, the pool runs every task already queued, then its workers leave.
 - **`@[async]` sends always use the default pool.** To run one elsewhere, leave the message plain and write `io start: { self fetch: url }`.
 - Runtime: `bobTaskPoolCreate` and `bobTaskStartIn`. Freestanding programs have no threads, so a pool has no workers and `start:` runs the block in place.
+
+**`@[atomic]` and `@[mutex]` fields** (stage 6, design §10.4 decision 7) are class fields that many tasks can use at once.
+```
+class Stats {                                    # shareable: every field is @[atomic] or @[mutex]
+    public { @[atomic] hits: int64; }
+    private { @[mutex] totals: dictionary of: int64; }
+    msg hit [int64] { return hits add: 1; }
+    msg note: k:string { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
+}
+```
+- **Shareable by inference.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` (at least one) is shareable (`ClassInfo::isSynchronized`). Its messages take no turn and run on many tasks at once.
+  - With a plain field left, crossing to a task is `sema.notShareable`, naming that field.
+  - A subclass of such a class must keep every field protected (`sema.synchronizedSubclass`).
+  - Its instance messages may be `@[async]` (started on the default pool).
+  - Reflection lists none of its fields.
+- **Where they're allowed:** class fields only.
+  - On a record field or a local, they're `sema.invalidAttribute`. A started block gets a copy of a local, so there's nothing to share.
+  - They're also `sema.invalidAttribute` in a `@[shareable]` class (its turn already protects plain fields), combined with each other, or with `@[weak]`/`@[unowned]`.
+- **`@[atomic]`** holds an integer, `bool`, enum or pointer (`sema.invalidAtomic` otherwise).
+  - Every read and `:=` is a sequentially consistent atomic load or store. `bool` is a byte in memory.
+  - **One-step updates:**
+    - `f add: n` and `f subtract: n` (integers) answer the new value and trap on overflow;
+    - `f exchange: v` answers the old value;
+    - `f compare: expected swap: new` answers whether it swapped.
+    
+    They work on a bare field, on `o.f`, and through a public accessor (`stats hits add: 1`).
+  - **A two-step update** (`hits := hits + 1`, `s hits: s hits + 1`, anything that reads the field it assigns) is `sema.atomicUpdate`, pointing to `add:`.
+  - Other messages see the loaded value.
+- **`@[mutex]`** holds values only (anything shareable: numbers, strings, containers, records, optionals, shareable objects; `sema.invalidMutex` otherwise). Whatever leaves the lock is a copy.
+  - **Reached only through its lock:** naming the field anywhere but as the receiver of `use:` or `waitUntil:then:` is `sema.mutexOutsideUse`, including assigning it.
+  - **`f use: { [v] … }`** is inlined. It holds the lock while the block runs. `v` is the value, changed in place: `v add: x`, `v at:put:`, `v := new`, and field assignment for a record. The block's value is the send's value.
+  - **`f waitUntil: { [v] condition } then: { [v] … }`:**
+    - takes the lock and tests the condition;
+    - while it's false, gives the lock up until the next release, then tests again;
+    - runs the second block once the condition holds.
+    
+    Every release of the lock wakes the waiters, so there are no lost wake-ups.
+  - **Every exit unlocks:** the end, `return`, `break` and `continue`, innermost first, interleaved with `Tasks run:` groups.
+  - **Traps:**
+    - taking a lock the thread already holds (a `use:` reached from inside its own `use:`) is `lockReentry`;
+    - `waitUntil:` with a false condition and no task running is `waitAlone`.
+  - **Layout:** a 48-byte `BobMutex` (guard, owner thread, FIFO of waiters, threads parked in `waitUntil:`) sits in front of the value.
+  - **Codegen:** the value is moved into `v` with no retain, so changes happen in place without copying. It's moved back and `v` cleared on every exit.
+  - **Generated `copy`:** reads `@[atomic]` fields atomically and copies each mutex value while holding its lock. The copy gets fresh locks.
+- **`Semaphore count: n`** (`n` ≥ 0, else `valueOutOfRange`) is a shareable, reference-counted value: a count of uses.
+  - `s use: { … }` is inlined. It acquires, runs the block, and releases on every exit. Its value is the block's value.
+  - `s acquire` waits while the count is 0. With no task running to release it, that's `waitAlone`.
+  - `s release` hands a unit straight to the first waiter.
+  - Other messages are `sema.unknownMessage`.
+- **Runtime** (`core/locks.cpp`): `bobMutexLock`/`bobMutexUnlock`/`bobMutexWait` and `bobSemaphoreCreate`/`Acquire`/`Release`.
+  - Waiters queue first in, first out, each on its own event.
+  - A default-pool worker that waits is replaced, as in `wait`.
+- **Interfaces** write `@[atomic]`/`@[mutex]` on fields.
+- **Compile-time code** can't use them (`sema.invalidAtomic` / `sema.invalidMutex`).
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```

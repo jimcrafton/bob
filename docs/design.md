@@ -1206,7 +1206,7 @@ Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Inst
 
 The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
 
-### 10.4 Concurrency **[Decided 2026-11-28; stages 1–4 built, stages 5–6 to come]**
+### 10.4 Concurrency **[Decided 2026-11-28; stages 1–6 built except `@[spinLock]` and deferred interrupt sends]**
 ```
 t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
 r := t wait;                                       # waits for the result
@@ -1276,6 +1276,8 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - `@[spinLock]` is the kernel form: `@[unsafe]`, with the interrupt-handler rules.
    - `Semaphore count: n` with `use:` (and `acquire`/`release`) is a class, because it guards a number of uses rather than data.
    - Not parameters, results or container elements, which would copy them. Share them inside an object.
+   - **How such an object crosses [decided 2026-11-28]: inferred.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` is shareable, with no attribute. Its messages run on many tasks at once and take no turn; the fields can only be reached through atomic operations and `use:`. One plain field left makes passing the object to a task the usual `sema.notShareable`, naming the field. Not chosen: an explicit class attribute (`@[concurrent] class`), or allowing the fields only inside `@[shareable]` classes with turn-skipping messages.
+   - **A `@[mutex]` field holds values only [decided 2026-11-28]:** anything already shareable (numbers, strings, containers, records, optionals, `@[shareable]` objects). Whatever leaves `use:` is then a copy, so nothing needs an escape check. Ordinary objects behind a mutex may come later, with escape checks on everything reached from the block parameter.
 8. **The runtime builds on threads plus an event to wait on, behind `platform.h`.** Windows: `CreateThread`, events and `WaitForSingleObject` with a timeout. Linux: `clone`/pthreads and futexes. Once a second thread exists, the allocator and method caches take a lock; a single-threaded program pays one predictable branch.
 9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
    - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
@@ -1307,6 +1309,18 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - **Checked and found sound:** started blocks (bare fields and `self` count as capturing `self`), optionals and containers of objects, construction (only public fields can be passed, and they must be shareable), and `copy` from outside, which takes the object's turn. There are no mutable globals.
    - **Still open, as features rather than holes:** shareable protocols (a protocol whose implementers must all be shareable, so its values could cross) and immutable objects (decision 5's "later").
 6. `@[atomic]`, `@[mutex]`, `@[spinLock]` and `Semaphore`.
+   - `@[atomic]`, `@[mutex]` (with `use:` and `waitUntil:then:`), `Semaphore`, and classes made shareable by them are **built** (details in `docs/semantics.md`).
+   - **My own calls while building:**
+     - `@[atomic]` is on class fields only. The decision's "captured locals" was dropped, because a started block gets a copy of what it captures.
+     - `add:`/`subtract:` answer the new value and trap on overflow.
+     - Enums are allowed as atomic.
+     - A class needs at least one protected field to count. An empty class would otherwise force every subclass to protect its fields.
+     - The fields aren't allowed in `@[shareable]` classes.
+     - Every unlock wakes the `waitUntil:` waiters.
+     - Waiting with no other task running traps (`waitAlone`).
+     - Taking a lock the thread holds traps (`lockReentry`).
+     - `copy` copies mutex values under their locks.
+   - **Still to do, as its own step:** `@[spinLock]` and the deferred `@[async]` send from interrupt handlers (decision 6's VMS direction). They belong to the freestanding/interrupt side and need their own questions.
 
 | | Model | Colouring | Data races | Async message | Mutex owns data |
 |---|---|---|---|---|---|

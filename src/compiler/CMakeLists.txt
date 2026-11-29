@@ -14,6 +14,7 @@ add_library(bobCompiler STATIC
     codegen/codegenHardware.cpp
     codegen/codegenIo.cpp
     codegen/codegenTasks.cpp
+    codegen/codegenLocks.cpp
     codegen/codegenExtern.cpp
     compiletime/evaluator.cpp
     driver/driver.cpp

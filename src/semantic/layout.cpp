@@ -58,6 +58,9 @@ Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
     }
     for (size_t i = 0; i < info->fields.size(); ++i) {
         const Type* field = info->fields[i].type;
+        if (info->fields[i].isMutex) {
+            layout.add(48, 8, false);  // BobMutex (design §10.4 decision 7)
+        }
         layout.add(sizeOf(field), alignmentOf(field), false, i == upTo ? offset : nullptr);
     }
     return layout;

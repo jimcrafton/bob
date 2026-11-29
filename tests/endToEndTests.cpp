@@ -826,6 +826,44 @@ TEST_F(Modules, ShareableClassesAcrossModules)
     EXPECT_NE(output.find("sema.privateMessage"), std::string::npos) << output;
 }
 
+// @[atomic] / @[mutex] fields across modules (design §10.4 decision 7): the interface
+// keeps them, so the importer sees a shareable class with the same layout.
+TEST_F(Modules, LockFieldsAcrossModules)
+{
+    std::string output;
+    write("meter.bob", "module meter, 1.0.0\n{\n    interface {\n"
+                       "        class Meter {\n"
+                       "            public { @[atomic] ticks: int64; }\n"
+                       "            private { @[mutex] names: array of: string; }\n"
+                       "            msg tick { ticks add: 1; }\n"
+                       "            msg note: s:string { names use: { [n] n add: s; }; }\n"
+                       "            msg noted [int64] { return names use: { [n] n count }; }\n"
+                       "        }\n"
+                       "    }\n"
+                       "}\n");
+    ASSERT_EQ(build("meter.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("meter.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[atomic] ticks: int64;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[mutex] names: array of: string;"), std::string::npos) << bobi;
+
+    write("reader.bob", "program reader, 1.0.0\nimport meter;\n{\n"
+                        "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                        "            m: meter.Meter;\n"
+                        "            Tasks run: { [group]\n"
+                        "                for i in 1 to: 4 {\n"
+                        "                    group start: { for j in 1 to: 1000 { m tick; m ticks add: 1; } m note: \"x\"; };\n"
+                        "                }\n"
+                        "            };\n"
+                        "            ok := m ticks = 8000 and m noted = 4;\n"
+                        "            return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // Extensions across modules (design §4.8): an interface extension reaches every
 // importer; one in the implementation stays private; a program can add messages
 // to an imported class, called directly.

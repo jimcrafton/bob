@@ -55,6 +55,10 @@ const char* reasonText(int32_t reason)
         return "waited for a task queued behind the waiting task on a one-thread pool";
     case bob::abi::TrapReason::shareableCopy:
         return "copied a @[shareable] object whose field a copy would share";
+    case bob::abi::TrapReason::lockReentry:
+        return "took a lock the thread already holds";
+    case bob::abi::TrapReason::waitAlone:
+        return "waited with no other task running to wake it";
     }
     return "unknown trap";
 }

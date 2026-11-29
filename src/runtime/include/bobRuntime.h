@@ -105,6 +105,16 @@ void bobTurnEnter(void* turn, const char* what);
 void bobTurnLeave(void* turn);
 void* bobTaskStartOn(void* turn, const char* what, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
                      const BobElementType* resultType);
+// @[mutex] fields (design §10.4 decision 7): `mutex` is the field's BobMutex, `name` the
+// field (for traps). Wait is `waitUntil:then:` with its condition false: it gives up
+// the lock until the next unlock, then holds it again.
+void bobMutexLock(void* mutex, const char* name);
+void bobMutexUnlock(void* mutex);
+void bobMutexWait(void* mutex, const char* name);
+// `Semaphore count: n` (owned; traps if n < 0), `acquire` and `release`.
+void* bobSemaphoreCreate(int64_t count);
+void bobSemaphoreAcquire(void* semaphore);
+void bobSemaphoreRelease(void* semaphore);
 // The generated `copy` of a shareable class that would share a field that isn't shareable.
 [[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName);
 

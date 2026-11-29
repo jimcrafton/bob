@@ -306,6 +306,12 @@ void Analyzer::resolveRecord(RecordInfo* record)
                 alignAttribute(attribute, fieldAlign);
                 continue;
             }
+            if (attribute->name == "atomic" || attribute->name == "mutex") {
+                error(attribute, "sema.invalidAttribute",
+                      "a record is a value, copied whenever it's passed, so it has nothing to share; put the @[" + attribute->name +
+                          "] field in a class");
+                continue;
+            }
             unsupported(attribute, "the field attribute '@[" + attribute->name + "]'", "a later phase");
         }
         if (field->initializer != nullptr) {
@@ -554,7 +560,7 @@ void Analyzer::resolveClass(ClassInfo* info)
                     initializer = attribute;
                     continue;
                 }
-                if (isOwnershipAttribute(attribute)) {
+                if (isOwnershipAttribute(attribute) || attribute->name == "atomic" || attribute->name == "mutex") {
                     continue;
                 }
                 unsupported(attribute, "the field attribute '@[" + attribute->name + "]'", "a later phase");
@@ -576,9 +582,11 @@ void Analyzer::resolveClass(ClassInfo* info)
             fieldInfo.owner = info;
             fieldInfo.isPublic = group->visibility == Visibility::publicScope;
             fieldInfo.initializer = initializer;
+            applyFieldLock(field, info, fieldInfo);
             info->fields.push_back(fieldInfo);
         }
     }
+    resolveSynchronized(info);
     info->resolving = false;
     info->resolved = true;
 }
@@ -1003,8 +1011,10 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         }
         if (field != nullptr && (field->isPublic || canAccessField(field))) {
             bool outside = info->isShareable && !insideShareable(receiverNode, info);
+            checkMutexUse(send, field);
             if (setter) {
                 checkArgument(arguments[0], field->type);
+                checkAtomicUpdate(arguments[0], field);
                 if (outside) {
                     error(selectorRange, "sema.readOnlyField",
                           "'" + info->name + "' is @[shareable], so its fields are read-only from outside; change '" + fieldName +
@@ -1760,6 +1770,12 @@ void Analyzer::checkStatement(const Node* statement)
             if (attribute->name == "align" && statement->kind == NodeKind::variableDecl) {
                 continue;
             }
+            if ((attribute->name == "atomic" || attribute->name == "mutex") && declaration) {
+                error(attribute, "sema.invalidAttribute",
+                      "a local belongs to one task (a started block gets a copy), so it has nothing to share; make it an @[" + attribute->name +
+                          "] field of a class and share the object");
+                continue;
+            }
             if (!placement) {
                 unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a statement", "a later phase");
             }
@@ -1914,8 +1930,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
                 error(identifier, "sema.assignToReadOnly",
                       "'" + identifier->name + "' is a field of self, a copy of the record, so an extension can't change it; return a new value instead");
             }
+            checkMutexUse(identifier, field);
             const Type* valueType = check(assignment->value, field->type);
             requireAssignable(assignment->value, valueType, field->type, "assign");
+            checkAtomicUpdate(assignment->value, field);
             return;
         }
         if (model_.constantNamed(identifier->name) != nullptr) {
@@ -1963,6 +1981,11 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     }
     const Type* valueType = check(assignment->value, targetType);
     requireAssignable(assignment->value, valueType, targetType, "assign");
+    if (objectField) {
+        if (const FieldInfo* field = model_.fieldOf(access)) {
+            checkAtomicUpdate(assignment->value, field);
+        }
+    }
 }
 
 void Analyzer::checkReturn(const ReturnStmt* statement)
@@ -2398,6 +2421,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         lookupLocal("self");
         model_.selfFieldRefs[identifier->id] = field;
         checkOutsideFieldName(identifier, field);
+        checkMutexUse(identifier, field);
         return field->type;
     }
     if (!model_.program.name.empty() && identifier->name == model_.program.name) {
@@ -2500,6 +2524,7 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
             return types_.error();
         }
         model_.fieldRefs[access->id] = field;
+        checkMutexUse(access, field);
         return field->type;
     }
     // `p.x`: the field of the record a pointer points at, reached without loading the rest.
@@ -2559,6 +2584,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return result;
     }
     if (const Type* result = checkTaskUnary(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkLockUnary(send, receiver)) {
         return result;
     }
     if (const Type* result = checkReflectionUnary(send, receiver, expected)) {
@@ -2815,6 +2843,10 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     if (send->receiver->kind == NodeKind::superExpr) {
         return checkInstanceSend(send, send->receiver, nullptr, selector, send->arguments, selectorRange);
     }
+    // `totals use: { … }`: the one place a @[mutex] field may be named.
+    if (selector == "use:" || selector == "waitUntil:then:") {
+        mutexReceivers_.insert(send->receiver);
+    }
     const Type* receiver = check(send->receiver, nullptr);
     if (receiver == types_.error()) {
         for (const Node* argument : send->arguments) {
@@ -2824,6 +2856,9 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     }
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);
+    }
+    if (const Type* result = checkLockKeyword(send, receiver, expected)) {
+        return result;
     }
     if (const Type* result = checkExtensionSend(send, receiver, selector, send->arguments, selectorRange)) {
         return result;

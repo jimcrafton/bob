@@ -66,6 +66,11 @@ struct FieldInfo {
     bool required = false;
     // Record fields: `@[align: n]`, the least alignment of the field's offset (0 = its natural one).
     uint64_t align = 0;
+    // Class fields (design §10.4 decision 7): `@[atomic]` (every access is atomic, plus
+    // add:/subtract:/exchange:/compare:swap:) and `@[mutex]` (a lock stored before the
+    // value, which is reached only inside `use:` / `waitUntil:then:`).
+    bool isAtomic = false;
+    bool isMutex = false;
 };
 
 struct RecordInfo {
@@ -188,6 +193,9 @@ struct ClassInfo {
     // extensions run inside that turn too.
     bool isShareable = false;
     bool extensionsInside = false;
+    // Every field, inherited ones too, is @[atomic] or @[mutex] (at least one): shareable
+    // without turns, its messages run on many tasks at once (design §10.4 decision 7).
+    bool isSynchronized = false;
     // After the unit default and the build cap; an imported class keeps its module's.
     ReflectLevel reflectLevel = ReflectLevel::introspect;
     ClassInfo* superclass = nullptr;
@@ -479,6 +487,10 @@ enum class SendKind : uint8_t {
     // Tasks and durations (design §10.4): `op` is the selector; `operandType` the
     // receiver (an integer for `n milliseconds`, a Duration, a block, a Task).
     taskOperation,
+    // @[atomic] / @[mutex] fields and Semaphore (design §10.4 decision 7): `op` names it
+    // ("atomic add:", "mutex use:", "mutex waitUntil:then:", "semaphore use:", …), `field`
+    // is the field (its receiver object is the send's receiver, or self for a bare name).
+    lockOperation,
     // An instance message added by an extension: a direct call of `target` with the
     // receiver (converted to `operandType`, the extended type) as self.
     extensionCall,

@@ -49,11 +49,30 @@ std::string Analyzer::notShareable(const Type* type)
         return "";
     }
     switch (type->kind) {
-    case TypeKind::classType:
-        if (type->classInfo != nullptr && type->classInfo->isShareable) {
+    case TypeKind::classType: {
+        const ClassInfo* info = type->classInfo;
+        if (info != nullptr && (info->isShareable || info->isSynchronized)) {
             return "";
         }
-        return "it's an object, and another task could change it at the same time (unless its class is @[shareable])";
+        const FieldInfo* plain = nullptr;
+        bool locked = false;
+        if (info != nullptr && !info->isProtocol) {
+            for (const FieldInfo& field : info->fields) {
+                if (field.isAtomic || field.isMutex) {
+                    locked = true;
+                }
+                else if (plain == nullptr) {
+                    plain = &field;
+                }
+            }
+        }
+        if (locked && plain != nullptr) {
+            return "it's an object, and its field '" + plain->name +
+                   "' could be changed by another task at the same time (a class is shared when every field is @[atomic] or @[mutex])";
+        }
+        return "it's an object, and another task could change it at the same time (unless its class is @[shareable], or every field of it is "
+               "@[atomic] or @[mutex])";
+    }
     case TypeKind::block:
     case TypeKind::blockToInfer:
         return "a block can reach variables another task could change";
@@ -274,7 +293,7 @@ void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
         error(decl->selectorRange, "sema.invalidAsync", std::string("'") + message->selector + "' can't be @[async]: " + problem);
         return;
     }
-    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable) {
+    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable && !message->owner->isSynchronized) {
         error(decl->selectorRange, "sema.invalidAsync",
               "an @[async] instance message would let another task use 'self' (a '" + message->owner->name +
                   "') while this one does; make the class @[shareable], or make the message @[static] and pass the values it needs");

@@ -47,6 +47,11 @@ private:
     SpinLock& lock_;
 };
 
+// tasks.cpp: wait on an event (a default-pool worker that blocks is replaced while it
+// waits), and how many tasks are started and not finished.
+bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
+uint32_t runningTasks();
+
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);
 uint64_t elementHash(const BobElementType* type, const void* element);

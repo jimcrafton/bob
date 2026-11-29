@@ -60,6 +60,8 @@ TypeTable::TypeTable()
     builtins_["Tasks"] = taskGroup_;
     taskPool_ = own({TypeKind::taskPool, "TaskPool"});
     builtins_["TaskPool"] = taskPool_;
+    semaphore_ = own({TypeKind::semaphore, "Semaphore"});
+    builtins_["Semaphore"] = semaphore_;
 
     const char* viewNames[] = {"string bytes", "string codepoints", "string graphemes"};
     const Type* viewElements[] = {integer(8, false), character_, string_};
@@ -498,9 +500,9 @@ bool isManaged(const Type* type)
         return false;
     }
     if (isOptional(type)) {
-        return isClass(type->inner) || isTask(type->inner) || isTaskPool(type->inner);
+        return isClass(type->inner) || isTask(type->inner) || isRuntimeHandle(type->inner);
     }
-    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type) || isTask(type) || isTaskPool(type);
+    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type) || isTask(type) || isRuntimeHandle(type);
 }
 
 bool needsCleanup(const Type* type)
@@ -521,7 +523,7 @@ bool needsCleanup(const Type* type)
 bool isValueOptional(const Type* type)
 {
     return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner) && !isTask(type->inner) &&
-           !isTaskPool(type->inner);
+           !isRuntimeHandle(type->inner);
 }
 
 bool isTask(const Type* type)
@@ -534,6 +536,17 @@ bool isTaskPool(const Type* type)
 {
     type = canonical(type);
     return type != nullptr && type->kind == TypeKind::taskPool;
+}
+
+bool isSemaphore(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::semaphore;
+}
+
+bool isRuntimeHandle(const Type* type)
+{
+    return isTaskPool(type) || isSemaphore(type);
 }
 
 bool isCFunction(const Type* type)
@@ -593,7 +606,7 @@ bool isSlice(const Type* type)
 bool isWordOptional(const Type* type)
 {
     type = canonical(type);
-    return isOptional(type) && (isClass(type->inner) || isTask(type->inner) || isTaskPool(type->inner) || isNonNullWord(type->inner));
+    return isOptional(type) && (isClass(type->inner) || isTask(type->inner) || isRuntimeHandle(type->inner) || isNonNullWord(type->inner));
 }
 
 bool isPointee(const Type* type)
@@ -656,6 +669,7 @@ bool isValueType(const Type* type)
     case TypeKind::ioPort:
     case TypeKind::task:
     case TypeKind::taskPool:
+    case TypeKind::semaphore:
         return true;
     default:
         return false;

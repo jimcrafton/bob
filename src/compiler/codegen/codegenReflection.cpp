@@ -63,8 +63,9 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     llvm::StructType* fieldType = llvm::StructType::get(context_, {ptr, ptr, ptr, i64, i64, i32, i32});
     std::vector<llvm::Constant*> fields;
     for (const sema::FieldInfo& field : info->fields) {
-        // A @[shareable] object's fields are read in its turn, which reflection can't take.
-        if (field.owner != info || !field.isPublic || info->isShareable) {
+        // A @[shareable] object's fields are read in its turn, which reflection can't take;
+        // a synchronized one's only through atomic operations and its locks.
+        if (field.owner != info || !field.isPublic || info->isShareable || info->isSynchronized) {
             continue;
         }
         fields.push_back(llvm::ConstantStruct::get(

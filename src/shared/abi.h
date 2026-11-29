@@ -82,6 +82,9 @@ enum class TrapReason : int32_t {
     waitOnOwnQueue = 17,   // waiting, inside a @[shareable] object, for a task queued behind it
     waitOnOwnPool = 18,    // the only worker of a `TaskPool threads: 1` waiting for a task queued on that pool
     shareableCopy = 19,    // `copy` of a @[shareable] subclass with a field a copy would share
+    // design §10.4 decision 7
+    lockReentry = 20,      // `use:` of a @[mutex] field whose lock the thread already holds
+    waitAlone = 21,        // waiting for a lock, condition or Semaphore that no other task is running to change
 };
 
 }

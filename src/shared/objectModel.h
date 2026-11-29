@@ -171,6 +171,19 @@ struct BobTurn {
     struct BobTurnWaiter* tail;
 };
 
+// The lock in front of a @[mutex] field's value (design §10.4 decision 7): who holds it,
+// a FIFO of threads waiting for it, and those parked in `waitUntil:then:` until the
+// next release. Zero is unlocked.
+struct BobMutex {
+    volatile uint32_t guard;
+    uint32_t reserved;
+    volatile uint64_t owner;
+    struct BobLockWaiter* head;
+    struct BobLockWaiter* tail;
+    struct BobLockWaiter* parkedHead;
+    struct BobLockWaiter* parkedTail;
+};
+
 struct BobTask {
     BobObjectHeader header;
     volatile uint32_t done;
@@ -216,5 +229,9 @@ inline constexpr uint32_t taskEnvironmentOffset = 48;
 inline constexpr uint32_t taskResultOffset = 88;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;
+// A @[mutex] field is stored as { BobMutex, value }.
+inline constexpr uint32_t mutexSize = 48;
 
 }
+
+static_assert(sizeof(BobMutex) == bob::abi::mutexSize);

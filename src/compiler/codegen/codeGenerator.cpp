@@ -80,7 +80,7 @@ llvm::StructType* Generator::objectType(const sema::ClassInfo* info)
         fields.push_back(llvm::ArrayType::get(builder_.getInt64Ty(), abi::shareableTurnSize / 8));
     }
     for (const sema::FieldInfo& field : info->fields) {
-        fields.push_back(llvmType(field.type));
+        fields.push_back(fieldStorageType(field));
     }
     type->setBody(fields);
     return type;
@@ -293,7 +293,12 @@ void Generator::declareClass(const sema::ClassInfo* info)
 llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
     unsigned first = field->owner->isShareable ? 4 : 3;
-    return builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
+    llvm::Value* address = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
+    // A @[mutex] field's value follows its lock.
+    if (field->isMutex) {
+        return builder_.CreateStructGEP(fieldStorageType(*field), address, 1, field->name + ".value");
+    }
+    return address;
 }
 
 llvm::Value* Generator::selfValue()
@@ -538,8 +543,23 @@ void Generator::emitCopy(const sema::MessageInfo* message)
         builder_.CreateMemSet(builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), copy, abi::objectHeaderSize), builder_.getInt8(0),
                               abi::shareableTurnSize, llvm::MaybeAlign(8));
     }
+    // Other tasks may be using the original: atomic fields are read atomically, and each
+    // mutex value is copied while holding its lock (the copy gets fresh locks).
+    llvm::Type* ptr = builder_.getPtrTy();
     for (const sema::FieldInfo& field : info->fields) {
-        if (sema::needsCleanup(field.type)) {
+        if (field.isAtomic) {
+            builder_.CreateStore(atomicLoad(fieldAddress(self, &field), field.type), fieldAddress(copy, &field));
+        }
+        else if (field.isMutex) {
+            builder_.CreateMemSet(mutexAddress(copy, &field), builder_.getInt8(0), abi::mutexSize, llvm::MaybeAlign(8));
+            llvm::Value* name = builder_.CreateGlobalString(field.name, "mutex.name");
+            builder_.CreateCall(runtimeFunction("bobMutexLock", builder_.getVoidTy(), {ptr, ptr}), {mutexAddress(self, &field), name});
+            llvm::Value* value = builder_.CreateLoad(llvmType(field.type), fieldAddress(self, &field));
+            retainValue(value, field.type);
+            builder_.CreateStore(value, fieldAddress(copy, &field));
+            builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {mutexAddress(self, &field)});
+        }
+        else if (sema::needsCleanup(field.type)) {
             copyHeld(builder_.CreateLoad(llvmType(field.type), fieldAddress(copy, &field)), field.type, field.ownership);
         }
     }
@@ -733,6 +753,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::task:
     case TypeKind::taskGroup:
     case TypeKind::taskPool:
+    case TypeKind::semaphore:
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::nilType:
@@ -1078,6 +1099,9 @@ void Generator::emitStatement(const Node* statement)
                 bool isVolatile = placeAccess(assignment->target, align);
                 builder_.CreateAlignedStore(value, emitAddress(assignment->target), align, isVolatile);
             }
+            else if (field != nullptr && field->isAtomic) {
+                atomicStore(value, emitAddress(assignment->target));
+            }
             else {
                 storeHeld(emitAddress(assignment->target), value, type, field != nullptr ? field->ownership : sema::Ownership::strong);
             }
@@ -1418,6 +1442,9 @@ llvm::Value* Generator::emit(const Node* expression)
             if (field->second->ownership != sema::Ownership::strong) {
                 return loadHeld(emitAddress(expression), type, field->second->ownership, field->second->name);
             }
+            if (field->second->isAtomic) {
+                return atomicLoad(emitAddress(expression), type);
+            }
             value = builder_.CreateLoad(llvmType(type), emitAddress(expression));
         }
         else {
@@ -1451,6 +1478,9 @@ llvm::Value* Generator::emit(const Node* expression)
             const sema::FieldInfo* field = model_.fieldOf(access);
             if (field != nullptr && field->ownership != sema::Ownership::strong) {
                 return loadHeld(address, type, field->ownership, access->field);
+            }
+            if (field != nullptr && field->isAtomic) {
+                return atomicLoad(address, type);
             }
             llvm::Align align;
             bool isVolatile = placeAccess(access, align);
@@ -1702,6 +1732,9 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         if (send.field->ownership != sema::Ownership::strong) {
             value = loadHeld(address, send.field->type, send.field->ownership, send.field->name);
         }
+        else if (send.field->isAtomic) {
+            value = atomicLoad(address, send.field->type);
+        }
         else {
             value = builder_.CreateLoad(llvmType(send.field->type), address);
             if (sema::needsCleanup(send.field->type)) {
@@ -1717,6 +1750,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         auto keyword = static_cast<const KeywordSend*>(node);
         llvm::Value* object = emitAs(keyword->receiver, nullptr);
         llvm::Value* value = emitOwnedAs(keyword->arguments[0], send.field->type);
+        if (send.field->isAtomic) {
+            atomicStore(value, fieldAddress(object, send.field));
+            return nullptr;
+        }
         storeHeld(fieldAddress(object, send.field), value, send.field->type, send.field->ownership);
         return nullptr;
     }
@@ -1750,6 +1787,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitIoSend(node, send);
     case SendKind::taskOperation:
         return emitTaskSend(node, send);
+    case SendKind::lockOperation:
+        return emitLockSend(node, send);
     default:
         if (llvm::Value* value = emitEnumSend(node, send)) {
             return value;

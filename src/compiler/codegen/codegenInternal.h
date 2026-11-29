@@ -299,15 +299,35 @@ private:
     // Groups of the `Tasks run:` blocks being emitted in this function, innermost
     // last, with how many loops were open when each began: leaving the block by
     // `return`, `break` or `continue` waits for the groups it leaves.
+    // The `use:` blocks of @[mutex] fields and Semaphores (codegenLocks.cpp) are kept in
+    // the same list, so every exit leaves groups and locks innermost first.
     struct OpenGroup {
+        enum class Kind { group, mutex, semaphore };
         const sema::LocalInfo* local;
         llvm::Value* group;
         // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).
         llvm::Value* pool;
         size_t loops;
+        Kind kind = Kind::group;
+        // mutex: `group` is the object (retained while held), `lock` its BobMutex and
+        // `value` the field's value, moved into `local`; semaphore: `lock` is the
+        // Semaphore (retained while held).
+        llvm::Value* lock = nullptr;
+        llvm::Value* value = nullptr;
+        const Type* valueType = nullptr;
     };
     std::vector<OpenGroup> groups_;
     void waitForGroups(size_t loopsKept, bool all);
+    // ---- @[atomic], @[mutex] and Semaphore (codegenLocks.cpp) ----
+    llvm::Value* emitLockSend(const Node* node, const sema::SendInfo& send);
+    void leaveLockScope(const OpenGroup& open);
+    // The object holding the field a lock send's receiver names (self for a bare name).
+    llvm::Value* lockedObject(const Node* receiver);
+    llvm::Value* mutexAddress(llvm::Value* object, const sema::FieldInfo* field);
+    llvm::Value* atomicLoad(llvm::Value* address, const Type* type);
+    void atomicStore(llvm::Value* value, llvm::Value* address);
+    // How a field is stored in its object: a @[mutex] one is { BobMutex, value }.
+    llvm::Type* fieldStorageType(const sema::FieldInfo& field);
     // Console, Clock and File sends (codegenIo.cpp, design §10.3).
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,

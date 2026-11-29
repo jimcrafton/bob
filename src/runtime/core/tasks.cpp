@@ -294,6 +294,24 @@ bool waitBlocking(int64_t event, int64_t timeoutNanoseconds)
     return set;
 }
 
+}
+
+namespace bob::runtime {
+
+bool waitForEvent(int64_t event, int64_t timeoutNanoseconds)
+{
+    return waitBlocking(event, timeoutNanoseconds);
+}
+
+uint32_t runningTasks()
+{
+    return tasksRunning;
+}
+
+}
+
+namespace {
+
 // On the default pool.
 void dispatch(BobTask* task)
 {

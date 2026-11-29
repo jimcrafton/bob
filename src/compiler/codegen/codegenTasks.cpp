@@ -165,7 +165,12 @@ void Generator::waitForGroups(size_t loopsKept, bool all)
         if (!all && it->loops < loopsKept) {
             break;
         }
-        builder_.CreateCall(wait, {it->group});
+        if (it->kind == OpenGroup::Kind::group) {
+            builder_.CreateCall(wait, {it->group});
+        }
+        else {
+            leaveLockScope(*it);
+        }
     }
 }
 
@@ -202,7 +207,7 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         llvm::Value* group = nullptr;
         llvm::Value* pool = nullptr;
         for (const OpenGroup& open : groups_) {
-            if (open.local == local) {
+            if (open.kind == OpenGroup::Kind::group && open.local == local) {
                 group = open.group;
                 pool = open.pool;
             }

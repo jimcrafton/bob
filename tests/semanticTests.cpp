@@ -1305,6 +1305,69 @@ TEST(Semantic, TaskPools)
     }
 }
 
+TEST(Semantic, LockFields)
+{
+    const char* stats = "record Totals { n: int64; }\n"
+                        "class Stats {\n"
+                        "    public { @[atomic] hits: int64; }\n"
+                        "    private { @[mutex] totals: Totals; @[mutex] log: array of: int64; }\n"
+                        "    msg hit [int64] { return hits add: 1; }\n"
+                        "    msg total [int64] { return totals use: { [t] t.n }; }\n"
+                        "    msg next [int64] { return log waitUntil: { [l] l count > 0 } then: { [l] l removeLast }; }\n"
+                        "}\n"
+                        "class Index { }\n"
+                        "class Loose { private { @[atomic] hits: int64; name: string; } }\n";
+    auto clean = analyzeMain("s: Stats;\n"
+                             "t := { s hit + s total } start;\n"
+                             "n := s hits add: 2;\n"
+                             "slots := Semaphore count: 2;\n"
+                             "u := slots use: { 3 };\n"
+                             "slots acquire;\n"
+                             "slots release;\n"
+                             "return (t wait + n + u) asInt32;",
+                             "", stats);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_TRUE(clean->model.classNamed("Stats")->isSynchronized);
+    EXPECT_FALSE(clean->model.classNamed("Loose")->isSynchronized);
+    EXPECT_FALSE(clean->model.classNamed("Index")->isSynchronized);
+    EXPECT_EQ(localNamed(*clean, "u")->type, clean->model.types.int32());
+    EXPECT_EQ(localNamed(*clean, "slots")->type, clean->model.types.semaphore());
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"l: Loose; t := { l } start; return 0;", "", "sema.notShareable", "its field 'name' could be changed by another task"},
+        {"return 0;", "class Bad { private { @[atomic] name: string; } }", "sema.invalidAtomic", "isn't one, so make it @[mutex]"},
+        {"return 0;", "class Bad { private { @[mutex] ix: Index; } }", "sema.invalidMutex", "a @[mutex] field holds values"},
+        {"return 0;", "class Bad { private { @[atomic, mutex] n: int64; } }", "sema.invalidAttribute", "either @[atomic] or @[mutex]"},
+        {"return 0;", "@[shareable] class Bad { private { @[atomic] n: int64; } }", "sema.invalidAttribute", "a plain field is enough"},
+        {"return 0;", "record Bad { @[atomic] n: int64; }", "sema.invalidAttribute", "a record is a value"},
+        {"@[atomic] n: int64 := 0; return 0;", "", "sema.invalidAttribute", "a local belongs to one task"},
+        {"return 0;", "class Bad inherits Stats { private { name: string; } }", "sema.synchronizedSubclass", "make 'name' @[atomic] or @[mutex]"},
+        {"return 0;", "class Bad { private { @[atomic] n: int64; } msg bump { n := n + 1; } }", "sema.atomicUpdate", "use 'n add: n'"},
+        {"s: Stats; s hits: s hits + 1; return 0;", "", "sema.atomicUpdate", "in two steps"},
+        {"return 0;", "class Bad { private { @[mutex] log: array of: int64; } msg size [int64] { return log count; } }", "sema.mutexOutsideUse",
+         "'log use: { [v] … }'"},
+        {"return 0;", "class Bad { private { @[mutex] log: array of: int64; } msg reset { log := [1]; } }", "sema.mutexOutsideUse",
+         "while holding its lock"},
+        {"return 0;", "class Bad { private { @[mutex] log: array of: int64; } msg go { log use: { 1 }; } }", "sema.inlinedNeedsBlock",
+         "one parameter, the value inside the lock"},
+        {"return 0;", "class Bad { private { @[atomic] on: bool; } msg go [bool] { return on add: true; } }", "sema.unknownMessage",
+         "'add:' works on @[atomic] integer fields"},
+        {"s := Semaphore count: 1; s wait; return 0;", "", "sema.unknownMessage", "it understands 'use: { … }', 'acquire' and 'release'"},
+        {"s := Semaphore new; return 0;", "", "sema.unknownMessage", "'Semaphore' doesn't understand 'new'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", std::string(stats) + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, AsyncMessages)
 {
     auto clean = analyzeMain("t := self work: 3;\n"

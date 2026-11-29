@@ -687,6 +687,17 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::lockOperation:
+            walkExpression(receiver, noEffect());
+            if (send->op == "mutex use:" || send->op == "mutex waitUntil:then:" || send->op == "semaphore use:") {
+                Effect valueEffect = carriesEscape(send->resultType) ? effect : noEffect();
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    walkInlined(arguments[i], i + 1 == arguments.size() ? valueEffect : noEffect(), false);
+                }
+                return;
+            }
+            walkArguments(noEffect());
+            return;
         case SendKind::taskOperation:
             if (send->op == "run:" || send->op == "run:on:") {
                 // `Tasks run: { [group] … }` runs its block in place.

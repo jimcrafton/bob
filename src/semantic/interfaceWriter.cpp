@@ -407,7 +407,8 @@ private:
                 group = visibility;
             }
             const char* ownership = field.ownership == Ownership::weak ? "@[weak] " : field.ownership == Ownership::unowned ? "@[unowned] " : "";
-            out_ << " " << ownership << (field.initializer != nullptr ? "@[initialized] " : "") << field.name << ": " << spell(field.type, false)
+            const char* lock = field.isAtomic ? "@[atomic] " : field.isMutex ? "@[mutex] " : "";
+            out_ << " " << ownership << lock << (field.initializer != nullptr ? "@[initialized] " : "") << field.name << ": " << spell(field.type, false)
                  << ";";
         }
         if (group != -1) {

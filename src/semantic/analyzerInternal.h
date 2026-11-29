@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bob::sema::detail {
@@ -339,6 +340,22 @@ private:
     // it isn't shareable, or null; and the error for `x copy` on such a class.
     const FieldInfo* unshareableField(const ClassInfo* info);
     void checkShareableCopy(SourceRange where, const ClassInfo* info);
+    // @[atomic], @[mutex] and Semaphore (stage 6, analyzerLocks.cpp).
+    void applyFieldLock(const FieldDecl* decl, const ClassInfo* info, FieldInfo& field);
+    // A class whose every field is @[atomic] or @[mutex] is shareable; its subclasses must keep that.
+    void resolveSynchronized(ClassInfo* info);
+    // The field a bare name, `o.f` or accessor send refers to, or null.
+    const FieldInfo* referencedField(const Node* node) const;
+    // A @[mutex] field may only be named as the receiver of `use:` / `waitUntil:then:`.
+    void checkMutexUse(const Node* site, const FieldInfo* field);
+    // `hits := hits + 1` on an @[atomic] field reads and writes in two steps.
+    void checkAtomicUpdate(const Node* value, const FieldInfo* field);
+    const Type* checkLockKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
+    const Type* checkLockUnary(const UnarySend* send, const Type* receiver);
+    const Type* checkMutexSend(const KeywordSend* send, const FieldInfo* field, const Type* expected);
+    const Type* checkAtomicSend(const KeywordSend* send, const FieldInfo* field);
+    // The receivers of `use:` / `waitUntil:then:` sends, where naming a mutex field is allowed.
+    std::unordered_set<const Node*> mutexReceivers_;
     // Whether a send to `receiverNode` (of class `info`) runs inside the object's turn:
     // to self or super, from the class's own code (or an extensionsInside extension).
     bool insideShareable(const Node* receiverNode, const ClassInfo* info) const;
