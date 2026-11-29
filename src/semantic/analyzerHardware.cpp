@@ -51,6 +51,7 @@ const CpuMessage cpuMessages[] = {
     {"loadIdt:limit:", true, "qw", 'v'},
     {"cpuid:", false, "d", 'c'},
     {"cpuid:subleaf:", false, "dd", 'c'},
+    {"codeSegment", false, "", 'q'},
 };
 
 // Exceptions 0-31 for which the CPU pushes an error code (Intel SDM vol. 3A, table 6-1).
@@ -122,10 +123,17 @@ public:
             return std::nullopt;
         }
         std::optional<InterruptViolation> result;
+        // A plain field or a wait says what to change; report it before the
+        // reference-counted local it usually comes with.
+        if (message->decl != nullptr && message->decl->body != nullptr) {
+            result = sharing(message->decl->body);
+        }
         for (const LocalInfo* local : message->locals) {
+            if (result) {
+                break;
+            }
             if (local->decl != nullptr && needsCleanup(local->type)) {
                 result = InterruptViolation{local->decl, refCountedKind(local->type), {}};
-                break;
             }
         }
         if (!result && message->decl != nullptr && message->decl->body != nullptr) {
@@ -153,8 +161,58 @@ private:
         return std::nullopt;
     }
 
+    // A field the node names: a bare name, `o.f`, or an accessor send.
+    const FieldInfo* fieldAt(const Node* node) const
+    {
+        auto self = model_.selfFieldRefs.find(node->id);
+        if (self != model_.selfFieldRefs.end()) {
+            return self->second;
+        }
+        auto access = model_.fieldRefs.find(node->id);
+        if (access != model_.fieldRefs.end()) {
+            return access->second;
+        }
+        auto send = model_.sends.find(node->id);
+        if (send != model_.sends.end() && (send->second.kind == SendKind::fieldGet || send->second.kind == SendKind::fieldSet)) {
+            return send->second.field;
+        }
+        return nullptr;
+    }
+
+    // Plain fields of self and waiting sends, in this message only (design §6.8 decision 8).
+    std::optional<InterruptViolation> sharing(const Node* node)
+    {
+        if (node == nullptr) {
+            return std::nullopt;
+        }
+        auto send = model_.sends.find(node->id);
+        if (send != model_.sends.end() && send->second.kind == SendKind::lockOperation &&
+            (send->second.op.rfind("mutex ", 0) == 0 || send->second.op.rfind("semaphore ", 0) == 0)) {
+            return InterruptViolation{node, "waits for a lock or a Semaphore, which the interrupted code may hold", {}, true};
+        }
+        const FieldInfo* field = fieldAt(node);
+        if (field != nullptr && field->owner != nullptr && !field->isAtomic && !field->isSpinLock) {
+            if (field->isMutex) {
+                return InterruptViolation{node, "uses @[mutex] '" + field->name + "', whose lock the interrupted code may hold; make it @[spinLock]", {}, true};
+            }
+            return InterruptViolation{node, "uses the field '" + field->name +
+                                                "', which the interrupted code may be in the middle of changing; make it @[atomic] or @[spinLock]",
+                                      {}};
+        }
+        for (const ChildRef& child : childrenOf(node)) {
+            if (auto violation = sharing(child.node)) {
+                return violation;
+            }
+        }
+        return std::nullopt;
+    }
+
     std::optional<InterruptViolation> here(const Node* node)
     {
+        // The object a handler is bound to is pinned: using it needs no retain.
+        if (node->kind == NodeKind::selfExpr) {
+            return std::nullopt;
+        }
         auto block = model_.blocks.find(node->id);
         if (block != model_.blocks.end()) {
             const BlockInfo* info = block->second;
@@ -188,6 +246,19 @@ private:
     {
         if (send.classInfo != nullptr && send.classInfo->isShareable && (send.takesTurn || (send.target != nullptr && send.target->isAsync))) {
             return InterruptViolation{node, "sends to @[shareable] '" + send.classInfo->name + "', whose turn the interrupted thread may hold", {}, true};
+        }
+        if (send.kind == SendKind::lockOperation) {
+            if (send.op.rfind("mutex ", 0) == 0 || send.op.rfind("semaphore ", 0) == 0) {
+                return InterruptViolation{node, "waits for a lock or a Semaphore, which the interrupted code may hold", {}, true};
+            }
+            if (send.op == "interrupts runDeferred") {
+                return InterruptViolation{node, "runs deferred work, which belongs in normal code once the interrupt has returned", {}};
+            }
+            return std::nullopt;
+        }
+        // Queued, not run: its body runs later in normal code.
+        if (send.kind == SendKind::deferredSend) {
+            return std::nullopt;
         }
         switch (send.kind) {
         case SendKind::newObject:
@@ -270,7 +341,6 @@ void Analyzer::applyInterrupt(MessageInfo* message, const MessageDecl* decl)
     }
     message->isInterrupt = true;
     message->interruptVector = vector;
-    message->isInstance = false;
     if (message->externC || message->compileTimeOnly) {
         error(attribute, "sema.invalidInterrupt",
               std::string("an interrupt handler can't also be ") + (message->externC ? "a C function" : "compile-time code"));
@@ -299,8 +369,10 @@ void Analyzer::applyInterrupt(MessageInfo* message, const MessageDecl* decl)
     }
 }
 
-// `Kernel interruptEntry: "pageFault"`: the address of the handler's entry stub, for the IDT.
-const Type* Analyzer::checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments)
+// `Kernel interruptEntry: "pageFault"` (a @[static] handler) or `kb interruptEntry: "irq"`
+// (the object's own, design §6.8 decision 8, which binds `kb`): the address of the
+// handler's entry stub, for the IDT.
+const Type* Analyzer::checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments, bool onObject)
 {
     const Type* result = types_.integer(64, false);
     auto name = nodeCast<StringLiteral>(arguments[0]);
@@ -312,24 +384,44 @@ const Type* Analyzer::checkInterruptEntry(const Node* send, const ClassInfo* inf
     check(arguments[0], nullptr);
     const MessageInfo* handler = nullptr;
     std::string known;
-    for (const auto& [selector, message] : info->classMethods) {
+    auto consider = [&](const MessageInfo* message) {
         if (!message->isInterrupt) {
-            continue;
+            return;
         }
-        std::string label = selector.substr(0, selector.find(':'));
+        std::string label = message->selector.substr(0, message->selector.find(':'));
         known += (known.empty() ? "" : ", ") + label;
-        if (label == name->value) {
+        if (label == name->value && handler == nullptr) {
             handler = message;
+        }
+    };
+    for (const auto& [selector, message] : info->classMethods) {
+        consider(message);
+    }
+    for (const ClassInfo* level = info; level != nullptr; level = level->superclass) {
+        for (const MessageInfo* message : level->methodList) {
+            consider(message);
         }
     }
     if (handler == nullptr) {
         error(arguments[0], "sema.unknownInterrupt",
               "'" + info->name + "' has no interrupt handler '" + name->value + "'" +
-                  (known.empty() ? "; mark a class-side message '@[interrupt]'" : "; its handlers are " + known));
+                  (known.empty() ? "; mark a message '@[interrupt]'" : "; its handlers are " + known));
         return types_.error();
     }
-    addSend(send, SendKind::interruptEntry, "interruptEntry:", nullptr, result);
+    if (handler->isInstance && !onObject) {
+        error(arguments[0], "sema.unboundInterrupt",
+              "'" + name->value + "' belongs to a '" + info->name + "' object, which its stub passes as self; bind one: 'device interruptEntry: \"" +
+                  name->value + "\"' (or make the handler @[static])");
+        return types_.error();
+    }
+    if (!handler->isInstance && onObject) {
+        error(arguments[0], "sema.unboundInterrupt",
+              "'" + name->value + "' is a @[static] handler, with no object; its address is '" + info->name + " interruptEntry: \"" + name->value + "\"'");
+        return types_.error();
+    }
+    addSend(send, SendKind::interruptEntry, "interruptEntry:", onObject ? info->type : nullptr, result);
     model_.sends[send->id].target = handler;
+    model_.sends[send->id].classInfo = info;
     return result;
 }
 

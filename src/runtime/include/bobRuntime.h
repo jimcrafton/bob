@@ -115,6 +115,16 @@ void bobMutexWait(void* mutex, const char* name);
 void* bobSemaphoreCreate(int64_t count);
 void bobSemaphoreAcquire(void* semaphore);
 void bobSemaphoreRelease(void* semaphore);
+// Interrupt handlers that own their data (design §6.8 decision 8), freestanding only
+// except bind and pin. `word` is a @[spinLock] field's lock word; lock answers the
+// flags to restore. `slot` is a handler's bound object.
+uint64_t bobSpinLock(void* word, const char* name);
+void bobSpinUnlock(void* word, uint64_t flags);
+void bobInterruptBind(void** slot, void* object, const char* handler);
+void bobPin(void* object);
+// `item` is a @[deferred] message's work item in `object`; `run` its body.
+void bobDeferredQueue(void* item, void* object, void (*run)(void* object));
+int64_t bobDeferredRun();
 // The generated `copy` of a shareable class that would share a field that isn't shareable.
 [[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName);
 

@@ -229,8 +229,9 @@ inline constexpr uint32_t taskEnvironmentOffset = 48;
 inline constexpr uint32_t taskResultOffset = 88;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;
-// A @[mutex] field is stored as { BobMutex, value }.
+// A @[mutex] field is stored as { BobMutex, value }; a @[spinLock] one as { lock word (8 bytes), value }.
 inline constexpr uint32_t mutexSize = 48;
+inline constexpr uint32_t spinLockSize = 8;
 
 }
 

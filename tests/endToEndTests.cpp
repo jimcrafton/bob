@@ -366,6 +366,16 @@ TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
     output = compileSource(workPath(""), "@[constant] size: uint8 := 4;\n@[compiletime] { if size <> 4 { compiler error: \"no\"; } }", "", exitCode);
     EXPECT_EQ(exitCode, 0) << output;
 
+    // A C import that only the final link supplies: compile-time code can't call it.
+    // (Merely sitting beside a constant is fine: boundInterrupts.bob, uefiInterrupts.bob.)
+    output = compileSource(workPath(""), "class Asm { @[extern: \"C\"] msg bobTestNoted [uint64]; }\n@[constant] SEEN: uint64 := self read;",
+                           "@[static] msg read [uint64] { return @[unsafe] (Asm bobTestNoted); }", exitCode);
+    EXPECT_NE(exitCode, 0);
+    EXPECT_NE(output.find("couldn't run constant 'SEEN': it trapped: a call to a C function that only the final program links in "
+                          "('bobTestNoted' comes from an object or library linked into the final program"),
+              std::string::npos)
+        << output;
+
     // Without @[constant], a unit-level declaration is an error (mutable globals come later).
     output = compileSource(workPath(""), "plain := 3;", "", exitCode);
     EXPECT_NE(exitCode, 0);
@@ -634,12 +644,37 @@ TEST_F(Modules, InterruptHandlersRunThroughTheirStubs)
     }
 }
 
+// A handler that belongs to an object (design §6.8 decision 8): the stub passes the
+// bound object as self, ahead of the frame and error code.
+TEST_F(Modules, BoundInterruptHandlersRunThroughTheirStubs)
+{
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> source =
+        llvm::MemoryBuffer::getFile(std::string(BOB_TEST_PROGRAMS_DIR) + "/boundInterrupts.bob");
+    ASSERT_TRUE(static_cast<bool>(source));
+    write("boundInterrupts.bob", std::string((*source)->getBuffer()));
+    for (int optLevel : {0, 2}) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath("boundInterrupts.bob");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.outputPath = workPath(optLevel == 0 ? "bound0.exe" : "bound2.exe");
+        options.linkInputs = {BOB_TEST_INTERRUPT_OBJECT};
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(output);
+        bob::driver::Driver driver(out, err);
+        ASSERT_EQ(driver.run(options), 0) << output;
+        RunResult run = runExe(options.outputPath);
+        EXPECT_EQ(run.exitCode, 0) << "-O" << optLevel << ": " << run.stdOut;
+    }
+}
+
 // An exported handler keeps its attribute in the interface; an importer takes its stub's address.
 TEST_F(Modules, InterruptHandlersInAnInterface)
 {
     std::string output;
     write("irqs.bob", "module irqs, 1.0.0\n{\n    interface {\n"
-                      "        class Handlers { @[interrupt: 13] msg protection: frame:[pointer to: InterruptFrame] errorCode:uint64 { } }\n"
+                      "        class Handlers { @[interrupt: 13, static] msg protection: frame:[pointer to: InterruptFrame] errorCode:uint64 { } }\n"
                       "    }\n}\n");
     ASSERT_EQ(build("irqs.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("irqs.bobi"));

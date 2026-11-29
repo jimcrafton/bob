@@ -11,6 +11,11 @@
 #include "runtimeInternal.h"
 #include "atomics.h"
 
+#include <intrin.h>
+
+// Always the instructions (cli, sti, pushfq), whatever the build's /Oi.
+#pragma intrinsic(_disable, _enable, __readeflags)
+
 namespace atomic = bob::runtime::atomic;
 using namespace bob::runtime;
 
@@ -19,6 +24,16 @@ struct BobLockWaiter {
     int64_t event;
     uint64_t thread;
 };
+
+// A @[deferred] message's work item, in its object (design §6.8 decision 8).
+struct BobDeferredWork {
+    BobDeferredWork* next;
+    void* object;
+    void (*run)(void* object);
+    volatile uint32_t queued;
+    uint32_t reserved;
+};
+static_assert(sizeof(BobDeferredWork) == 32);
 
 namespace {
 
@@ -111,6 +126,25 @@ struct BobSemaphore {
     BobLockWaiter* tail;
 };
 
+// Interrupts off, answering whether they were on (the flags' IF bit).
+uint64_t maskInterrupts()
+{
+    uint64_t flags = __readeflags();
+    _disable();
+    return flags;
+}
+
+void restoreInterrupts(uint64_t flags)
+{
+    if ((flags & 0x200) != 0) {
+        _enable();
+    }
+}
+
+// The deferred work queued and not yet run, first in, first out; changed only with interrupts off.
+BobDeferredWork* deferredHead = nullptr;
+BobDeferredWork* deferredTail = nullptr;
+
 }
 
 extern "C" {
@@ -198,6 +232,93 @@ void bobSemaphoreAcquire(void* object)
     append(semaphore->head, semaphore->tail, &waiter);
     unlockGuard(&semaphore->guard);
     waitForHandOff(&waiter);
+}
+
+// `field use: { … }` on a @[spinLock] (freestanding only): interrupts off, then the
+// word. One processor, interrupts off: if the word is taken, its holder is this
+// very code further up, and it could never let go.
+uint64_t bobSpinLock(void* word, const char* name)
+{
+    uint64_t flags = maskInterrupts();
+    if (atomic::exchange(static_cast<volatile uint32_t*>(word), 1) != 0) {
+        writeError("bob: the lock of @[spinLock] '");
+        writeError(name);
+        writeError("' was taken again while held (a 'use:' inside its own 'use:')\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::lockReentry));
+    }
+    return flags;
+}
+
+void bobSpinUnlock(void* word, uint64_t flags)
+{
+    atomic::exchange(static_cast<volatile uint32_t*>(word), 0);
+    restoreInterrupts(flags);
+}
+
+// `device interruptEntry: "irq"`: the handler's stub finds `object` in `*slot`, so
+// the object is pinned. One object per handler: a second one would silently take
+// over the first's interrupts.
+void bobInterruptBind(void** slot, void* object, const char* handler)
+{
+    if (*slot == object) {
+        return;
+    }
+    if (*slot != nullptr) {
+        writeError("bob: interrupt handler '");
+        writeError(handler);
+        writeError("' is already bound to another object; each handler message serves one object\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::interruptBound));
+    }
+    bobPin(object);
+    *slot = object;
+}
+
+// A send of a @[deferred] message: queues its work item unless it's already queued.
+void bobDeferredQueue(void* item, void* object, void (*run)(void* object))
+{
+    auto* work = static_cast<BobDeferredWork*>(item);
+    if (atomic::exchange(&work->queued, 1) != 0) {
+        return;
+    }
+    bobRetain(object);
+    work->object = object;
+    work->run = run;
+    work->next = nullptr;
+    uint64_t flags = maskInterrupts();
+    if (deferredTail == nullptr) {
+        deferredHead = work;
+    }
+    else {
+        deferredTail->next = work;
+    }
+    deferredTail = work;
+    restoreInterrupts(flags);
+}
+
+// `Interrupts runDeferred`: runs what's queued, in order, including work queued
+// while it runs; answers how many ran. Each item can be queued again once it starts.
+int64_t bobDeferredRun()
+{
+    int64_t ran = 0;
+    for (;;) {
+        uint64_t flags = maskInterrupts();
+        BobDeferredWork* work = deferredHead;
+        if (work != nullptr) {
+            deferredHead = work->next;
+            if (deferredHead == nullptr) {
+                deferredTail = nullptr;
+            }
+        }
+        restoreInterrupts(flags);
+        if (work == nullptr) {
+            return ran;
+        }
+        void* object = work->object;
+        atomic::exchange(&work->queued, 0);
+        work->run(object);
+        bobRelease(object);
+        ++ran;
+    }
 }
 
 // Hands the unit straight to the first waiter, if there is one.

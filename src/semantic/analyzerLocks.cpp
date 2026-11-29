@@ -20,24 +20,22 @@ const char* const semaphoreMessages = "'use: { … }', 'acquire' and 'release'";
 
 void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, FieldInfo& field)
 {
-    const Attribute* atomic = nullptr;
-    const Attribute* mutex = nullptr;
+    const Attribute* lock = nullptr;
     for (const Attribute* attribute : decl->attributes) {
-        if (attribute->name == "atomic") {
-            atomic = attribute;
+        if (!isLockAttribute(attribute)) {
+            continue;
         }
-        else if (attribute->name == "mutex") {
-            mutex = attribute;
+        if (lock != nullptr) {
+            error(attribute, "sema.invalidAttribute", "a field is one of @[atomic], @[mutex] or @[spinLock], not two");
+            return;
         }
+        lock = attribute;
     }
-    const Attribute* lock = atomic != nullptr ? atomic : mutex;
     if (lock == nullptr) {
         return;
     }
-    if (atomic != nullptr && mutex != nullptr) {
-        error(mutex, "sema.invalidAttribute", "a field is either @[atomic] or @[mutex], not both");
-        return;
-    }
+    const Attribute* atomic = lock->name == "atomic" ? lock : nullptr;
+    const Attribute* mutex = lock->name == "mutex" ? lock : nullptr;
     if (lock->value != nullptr) {
         error(lock, "sema.invalidAttribute", "@[" + lock->name + "] takes no value");
         return;
@@ -65,6 +63,23 @@ void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, Fiel
         field.isAtomic = true;
         return;
     }
+    if (mutex == nullptr) {
+        // @[spinLock]: shared with interrupt handlers, which can't touch reference counts.
+        if (!options_.freestanding) {
+            error(lock, "sema.invalidSpinLock",
+                  "a @[spinLock] turns interrupts off while it's held, which only a freestanding program may do; build with --profile=freestanding "
+                  "or --profile=uefi, or use @[mutex]");
+            return;
+        }
+        if (needsCleanup(type)) {
+            error(lock, "sema.invalidSpinLock",
+                  "a @[spinLock] field is shared with interrupt handlers, which can't touch reference counting, so it holds plain data (numbers, "
+                  "records, fixed arrays); '" + field.name + "' can't be a '" + typeName(field.type) + "'");
+            return;
+        }
+        field.isSpinLock = true;
+        return;
+    }
     std::string why = notShareable(field.type);
     if (!why.empty()) {
         error(mutex, "sema.invalidMutex",
@@ -83,7 +98,10 @@ void Analyzer::resolveSynchronized(ClassInfo* info)
     bool locked = false;
     const FieldInfo* plain = nullptr;
     for (const FieldInfo& field : info->fields) {
-        if (field.isAtomic || field.isMutex) {
+        if (field.isHidden) {
+            continue;
+        }
+        if (field.isAtomic || field.isMutex || field.isSpinLock) {
             locked = true;
         }
         else if (plain == nullptr) {
@@ -121,11 +139,12 @@ const FieldInfo* Analyzer::referencedField(const Node* node) const
 
 void Analyzer::checkMutexUse(const Node* site, const FieldInfo* field)
 {
-    if (field == nullptr || !field->isMutex || mutexReceivers_.count(site) != 0) {
+    if (field == nullptr || (!field->isMutex && !field->isSpinLock) || mutexReceivers_.count(site) != 0) {
         return;
     }
     error(site, "sema.mutexOutsideUse",
-          "'" + field->name + "' is @[mutex], so it can only be reached while holding its lock: '" + field->name + " use: { [v] … }'");
+          "'" + field->name + "' is @[" + (field->isMutex ? "mutex" : "spinLock") + "], so it can only be reached while holding its lock: '" +
+              field->name + " use: { [v] … }'");
 }
 
 void Analyzer::checkAtomicUpdate(const Node* value, const FieldInfo* field)
@@ -198,8 +217,16 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         }
         return types_.error();
     }
+    const char* kind = field->isSpinLock ? "spinLock" : "mutex";
+    // The blocks are still checked (below), so the only error is this one.
+    bool spinWait = field->isSpinLock && selector == "waitUntil:then:";
+    if (spinWait) {
+        error(send->partRanges.front(), "sema.invalidSpinLock",
+              "a @[spinLock] is held with interrupts off, so nothing else can change it while 'waitUntil:' waits; test it in 'use:' and come back "
+              "later (deferred work, design §6.8), or make it @[mutex]");
+    }
     if (context_.compileTime) {
-        error(send, "sema.invalidMutex", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[mutex]");
+        error(send, "sema.invalidMutex", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[" + kind + "]");
     }
     // Each block literal gets one parameter, the value inside the lock.
     auto bind = [&](const Node* argument, const char* example) -> const BlockLiteral* {
@@ -252,7 +279,10 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         popScope();
         remember(body, result);
     }
-    addSend(send, SendKind::lockOperation, "mutex " + selector, field->type, result);
+    if (spinWait) {
+        return types_.error();
+    }
+    addSend(send, SendKind::lockOperation, std::string(kind) + " " + selector, field->type, result);
     model_.sends[send->id].field = field;
     return result;
 }
@@ -269,6 +299,9 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         error(selectorRange, "sema.unknownMessage", message);
         return types_.error();
     };
+    if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
+        return unknown("'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+    }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
         if (selector != "count:") {
             return unknown("'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
@@ -296,7 +329,7 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         return result;
     }
     const FieldInfo* field = referencedField(send->receiver);
-    if (field != nullptr && field->isMutex) {
+    if (field != nullptr && (field->isMutex || field->isSpinLock)) {
         return checkMutexSend(send, field, expected);
     }
     if (field != nullptr && field->isAtomic) {
@@ -305,10 +338,89 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
     return nullptr;
 }
 
+// `@[deferred] msg keysReady { … }` (design §6.8 decision 8).
+void Analyzer::applyDeferred(MessageInfo* message, const MessageDecl* decl)
+{
+    if (!hasAttribute(decl, "deferred")) {
+        return;
+    }
+    const char* problem = nullptr;
+    if (!message->isInstance) {
+        problem = "it's queued on an object, so it can't be @[static]";
+    }
+    else if (!message->params.empty() || message->returnType != types_.voidType()) {
+        problem = "it runs later, from 'Interrupts runDeferred', so it takes no arguments and answers nothing; leave what it needs in "
+                  "@[atomic] or @[spinLock] fields";
+    }
+    else if (message->isInterrupt || message->isAsync || message->externC || message->compileTimeOnly || message->isPrivate) {
+        problem = "it can't also be an interrupt handler, @[async], a C function, compile-time code or private";
+    }
+    else if (!options_.freestanding) {
+        problem = "deferred work runs after interrupts, which only a freestanding program takes; build with --profile=freestanding or --profile=uefi";
+    }
+    if (problem != nullptr) {
+        error(decl->selectorRange, "sema.invalidDeferred", "'" + message->selector + "' can't be @[deferred]: " + problem);
+        return;
+    }
+    message->isDeferred = true;
+}
+
+const Type* Analyzer::deferredWorkType()
+{
+    if (model_.deferredWorkRecord == nullptr) {
+        auto record = std::make_unique<RecordInfo>();
+        record->name = "DeferredWork";
+        record->type = types_.addRecord(record.get());
+        for (const char* name : {"next", "object", "run", "queued"}) {
+            FieldInfo field;
+            field.name = name;
+            field.type = types_.integer(64, false);
+            field.index = static_cast<uint32_t>(record->fields.size());
+            record->fields.push_back(field);
+        }
+        record->resolved = true;
+        model_.deferredWorkRecord = std::move(record);
+    }
+    return model_.deferredWorkRecord->type;
+}
+
+// Each @[deferred] message's work item lives in the object, after its own fields,
+// so queuing it never allocates; an importer rebuilds the same layout from the interface.
+void Analyzer::addDeferredWork(ClassInfo* info)
+{
+    for (const Node* member : info->decl->members) {
+        auto decl = nodeCast<MessageDecl>(member);
+        if (decl == nullptr || !hasAttribute(decl, "deferred") || hasAttribute(decl, "static")) {
+            continue;
+        }
+        FieldInfo work;
+        work.name = "deferred " + decl->selector;
+        work.type = deferredWorkType();
+        work.index = static_cast<uint32_t>(info->fields.size());
+        work.owner = info;
+        work.isPublic = false;
+        work.isHidden = true;
+        info->fields.push_back(work);
+    }
+}
+
 const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver)
 {
     const Type* type = canonical(receiver);
     const std::string& selector = send->selector;
+    if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
+        if (selector != "runDeferred") {
+            error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+            return types_.error();
+        }
+        if (!options_.freestanding) {
+            error(send->selectorRange, "sema.invalidDeferred",
+                  "deferred work runs after interrupts, which only a freestanding program takes; build with --profile=freestanding or --profile=uefi");
+            return types_.error();
+        }
+        addSend(send, SendKind::lockOperation, "interrupts runDeferred", types_.int64(), types_.int64());
+        return types_.int64();
+    }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
         error(send->selectorRange, "sema.unknownMessage", "'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
         return types_.error();

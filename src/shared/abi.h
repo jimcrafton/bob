@@ -85,6 +85,8 @@ enum class TrapReason : int32_t {
     // design §10.4 decision 7
     lockReentry = 20,      // `use:` of a @[mutex] field whose lock the thread already holds
     waitAlone = 21,        // waiting for a lock, condition or Semaphore that no other task is running to change
+    interruptBound = 22,   // binding a second object to an interrupt handler (design §6.8 decision 8)
+    linkedLater = 23,      // compile-time code calling a C function that only the final link supplies
 };
 
 }

@@ -991,6 +991,30 @@ entry := Kernel interruptEntry: "pageFault";    # the uint64 address that goes i
 
 Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the full register state for context switches (that stays in `.asm` files, §6.7), and turning interrupts back on inside a handler (they stay off for the whole handler).
 
+8. **Handlers that own their data [decided 2026-11-28, P9-22].** A handler and normal code need data both can see. Without a check, normal code can be interrupted halfway through changing it.
+   - **Research** (see the sources below): C kernels and embedded Rust use globals guarded by turning interrupts off (`spin_lock_irqsave`, `critical_section::Mutex`). Ada attaches a handler to a protected object, which blocks the interrupt whenever any of its operations runs. Windows hands each device's ISR its device extension. RTIC has the compiler work out the masking for each resource. The user chose the safe-language form, **handlers belong to the object that owns their data**: safety is the point, and it's what C/C++ are criticised for.
+   - **Which handlers are the object's: the normal rule** (the user's choice). An `@[interrupt]` message belongs to the object, like any message; `@[interrupt, static]` is class-side, as every handler was before. Not chosen: inferring it from whether the body uses `self`.
+   - **Binding:** `kb interruptEntry: "irq"` stores the object for that handler's stub and answers the stub's address for the IDT. The object is pinned (never released), because the hardware can call it at any time. The stub passes it as `self`.
+     - One object per handler message (my call). Binding a different object to the same handler traps; the same object again is fine.
+     - Two devices of one class need two stubs. That's left for later, as Windows does with its interrupt objects.
+   - **What a handler can touch in `self`:** only `@[atomic]` and `@[spinLock]` fields, checked like the rest of the handler rules (`sema.interruptUnsafe`). Messages it sends to `self` are called directly and checked the same way.
+   - **`@[spinLock]` fields** hold plain data only: numbers, enums, records, fixed arrays and optionals of them, nothing reference counted. The handler touches them, so they can't allocate.
+     - `f use: { [v] … }` in normal code saves the flags, turns interrupts off, takes the spin word, runs, and restores everything on every exit. In a handler, interrupts are already off, so it only takes the spin word.
+     - Only under `--profile=freestanding|uefi` (my call), because `cli` is privileged.
+     - Not `@[unsafe]` (my call): the compiler enforces the rules, so nothing is left to vouch for.
+     - It counts as protected for the inferred shareable rule (stage 6), ready for more processors.
+   - **Deferred work, the DPC/`k_work` way:** `@[deferred] msg keysReady { … }` is an instance message with no parameters and no result.
+     - Sending it, from a handler or anywhere, queues the object's preallocated work item. A second send before it runs does nothing, as with Windows DPCs and Zephyr work items. Details travel through `@[atomic]`/`@[spinLock]` fields, never through arguments, which would need slots that can fill up or be overwritten. This replaces §10.4 decision 6's argument-copying direction.
+     - `Interrupts runDeferred`, called from the program's main or idle loop, runs everything queued, in order, with interrupts on, and answers how many ran (my call: a freestanding program has no scheduler to run it automatically). Only under the freestanding profiles.
+   - **Built** (P9-22). Tested under QEMU in ring 0 with a real `iretq`: a bound handler fills a `@[spinLock]` record and queues deferred work; three interrupts run it once.
+     - The interrupt check reports a plain field or a wait before the reference-counted local it comes with, because that says what to change.
+     - A bound object is pinned (immortal and not counted as a leak), so retaining it in the handler is a no-op.
+   - **First real use: the bootloader sketch** (`docs/boot.md`, 2026-11-28). A bob UEFI loader loads, relocates and starts a bob kernel, which takes local-APIC timer interrupts through a bound `Timer`.
+     - It needed one addition, `Cpu codeSegment` (`mov %cs`): an IDT gate names the code segment the kernel runs in, and the firmware's selector isn't known in advance.
+     - Relocation arithmetic used `@[overflow: wrap]`, as intended for modular arithmetic.
+
+   Sources: [Embedded Rust Book](https://docs.rust-embedded.org/book/concurrency), [Ada RM C.3.1](https://ada-rapporteur-group.github.io/ARM/Ada_202Y/AA-C-3-1.html), [RTIC resources](https://rtic.rs/1/book/en/by-example/resources.html), [Linux locking guide](https://www.kernel.org/doc/html/v5.3/kernel-hacking/locking.html), [KeInsertQueueDpc](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/nf-wdm-keinsertqueuedpc), [Zephyr workqueues](https://docs.zephyrproject.org/latest/kernel/services/threads/workqueue.html).
+
 **What other languages do**
 
 | | How handlers are written | Error code | Registers saved | Allocation and blocking in handlers |
@@ -1206,7 +1230,7 @@ Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Inst
 
 The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
 
-### 10.4 Concurrency **[Decided 2026-11-28; stages 1–6 built except `@[spinLock]` and deferred interrupt sends]**
+### 10.4 Concurrency **[Decided 2026-11-28; stages 1–6 built; `@[spinLock]` and deferred work built with §6.8 decision 8]**
 ```
 t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
 r := t wait;                                       # waits for the result
@@ -1268,6 +1292,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
    - **Queued `@[async]` messages run on the default pool,** with one pool task draining an object's queue at a time.
    - **Interrupt handlers can't send to a shareable object [decided 2026-11-28]** (`sema.interruptCannotWait`). The interrupted thread may hold the object, and it can't finish until the handler returns. An `@[async]` send would allocate and lock. The rule is the same under every profile.
      - **Direction for stage 6 (VMS-style):**
+       - **Superseded by §6.8 decision 8** (2026-11-28): handlers belong to objects, and deferred work is a `@[deferred]` message with no arguments, queued at most once.
        - **The main answer is a deferred send,** like a VMS fork block, a Windows DPC or a Linux bottom half. An `@[async]` send from a handler would copy its arguments into a pre-reserved slot, push lock-free onto the object's queue and answer nothing. It runs once the interrupt has returned and the object is free. It needs something to drain the queue under the freestanding profile.
        - **The fallback is holding the object with interrupts masked**, VMS `$SETAST`/IPL and `spin_lock_irqsave`, as the `@[unsafe]` `@[spinLock]` form. Not chosen: an ordinary base with checks only on overrides, which inherited messages would bypass (Java's `synchronized` pitfall).
 7. **Low-level primitives own what they protect and are used through blocks.** They are storage attributes, like `@[weak]`:
@@ -1320,7 +1345,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
      - Waiting with no other task running traps (`waitAlone`).
      - Taking a lock the thread holds traps (`lockReentry`).
      - `copy` copies mutex values under their locks.
-   - **Still to do, as its own step:** `@[spinLock]` and the deferred `@[async]` send from interrupt handlers (decision 6's VMS direction). They belong to the freestanding/interrupt side and need their own questions.
+   - `@[spinLock]` and deferred work from interrupt handlers were settled and built as §6.8 decision 8 (P9-22).
 
 | | Model | Colouring | Data races | Async message | Mutex owns data |
 |---|---|---|---|---|---|

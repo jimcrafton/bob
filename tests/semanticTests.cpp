@@ -995,13 +995,13 @@ TEST(Semantic, InterruptHandlerDeclarations)
                          "name := \"ok\";\nK interruptEntry: name;\nreturn 0;",
                          "@[interrupt] @[static] msg progIrq: " + frame + " { }",
                          "class K {\n"
-                         "@[interrupt: 14] msg pf: " + frame + " { }\n"
-                         "@[interrupt: 3] msg bp: " + frame + " errorCode:uint64 { }\n"
-                         "@[interrupt] msg irq: " + frame + " errorCode:uint64 { }\n"
-                         "@[interrupt: 300] msg big: " + frame + " { }\n"
-                         "@[interrupt] msg ret: " + frame + " [int32] { return 0; }\n"
-                         "@[interrupt: 8] msg df: " + frame + " errorCode:uint64 { }\n"
-                         "@[interrupt] msg ok: " + frame + " { }\n"
+                         "@[interrupt: 14, static] msg pf: " + frame + " { }\n"
+                         "@[interrupt: 3, static] msg bp: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt, static] msg irq: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt: 300, static] msg big: " + frame + " { }\n"
+                         "@[interrupt, static] msg ret: " + frame + " [int32] { return 0; }\n"
+                         "@[interrupt: 8, static] msg df: " + frame + " errorCode:uint64 { }\n"
+                         "@[interrupt, static] msg ok: " + frame + " { }\n"
                          "}\n"
                          "@[protocol] class P { @[interrupt] msg x: " + frame + "; }");
     auto has = [&](const char* text) { return a->text().find(text) != std::string::npos; };
@@ -1012,7 +1012,7 @@ TEST(Semantic, InterruptHandlerDeclarations)
     EXPECT_TRUE(has("'@[interrupt: n]' takes the vector, from 0 to 255")) << a->text();
     EXPECT_TRUE(has("an interrupt handler returns nothing")) << a->text();
     EXPECT_TRUE(has("a protocol can't declare interrupt handlers")) << a->text();
-    EXPECT_TRUE(has("an interrupt handler is a class-side message of a class, not of the program")) << a->text();
+    EXPECT_TRUE(has("an interrupt handler is a message of a class (its objects', or @[static]), not of the program")) << a->text();
     EXPECT_TRUE(has("'ok:' is an interrupt handler: the CPU enters it through the IDT, so bob code can't call it")) << a->text();
     EXPECT_TRUE(has("'K' has no interrupt handler 'nope'")) << a->text();
     EXPECT_TRUE(has("'interruptEntry:' takes the handler's name as a string literal")) << a->text();
@@ -1027,7 +1027,7 @@ TEST(Semantic, InterruptHandlerDeclarations)
 
 TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
 {
-    const std::string handler = "@[unsafe] @[interrupt] msg tick: frame:[pointer to: InterruptFrame] { ";
+    const std::string handler = "@[unsafe] @[interrupt, static] msg tick: frame:[pointer to: InterruptFrame] { ";
     auto analyzeHandler = [&](const std::string& body, const std::string& more = "") {
         return analyzeMain("return 0;", "",
                            "class C { public { n: int32; } }\n"
@@ -1077,6 +1077,76 @@ std::unique_ptr<Analyzed> analyzeFreestanding(const std::string& items, const st
 
 const char* const kernelEntry = "@[extern: \"C\"] msg kernelStart: info:uint64 [uint64] { return info; }";
 
+}
+
+TEST(Semantic, BoundInterruptHandlers)
+{
+    const std::string frame = "frame:[pointer to: InterruptFrame]";
+    const std::string device = "record Keys { count: uint64; }\n"
+                               "class Device {\n"
+                               "    public { name: string; }\n"
+                               "    private { @[atomic] ticks: uint64; @[mutex] log: array of: int64; }\n"
+                               "    @[interrupt] msg irq: " + frame + " { ticks add: 1; }\n"
+                               "    @[interrupt, static] msg fault: " + frame + " { }\n"
+                               "}\n";
+    auto clean = analyzeMain("d: Device;\ne := d interruptEntry: \"irq\";\nf := Device interruptEntry: \"fault\";\nreturn 0;", "", device);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_TRUE(clean->model.classNamed("Device")->methods.at("irq:")->isInstance);
+    EXPECT_EQ(localNamed(*clean, "e")->type->name, "uint64");
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case hosted[] = {
+        {"e := Device interruptEntry: \"irq\"; return 0;", "", "sema.unboundInterrupt", "belongs to a 'Device' object"},
+        {"d: Device; e := d interruptEntry: \"fault\"; return 0;", "", "sema.unboundInterrupt", "is a @[static] handler"},
+        {"return 0;", "class Bad { public { name: string; } @[interrupt] msg irq: frame:[pointer to: InterruptFrame] { n := name; } }",
+         "sema.interruptUnsafe", "uses the field 'name', which the interrupted code may be in the middle of changing"},
+        {"return 0;", "class Bad { private { @[mutex] log: array of: int64; } @[interrupt] msg irq: frame:[pointer to: InterruptFrame] { log use: { [l] }; } }",
+         "sema.interruptCannotWait", "waits for a lock"},
+        {"return 0;", "class Bad { private { @[spinLock] n: uint64; } }", "sema.invalidSpinLock", "only a freestanding program may do"},
+        {"return 0;", "class Bad { @[deferred] msg later { } }", "sema.invalidDeferred", "only a freestanding program takes"},
+        {"n := Interrupts runDeferred; return 0;", "", "sema.invalidDeferred", "only a freestanding program takes"},
+    };
+    for (const Case& c : hosted) {
+        auto a = analyzeMain(c.body, "", device + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+
+    // Under a freestanding profile: @[spinLock] fields and @[deferred] work.
+    const std::string keyboard = "record Keys { count: uint64; }\n"
+                                 "class Keyboard {\n"
+                                 "    public { handled: uint64; }\n"
+                                 "    private { @[spinLock] keys: Keys; }\n"
+                                 "    @[interrupt] msg irq: " + frame + " { keys use: { [v] v.count := v.count + 1; }; self drain; }\n"
+                                 "    @[deferred] msg drain { keys use: { [v] handled := handled + v.count; v.count := 0; }; }\n"
+                                 "}\n";
+    const std::string start = "@[extern: \"C\"] msg kernelStart: info:uint64 [uint64] { kb: Keyboard; e := kb interruptEntry: \"irq\"; "
+                              "n := Interrupts runDeferred; return info; }";
+    auto kernel = analyzeFreestanding(keyboard, start);
+    EXPECT_EQ(kernel->diagnostics.errorCount(), 0u) << kernel->text();
+    EXPECT_TRUE(kernel->model.classNamed("Keyboard")->methods.at("drain")->isDeferred);
+    EXPECT_NE(kernel->model.classNamed("Keyboard")->field("deferred drain"), nullptr);
+
+    const Case freestanding[] = {
+        {"class Bad { private { @[spinLock] name: string; } }", "", "sema.invalidSpinLock", "holds plain data"},
+        {"class Bad { private { @[spinLock] n: Keys; } msg go { n waitUntil: { [v] v.count > 0 } then: { [v] }; } }", "", "sema.invalidSpinLock",
+         "while 'waitUntil:' waits"},
+        {"class Bad { @[deferred] msg later: n:int32 { } }", "", "sema.invalidDeferred", "takes no arguments and answers nothing"},
+        {"class Bad { @[interrupt] msg irq: frame:[pointer to: InterruptFrame] { n := Interrupts runDeferred; } }", "", "sema.interruptUnsafe",
+         "runs deferred work, which belongs in normal code"},
+        {"class Bad { private { @[spinLock] n: Keys; } msg peek [uint64] { return n.count; } }", "", "sema.mutexOutsideUse",
+         "'n' is @[spinLock]"},
+    };
+    for (const Case& c : freestanding) {
+        auto a = analyzeFreestanding(keyboard + c.body, kernelEntry);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
 }
 
 TEST(Semantic, PlatformHooks)
@@ -1343,7 +1413,7 @@ TEST(Semantic, LockFields)
         {"l: Loose; t := { l } start; return 0;", "", "sema.notShareable", "its field 'name' could be changed by another task"},
         {"return 0;", "class Bad { private { @[atomic] name: string; } }", "sema.invalidAtomic", "isn't one, so make it @[mutex]"},
         {"return 0;", "class Bad { private { @[mutex] ix: Index; } }", "sema.invalidMutex", "a @[mutex] field holds values"},
-        {"return 0;", "class Bad { private { @[atomic, mutex] n: int64; } }", "sema.invalidAttribute", "either @[atomic] or @[mutex]"},
+        {"return 0;", "class Bad { private { @[atomic, mutex] n: int64; } }", "sema.invalidAttribute", "one of @[atomic], @[mutex] or @[spinLock], not two"},
         {"return 0;", "@[shareable] class Bad { private { @[atomic] n: int64; } }", "sema.invalidAttribute", "a plain field is enough"},
         {"return 0;", "record Bad { @[atomic] n: int64; }", "sema.invalidAttribute", "a record is a value"},
         {"@[atomic] n: int64 := 0; return 0;", "", "sema.invalidAttribute", "a local belongs to one task"},

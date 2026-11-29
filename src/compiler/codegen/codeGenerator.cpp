@@ -295,7 +295,7 @@ llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo*
     unsigned first = field->owner->isShareable ? 4 : 3;
     llvm::Value* address = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
     // A @[mutex] field's value follows its lock.
-    if (field->isMutex) {
+    if (field->isMutex || field->isSpinLock) {
         return builder_.CreateStructGEP(fieldStorageType(*field), address, 1, field->name + ".value");
     }
     return address;
@@ -559,6 +559,18 @@ void Generator::emitCopy(const sema::MessageInfo* message)
             builder_.CreateStore(value, fieldAddress(copy, &field));
             builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {mutexAddress(self, &field)});
         }
+        else if (field.isSpinLock) {
+            // Plain data: a copy taken with interrupts off; the copy's lock starts free.
+            builder_.CreateStore(builder_.getInt64(0), mutexAddress(copy, &field));
+            llvm::Value* name = builder_.CreateGlobalString(field.name, "spinLock.name");
+            llvm::Value* flags = builder_.CreateCall(runtimeFunction("bobSpinLock", builder_.getInt64Ty(), {ptr, ptr}), {mutexAddress(self, &field), name});
+            builder_.CreateStore(builder_.CreateLoad(llvmType(field.type), fieldAddress(self, &field)), fieldAddress(copy, &field));
+            builder_.CreateCall(runtimeFunction("bobSpinUnlock", builder_.getVoidTy(), {ptr, builder_.getInt64Ty()}), {mutexAddress(self, &field), flags});
+        }
+        else if (field.isHidden) {
+            // A fresh work item: the original's may be queued.
+            builder_.CreateStore(llvm::Constant::getNullValue(llvmType(field.type)), fieldAddress(copy, &field));
+        }
         else if (sema::needsCleanup(field.type)) {
             copyHeld(builder_.CreateLoad(llvmType(field.type), fieldAddress(copy, &field)), field.type, field.ownership);
         }
@@ -748,6 +760,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::classObject:
     case TypeKind::reflector:
     case TypeKind::cpu:
+    case TypeKind::interrupts:
     case TypeKind::console:
     case TypeKind::clock:
     case TypeKind::task:
@@ -1788,6 +1801,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::taskOperation:
         return emitTaskSend(node, send);
     case SendKind::lockOperation:
+    case SendKind::deferredSend:
         return emitLockSend(node, send);
     default:
         if (llvm::Value* value = emitEnumSend(node, send)) {

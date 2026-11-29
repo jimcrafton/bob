@@ -75,6 +75,8 @@ enum class TypeKind : uint8_t {
     taskPool,
     // `Semaphore` (design §10.4 decision 7): a count of uses, shared like a TaskPool.
     semaphore,
+    // `Interrupts`: the receiver of `Interrupts runDeferred` (design §6.8 decision 8).
+    interrupts,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -176,6 +178,7 @@ public:
     const Type* sliceOf(const Type* element);
     const Type* portOf(const Type* data);
     const Type* cpu() const { return cpu_; }
+    const Type* interrupts() const { return interrupts_; }
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
     const Type* taskGroup() const { return taskGroup_; }
@@ -211,6 +214,7 @@ private:
     const Type* classObject_ = nullptr;
     const Type* reflector_ = nullptr;
     const Type* cpu_ = nullptr;
+    const Type* interrupts_ = nullptr;
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;
     const Type* taskGroup_ = nullptr;

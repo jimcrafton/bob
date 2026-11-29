@@ -61,6 +61,9 @@ Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
         if (info->fields[i].isMutex) {
             layout.add(48, 8, false);  // BobMutex (design §10.4 decision 7)
         }
+        if (info->fields[i].isSpinLock) {
+            layout.add(8, 8, false);  // the lock word (design §6.8 decision 8)
+        }
         layout.add(sizeOf(field), alignmentOf(field), false, i == upTo ? offset : nullptr);
     }
     return layout;

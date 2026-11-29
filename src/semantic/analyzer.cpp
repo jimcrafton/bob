@@ -306,7 +306,7 @@ void Analyzer::resolveRecord(RecordInfo* record)
                 alignAttribute(attribute, fieldAlign);
                 continue;
             }
-            if (attribute->name == "atomic" || attribute->name == "mutex") {
+            if (isLockAttribute(attribute)) {
                 error(attribute, "sema.invalidAttribute",
                       "a record is a value, copied whenever it's passed, so it has nothing to share; put the @[" + attribute->name +
                           "] field in a class");
@@ -560,7 +560,7 @@ void Analyzer::resolveClass(ClassInfo* info)
                     initializer = attribute;
                     continue;
                 }
-                if (isOwnershipAttribute(attribute) || attribute->name == "atomic" || attribute->name == "mutex") {
+                if (isOwnershipAttribute(attribute) || isLockAttribute(attribute)) {
                     continue;
                 }
                 unsupported(attribute, "the field attribute '@[" + attribute->name + "]'", "a later phase");
@@ -586,6 +586,7 @@ void Analyzer::resolveClass(ClassInfo* info)
             info->fields.push_back(fieldInfo);
         }
     }
+    addDeferredWork(info);
     resolveSynchronized(info);
     info->resolving = false;
     info->resolved = true;
@@ -668,7 +669,7 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
 
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
-    bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern") || hasAttribute(decl, "interrupt");
+    bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
     if (info->isProtocol && hasAttribute(decl, "interrupt")) {
         error(decl->selectorRange, "sema.invalidInterrupt", "a protocol can't declare interrupt handlers; declare them in a class");
         return nullptr;
@@ -705,7 +706,8 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isProtocolDefault = info->isProtocol && hasBody;
     message->isRequired = info->isProtocol && !hasBody;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private"});
+        overflowFrom(decl, unitOverflow_,
+                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private", "deferred"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
@@ -727,6 +729,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     applyExtern(message.get(), decl);
     applyInterrupt(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyDeferred(message.get(), decl);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -927,7 +930,7 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
 {
     auto it = info->classMethods.find(selector);
     if (it == info->classMethods.end() && selector == "interruptEntry:") {
-        return checkInterruptEntry(send, info, arguments);
+        return checkInterruptEntry(send, info, arguments, false);
     }
     if (it == info->classMethods.end()) {
         if (const Type* constructed = checkConstructor(send, const_cast<ClassInfo*>(info), selector, arguments, selectorRange)) {
@@ -1002,6 +1005,18 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
 
     ClassInfo* info = receiver->classInfo;
     MessageInfo* target = info->lookup(selector);
+    if (target == nullptr && selector == "interruptEntry:" && !info->isProtocol) {
+        return checkInterruptEntry(send, info, arguments, true);
+    }
+    if (target != nullptr && target->isInterrupt) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.interruptCall",
+              "'" + selector + "' is an interrupt handler: the CPU enters it through the IDT, so bob code can't call it; bind this object and get "
+              "its IDT address with 'interruptEntry: \"" + selector.substr(0, selector.find(':')) + "\"'");
+        return types_.error();
+    }
     if (target == nullptr) {
         const FieldInfo* field = nullptr;
         bool setter = !selector.empty() && selector.back() == ':' && arguments.size() == 1;
@@ -1089,6 +1104,14 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     }
     if (target->isCopy && info->isShareable) {
         checkShareableCopy(selectorRange, info);
+    }
+    // Queued on the receiver's work item; `Interrupts runDeferred` runs it later.
+    if (target->isDeferred) {
+        addSend(send, SendKind::deferredSend, selector, receiver, types_.voidType());
+        model_.sends[send->id].target = target;
+        model_.sends[send->id].classInfo = info;
+        model_.sends[send->id].field = info->field("deferred " + selector);
+        return types_.voidType();
     }
     const Type* result = sentType(send, target);
     addSend(send, kind, selector, receiver, result);
@@ -1229,7 +1252,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     bool isExtern = hasAttribute(decl, "extern");
     bool platformHook = unitProgram_ == &model_.platform;
     if (hasAttribute(decl, "interrupt")) {
-        error(decl->selectorRange, "sema.invalidInterrupt", "an interrupt handler is a class-side message of a class, not of the program");
+        error(decl->selectorRange, "sema.invalidInterrupt", "an interrupt handler is a message of a class (its objects', or @[static]), not of the program");
         return;
     }
     if (platformHook && (isExtern || hasAttribute(decl, "compiletime"))) {
@@ -1549,6 +1572,11 @@ bool Analyzer::isOwnershipAttribute(const Attribute* attribute)
     return (attribute->name == "weak" || attribute->name == "unowned") && attribute->value == nullptr;
 }
 
+bool Analyzer::isLockAttribute(const Attribute* attribute)
+{
+    return attribute->name == "atomic" || attribute->name == "mutex" || attribute->name == "spinLock";
+}
+
 // `@[weak]` / `@[unowned]` on a field or variable declaration. A weak reference
 // must be optional (it reads as nil once its object is gone); an implicitly
 // declared one (`@[weak] me := self;`) is made optional.
@@ -1770,7 +1798,7 @@ void Analyzer::checkStatement(const Node* statement)
             if (attribute->name == "align" && statement->kind == NodeKind::variableDecl) {
                 continue;
             }
-            if ((attribute->name == "atomic" || attribute->name == "mutex") && declaration) {
+            if (isLockAttribute(attribute) && declaration) {
                 error(attribute, "sema.invalidAttribute",
                       "a local belongs to one task (a started block gets a copy), so it has nothing to share; make it an @[" + attribute->name +
                           "] field of a class and share the object");

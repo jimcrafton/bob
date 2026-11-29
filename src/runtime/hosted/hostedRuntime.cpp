@@ -56,6 +56,15 @@ void bobRuntimeWrite(int32_t, const uint8_t* bytes, uint64_t count)
     }
 }
 
+// What a C import stands for at compile time when only the final link supplies it
+// (an object or library given to bobc): calling it stops the evaluation and says so.
+void bobCompileTimeUnavailable(const char* name)
+{
+    std::string text = "'" + std::string(name) + "' comes from an object or library linked into the final program, so compile-time code can't call it\n";
+    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::linkedLater));
+}
+
 // `compiler error: text` and friends; `node` is the AST node of the send.
 void bobCompilerDiagnostic(int32_t kind, void* text, int64_t node)
 {
@@ -162,6 +171,13 @@ std::vector<Symbol> runtimeSymbols()
         {"bobSemaphoreCreate", reinterpret_cast<void*>(&bobSemaphoreCreate)},
         {"bobSemaphoreAcquire", reinterpret_cast<void*>(&bobSemaphoreAcquire)},
         {"bobSemaphoreRelease", reinterpret_cast<void*>(&bobSemaphoreRelease)},
+        {"bobInterruptBind", reinterpret_cast<void*>(&bobInterruptBind)},
+        {"bobPin", reinterpret_cast<void*>(&bobPin)},
+        {"bobCompileTimeUnavailable", reinterpret_cast<void*>(&bobCompileTimeUnavailable)},
+        {"bobSpinLock", reinterpret_cast<void*>(&bobSpinLock)},
+        {"bobSpinUnlock", reinterpret_cast<void*>(&bobSpinUnlock)},
+        {"bobDeferredQueue", reinterpret_cast<void*>(&bobDeferredQueue)},
+        {"bobDeferredRun", reinterpret_cast<void*>(&bobDeferredRun)},
         {"bobTaskWait", reinterpret_cast<void*>(&bobTaskWait)},
         {"bobTaskIsDone", reinterpret_cast<void*>(&bobTaskIsDone)},
         {"bobTaskGroupCreate", reinterpret_cast<void*>(&bobTaskGroupCreate)},

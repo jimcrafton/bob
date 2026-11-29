@@ -88,6 +88,13 @@ llvm::Value* Generator::emitHardwareSend(const Node* node, const sema::SendInfo&
     case SendKind::cpuInstruction:
         break;
     case SendKind::interruptEntry:
+        // An object's handler: bind (and pin) the receiver, which the stub passes as self.
+        if (send.target->isInstance) {
+            llvm::Value* object = emitAs(receiver, send.operandType);
+            llvm::Value* name = builder_.CreateGlobalString(send.target->selector, "interrupt.name");
+            llvm::Type* ptr = builder_.getPtrTy();
+            builder_.CreateCall(runtimeFunction("bobInterruptBind", builder_.getVoidTy(), {ptr, ptr, ptr}), {interruptSlot(send.target), object, name});
+        }
         return builder_.CreatePtrToInt(interruptStub(send.target), i64);
     default:
         return nullptr;
@@ -100,6 +107,10 @@ llvm::Value* Generator::emitHardwareSend(const Node* node, const sema::SendInfo&
         const char* text = op == "disableInterrupts" ? "cli" : op == "enableInterrupts" ? "sti" : op == "halt" ? "hlt" : "pause";
         emitInlineAsm(none, text, "~{memory}", {});
         return nullptr;
+    }
+    if (op == "codeSegment") {
+        // The selector an IDT gate needs (design §6.8): the one this code runs in.
+        return builder_.CreateZExt(emitInlineAsm(i16, "movw %cs, $0", "=r,~{memory}", {}), i64);
     }
     if (op == "timestamp") {
         return combine(emitInlineAsm(pair, "rdtsc", "={eax},={edx},~{memory}", {}));
@@ -164,6 +175,24 @@ llvm::Function* Generator::interruptStub(const sema::MessageInfo* handler)
     return llvm::Function::Create(type, linkage, name, module_.get());
 }
 
+// The object bound to an instance handler (design §6.8 decision 8), defined next to the
+// stub in the handler's own module; null until `interruptEntry:` binds one.
+llvm::GlobalVariable* Generator::interruptSlot(const sema::MessageInfo* handler)
+{
+    std::string name = handler->symbolName + ".bound";
+    if (llvm::GlobalVariable* slot = module_->getGlobalVariable(name, true)) {
+        return slot;
+    }
+    llvm::Function* target = functions_.at(handler);
+    bool local = target->hasLocalLinkage();
+    auto slot = new llvm::GlobalVariable(*module_, builder_.getPtrTy(), false,
+                                         local ? llvm::GlobalValue::InternalLinkage : llvm::GlobalValue::ExternalLinkage, nullptr, name);
+    if (!handler->imported) {
+        slot->setInitializer(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+    }
+    return slot;
+}
+
 // The entry stub of design §6.8: the CPU jumps here with interrupts off and
 // [error code,] rip, cs, rflags, rsp, ss on the stack. It saves what the
 // Windows x64 ABI lets the handler clobber, calls it as an ordinary function
@@ -183,7 +212,15 @@ void Generator::emitInterruptStub(const sema::MessageInfo* handler)
         text += "movaps %xmm" + std::to_string(i) + ", " + std::to_string(i * 16) + "(%rsp)\n\t";
     }
     text += "cld\n\t";
-    text += errorCode ? "movq 64(%rbp), %rdx\n\tleaq 72(%rbp), %rcx\n\t" : "leaq 64(%rbp), %rcx\n\t";
+    // An object's handler takes self first (rcx, from its slot), shifting the rest along.
+    bool bound = handler->isInstance;
+    if (bound) {
+        text += errorCode ? "movq 64(%rbp), %r8\n\tleaq 72(%rbp), %rdx\n\t" : "leaq 64(%rbp), %rdx\n\t";
+        text += "movq ${1:P}(%rip), %rcx\n\t";
+    }
+    else {
+        text += errorCode ? "movq 64(%rbp), %rdx\n\tleaq 72(%rbp), %rcx\n\t" : "leaq 64(%rbp), %rcx\n\t";
+    }
     text += "subq $$32, %rsp\n\tcallq ${0:P}\n\taddq $$32, %rsp\n\t";
     for (int i = 0; i < 6; ++i) {
         text += "movaps " + std::to_string(i * 16) + "(%rsp), %xmm" + std::to_string(i) + "\n\t";
@@ -194,8 +231,15 @@ void Generator::emitInterruptStub(const sema::MessageInfo* handler)
     llvm::IRBuilderBase::InsertPointGuard guard(builder_);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", stub));
     llvm::Function* target = functions_.at(handler);
-    llvm::FunctionType* asmType = llvm::FunctionType::get(builder_.getVoidTy(), {target->getType()}, false);
-    builder_.CreateCall(asmType, llvm::InlineAsm::get(asmType, text, "i,~{memory}", true), {target});
+    if (bound) {
+        llvm::GlobalVariable* slot = interruptSlot(handler);
+        llvm::FunctionType* asmType = llvm::FunctionType::get(builder_.getVoidTy(), {target->getType(), slot->getType()}, false);
+        builder_.CreateCall(asmType, llvm::InlineAsm::get(asmType, text, "i,i,~{memory}", true), {target, slot});
+    }
+    else {
+        llvm::FunctionType* asmType = llvm::FunctionType::get(builder_.getVoidTy(), {target->getType()}, false);
+        builder_.CreateCall(asmType, llvm::InlineAsm::get(asmType, text, "i,~{memory}", true), {target});
+    }
     builder_.CreateUnreachable();
 }
 

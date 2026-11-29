@@ -71,6 +71,12 @@ struct FieldInfo {
     // value, which is reached only inside `use:` / `waitUntil:then:`).
     bool isAtomic = false;
     bool isMutex = false;
+    // `@[spinLock]` (design §6.8 decision 8): plain data shared with interrupt handlers,
+    // reached only inside `use:`, which turns interrupts off; a lock word sits before it.
+    bool isSpinLock = false;
+    // The work item of a @[deferred] message ("deferred <selector>"): not a source field,
+    // so interfaces, constructors and the shareable rules leave it out.
+    bool isHidden = false;
 };
 
 struct RecordInfo {
@@ -157,6 +163,9 @@ struct MessageInfo {
     // A @[shareable] class's generated `copy` that would share this field, which
     // isn't shareable, between the copy and the original: it traps instead.
     const FieldInfo* copyShares = nullptr;
+    // `@[deferred]` (design §6.8 decision 8): sending it queues the object's work item
+    // (at most once until it runs); `Interrupts runDeferred` runs it.
+    bool isDeferred = false;
     // `@[compiletime] msg`: callable only from compile-time code; not in the program.
     bool compileTimeOnly = false;
     // `@[extern: "C"]` (design §6.6): class-side, C types only, the C ABI under `cSymbol`.
@@ -491,6 +500,8 @@ enum class SendKind : uint8_t {
     // ("atomic add:", "mutex use:", "mutex waitUntil:then:", "semaphore use:", …), `field`
     // is the field (its receiver object is the send's receiver, or self for a bare name).
     lockOperation,
+    // A send of a @[deferred] message (`target`): queues the receiver's work item (`field`).
+    deferredSend,
     // An instance message added by an extension: a direct call of `target` with the
     // receiver (converted to `operandType`, the extended type) as self.
     extensionCall,
@@ -606,6 +617,8 @@ public:
     std::unique_ptr<RecordInfo> cpuidRecord;
     // `InterruptFrame { rip; cs; rflags; rsp; ss }` (uint64 each), what the CPU pushes; kept out like cpuidRecord.
     std::unique_ptr<RecordInfo> interruptFrameRecord;
+    // The work item of a @[deferred] message (BobDeferredWork, four words), kept out likewise.
+    std::unique_ptr<RecordInfo> deferredWorkRecord;
     // The unit, or a module it imports, acts through reflection (`perform:`,
     // `set:of:to:`, `new`, `Class named:`), so its program's main needs a Reflector.
     bool needsReflector = false;

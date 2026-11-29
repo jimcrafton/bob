@@ -275,6 +275,9 @@ private:
         if (message.isInterrupt) {
             attributes.push_back(message.interruptVector < 0 ? "interrupt" : "interrupt: " + std::to_string(message.interruptVector));
         }
+        if (message.isDeferred) {
+            attributes.push_back("deferred");
+        }
         if (message.isProtocolDefault) {
             attributes.push_back("default");
         }
@@ -395,7 +398,7 @@ private:
         // Own fields in index order (the layout), grouped by visibility.
         int group = -1;
         for (const FieldInfo& field : info.fields) {
-            if (field.owner != &info) {
+            if (field.owner != &info || field.isHidden) {
                 continue;
             }
             int visibility = field.isPublic ? 1 : 0;
@@ -407,7 +410,7 @@ private:
                 group = visibility;
             }
             const char* ownership = field.ownership == Ownership::weak ? "@[weak] " : field.ownership == Ownership::unowned ? "@[unowned] " : "";
-            const char* lock = field.isAtomic ? "@[atomic] " : field.isMutex ? "@[mutex] " : "";
+            const char* lock = field.isAtomic ? "@[atomic] " : field.isMutex ? "@[mutex] " : field.isSpinLock ? "@[spinLock] " : "";
             out_ << " " << ownership << lock << (field.initializer != nullptr ? "@[initialized] " : "") << field.name << ": " << spell(field.type, false)
                  << ";";
         }

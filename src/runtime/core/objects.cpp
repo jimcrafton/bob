@@ -149,6 +149,21 @@ void* bobGrowBuffer(void* buffer, uint64_t size)
     return grown;
 }
 
+// An object bound to an interrupt handler lives for ever: the hardware can enter the
+// handler at any time. It's no longer counted (it isn't a leak), and retains and
+// releases of it do nothing, which also makes them safe inside the handler.
+void bobPin(void* object)
+{
+    auto* header = static_cast<BobObjectHeader*>(object);
+    if ((atomic::fetchOr(flagsOf(header), bobObjectImmortal) & bobObjectImmortal) != 0) {
+        return;
+    }
+    BobClass* cls = header->isa;
+    uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
+    atomic::fetchAdd(&liveObjects, -1);
+    atomic::fetchAdd(&liveBytes, -static_cast<int64_t>(size));
+}
+
 void bobRetain(void* object)
 {
     if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectImmortal) == 0) {

@@ -449,6 +449,9 @@ The model is Object Pascal's units (design §11.5).
 - Calls to imported code are direct, vtable or protocol sends, exactly as within a module. The interface gives the class hierarchy and the vtable order.
 - Imported objects can be placed on the stack when the interface's escape summaries allow it.
 - Compile-time code can call imported messages and build imported objects; the JIT loads the imported libraries.
+- **C imports** (`@[extern: "C"]` without a body) resolve against the runtime and the imported modules' libraries, which include their objects.
+  - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
+  - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
 - A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
@@ -560,12 +563,13 @@ The model is Object Pascal's units (design §11.5).
 | `p asUInt16` | `uint16` | The number; works in safe code |
 
 **`Cpu`**
-- A built-in name whose class-side messages are single processor instructions. Privileged ones need an unsafe region (`sema.unsafeRequired`, "runs a privileged processor instruction"); `pause`, `timestamp`, `cpuid:` and `cpuid:subleaf:` work in user mode, so they don't. Anything else is `sema.unknownMessage`, listing them.
+- A built-in name whose class-side messages are single processor instructions. Privileged ones need an unsafe region (`sema.unsafeRequired`, "runs a privileged processor instruction"); `pause`, `timestamp`, `codeSegment`, `cpuid:` and `cpuid:subleaf:` work in user mode, so they don't. Anything else is `sema.unknownMessage`, listing them.
 
 | Message | Instruction | Arguments → result |
 |---|---|---|
 | `disableInterrupts`, `enableInterrupts`, `halt`, `pause` | `cli`, `sti`, `hlt`, `pause` | — |
 | `timestamp` | `rdtsc` | → `uint64` |
+| `codeSegment` | `mov %cs` (works in user mode) | → `uint64`, the selector an IDT gate needs |
 | `cr0`, `cr2`, `cr3`, `cr4` / `cr0:`, `cr3:`, `cr4:` | `mov` from / to the control register | → `uint64` / `uint64` |
 | `readMsr: n` / `writeMsr: n value: v` | `rdmsr` / `wrmsr` | `uint32` → `uint64` / `uint32`, `uint64` |
 | `invalidatePage: address` | `invlpg` | `uint64` |
@@ -590,11 +594,30 @@ class Kernel {
 entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 ```
 **Declaration** (`sema.invalidInterrupt` unless noted)
-- `@[interrupt]` or `@[interrupt: n]` with n from 0 to 255 (else `sema.invalidAttribute`) on a message of a class. It's class-side without `@[static]`. Not on the program, not in a protocol, not with `@[extern:]` or `@[compiletime]`. It returns nothing.
+- `@[interrupt]` or `@[interrupt: n]` with n from 0 to 255 (else `sema.invalidAttribute`) on a message of a class. Like any message, it belongs to the object unless it's `@[static]` (design §6.8 decision 8; class-side handlers before that were written `@[interrupt, static]`). Not on the program, not in a protocol, not with `@[extern:]` or `@[compiletime]`. It returns nothing.
 - `InterruptFrame` is a built-in record `{ rip; cs; rflags; rsp; ss }` of `uint64`, the frame the CPU pushes. Unlike `CpuidResult` it can be named, and a declaration of the same name shadows it. Interfaces spell it unqualified.
 - Parameters: `frame:[pointer to: InterruptFrame]`, then `errorCode:uint64` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
 - Sending the message from bob is `sema.interruptCall`; the error points to `interruptEntry:`.
-- `C interruptEntry: "name"` (safe code) is a `uint64`: the address of the stub for the handler whose first keyword is `name`. The argument must be a string literal (`sema.invalidInterrupt`), naming an interrupt handler of `C` (`sema.unknownInterrupt`, which lists them). It works on imported classes too.
+- `C interruptEntry: "name"` (safe code) is a `uint64`: the address of the stub for the `@[static]` handler whose first keyword is `name`. The argument must be a string literal (`sema.invalidInterrupt`), naming an interrupt handler of `C` (`sema.unknownInterrupt`, which lists them). It works on imported classes too.
+- **Handlers that belong to an object** (§6.8 decision 8):
+  - **Binding:** `device interruptEntry: "irq"` binds `device` to that handler and answers its stub's address. The stub passes the object as `self`, ahead of the frame and error code.
+    - The object is pinned: it's never released or counted as a leak, and retains and releases of it do nothing, so they're safe in the handler. It goes on the heap.
+    - Binding the same object again is fine. A different one traps (`interruptBound`): each handler message serves one object.
+  - `Class interruptEntry:` on an object's handler, or `object interruptEntry:` on a `@[static]` one, is `sema.unboundInterrupt`.
+  - **What the handler may touch:** `self` (and messages sent to it, which are checked the same way) and its `@[atomic]` and `@[spinLock]` fields. A plain field is `sema.interruptUnsafe`, because the interrupted code may be in the middle of changing it. A `@[mutex]` field, a Semaphore or a `@[shareable]` object is `sema.interruptCannotWait`.
+- **`@[spinLock]` fields** (freestanding profiles only, `sema.invalidSpinLock` otherwise) hold plain data: no reference-counted type (`sema.invalidSpinLock`).
+  - Like `@[mutex]`, the field is reached only in `f use: { [v] … }` (`sema.mutexOutsideUse`), which moves the value into `v` and back on every exit.
+  - `use:` saves the flags, turns interrupts off and takes the 8-byte lock word in front of the value. Leaving restores interrupts if they were on.
+  - On one processor with interrupts off, a word that's already taken can never be freed, so taking it again traps (`lockReentry`).
+  - `waitUntil:then:` is `sema.invalidSpinLock`: nothing can change the value while interrupts are off.
+  - The field counts as protected for the inferred shareable rule. The generated `copy` copies the value under the lock.
+- **`@[deferred] msg name { … }`** (freestanding profiles only, `sema.invalidDeferred`): an instance message with no parameters and no result, not interrupt/async/extern/compile-time/private.
+  - **Sending it** (from a handler or anywhere) queues the receiver's work item, a 32-byte hidden field `deferred <selector>` after the class's own fields, so queuing never allocates. A second send before it runs does nothing. The item retains the object until it has run.
+  - **`Interrupts runDeferred`** (freestanding only) runs everything queued, first in, first out, with interrupts on, and answers how many ran (`int64`). Work queued while it runs runs too. In a handler it's `sema.interruptUnsafe`.
+  - The interrupt check doesn't follow a deferred send into its body, which runs later in normal code and may use plain fields.
+- Runtime (`core/locks.cpp`): `bobInterruptBind`/`bobPin`, `bobSpinLock`/`bobSpinUnlock`, `bobDeferredQueue`/`bobDeferredRun`. The queue is changed only with interrupts off.
+- Interfaces write `@[spinLock]` and `@[deferred]`, not the hidden work items, which the importer rebuilds in the same order.
+- Units that import C functions from linked objects can have `@[constant]`s: see the compile-time section on C imports.
 
 **Inferred check** (`sema.interruptUnsafe`). It runs once the unit has no other errors. The handler, and every bob message it calls statically (through any depth, recursion included), must not:
 - declare or produce a value that needs retain/release: class instances, strings and string views, containers, block values (optionals and fixed arrays of these too).
@@ -606,7 +629,7 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 The error is placed at the offending code and names the path, as in `tick: → log: → format: makes a string`. C imports are allowed (the unsafe call vouches for them), as are pointers, ports, `Cpu`, reals and traps.
 
 **Code generation**
-- The handler compiles as an ordinary Windows x64 function `(frame, errorCode)`. Next to it is a naked stub `<symbol>.interrupt`, with the handler's linkage. The stub pushes `rax rcx rdx r8–r11 rbp`, aligns `rsp` to 16 and saves `xmm0–xmm5`, runs `cld`, passes `rcx` = the frame (and `rdx` = the error code). It reserves 32 bytes of shadow space and calls the handler, then restores everything, drops the error code and runs `iretq`. Interrupts stay as the gate left them, off for an interrupt gate.
+- The handler compiles as an ordinary Windows x64 function `(frame, errorCode)`, or `(self, frame, errorCode)` for an object's handler, whose stub loads `self` from the handler's `<symbol>.bound` slot. Next to it is a naked stub `<symbol>.interrupt`, with the handler's linkage. The stub pushes `rax rcx rdx r8–r11 rbp`, aligns `rsp` to 16 and saves `xmm0–xmm5`, runs `cld`, passes `rcx` = the frame (and `rdx` = the error code). It reserves 32 bytes of shadow space and calls the handler, then restores everything, drops the error code and runs `iretq`. Interrupts stay as the gate left them, off for an interrupt gate.
 - The stub's address is used only by `interruptEntry:`, so the optimiser never changes the handler's calling convention.
 - Not done: `swapgs` / entry from user mode, IST stacks, saving the full register state.
 
@@ -853,7 +876,7 @@ sum := t wait;
   `@[shareable, extensionsInside]` makes them inside: the call takes the turn and the body uses the fields directly. Without `@[shareable]` it's `sema.invalidAttribute`.
 - **Waiting on its own queue:** `self later wait`, or a local initialized from `self later` and then waited on, in the same message is `sema.waitOnOwnQueue`. Other cases trap at runtime (`waitOnOwnQueue`), naming both messages.
 - **Re-entry:** a send that comes back into an object on the thread already inside it (A → B → A) traps (`shareableReentry`). The message names the message sent and the one running.
-- **Interrupt handlers** can't send to shareable objects (`sema.interruptCannotWait`). They can't reach objects at all anyway (`sema.interruptUnsafe`).
+- **Interrupt handlers** can't send to shareable objects (`sema.interruptCannotWait`). The only object a handler reaches is the one bound to it (§ Interrupt handlers).
 - **Reflection:** a shareable class lists no fields, `perform:` takes the turn, and `@[async]` messages aren't listed.
 - **`copy`** (stage 5): the generated `copy` shares reference fields, so it's allowed only when every field, inherited ones included, is shareable.
   - `x copy` (also `self copy`) on a class with a field that isn't is `sema.shareableCopy`, naming the field.

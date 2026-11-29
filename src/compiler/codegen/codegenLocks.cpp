@@ -11,10 +11,11 @@ namespace bob::codegen::detail {
 llvm::Type* Generator::fieldStorageType(const sema::FieldInfo& field)
 {
     llvm::Type* value = llvmType(field.type);
-    if (!field.isMutex) {
+    if (!field.isMutex && !field.isSpinLock) {
         return value;
     }
-    return llvm::StructType::get(context_, {llvm::ArrayType::get(builder_.getInt64Ty(), abi::mutexSize / 8), value});
+    uint32_t lockSize = field.isMutex ? abi::mutexSize : abi::spinLockSize;
+    return llvm::StructType::get(context_, {llvm::ArrayType::get(builder_.getInt64Ty(), lockSize / 8), value});
 }
 
 llvm::Value* Generator::mutexAddress(llvm::Value* object, const sema::FieldInfo* field)
@@ -69,7 +70,13 @@ void Generator::leaveLockScope(const OpenGroup& open)
     llvm::Value* slot = addressOf(open.local);
     builder_.CreateStore(builder_.CreateLoad(type, slot), open.value);
     builder_.CreateStore(llvm::Constant::getNullValue(type), slot);
-    builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {open.lock});
+    if (open.kind == OpenGroup::Kind::spinLock) {
+        llvm::Type* i64 = builder_.getInt64Ty();
+        builder_.CreateCall(runtimeFunction("bobSpinUnlock", builder_.getVoidTy(), {ptr, i64}), {open.lock, builder_.CreateLoad(i64, open.flags)});
+    }
+    else {
+        builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {open.lock});
+    }
     builder_.CreateCall(releaseFunction_, {open.group});
 }
 
@@ -99,6 +106,15 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
         return value;
     };
 
+    if (send.kind == SendKind::deferredSend) {
+        llvm::Value* object = emitAs(receiver, send.operandType);
+        builder_.CreateCall(runtimeFunction("bobDeferredQueue", none, {ptr, ptr, ptr}),
+                            {fieldAddress(object, send.field), object, functions_.at(send.target)});
+        return nullptr;
+    }
+    if (op == "interrupts runDeferred") {
+        return builder_.CreateCall(runtimeFunction("bobDeferredRun", i64, {}), {});
+    }
     if (op == "semaphore count:") {
         return builder_.CreateCall(runtimeFunction("bobSemaphoreCreate", ptr, {i64}), {emitAs(keyword->arguments[0], model_.types.int64())});
     }
@@ -163,22 +179,30 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
         return builder_.CreateExtractValue(pair, {1});
     }
 
-    // A @[mutex] field: the object is held until the lock is let go.
+    // A @[mutex] or @[spinLock] field: the object is held until the lock is let go.
     builder_.CreateCall(retainFunction_, {object});
     llvm::Value* lock = mutexAddress(object, field);
     llvm::Value* value = fieldAddress(object, field);
-    llvm::Value* name = builder_.CreateGlobalString(field->name, "mutex.name");
-    builder_.CreateCall(runtimeFunction("bobMutexLock", none, {ptr, ptr}), {lock, name});
+    llvm::Value* name = builder_.CreateGlobalString(field->name, "lock.name");
     llvm::Type* storage = llvmType(type);
     auto moveIn = [&](const sema::LocalInfo* local) { builder_.CreateStore(builder_.CreateLoad(storage, value), addressOf(local)); };
     auto parameter = [&](const Node* argument) { return model_.blockOf(static_cast<const BlockLiteral*>(argument))->params[0]; };
     OpenGroup open{parameter(keyword->arguments[0]), object, nullptr, loops_.size()};
-    open.kind = OpenGroup::Kind::mutex;
     open.lock = lock;
     open.value = value;
     open.valueType = type;
+    if (field->isSpinLock) {
+        // Interrupts off while it's held: the flags say whether to turn them back on.
+        open.kind = OpenGroup::Kind::spinLock;
+        open.flags = entryAlloca(i64, "spinLock.flags");
+        builder_.CreateStore(builder_.CreateCall(runtimeFunction("bobSpinLock", i64, {ptr, ptr}), {lock, name}), open.flags);
+    }
+    else {
+        open.kind = OpenGroup::Kind::mutex;
+        builder_.CreateCall(runtimeFunction("bobMutexLock", none, {ptr, ptr}), {lock, name});
+    }
 
-    if (op == "mutex use:") {
+    if (op == "mutex use:" || op == "spinLock use:") {
         moveIn(open.local);
         groups_.push_back(open);
         llvm::Value* answer = body(static_cast<const BlockLiteral*>(keyword->arguments[0]));

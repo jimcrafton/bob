@@ -130,6 +130,8 @@ private:
     bool requireValueType(const Node* node, const Type* type);
     bool rejectBareBlock(const Node* node, const Type* type, const char* where);
     static bool isOwnershipAttribute(const Attribute* attribute);
+    // @[atomic], @[mutex] or @[spinLock] (design §10.4 decision 7, §6.8 decision 8).
+    static bool isLockAttribute(const Attribute* attribute);
     Ownership ownershipOf(const Node* declaration, const Type*& type, bool inferred);
     OverflowMode overflowFrom(const Node* node, OverflowMode inherited, std::initializer_list<std::string_view> allowed);
 
@@ -308,7 +310,7 @@ private:
     // Interrupt handlers (design §6.8, analyzerHardware.cpp).
     const Type* interruptFrameType();
     void applyInterrupt(MessageInfo* message, const MessageDecl* decl);
-    const Type* checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments);
+    const Type* checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments, bool onObject);
     // Each handler, and what it calls statically, must not allocate or touch reference counting.
     void checkInterruptHandlers();
     // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
@@ -354,6 +356,10 @@ private:
     const Type* checkLockUnary(const UnarySend* send, const Type* receiver);
     const Type* checkMutexSend(const KeywordSend* send, const FieldInfo* field, const Type* expected);
     const Type* checkAtomicSend(const KeywordSend* send, const FieldInfo* field);
+    // @[deferred] messages and their work items (design §6.8 decision 8).
+    void applyDeferred(MessageInfo* message, const MessageDecl* decl);
+    const Type* deferredWorkType();
+    void addDeferredWork(ClassInfo* info);
     // The receivers of `use:` / `waitUntil:then:` sends, where naming a mutex field is allowed.
     std::unordered_set<const Node*> mutexReceivers_;
     // Whether a send to `receiverNode` (of class `info`) runs inside the object's turn:

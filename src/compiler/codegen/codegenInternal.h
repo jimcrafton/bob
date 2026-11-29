@@ -302,7 +302,7 @@ private:
     // The `use:` blocks of @[mutex] fields and Semaphores (codegenLocks.cpp) are kept in
     // the same list, so every exit leaves groups and locks innermost first.
     struct OpenGroup {
-        enum class Kind { group, mutex, semaphore };
+        enum class Kind { group, mutex, spinLock, semaphore };
         const sema::LocalInfo* local;
         llvm::Value* group;
         // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).
@@ -315,11 +315,14 @@ private:
         llvm::Value* lock = nullptr;
         llvm::Value* value = nullptr;
         const Type* valueType = nullptr;
+        // spinLock: the slot holding the flags to restore (whether interrupts were on).
+        llvm::Value* flags = nullptr;
     };
     std::vector<OpenGroup> groups_;
     void waitForGroups(size_t loopsKept, bool all);
     // ---- @[atomic], @[mutex] and Semaphore (codegenLocks.cpp) ----
     llvm::Value* emitLockSend(const Node* node, const sema::SendInfo& send);
+    llvm::GlobalVariable* interruptSlot(const sema::MessageInfo* handler);
     void leaveLockScope(const OpenGroup& open);
     // The object holding the field a lock send's receiver names (self for a bare name).
     llvm::Value* lockedObject(const Node* receiver);

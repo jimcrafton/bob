@@ -10,6 +10,7 @@
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -56,10 +57,54 @@ const char* trapText(int32_t reason)
         return "out of memory";
     case abi::TrapReason::doesNotUnderstand:
         return "message not understood";
+    case abi::TrapReason::linkedLater:
+        return "a call to a C function that only the final program links in";
     default:
         return "runtime trap";
     }
 }
+
+// The JIT compiles the whole unit, so every C function it imports has to resolve,
+// even when the code being run never calls it. Those that neither the runtime nor an
+// imported module's library supplies come from objects or libraries given to the
+// final link: each stands in as a function that stops the evaluation and names itself.
+class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
+public:
+    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports) : jit_(jit), imports_(std::move(imports)) {}
+
+    llvm::Error tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind, llvm::orc::JITDylib& dylib, llvm::orc::JITDylibLookupFlags,
+                              const llvm::orc::SymbolLookupSet& symbols) override
+    {
+        auto context = std::make_unique<llvm::LLVMContext>();
+        auto module = std::make_unique<llvm::Module>("linkedLater", *context);
+        module->setDataLayout(jit_.getDataLayout());
+        llvm::IRBuilder<> builder(*context);
+        llvm::Type* ptr = builder.getPtrTy();
+        llvm::FunctionCallee report =
+            module->getOrInsertFunction("bobCompileTimeUnavailable", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
+        bool any = false;
+        for (const auto& [name, flags] : symbols) {
+            std::string symbol = (*name).str();
+            if (imports_.count(symbol) == 0) {
+                continue;
+            }
+            auto stub = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), false), llvm::GlobalValue::ExternalLinkage, symbol,
+                                               module.get());
+            builder.SetInsertPoint(llvm::BasicBlock::Create(*context, "entry", stub));
+            builder.CreateCall(report, {builder.CreateGlobalString(symbol, "name")});
+            builder.CreateUnreachable();
+            any = true;
+        }
+        if (!any) {
+            return llvm::Error::success();
+        }
+        return jit_.addIRModule(dylib, llvm::orc::ThreadSafeModule(std::move(module), std::move(context)));
+    }
+
+private:
+    llvm::orc::LLJIT& jit_;
+    std::set<std::string> imports_;
+};
 
 // Reads a value of `type` that generated code stored at `address` (host memory,
 // laid out as on the target: both are x64 Windows).
@@ -300,6 +345,14 @@ private:
                 }
             }
         }
+        // Last, after the runtime and the modules: C imports only the final link supplies.
+        std::set<std::string> imports;
+        for (const auto& message : model_.messages) {
+            if (message->externImport) {
+                imports.insert(message->cSymbol);
+            }
+        }
+        (*jit)->getMainJITDylib().addGenerator(std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports)));
 
         const std::string thunk = "bob.compiletime.thunk";
         auto context = std::make_unique<llvm::LLVMContext>();

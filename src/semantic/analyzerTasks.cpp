@@ -58,7 +58,10 @@ std::string Analyzer::notShareable(const Type* type)
         bool locked = false;
         if (info != nullptr && !info->isProtocol) {
             for (const FieldInfo& field : info->fields) {
-                if (field.isAtomic || field.isMutex) {
+                if (field.isHidden) {
+                    continue;
+                }
+                if (field.isAtomic || field.isMutex || field.isSpinLock) {
                     locked = true;
                 }
                 else if (plain == nullptr) {

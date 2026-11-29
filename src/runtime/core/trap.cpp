@@ -59,6 +59,10 @@ const char* reasonText(int32_t reason)
         return "took a lock the thread already holds";
     case bob::abi::TrapReason::waitAlone:
         return "waited with no other task running to wake it";
+    case bob::abi::TrapReason::interruptBound:
+        return "bound a second object to an interrupt handler";
+    case bob::abi::TrapReason::linkedLater:
+        return "called a C function that only the final program links in";
     }
     return "unknown trap";
 }
