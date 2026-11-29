@@ -69,7 +69,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
             continue;
         }
         fields.push_back(llvm::ConstantStruct::get(
-            fieldType, {stringLiteral(field.name), stringLiteral(sema::typeName(field.type)), stringLiteral(typeKey(field.type)),
+            fieldType, {heapStringLiteral(field.name), heapStringLiteral(sema::typeName(field.type)), heapStringLiteral(typeKey(field.type)),
                         builder_.getInt64(sema::objectFieldOffset(info, field.index)), builder_.getInt64(sema::sizeOf(field.type)),
                         builder_.getInt32(static_cast<uint32_t>(field.ownership)), builder_.getInt32(0)}));
     }
@@ -84,20 +84,20 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         std::vector<llvm::Constant*> arguments;
         std::vector<const Type*> argumentTypes;
         for (const sema::LocalInfo* param : method->params) {
-            arguments.push_back(stringLiteral(sema::typeName(param->type)));
+            arguments.push_back(heapStringLiteral(sema::typeName(param->type)));
             argumentTypes.push_back(param->type);
         }
         bool returnsValue = method->returnType != nullptr && sema::canonical(method->returnType)->kind != TypeKind::voidType;
         llvm::Constant* imp = invocable ? static_cast<llvm::Constant*>(reflectionThunk(method)) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
         messages.push_back(llvm::ConstantStruct::get(
-            messageType, {stringLiteral(method->selector), stringLiteral(returnsValue ? sema::typeName(method->returnType) : "void"),
+            messageType, {heapStringLiteral(method->selector), heapStringLiteral(returnsValue ? sema::typeName(method->returnType) : "void"),
                           constantArray(ptr, arguments, "meta.args." + suffix + "." + method->selector), builder_.getInt64(arguments.size()),
-                          stringLiteral(signatureKey(argumentTypes, method->returnType)), imp}));
+                          heapStringLiteral(signatureKey(argumentTypes, method->returnType)), imp}));
     }
 
     std::vector<llvm::Constant*> protocols;
     for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
-        protocols.push_back(stringLiteral(protocol->name));
+        protocols.push_back(heapStringLiteral(protocol->name));
     }
 
     llvm::Constant* create = invocable && info->defaultable ? static_cast<llvm::Constant*>(newFunctions_.at(info))
@@ -107,7 +107,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         metaType, {constantArray(fieldType, fields, "meta.fields." + suffix), builder_.getInt64(fields.size()),
                    constantArray(messageType, messages, "meta.messages." + suffix), builder_.getInt64(messages.size()),
                    constantArray(ptr, protocols, "meta.protocols." + suffix), builder_.getInt64(protocols.size()),
-                   stringLiteral(suffix), create, builder_.getInt32(static_cast<uint32_t>(info->reflectLevel)), builder_.getInt32(0)});
+                   heapStringLiteral(suffix), create, builder_.getInt32(static_cast<uint32_t>(info->reflectLevel)), builder_.getInt32(0)});
     // Classes at `invoke` join the program-wide registry `Class named:` searches.
     // Compile-time code can't use it, so the evaluator's modules leave it out.
     if (invocable && evaluating_ == nullptr) {
@@ -147,7 +147,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         return classGlobals_.at(send.classInfo);
     case SendKind::className:
         // An immortal string constant, or null (the empty string) below `identity`.
-        return builder_.CreateLoad(ptr, builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 8), "class.name");
+        return stringOfObject(builder_.CreateLoad(ptr, builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 8), "class.name"));
     case SendKind::classSuperclass: {
         llvm::Value* superclass = builder_.CreateLoad(ptr, emitAs(receiver, nullptr), "superclass");
         llvm::Value* value = llvm::UndefValue::get(llvmType(send.resultType));
@@ -159,8 +159,9 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         return builder_.CreateICmpNE(result, builder_.getInt8(0));
     }
     case SendKind::classRespondsTo: {
-        llvm::Value* result = builder_.CreateCall(runtimeFunction("bobClassRespondsTo", i8, {ptr, ptr}),
-                                                  {emitAs(receiver, nullptr), emitAs(argument, model_.types.string())});
+        llvm::Value* cls = emitAs(receiver, nullptr);
+        llvm::Value* selector = stringRef(emitAs(argument, model_.types.string()));
+        llvm::Value* result = builder_.CreateCall(runtimeFunction("bobClassRespondsTo", i8, {ptr, ptr}), {cls, selector});
         return builder_.CreateICmpNE(result, builder_.getInt8(0));
     }
     case SendKind::classCompare: {
@@ -185,9 +186,9 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
     case SendKind::classGetField: {
         auto keyword = static_cast<const KeywordSend*>(node);
         llvm::Value* cls = emitAs(receiver, nullptr);
-        llvm::Value* name = emitAs(keyword->arguments[0], model_.types.string());
+        llvm::Value* name = stringRef(emitAs(keyword->arguments[0], model_.types.string()));
         llvm::Value* object = emitAs(keyword->arguments[1], nullptr);
-        llvm::Value* offset = builder_.CreateCall(fieldOffsetFunction(), {cls, object, name, stringLiteral(typeKey(send.resultType)), builder_.getInt32(0)},
+        llvm::Value* offset = builder_.CreateCall(fieldOffsetFunction(), {cls, object, name, heapStringLiteral(typeKey(send.resultType)), builder_.getInt32(0)},
                                                   "field.offset");
         llvm::Value* value = builder_.CreateLoad(llvmType(send.resultType), builder_.CreateInBoundsGEP(i8, object, offset), "field");
         retainValue(value, send.resultType);
@@ -196,10 +197,10 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
     case SendKind::classSetField: {
         auto keyword = static_cast<const KeywordSend*>(node);
         llvm::Value* cls = emitAs(receiver, nullptr);
-        llvm::Value* name = emitAs(keyword->arguments[0], model_.types.string());
+        llvm::Value* name = stringRef(emitAs(keyword->arguments[0], model_.types.string()));
         llvm::Value* object = emitAs(keyword->arguments[1], nullptr);
         llvm::Value* value = emitOwnedAs(keyword->arguments[2], send.operandType);
-        llvm::Value* offset = builder_.CreateCall(fieldOffsetFunction(), {cls, object, name, stringLiteral(typeKey(send.operandType)), builder_.getInt32(1)},
+        llvm::Value* offset = builder_.CreateCall(fieldOffsetFunction(), {cls, object, name, heapStringLiteral(typeKey(send.operandType)), builder_.getInt32(1)},
                                                   "field.offset");
         storeHeld(builder_.CreateInBoundsGEP(i8, object, offset), value, send.operandType, sema::Ownership::strong);
         return nullptr;
@@ -208,7 +209,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         // Through the message's `.msgSend` thunk: (self, selector, args...).
         auto keyword = static_cast<const KeywordSend*>(node);
         llvm::Value* cls = emitAs(receiver, nullptr);
-        llvm::Value* selector = emitAs(keyword->arguments[0], model_.types.string());
+        llvm::Value* selector = stringRef(emitAs(keyword->arguments[0], model_.types.string()));
         llvm::Value* object = emitAs(keyword->arguments[1], nullptr);
         std::vector<llvm::Value*> args{object, llvm::ConstantPointerNull::get(builder_.getPtrTy())};
         std::vector<llvm::Type*> params{ptr, ptr};
@@ -217,7 +218,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
             params.push_back(llvmType(send.argumentTypes[i]));
         }
         llvm::Value* imp = builder_.CreateCall(runtimeFunction("bobClassMethod", ptr, {ptr, ptr, ptr, ptr}),
-                                               {cls, object, selector, stringLiteral(signatureKey(send.argumentTypes, send.resultType))}, "imp");
+                                               {cls, object, selector, heapStringLiteral(signatureKey(send.argumentTypes, send.resultType))}, "imp");
         llvm::CallInst* call = builder_.CreateCall(llvm::FunctionType::get(llvmType(send.resultType), params, false), imp, args);
         return call->getType()->isVoidTy() ? nullptr : call;
     }
@@ -230,7 +231,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
                                    "new");
     }
     case SendKind::classNamed: {
-        llvm::Value* found = builder_.CreateCall(runtimeFunction("bobClassNamed", ptr, {ptr}), {emitAs(argument, model_.types.string())}, "class");
+        llvm::Value* found = builder_.CreateCall(runtimeFunction("bobClassNamed", ptr, {ptr}), {stringRef(emitAs(argument, model_.types.string()))}, "class");
         llvm::Value* value = llvm::UndefValue::get(llvmType(send.resultType));
         value = builder_.CreateInsertValue(value, builder_.CreateIsNotNull(found), {0});
         return builder_.CreateInsertValue(value, found, {1});
@@ -249,7 +250,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         llvm::PHINode* result = builder_.CreatePHI(ptr, 2, "qualifiedName");
         result->addIncoming(llvm::ConstantPointerNull::get(builder_.getPtrTy()), from);
         result->addIncoming(name, read);
-        return result;
+        return stringOfObject(result);
     }
     case SendKind::objectIsOnStack: {
         llvm::Value* flags = builder_.CreateLoad(builder_.getInt32Ty(), builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 12), "flags");

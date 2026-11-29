@@ -5,6 +5,7 @@
 struct BobClass;
 struct BobElementType;
 struct BobString;
+struct BobStr;
 
 extern "C" {
 
@@ -38,7 +39,7 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector);
 void* const* bobWitness(const BobClass* cls, const void* protocol);
 // Reflection (design §9): `c isKindOf: d` (superclass chain) and `c respondsTo: "sel"`.
 bool bobClassIsKindOf(const BobClass* cls, const BobClass* other);
-bool bobClassRespondsTo(const BobClass* cls, const BobString* selector);
+bool bobClassRespondsTo(const BobClass* cls, const BobStr* selector);
 // Introspection (design §9): owned arrays built from the classes' BobClassMeta,
 // superclass first. `metaClass` is the program's FieldMeta or MessageMeta class,
 // `metaElement` its element descriptor and `stringElement` that of a string.
@@ -49,17 +50,17 @@ void* bobClassProtocols(const BobClass* cls, const BobElementType* stringElement
 // offset of the public, strongly held field `name` of type `typeKey`. Traps
 // unless `object` is a `cls` and the field exists with that type; writing also
 // needs its class at `invoke`.
-uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobString* name, const BobString* typeKey, uint32_t write);
+uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobStr* name, const BobString* typeKey, uint32_t write);
 // `c perform: "sel" on: object …`: the implementation (a `.msgSend` thunk,
 // called as (self, selector, args…)) that `object`'s class has for `selector`
 // with exactly `signatureKey`. Traps otherwise.
-void* bobClassMethod(const BobClass* cls, const void* object, const BobString* selector, const BobString* signatureKey);
+void* bobClassMethod(const BobClass* cls, const void* object, const BobStr* selector, const BobString* signatureKey);
 // `c new`: a new default-constructed object (owned), which must be an
 // `expectedClass` (or conform to `expectedProtocol` when that isn't null).
 void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void* expectedProtocol);
 // `Class named: "unit.Button"` or `"Button"`: the class at `invoke` with that
 // qualified name, else the only one with that bare name, else null.
-const BobClass* bobClassNamed(const BobString* name);
+const BobClass* bobClassNamed(const BobStr* name);
 void bob_msgSend();
 void bobRuntimeReportLeaks();
 
@@ -68,16 +69,18 @@ void* bobAllocBuffer(BobClass* cls, uint64_t size);
 void* bobGrowBuffer(void* buffer, uint64_t size);
 
 // Console, File, Clock (design §10.3). `error` receives an abi::IoError code, 0 on success.
-void bobConsoleWrite(int32_t stream, void* text, int32_t newline);
-void* bobConsoleReadLine(int32_t* ok);
-int64_t bobFileOpen(void* path, int32_t mode, int32_t* error);
+void bobConsoleWrite(int32_t stream, const BobStr* text, int32_t newline);
+void bobConsoleReadLine(int32_t* ok, BobStr* out);
+int64_t bobFileOpen(const BobStr* path, int32_t mode, int32_t* error);
 void bobFileClose(int64_t handle);
 int64_t bobFileRead(int64_t handle, uint8_t* bytes, uint64_t count, int32_t* error);
 void bobFileWrite(int64_t handle, const uint8_t* bytes, uint64_t count, int32_t* error);
 void bobFileSeek(int64_t handle, int64_t offset, int32_t* error);
 int64_t bobFileSize(int64_t handle, int32_t* error);
-void* bobFileReadAll(void* path, int32_t asText, int32_t* error);
-void bobFileWriteAll(void* path, const uint8_t* bytes, uint64_t count, int32_t* error);
+// The whole file: checked UTF-8 into `out`, or an `array of: uint8`. Empty on failure.
+void bobFileReadText(const BobStr* path, int32_t* error, BobStr* out);
+void* bobFileReadBytes(const BobStr* path, int32_t* error);
+void bobFileWriteAll(const BobStr* path, const uint8_t* bytes, uint64_t count, int32_t* error);
 int64_t bobClockNanoseconds();
 int64_t bobClockWallNanoseconds();
 
@@ -133,35 +136,40 @@ int64_t bobDeferredRun();
 // The generated `copy` of a shareable class that would share a field that isn't shareable.
 [[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName);
 
-// Strings. A null string is the empty string. Results are owned (+1).
-void* bobStringFromBytes(const uint8_t* bytes, uint64_t count);
-void* bobStringConcat(void* a, void* b);
-// `a + b + c …`: one allocation; parts borrowed.
-void* bobStringConcatN(void* const* parts, uint64_t partCount);
-// `s := s + a …`: appends to the variable in place when nothing else holds its string.
-void bobStringAppend(void** slot, void* const* parts, uint64_t partCount);
-int32_t bobStringCompare(void* a, void* b);
-bool bobStringEquals(void* a, void* b);
-int64_t bobStringByteCount(void* s);
-int64_t bobStringCodepointCount(void* s);
-int64_t bobStringGraphemeCount(void* s);
-uint8_t bobStringByteAt(void* s, int64_t index);
+// Strings: 16-byte BobStr values (objectModel.h), passed by address so the C ABI
+// is the same everywhere; zeroed is the empty string. Arguments are borrowed;
+// results go to `out` and are owned (+1).
+void bobStringFromBytes(const uint8_t* bytes, uint64_t count, BobStr* out);
+void bobStringConcat(const BobStr* a, const BobStr* b, BobStr* out);
+// `a + b + c …`: one allocation at most; `parts` is an array of values.
+void bobStringConcatN(const BobStr* parts, uint64_t partCount, BobStr* out);
+// `s := s + a …`: appends to the variable in place when nothing else holds its buffer.
+void bobStringAppend(BobStr* slot, const BobStr* parts, uint64_t partCount);
+int32_t bobStringCompare(const BobStr* a, const BobStr* b);
+bool bobStringEquals(const BobStr* a, const BobStr* b);
+int64_t bobStringByteCount(const BobStr* s);
+int64_t bobStringCodepointCount(const BobStr* s);
+int64_t bobStringGraphemeCount(const BobStr* s);
+uint8_t bobStringByteAt(const BobStr* s, int64_t index);
 // Decodes the codepoint at *offset and advances it.
-uint32_t bobStringDecodeAt(void* s, int64_t* offset);
+uint32_t bobStringDecodeAt(const BobStr* s, int64_t* offset);
 // The end of the grapheme cluster starting at `offset`.
-int64_t bobStringNextGrapheme(void* s, int64_t offset);
-void* bobStringSlice(void* s, int64_t from, int64_t to);
+int64_t bobStringNextGrapheme(const BobStr* s, int64_t offset);
+void bobStringSlice(const BobStr* s, int64_t from, int64_t to, BobStr* out);
 // kind: 0 startsWith:, 1 endsWith:, 2 includesSubstring:
-bool bobStringPredicate(void* s, void* t, int32_t kind);
-void* bobStringSplit(void* s, void* separator);
-void* bobStringJoin(void* separator, void* strings);
-// Null and *ok = 0 when the bytes aren't valid UTF-8 (unless lossy).
-void* bobStringFromUtf8(void* byteArray, int32_t lossy, int32_t* ok);
-void* bobStringToUtf8(void* s);
-void* bobStringFromInteger(int64_t value, int32_t isUnsigned);
-void* bobStringFromReal(double value);
-void* bobStringFromBool(bool value);
-void* bobStringFromChar(uint32_t codepoint);
+bool bobStringPredicate(const BobStr* s, const BobStr* t, int32_t kind);
+void* bobStringSplit(const BobStr* s, const BobStr* separator);
+void bobStringJoin(const BobStr* separator, void* strings, BobStr* out);
+// Empty and *ok = 0 when the bytes aren't valid UTF-8 (unless lossy).
+void bobStringFromUtf8(void* byteArray, int32_t lossy, int32_t* ok, BobStr* out);
+void* bobStringToUtf8(const BobStr* s);
+void bobStringFromInteger(int64_t value, int32_t isUnsigned, BobStr* out);
+void bobStringFromReal(double value, BobStr* out);
+void bobStringFromBool(bool value, BobStr* out);
+void bobStringFromChar(uint32_t codepoint, BobStr* out);
+// Element callbacks for a container of strings (a descriptor's retain/release).
+void bobStringRetainElement(void* element);
+void bobStringReleaseElement(void* element);
 
 // Arrays. `slot` is the address of the variable or field holding the array.
 void* bobArrayNew(const BobElementType* element, uint64_t capacity);

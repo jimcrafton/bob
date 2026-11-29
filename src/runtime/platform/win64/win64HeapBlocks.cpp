@@ -26,4 +26,9 @@ void platformFree(void* block)
     HeapFree(GetProcessHeap(), 0, block);
 }
 
+// One shared heap: nothing is kept per thread.
+void platformReleaseThreadHeap(void*)
+{
+}
+
 }

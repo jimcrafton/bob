@@ -1,8 +1,9 @@
 #pragma once
 
+#include "objectModel.h"
+
 #include <cstdint>
 
-struct BobString;
 struct BobElementType;
 
 // Helpers shared by the runtime's own source files (not called by generated code).
@@ -11,13 +12,22 @@ namespace bob::runtime {
 void copyBytes(void* dest, const void* src, uint64_t count);
 bool sameBytes(const void* a, const void* b, uint64_t count);
 int32_t compareBytes(const uint8_t* x, const uint8_t* y, uint64_t count);
-const uint8_t* stringBytes(void* s);
-uint64_t stringCount(void* s);
-BobString* newString(uint64_t count);
-// A string of the bytes, each invalid UTF-8 byte replaced by U+FFFD; owned.
-void* stringFromBytesLossy(const uint8_t* bytes, uint64_t count);
+// A string value's bytes and count (objectModel.h's BobStr).
+const uint8_t* stringBytes(const BobStr* s);
+uint64_t stringCount(const BobStr* s);
+// A new owned string of `count` bytes in `out`: inline up to 15, else a heap buffer.
+// Returns where to write the bytes (inside `out` for an inline one).
+uint8_t* newString(BobStr* out, uint64_t count);
+// A new owned string copied from the bytes, each invalid UTF-8 byte replaced by U+FFFD.
+void stringFromBytesLossy(const uint8_t* bytes, uint64_t count, BobStr* out);
+// The value of a runtime metadata string (immortal, so not retained).
+BobStr stringOfObject(const BobString* s);
+void retainString(const BobStr* s);
+void releaseString(const BobStr* s);
+// The element descriptor of `string`, for arrays the runtime builds.
+extern const BobElementType stringElement;
 
-// Element callbacks for containers of strings or other single-pointer values.
+// Element callbacks for containers of single-pointer values.
 void retainPointer(void* element);
 void releasePointer(void* element);
 
@@ -59,8 +69,8 @@ struct TraceSite {
     int32_t kind;
     int32_t line;
     int32_t column;
-    void* file;
-    void* message;
+    BobStr file;
+    BobStr message;
 };
 constexpr uint32_t traceCapacity = 32;
 struct BobTrace {
@@ -69,6 +79,31 @@ struct BobTrace {
     const TraceSite* steps[traceCapacity];
 };
 BobTrace* currentTrace();
+
+// What the runtime keeps per thread; the platform's one thread value points to it
+// (tasks.cpp). Only its own thread changes it, so nothing in it is atomic.
+struct ThreadState {
+    void* pool;           // a pool worker's Pool (tasks.cpp)
+    void* heap;           // the thread's own heap (platform/common/pageHeap.cpp)
+    int64_t liveObjects;  // for the leak report: objects and bytes this thread made minus
+    int64_t liveBytes;    // those it freed (may go negative; the sum over threads counts)
+    ThreadState* next;    // the registry of running threads
+    BobTrace trace;
+};
+
+// The main thread's, and every thread's until a second one exists.
+extern ThreadState mainThreadState;
+ThreadState* lookupThreadState();
+inline ThreadState* currentThreadState()
+{
+    return multithreaded ? lookupThreadState() : &mainThreadState;
+}
+// A thread the runtime starts registers its state first and ends it last: ending
+// gives its counts to the registry and its heap back for the next thread.
+void beginThreadState(ThreadState* state);
+void endThreadState(ThreadState* state);
+// Objects and bytes still allocated, over every thread (exact once tasks have quiesced).
+void sumLiveCounts(int64_t& objects, int64_t& bytes);
 
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);

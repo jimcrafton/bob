@@ -66,15 +66,14 @@ void bobCompileTimeUnavailable(const char* name)
 }
 
 // `compiler error: text` and friends; `node` is the AST node of the send.
-void bobCompilerDiagnostic(int32_t kind, void* text, int64_t node)
+void bobCompilerDiagnostic(int32_t kind, const BobStr* text, int64_t node)
 {
-    auto* string = static_cast<BobString*>(text);
     std::lock_guard<std::mutex> lock(collected);
     if (current != nullptr) {
         bob::hosted::Diagnostic diagnostic;
         diagnostic.kind = kind;
-        if (string != nullptr) {
-            diagnostic.text.assign(reinterpret_cast<const char*>(string->bytes), static_cast<size_t>(string->byteCount));
+        if (bobStrCount(text) != 0) {
+            diagnostic.text.assign(reinterpret_cast<const char*>(bobStrBytes(text)), static_cast<size_t>(bobStrCount(text)));
         }
         diagnostic.node = reinterpret_cast<const void*>(node);
         current->diagnostics.push_back(diagnostic);
@@ -156,7 +155,8 @@ std::vector<Symbol> runtimeSymbols()
         {"bobFileWrite", reinterpret_cast<void*>(&bobFileWrite)},
         {"bobFileSeek", reinterpret_cast<void*>(&bobFileSeek)},
         {"bobFileSize", reinterpret_cast<void*>(&bobFileSize)},
-        {"bobFileReadAll", reinterpret_cast<void*>(&bobFileReadAll)},
+        {"bobFileReadText", reinterpret_cast<void*>(&bobFileReadText)},
+        {"bobFileReadBytes", reinterpret_cast<void*>(&bobFileReadBytes)},
         {"bobFileWriteAll", reinterpret_cast<void*>(&bobFileWriteAll)},
         {"bobClockNanoseconds", reinterpret_cast<void*>(&bobClockNanoseconds)},
         {"bobClockWallNanoseconds", reinterpret_cast<void*>(&bobClockWallNanoseconds)},

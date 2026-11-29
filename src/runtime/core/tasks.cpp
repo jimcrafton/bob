@@ -129,35 +129,26 @@ volatile bool defaultReady = false;
 bool defaultFailed = false;
 bool threadsBegun = false;
 
-// What the runtime keeps per thread (the platform's one thread value points to it):
-// a worker's pool, and the error-return trace (design §5.6 item 4).
-struct ThreadState {
-    Pool* pool;
-    BobTrace trace;
-};
-
-ThreadState mainThread;
-
-ThreadState* threadState()
-{
-    auto* state = static_cast<ThreadState*>(platformThreadValue());
-    return state != nullptr ? state : &mainThread;
-}
-
 // The first task or pool is made on the main thread, before any other exists.
 void beginThreads()
 {
     if (!threadsBegun) {
+        platformSetThreadValue(&mainThreadState);
         threadsBegun = true;
         multithreaded = true;
-        platformSetThreadValue(&mainThread);
     }
 }
 
 Pool* currentPool()
 {
-    return threadState()->pool;
+    return static_cast<Pool*>(currentThreadState()->pool);
 }
+
+// Running threads' states, and what ended threads left in the leak counts.
+SpinLock registryLock;
+ThreadState* registry = &mainThreadState;
+int64_t endedObjects = 0;
+int64_t endedBytes = 0;
 
 void* popTask(Pool* pool)
 {
@@ -201,16 +192,24 @@ void releasePool(Pool* pool)
 void taskThread(void* argument)
 {
     ThreadState state{};
-    platformSetThreadValue(&state);
+    beginThreadState(&state);
     taskMain(argument);
+    endThreadState(&state);
 }
+
+void workerLoop(Pool* pool);
 
 void poolWorker(void* argument)
 {
-    auto* pool = static_cast<Pool*>(argument);
     ThreadState state{};
-    state.pool = pool;
-    platformSetThreadValue(&state);
+    state.pool = argument;
+    beginThreadState(&state);
+    workerLoop(static_cast<Pool*>(argument));
+    endThreadState(&state);
+}
+
+void workerLoop(Pool* pool)
+{
     for (;;) {
         platformSemaphoreWait(pool->semaphore);
         pool->lock.lock();
@@ -333,9 +332,51 @@ uint32_t runningTasks()
     return tasksRunning;
 }
 
+ThreadState mainThreadState;
+
+ThreadState* lookupThreadState()
+{
+    auto* state = static_cast<ThreadState*>(platformThreadValue());
+    return state != nullptr ? state : &mainThreadState;
+}
+
+void beginThreadState(ThreadState* state)
+{
+    platformSetThreadValue(state);
+    LockScope scope(registryLock);
+    state->next = registry;
+    registry = state;
+}
+
+void endThreadState(ThreadState* state)
+{
+    platformReleaseThreadHeap(state->heap);
+    state->heap = nullptr;
+    LockScope scope(registryLock);
+    endedObjects += state->liveObjects;
+    endedBytes += state->liveBytes;
+    for (ThreadState** link = &registry; *link != nullptr; link = &(*link)->next) {
+        if (*link == state) {
+            *link = state->next;
+            break;
+        }
+    }
+}
+
+void sumLiveCounts(int64_t& objects, int64_t& bytes)
+{
+    LockScope scope(registryLock);
+    objects = endedObjects;
+    bytes = endedBytes;
+    for (const ThreadState* state = registry; state != nullptr; state = state->next) {
+        objects += state->liveObjects;
+        bytes += state->liveBytes;
+    }
+}
+
 BobTrace* currentTrace()
 {
-    return &threadState()->trace;
+    return &currentThreadState()->trace;
 }
 
 }

@@ -238,7 +238,26 @@ private:
     bool isCompileTimeContext(const sema::MessageInfo* message) const;
 
     // ---- phase 5: strings and containers (codegenContainers.cpp) ----
+    // A string value is { ptr word, i64 info } (objectModel.h's BobStr): up to 15
+    // bytes inline (info's top bit set, its top byte 0x80 | count), else a heap
+    // buffer and its count. Runtime string functions take its address.
+    llvm::StructType* stringType();
+    // A string value constant: inline, or an immortal buffer and its count.
     llvm::Constant* stringLiteral(const std::string& text);
+    // An immortal BobString buffer, for the runtime's metadata (class names, selectors).
+    llvm::Constant* heapStringLiteral(const std::string& text);
+    // The value of a metadata BobString pointer (null: the empty string).
+    llvm::Value* stringOfObject(llvm::Value* object);
+    // The value in a stack slot, for a runtime call that takes `const BobStr*`.
+    llvm::Value* stringRef(llvm::Value* string);
+    // Calls a runtime function whose last parameter is the `BobStr* out` result.
+    llvm::Value* callStringResult(const char* name, std::vector<llvm::Type*> params, std::vector<llvm::Value*> args);
+    // Where a string's bytes are: inside its (spilled) value, or in its buffer.
+    llvm::Value* stringBytesPointer(llvm::Value* string);
+    // The address of the buffer a string holds, or null (inline or empty).
+    llvm::Value* stringObject(llvm::Value* string);
+    // An enum's member names, as string values indexed by ordinal.
+    llvm::GlobalVariable* enumNameTable(const sema::EnumInfo* info);
     llvm::Value* printString(llvm::Value* value, const Type* type);
     llvm::Value* emitStringSend(const Node* node, const sema::SendInfo& send);
     // `a + b + c`: the operands of a chain of string concatenations, left to right.
@@ -247,9 +266,9 @@ private:
     llvm::Value* emitStringParts(const std::vector<const Node*>& parts, size_t first);
     // `s := s + …` on a string local: append in place (bobStringAppend). False when the assignment isn't that shape.
     bool emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local);
-    // A string's byte count (0 for null) and its bytes, read inline.
+    // A string's byte count, from its value; byte `index` of the bytes at `bytes`.
     llvm::Value* stringCount(llvm::Value* string);
-    llvm::Value* stringByte(llvm::Value* string, llvm::Value* index);
+    llvm::Value* stringByte(llvm::Value* bytes, llvm::Value* index);
     // `obj class` and the `Class` messages (codegenReflection.cpp); null if not one.
     llvm::Value* emitReflectionSend(const Node* node, const sema::SendInfo& send);
     // The class's BobClassMeta, or null below the `introspect` level.
@@ -467,6 +486,7 @@ private:
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumNameTables_;
     std::unordered_map<const sema::EnumInfo*, llvm::Function*> enumFinders_;
     std::map<std::string, llvm::Constant*> stringLiterals_;
+    llvm::StructType* stringType_ = nullptr;
     // Embedded arrays, one read-only object per compile-time value.
     std::map<const sema::ConstValue*, llvm::Constant*> constantArrays_;
     const sema::CompileTimeItem* evaluating_ = nullptr;

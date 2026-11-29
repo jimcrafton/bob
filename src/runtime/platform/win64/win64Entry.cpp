@@ -2,23 +2,12 @@
 #include "bobRuntime.h"
 #include "objectModel.h"
 #include "platform.h"
+#include "runtimeInternal.h"
 #include "win64Platform.h"
 
 #include <Windows.h>
 
 namespace {
-
-void releaseArg(void* element)
-{
-    bobRelease(*static_cast<void**>(element));
-}
-
-void retainArg(void* element)
-{
-    bobRetain(*static_cast<void**>(element));
-}
-
-const BobElementType argElement = {sizeof(void*), retainArg, releaseArg, 1, 0};
 
 SIZE_T wideLength(const wchar_t* text)
 {
@@ -29,20 +18,21 @@ SIZE_T wideLength(const wchar_t* text)
     return length;
 }
 
-void* utf8String(const wchar_t* wide, int count)
+BobStr utf8String(const wchar_t* wide, int count)
 {
+    BobStr s{nullptr, 0};
     if (count == 0) {
-        return nullptr;
+        return s;
     }
     int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, count, nullptr, 0, nullptr, nullptr);
     if (bytes <= 0) {
-        return nullptr;
+        return s;
     }
     char stackBuffer[512];
     char* buffer = bytes <= static_cast<int>(sizeof(stackBuffer)) ? stackBuffer
                                                                   : static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(bytes)));
     WideCharToMultiByte(CP_UTF8, 0, wide, count, buffer, bytes, nullptr, nullptr);
-    void* s = bobStringFromBytes(reinterpret_cast<const uint8_t*>(buffer), static_cast<uint64_t>(bytes));
+    bobStringFromBytes(reinterpret_cast<const uint8_t*>(buffer), static_cast<uint64_t>(bytes), &s);
     if (buffer != stackBuffer) {
         HeapFree(GetProcessHeap(), 0, buffer);
     }
@@ -122,8 +112,8 @@ void* commandLineArguments()
                 word[length++] = *p++;
             }
         }
-        void* arg = utf8String(word, length);
-        bobArrayPush(&args, &arg, &argElement);
+        BobStr arg = utf8String(word, length);
+        bobArrayPush(&args, &arg, &bob::runtime::stringElement);
     }
     HeapFree(GetProcessHeap(), 0, word);
     return args;

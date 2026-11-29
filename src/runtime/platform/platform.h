@@ -16,9 +16,13 @@ namespace bob::runtime {
 void* platformAllocate(uint64_t size);
 // Growth is zero-filled; the old block is freed on success, kept on failure.
 void* platformReallocate(void* block, uint64_t size);
-// The size last asked for (allocate or reallocate).
+// What the block can hold: at least the size last asked for (the heap may round
+// up), and all of it belongs to the caller.
 uint64_t platformBlockSize(void* block);
 void platformFree(void* block);
+// A thread is ending: `heap` (its ThreadState's, null if it never allocated) passes to
+// the next thread that starts. Blocks it holds stay valid wherever they went.
+void platformReleaseThreadHeap(void* heap);
 // After a trap's message: ends the process with abi::trapExitCode (hosted)
 // or halts the processor (freestanding).
 [[noreturn]] void platformTrapExit(int32_t reason);

@@ -134,9 +134,9 @@ ConstValue readValue(const uint8_t* address, const Type* type)
         }
         break;
     case TypeKind::string: {
-        const BobString* s = *reinterpret_cast<BobString* const*>(address);
-        if (s != nullptr) {
-            value.text.assign(reinterpret_cast<const char*>(s->bytes), static_cast<size_t>(s->byteCount));
+        const auto* s = reinterpret_cast<const BobStr*>(address);
+        if (bobStrCount(s) != 0) {
+            value.text.assign(reinterpret_cast<const char*>(bobStrBytes(s)), static_cast<size_t>(bobStrCount(s)));
         }
         break;
     }

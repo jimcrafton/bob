@@ -186,7 +186,7 @@ void releasePointer(void* element)
 bool elementsEqual(const BobElementType* type, const void* a, const void* b)
 {
     if (type->kind == 1) {
-        return bobStringEquals(*static_cast<void* const*>(a), *static_cast<void* const*>(b));
+        return bobStringEquals(static_cast<const BobStr*>(a), static_cast<const BobStr*>(b));
     }
     return sameBytes(a, b, type->size);
 }
@@ -199,7 +199,7 @@ uint64_t elementHash(const BobElementType* type, const void* element)
     const uint8_t* bytes = static_cast<const uint8_t*>(element);
     uint64_t count = type->size;
     if (type->kind == 1) {
-        void* s = *static_cast<void* const*>(element);
+        const auto* s = static_cast<const BobStr*>(element);
         bytes = stringBytes(s);
         count = stringCount(s);
     }

@@ -46,6 +46,16 @@ inline uint32_t exchange(volatile uint32_t* p, uint32_t value)
     return static_cast<uint32_t>(_InterlockedExchange(asLong(p), static_cast<long>(value)));
 }
 
+inline void* exchangePointer(void* volatile* p, void* value)
+{
+    return _InterlockedExchangePointer(p, value);
+}
+
+inline void* compareExchangePointer(void* volatile* p, void* expected, void* desired)
+{
+    return _InterlockedCompareExchangePointer(p, desired, expected);
+}
+
 inline void spinPause()
 {
     _mm_pause();
@@ -96,6 +106,17 @@ inline uint32_t compareExchange(volatile uint32_t* p, uint32_t expected, uint32_
 inline int64_t fetchAdd(volatile int64_t* p, int64_t value)
 {
     return __atomic_fetch_add(p, value, __ATOMIC_SEQ_CST);
+}
+
+inline void* exchangePointer(void* volatile* p, void* value)
+{
+    return __atomic_exchange_n(p, value, __ATOMIC_SEQ_CST);
+}
+
+inline void* compareExchangePointer(void* volatile* p, void* expected, void* desired)
+{
+    __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
 }
 
 #endif

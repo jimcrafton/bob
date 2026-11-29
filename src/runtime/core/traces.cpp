@@ -20,9 +20,9 @@ void write(const char* text)
     bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text), length);
 }
 
-void writeString(void* string)
+void writeString(const BobStr& string)
 {
-    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), stringBytes(string), stringCount(string));
+    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), stringBytes(&string), stringCount(&string));
 }
 
 void writeNumber(uint32_t value)

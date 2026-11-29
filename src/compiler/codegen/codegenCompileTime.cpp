@@ -205,7 +205,7 @@ llvm::Value* Generator::emitCompileTimeSend(const Node* node, const sema::SendIn
     case SendKind::compilerDiagnostic: {
         auto keyword = static_cast<const KeywordSend*>(node);
         int32_t kind = send.op == "error:" ? 0 : send.op == "warning:" ? 1 : 2;
-        llvm::Value* text = emitAs(keyword->arguments[0], model_.types.string());
+        llvm::Value* text = stringRef(emitAs(keyword->arguments[0], model_.types.string()));
         llvm::Function* report = runtimeFunction("bobCompilerDiagnostic", builder_.getVoidTy(), {builder_.getInt32Ty(), builder_.getPtrTy(), builder_.getInt64Ty()});
         builder_.CreateCall(report, {builder_.getInt32(static_cast<uint32_t>(kind)), text,
                                      builder_.getInt64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(node)))});

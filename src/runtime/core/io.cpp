@@ -12,6 +12,8 @@
 using bob::abi::IoError;
 using namespace bob::runtime;
 
+extern "C" BobClass bobStringClass;
+
 namespace {
 
 void fail(int32_t* error, IoError code)
@@ -43,7 +45,7 @@ bool fillInput()
 
 extern "C" {
 
-void bobConsoleWrite(int32_t stream, void* text, int32_t newline)
+void bobConsoleWrite(int32_t stream, const BobStr* text, int32_t newline)
 {
     bobRuntimeWrite(stream, stringBytes(text), stringCount(text));
     if (newline != 0) {
@@ -54,7 +56,7 @@ void bobConsoleWrite(int32_t stream, void* text, int32_t newline)
 
 // One line of standard input without its "\n" or "\r\n"; invalid UTF-8 becomes
 // U+FFFD. `ok` is 0 at the end of the input.
-void* bobConsoleReadLine(int32_t* ok)
+void bobConsoleReadLine(int32_t* ok, BobStr* out)
 {
     uint8_t* line = nullptr;
     uint64_t count = 0;
@@ -90,14 +92,13 @@ void* bobConsoleReadLine(int32_t* ok)
     if (count > 0 && line[count - 1] == '\r') {
         --count;
     }
-    void* result = count > 0 ? stringFromBytesLossy(line, count) : nullptr;
+    stringFromBytesLossy(line, count, out);
     if (line != nullptr) {
         platformFree(line);
     }
-    return result;
 }
 
-int64_t bobFileOpen(void* path, int32_t mode, int32_t* error)
+int64_t bobFileOpen(const BobStr* path, int32_t mode, int32_t* error)
 {
     if (stringCount(path) == 0) {
         fail(error, IoError::notFound);
@@ -155,40 +156,31 @@ int64_t bobFileSize(int64_t handle, int32_t* error)
     return platformFileSize(handle, error);
 }
 
-// The whole file as a string (`asText`, checked UTF-8) or an `array of: uint8`.
-// Empty files give null, the empty value; failures give null with `error` set.
-void* bobFileReadAll(void* path, int32_t asText, int32_t* error)
+}
+
+namespace {
+
+// The whole file into `data` (room for its size, from `allocate`); the bytes read, or -1.
+template <typename Allocate>
+int64_t readWhole(const BobStr* path, int32_t* error, const Allocate& allocate)
 {
     int64_t handle = bobFileOpen(path, static_cast<int32_t>(bob::abi::FileMode::read), error);
     if (handle == 0) {
-        return nullptr;
+        return -1;
     }
     int64_t size = platformFileSize(handle, error);
     if (size < 0) {
         platformFileClose(handle);
-        return nullptr;
+        return -1;
     }
     uint64_t room = static_cast<uint64_t>(size);
-    void* result = nullptr;
-    uint8_t* data = nullptr;
-    if (room > 0) {
-        if (asText != 0) {
-            BobString* text = newString(room);
-            result = text;
-            data = text->bytes;
-        }
-        else {
-            result = bobArrayNew(&byteElement, room);
-            data = arrayData(result);
-        }
-    }
+    uint8_t* data = room > 0 ? allocate(room) : nullptr;
     uint64_t got = 0;
     while (got < room) {
         int64_t n = platformFileRead(handle, data + got, room - got, error);
         if (n < 0) {
             platformFileClose(handle);
-            bobRelease(result);
-            return nullptr;
+            return -1;
         }
         if (n == 0) {
             break;
@@ -196,32 +188,57 @@ void* bobFileReadAll(void* path, int32_t asText, int32_t* error)
         got += static_cast<uint64_t>(n);
     }
     platformFileClose(handle);
-    if (result == nullptr) {
-        return nullptr;
-    }
-    if (asText != 0) {
-        auto* text = static_cast<BobString*>(result);
-        text->byteCount = got;
-        if (got == 0 || !bob::unicode::isValidUtf8(text->bytes, got)) {
-            bobRelease(text);
-            if (got != 0) {
-                fail(error, IoError::invalidUtf8);
-            }
-            return nullptr;
+    return static_cast<int64_t>(got);
+}
+
+}
+
+extern "C" {
+
+// The whole file as a string, checked UTF-8. Empty files and failures give the
+// empty string, failures with `error` set.
+void bobFileReadText(const BobStr* path, int32_t* error, BobStr* out)
+{
+    BobString* buffer = nullptr;
+    int64_t got = readWhole(path, error, [&](uint64_t room) {
+        buffer = static_cast<BobString*>(bobAllocBuffer(&bobStringClass, bob::abi::stringBytesOffset + room));
+        return buffer->bytes;
+    });
+    *out = BobStr{nullptr, 0};
+    if (got <= 0 || !bob::unicode::isValidUtf8(buffer->bytes, static_cast<uint64_t>(got))) {
+        if (got > 0) {
+            fail(error, IoError::invalidUtf8);
         }
-        return text;
+        bobRelease(buffer);
+        return;
     }
-    auto* array = static_cast<BobArray*>(result);
-    array->count = got;
-    if (got == 0) {
+    if (static_cast<uint64_t>(got) <= bobStringInlineCapacity) {
+        bobStringFromBytes(buffer->bytes, static_cast<uint64_t>(got), out);
+        bobRelease(buffer);
+        return;
+    }
+    buffer->byteCount = static_cast<uint64_t>(got);
+    *out = BobStr{buffer, static_cast<uint64_t>(got)};
+}
+
+// The whole file as an `array of: uint8`; empty (null) for an empty file or a failure.
+void* bobFileReadBytes(const BobStr* path, int32_t* error)
+{
+    void* array = nullptr;
+    int64_t got = readWhole(path, error, [&](uint64_t room) {
+        array = bobArrayNew(&byteElement, room);
+        return arrayData(array);
+    });
+    if (got <= 0) {
         bobRelease(array);
         return nullptr;
     }
+    static_cast<BobArray*>(array)->count = static_cast<uint64_t>(got);
     return array;
 }
 
 // Creates or truncates `path` and writes the bytes.
-void bobFileWriteAll(void* path, const uint8_t* bytes, uint64_t count, int32_t* error)
+void bobFileWriteAll(const BobStr* path, const uint8_t* bytes, uint64_t count, int32_t* error)
 {
     int64_t handle = bobFileOpen(path, static_cast<int32_t>(bob::abi::FileMode::write), error);
     if (handle == 0) {

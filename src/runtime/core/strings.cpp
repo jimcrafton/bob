@@ -1,6 +1,8 @@
-// `string`: UTF-8 buffers shared by reference counting (copies are free). A string
-// is a value: one nobody else holds may grow in place (`s := s + t`, bobStringAppend);
-// a shared one is copied first. A null pointer is the empty string.
+// `string`: a 16-byte value (objectModel.h's BobStr). Up to 15 bytes are held
+// inline; longer strings share a UTF-8 heap buffer by reference counting, so
+// copies are free. A string is a value: one whose buffer nobody else holds may
+// grow in place (`s := s + t`, bobStringAppend); a shared one is copied first.
+// Zeroed is the empty string.
 
 #include "abi.h"
 #include "bobRuntime.h"
@@ -25,6 +27,7 @@ BobClass bobStringClass = {nullptr, nullptr, 0, nullptr, nullptr, 0, 0, nullptr}
 
 static_assert(offsetof(BobString, byteCount) == bob::abi::stringCountOffset);
 static_assert(offsetof(BobString, bytes) == bob::abi::stringBytesOffset);
+static_assert(sizeof(BobStr) == 16);
 
 namespace {
 
@@ -112,29 +115,20 @@ int32_t compareBytes(const uint8_t* x, const uint8_t* y, uint64_t count)
     return 0;
 }
 
-const uint8_t* stringBytes(void* s)
+const uint8_t* stringBytes(const BobStr* s)
 {
-    return s != nullptr ? static_cast<BobString*>(s)->bytes : nullptr;
+    return bobStrBytes(s);
 }
 
-uint64_t stringCount(void* s)
+uint64_t stringCount(const BobStr* s)
 {
-    return s != nullptr ? static_cast<BobString*>(s)->byteCount : 0;
+    return bobStrCount(s);
 }
 
-// A string of `count` bytes to fill in; null when count is 0.
-BobString* newString(uint64_t count)
-{
-    if (count == 0) {
-        return nullptr;
-    }
-    auto* s = static_cast<BobString*>(bobAllocBuffer(&bobStringClass, sizeof(BobString) + count));
-    s->byteCount = count;
-    return s;
-}
+namespace {
 
-// Room for `capacity` bytes (at least `count`), so later appends can grow in place.
-BobString* newStringWithRoom(uint64_t count, uint64_t capacity)
+// A heap buffer with room for `capacity` bytes (at least `count`), so later appends can grow in place.
+BobString* newBuffer(uint64_t count, uint64_t capacity)
 {
     auto* s = static_cast<BobString*>(bobAllocBuffer(&bobStringClass, abi::stringBytesOffset + (capacity > count ? capacity : count)));
     s->byteCount = count;
@@ -143,22 +137,74 @@ BobString* newStringWithRoom(uint64_t count, uint64_t capacity)
 
 }
 
+uint8_t* newString(BobStr* out, uint64_t count)
+{
+    if (count <= bobStringInlineCapacity) {
+        out->word = nullptr;
+        out->info = count == 0 ? 0 : bobStringInlineFlag | (count << 56);
+        return reinterpret_cast<uint8_t*>(out);
+    }
+    BobString* buffer = newBuffer(count, count);
+    out->word = buffer;
+    out->info = count;
+    return buffer->bytes;
+}
+
+BobStr stringOfObject(const BobString* s)
+{
+    BobStr value{const_cast<BobString*>(s), s != nullptr ? s->byteCount : 0};
+    return value;
+}
+
+void retainString(const BobStr* s)
+{
+    bobRetain(bobStrObject(s));
+}
+
+void releaseString(const BobStr* s)
+{
+    bobRelease(bobStrObject(s));
+}
+
+}
+
 using namespace bob::runtime;
+
+extern "C" {
+
+void bobStringRetainElement(void* element)
+{
+    retainString(static_cast<const BobStr*>(element));
+}
+
+void bobStringReleaseElement(void* element)
+{
+    releaseString(static_cast<const BobStr*>(element));
+}
+
+}
+
+namespace bob::runtime {
+
+const BobElementType stringElement = {sizeof(BobStr), bobStringRetainElement, bobStringReleaseElement, 1, 0};
+
+}
 
 namespace {
 
-const BobElementType stringElement = {sizeof(void*), retainPointer, releasePointer, 1, 0};
 const BobElementType byteElement = {1, nullptr, nullptr, 0, 0};
 
-int64_t find(void* s, void* t, uint64_t from)
+int64_t find(const BobStr* s, const BobStr* t, uint64_t from)
 {
     uint64_t n = stringCount(s);
     uint64_t m = stringCount(t);
     if (m == 0) {
         return static_cast<int64_t>(from);
     }
+    const uint8_t* haystack = stringBytes(s);
+    const uint8_t* needle = stringBytes(t);
     for (uint64_t i = from; i + m <= n; ++i) {
-        if (sameBytes(stringBytes(s) + i, stringBytes(t), m)) {
+        if (sameBytes(haystack + i, needle, m)) {
             return static_cast<int64_t>(i);
         }
     }
@@ -169,99 +215,106 @@ int64_t find(void* s, void* t, uint64_t from)
 
 extern "C" {
 
-void* bobStringFromBytes(const uint8_t* bytes, uint64_t count)
+void bobStringFromBytes(const uint8_t* bytes, uint64_t count, BobStr* out)
 {
-    BobString* s = newString(count);
-    if (s != nullptr) {
-        copyBytes(s->bytes, bytes, count);
-    }
-    return s;
+    copyBytes(newString(out, count), bytes, count);
 }
 
-void* bobStringConcat(void* a, void* b)
+void bobStringConcat(const BobStr* a, const BobStr* b, BobStr* out)
 {
-    void* parts[2] = {a, b};
-    return bobStringConcatN(parts, 2);
+    BobStr parts[2] = {*a, *b};
+    bobStringConcatN(parts, 2, out);
 }
 
-// `a + b + c …` in one allocation: `parts` are borrowed, the result is owned.
-void* bobStringConcatN(void* const* parts, uint64_t partCount)
+// `a + b + c …` in one allocation at most: `parts` are borrowed, the result is owned.
+void bobStringConcatN(const BobStr* parts, uint64_t partCount, BobStr* out)
 {
     uint64_t total = 0;
-    void* only = nullptr;
+    const BobStr* only = nullptr;
     uint64_t nonEmpty = 0;
     for (uint64_t i = 0; i < partCount; ++i) {
-        uint64_t n = stringCount(parts[i]);
+        uint64_t n = stringCount(&parts[i]);
         if (n != 0) {
             total += n;
-            only = parts[i];
+            only = &parts[i];
             ++nonEmpty;
         }
     }
     if (nonEmpty <= 1) {
-        bobRetain(only);
-        return only;
+        *out = only != nullptr ? *only : BobStr{nullptr, 0};
+        retainString(out);
+        return;
     }
-    BobString* s = newString(total);
-    uint8_t* out = s->bytes;
+    // Built aside: `out` may be one of the parts.
+    BobStr result;
+    uint8_t* at = newString(&result, total);
     for (uint64_t i = 0; i < partCount; ++i) {
-        uint64_t n = stringCount(parts[i]);
-        copyBytes(out, stringBytes(parts[i]), n);
-        out += n;
+        uint64_t n = stringCount(&parts[i]);
+        copyBytes(at, stringBytes(&parts[i]), n);
+        at += n;
     }
-    return s;
+    *out = result;
 }
 
 // `s := s + a + b …`: `*slot` is the variable (owned), `parts` are borrowed.
-// When nothing else holds the string it grows in place, doubling its room, so
-// appending in a loop is linear; otherwise it's copied, as a value must be.
-void bobStringAppend(void** slot, void* const* parts, uint64_t partCount)
+// When nothing else holds its heap buffer it grows in place, doubling its room,
+// so appending in a loop is linear; otherwise it's copied, as a value must be.
+void bobStringAppend(BobStr* slot, const BobStr* parts, uint64_t partCount)
 {
-    auto* s = static_cast<BobString*>(*slot);
-    uint64_t count = stringCount(s);
+    BobStr current = *slot;
+    uint64_t count = stringCount(&current);
     uint64_t added = 0;
+    BobString* buffer = bobStrObject(&current);
     bool aliased = false;
     for (uint64_t i = 0; i < partCount; ++i) {
-        added += stringCount(parts[i]);
-        aliased = aliased || (parts[i] == s && s != nullptr);
+        added += stringCount(&parts[i]);
+        aliased = aliased || (buffer != nullptr && bobStrObject(&parts[i]) == buffer);
     }
     if (added == 0) {
         return;
     }
     uint64_t needed = count + added;
-    bool unique = s != nullptr && s->header.refCount == 1 && (s->header.flags & bobObjectImmortal) == 0 && !aliased;
-    BobString* old = nullptr;
+    BobStr result;
+    uint8_t* out = nullptr;
+    bool unique = buffer != nullptr && buffer->header.refCount == 1 && (buffer->header.flags & bobObjectImmortal) == 0 && !aliased;
     if (unique) {
-        uint64_t room = platformBlockSize(s) - bob::abi::stringBytesOffset;
+        uint64_t room = platformBlockSize(buffer) - bob::abi::stringBytesOffset;
         if (needed > room) {
             uint64_t grown = needed > count * 2 ? needed : count * 2;
-            s = static_cast<BobString*>(bobGrowBuffer(s, bob::abi::stringBytesOffset + grown));
+            buffer = static_cast<BobString*>(bobGrowBuffer(buffer, bob::abi::stringBytesOffset + grown));
         }
+        result = BobStr{buffer, needed};
+        out = buffer->bytes + count;
+    }
+    else if (needed <= bobStringInlineCapacity) {
+        out = newString(&result, needed);
+        copyBytes(out, stringBytes(&current), count);
+        out += count;
     }
     else {
-        BobString* copy = newStringWithRoom(count, needed + needed / 2);
-        copyBytes(copy->bytes, stringBytes(s), count);
-        old = s;
-        s = copy;
+        BobString* copy = newBuffer(needed, needed + needed / 2);
+        copyBytes(copy->bytes, stringBytes(&current), count);
+        result = BobStr{copy, needed};
+        out = copy->bytes + count;
     }
-    uint8_t* out = s->bytes + count;
     for (uint64_t i = 0; i < partCount; ++i) {
-        uint64_t n = stringCount(parts[i]);
-        copyBytes(out, stringBytes(parts[i]), n);
+        uint64_t n = stringCount(&parts[i]);
+        copyBytes(out, stringBytes(&parts[i]), n);
         out += n;
     }
-    s->byteCount = needed;
-    *slot = s;
+    if (result.word != nullptr && !bobStrIsInline(&result)) {
+        static_cast<BobString*>(result.word)->byteCount = needed;
+    }
+    *slot = result;
     // Last: a part may be the old string itself (`s := s + s`).
-    bobRelease(old);
+    if (!unique) {
+        releaseString(&current);
+    }
 }
 
 // Byte-wise, which for UTF-8 is codepoint order.
-int32_t bobStringCompare(void* a, void* b)
+int32_t bobStringCompare(const BobStr* a, const BobStr* b)
 {
-    if (a == b) {
-        return 0;
-    }
     uint64_t n = stringCount(a);
     uint64_t m = stringCount(b);
     int32_t order = compareBytes(stringBytes(a), stringBytes(b), n < m ? n : m);
@@ -271,21 +324,21 @@ int32_t bobStringCompare(void* a, void* b)
     return n == m ? 0 : (n < m ? -1 : 1);
 }
 
-bool bobStringEquals(void* a, void* b)
+bool bobStringEquals(const BobStr* a, const BobStr* b)
 {
-    if (a == b) {
+    if (a->word == b->word && a->info == b->info) {
         return true;
     }
     uint64_t n = stringCount(a);
     return n == stringCount(b) && sameBytes(stringBytes(a), stringBytes(b), n);
 }
 
-int64_t bobStringByteCount(void* s)
+int64_t bobStringByteCount(const BobStr* s)
 {
     return static_cast<int64_t>(stringCount(s));
 }
 
-int64_t bobStringCodepointCount(void* s)
+int64_t bobStringCodepointCount(const BobStr* s)
 {
     const uint8_t* bytes = stringBytes(s);
     uint64_t count = stringCount(s);
@@ -296,7 +349,7 @@ int64_t bobStringCodepointCount(void* s)
     return codepoints;
 }
 
-int64_t bobStringGraphemeCount(void* s)
+int64_t bobStringGraphemeCount(const BobStr* s)
 {
     const uint8_t* bytes = stringBytes(s);
     uint64_t count = stringCount(s);
@@ -307,7 +360,7 @@ int64_t bobStringGraphemeCount(void* s)
     return graphemes;
 }
 
-uint8_t bobStringByteAt(void* s, int64_t index)
+uint8_t bobStringByteAt(const BobStr* s, int64_t index)
 {
     if (index < 0 || static_cast<uint64_t>(index) >= stringCount(s)) {
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::indexOutOfRange));
@@ -315,7 +368,7 @@ uint8_t bobStringByteAt(void* s, int64_t index)
     return stringBytes(s)[index];
 }
 
-uint32_t bobStringDecodeAt(void* s, int64_t* offset)
+uint32_t bobStringDecodeAt(const BobStr* s, int64_t* offset)
 {
     uint64_t at = static_cast<uint64_t>(*offset);
     uint32_t codepoint = bob::unicode::decodeUtf8(stringBytes(s), stringCount(s), at);
@@ -323,21 +376,24 @@ uint32_t bobStringDecodeAt(void* s, int64_t* offset)
     return codepoint;
 }
 
-int64_t bobStringNextGrapheme(void* s, int64_t offset)
+int64_t bobStringNextGrapheme(const BobStr* s, int64_t offset)
 {
     return static_cast<int64_t>(bob::unicode::nextGraphemeBoundary(stringBytes(s), stringCount(s), static_cast<uint64_t>(offset)));
 }
 
-void* bobStringSlice(void* s, int64_t from, int64_t to)
+void bobStringSlice(const BobStr* s, int64_t from, int64_t to, BobStr* out)
 {
     if (from == 0 && static_cast<uint64_t>(to) == stringCount(s)) {
-        bobRetain(s);
-        return s;
+        *out = *s;
+        retainString(out);
+        return;
     }
-    return bobStringFromBytes(stringBytes(s) + from, static_cast<uint64_t>(to - from));
+    BobStr result;
+    bobStringFromBytes(stringBytes(s) + from, static_cast<uint64_t>(to - from), &result);
+    *out = result;
 }
 
-bool bobStringPredicate(void* s, void* t, int32_t kind)
+bool bobStringPredicate(const BobStr* s, const BobStr* t, int32_t kind)
 {
     uint64_t n = stringCount(s);
     uint64_t m = stringCount(t);
@@ -351,7 +407,7 @@ bool bobStringPredicate(void* s, void* t, int32_t kind)
     }
 }
 
-void* bobStringSplit(void* s, void* separator)
+void* bobStringSplit(const BobStr* s, const BobStr* separator)
 {
     void* parts = nullptr;
     uint64_t n = stringCount(s);
@@ -363,7 +419,8 @@ void* bobStringSplit(void* s, void* separator)
     while (true) {
         int64_t at = m == 0 ? -1 : find(s, separator, start);
         uint64_t end = at < 0 ? n : static_cast<uint64_t>(at);
-        void* part = bobStringFromBytes(stringBytes(s) + start, end - start);
+        BobStr part;
+        bobStringFromBytes(stringBytes(s) + start, end - start, &part);
         bobArrayPush(&parts, &part, &stringElement);
         if (at < 0) {
             return parts;
@@ -372,47 +429,49 @@ void* bobStringSplit(void* s, void* separator)
     }
 }
 
-void* bobStringJoin(void* separator, void* strings)
+void bobStringJoin(const BobStr* separator, void* strings, BobStr* out)
 {
     auto* array = static_cast<BobArray*>(strings);
     if (array == nullptr || array->count == 0) {
-        return nullptr;
+        *out = BobStr{nullptr, 0};
+        return;
     }
-    auto** items = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(array) + bob::abi::arrayDataOffset);
-    uint64_t total = stringCount(separator) * (array->count - 1);
+    const auto* items = reinterpret_cast<const BobStr*>(reinterpret_cast<uint8_t*>(array) + bob::abi::arrayDataOffset);
+    uint64_t gap = stringCount(separator);
+    uint64_t total = gap * (array->count - 1);
     for (uint64_t i = 0; i < array->count; ++i) {
-        total += stringCount(items[i]);
+        total += stringCount(&items[i]);
     }
-    BobString* result = newString(total);
-    if (result == nullptr) {
-        return nullptr;
-    }
-    uint64_t at = 0;
+    BobStr result;
+    uint8_t* at = newString(&result, total);
     for (uint64_t i = 0; i < array->count; ++i) {
         if (i > 0) {
-            copyBytes(result->bytes + at, stringBytes(separator), stringCount(separator));
-            at += stringCount(separator);
+            copyBytes(at, stringBytes(separator), gap);
+            at += gap;
         }
-        copyBytes(result->bytes + at, stringBytes(items[i]), stringCount(items[i]));
-        at += stringCount(items[i]);
+        uint64_t n = stringCount(&items[i]);
+        copyBytes(at, stringBytes(&items[i]), n);
+        at += n;
     }
-    return result;
+    *out = result;
 }
 
-void* bobStringFromUtf8(void* byteArray, int32_t lossy, int32_t* ok)
+void bobStringFromUtf8(void* byteArray, int32_t lossy, int32_t* ok, BobStr* out)
 {
     auto* array = static_cast<BobArray*>(byteArray);
     uint64_t count = array != nullptr ? array->count : 0;
     const uint8_t* bytes = array != nullptr ? reinterpret_cast<uint8_t*>(array) + bob::abi::arrayDataOffset : nullptr;
     *ok = 1;
     if (bob::unicode::isValidUtf8(bytes, count)) {
-        return bobStringFromBytes(bytes, count);
+        bobStringFromBytes(bytes, count, out);
+        return;
     }
     if (lossy == 0) {
         *ok = 0;
-        return nullptr;
+        *out = BobStr{nullptr, 0};
+        return;
     }
-    return stringFromBytesLossy(bytes, count);
+    stringFromBytesLossy(bytes, count, out);
 }
 
 }
@@ -420,10 +479,11 @@ void* bobStringFromUtf8(void* byteArray, int32_t lossy, int32_t* ok)
 namespace bob::runtime {
 
 // Each invalid byte becomes U+FFFD (3 bytes).
-void* stringFromBytesLossy(const uint8_t* bytes, uint64_t count)
+void stringFromBytesLossy(const uint8_t* bytes, uint64_t count, BobStr* out)
 {
     if (unicode::isValidUtf8(bytes, count)) {
-        return bobStringFromBytes(bytes, count);
+        bobStringFromBytes(bytes, count, out);
+        return;
     }
     uint64_t length = 0;
     for (uint64_t offset = 0; offset < count;) {
@@ -431,28 +491,26 @@ void* stringFromBytesLossy(const uint8_t* bytes, uint64_t count)
         length += valid == 0 ? 3 : valid;
         offset += valid == 0 ? 1 : valid;
     }
-    BobString* s = newString(length);
-    uint64_t at = 0;
+    uint8_t* at = newString(out, length);
     for (uint64_t offset = 0; offset < count;) {
         uint32_t valid = bob::unicode::validSequenceLength(bytes, count, offset);
         if (valid == 0) {
-            at += bob::unicode::encodeUtf8(0xFFFD, s->bytes + at);
+            at += bob::unicode::encodeUtf8(0xFFFD, at);
             ++offset;
         }
         else {
-            copyBytes(s->bytes + at, bytes + offset, valid);
+            copyBytes(at, bytes + offset, valid);
             at += valid;
             offset += valid;
         }
     }
-    return s;
 }
 
 }
 
 extern "C" {
 
-void* bobStringToUtf8(void* s)
+void* bobStringToUtf8(const BobStr* s)
 {
     uint64_t count = stringCount(s);
     if (count == 0) {
@@ -464,7 +522,7 @@ void* bobStringToUtf8(void* s)
     return array;
 }
 
-void* bobStringFromInteger(int64_t value, int32_t isUnsigned)
+void bobStringFromInteger(int64_t value, int32_t isUnsigned, BobStr* out)
 {
     uint8_t digits[24];
     int count = 0;
@@ -482,12 +540,12 @@ void* bobStringFromInteger(int64_t value, int32_t isUnsigned)
     while (count > 0) {
         text[length++] = digits[--count];
     }
-    return bobStringFromBytes(text, static_cast<uint64_t>(length));
+    bobStringFromBytes(text, static_cast<uint64_t>(length), out);
 }
 
 // Up to 15 significant digits with trailing zeros removed. Not a shortest
 // round-trip conversion (that needs Ryu or similar, planned with the libm work).
-void* bobStringFromReal(double value)
+void bobStringFromReal(double value, BobStr* out)
 {
     uint8_t text[48];
     int length = 0;
@@ -498,7 +556,8 @@ void* bobStringFromReal(double value)
     };
     if (value != value) {
         put("nan");
-        return bobStringFromBytes(text, static_cast<uint64_t>(length));
+        bobStringFromBytes(text, static_cast<uint64_t>(length), out);
+        return;
     }
     if (value < 0 || (value == 0 && 1 / value < 0)) {
         text[length++] = '-';
@@ -506,7 +565,8 @@ void* bobStringFromReal(double value)
     }
     if (value > 1.7976931348623157e308) {
         put("inf");
-        return bobStringFromBytes(text, static_cast<uint64_t>(length));
+        bobStringFromBytes(text, static_cast<uint64_t>(length), out);
+        return;
     }
     int exponent = 0;
     if (value != 0) {
@@ -580,19 +640,24 @@ void* bobStringFromReal(double value)
             text[length++] = digits[i];
         }
     }
-    return bobStringFromBytes(text, static_cast<uint64_t>(length));
+    bobStringFromBytes(text, static_cast<uint64_t>(length), out);
 }
 
-void* bobStringFromBool(bool value)
+void bobStringFromBool(bool value, BobStr* out)
 {
-    return value ? bobStringFromBytes(reinterpret_cast<const uint8_t*>("true"), 4)
-                 : bobStringFromBytes(reinterpret_cast<const uint8_t*>("false"), 5);
+    if (value) {
+        bobStringFromBytes(reinterpret_cast<const uint8_t*>("true"), 4, out);
+    }
+    else {
+        bobStringFromBytes(reinterpret_cast<const uint8_t*>("false"), 5, out);
+    }
 }
 
-void* bobStringFromChar(uint32_t codepoint)
+void bobStringFromChar(uint32_t codepoint, BobStr* out)
 {
     uint8_t bytes[4];
-    return bobStringFromBytes(bytes, bob::unicode::encodeUtf8(codepoint, bytes));
+    uint32_t count = bob::unicode::encodeUtf8(codepoint, bytes);
+    bobStringFromBytes(bytes, count, out);
 }
 
 }

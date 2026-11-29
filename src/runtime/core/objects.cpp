@@ -9,8 +9,13 @@ namespace atomic = bob::runtime::atomic;
 
 namespace {
 
-volatile int64_t liveObjects = 0;
-volatile int64_t liveBytes = 0;
+// The leak report's counts, per thread so allocating threads share no cache line.
+void countLive(int64_t objects, int64_t bytes)
+{
+    bob::runtime::ThreadState* state = bob::runtime::currentThreadState();
+    state->liveObjects += objects;
+    state->liveBytes += bytes;
+}
 
 struct CacheEntry {
     const char* selector;
@@ -48,11 +53,12 @@ void writeClassName(const BobClass* cls)
     bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), cls->name->bytes, cls->name->byteCount);
 }
 
-bool sameText(const char* text, const BobString* string)
+bool sameText(const char* text, const BobStr* string)
 {
-    uint64_t count = string != nullptr ? string->byteCount : 0;
+    uint64_t count = bobStrCount(string);
+    const uint8_t* bytes = bobStrBytes(string);
     for (uint64_t i = 0; i < count; ++i) {
-        if (text[i] == '\0' || static_cast<uint8_t>(text[i]) != string->bytes[i]) {
+        if (text[i] == '\0' || static_cast<uint8_t>(text[i]) != bytes[i]) {
             return false;
         }
     }
@@ -88,9 +94,8 @@ volatile uint32_t* flagsOf(BobObjectHeader* header)
 void freeObject(BobObjectHeader* header)
 {
     BobClass* cls = header->isa;
-    atomic::fetchAdd(&liveObjects, -1);
     uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
-    atomic::fetchAdd(&liveBytes, -static_cast<int64_t>(size));
+    countLive(-1, -static_cast<int64_t>(size));
     bob::runtime::platformFree(header);
 }
 
@@ -118,8 +123,7 @@ void* bobAllocObject(BobClass* cls)
     }
     header->isa = cls;
     header->refCount = 1;
-    atomic::fetchAdd(&liveObjects, 1);
-    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(cls->instanceSize));
+    countLive(1, static_cast<int64_t>(cls->instanceSize));
     return header;
 }
 
@@ -133,8 +137,8 @@ void* bobAllocBuffer(BobClass* cls, uint64_t size)
     }
     header->isa = cls;
     header->refCount = 1;
-    atomic::fetchAdd(&liveObjects, 1);
-    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(size));
+    // What the block holds, as freeObject counts it back (the heap may round up).
+    countLive(1, static_cast<int64_t>(bob::runtime::platformBlockSize(header)));
     return header;
 }
 
@@ -145,7 +149,7 @@ void* bobGrowBuffer(void* buffer, uint64_t size)
     if (grown == nullptr) {
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
     }
-    atomic::fetchAdd(&liveBytes, static_cast<int64_t>(size) - static_cast<int64_t>(old));
+    countLive(0, static_cast<int64_t>(bob::runtime::platformBlockSize(grown)) - static_cast<int64_t>(old));
     return grown;
 }
 
@@ -160,8 +164,7 @@ void bobPin(void* object)
     }
     BobClass* cls = header->isa;
     uint64_t size = cls->instanceSize != 0 ? cls->instanceSize : bob::runtime::platformBlockSize(header);
-    atomic::fetchAdd(&liveObjects, -1);
-    atomic::fetchAdd(&liveBytes, -static_cast<int64_t>(size));
+    countLive(-1, -static_cast<int64_t>(size));
 }
 
 void bobRetain(void* object)
@@ -334,7 +337,7 @@ bool bobClassIsKindOf(const BobClass* cls, const BobClass* other)
 }
 
 // By text, so a selector built at runtime works too; superclasses' messages count.
-bool bobClassRespondsTo(const BobClass* cls, const BobString* selector)
+bool bobClassRespondsTo(const BobClass* cls, const BobStr* selector)
 {
     for (const BobClass* current = cls; current != nullptr; current = current->superclass) {
         for (uint32_t i = 0; i < current->methodCount; ++i) {
@@ -348,23 +351,39 @@ bool bobClassRespondsTo(const BobClass* cls, const BobString* selector)
 
 namespace {
 
-bool sameString(const BobString* a, const BobString* b)
+// A metadata string against a bob string value.
+bool sameString(const BobString* a, const BobStr* b)
 {
     uint64_t count = a != nullptr ? a->byteCount : 0;
-    if (count != (b != nullptr ? b->byteCount : 0)) {
+    if (count != bobStrCount(b)) {
         return false;
     }
-    return count == 0 || bob::runtime::sameBytes(a->bytes, b->bytes, count);
+    return count == 0 || bob::runtime::sameBytes(a->bytes, bobStrBytes(b), count);
 }
 
-void* metaObject(BobClass* metaClass, const void* const* values, uint32_t count)
+bool sameObjects(const BobString* a, const BobString* b)
 {
-    void* object = bobAllocObject(metaClass);
-    auto slots = reinterpret_cast<const void**>(static_cast<uint8_t*>(object) + bob::abi::metaFirstFieldOffset);
-    for (uint32_t i = 0; i < count; ++i) {
-        slots[i] = values[i];
-    }
-    return object;
+    BobStr value = bob::runtime::stringOfObject(b);
+    return sameString(a, &value);
+}
+
+// The fields of FieldMeta and MessageMeta (analyzerCompileTime.cpp), after the header.
+struct FieldMetaFields {
+    BobStr name;
+    BobStr typeName;
+    uint64_t offset;
+    uint64_t size;
+};
+
+struct MessageMetaFields {
+    BobStr selector;
+    void* argumentTypes;
+    BobStr resultType;
+};
+
+uint8_t* metaFields(void* object)
+{
+    return static_cast<uint8_t*>(object) + bob::abi::metaFirstFieldOffset;
 }
 
 void appendFields(const BobClass* cls, void** array, BobClass* metaClass, const BobElementType* metaElement)
@@ -378,8 +397,12 @@ void appendFields(const BobClass* cls, void** array, BobClass* metaClass, const 
     }
     for (uint64_t i = 0; i < cls->meta->fieldCount; ++i) {
         const BobFieldEntry& field = cls->meta->fields[i];
-        const void* values[] = {field.name, field.typeName, reinterpret_cast<const void*>(field.offset), reinterpret_cast<const void*>(field.size)};
-        void* object = metaObject(metaClass, values, 4);
+        void* object = bobAllocObject(metaClass);
+        auto* fields = reinterpret_cast<FieldMetaFields*>(metaFields(object));
+        fields->name = bob::runtime::stringOfObject(field.name);
+        fields->typeName = bob::runtime::stringOfObject(field.typeName);
+        fields->offset = field.offset;
+        fields->size = field.size;
         bobArrayPush(array, &object, metaElement);
     }
 }
@@ -397,21 +420,25 @@ void appendMessages(const BobClass* cls, void** array, BobClass* metaClass, cons
         const BobMessageEntry& message = cls->meta->messages[i];
         void* argumentTypes = nullptr;
         for (uint64_t k = 0; k < message.argumentCount; ++k) {
-            bobArrayPush(&argumentTypes, &message.argumentTypes[k], stringElement);
+            BobStr type = bob::runtime::stringOfObject(message.argumentTypes[k]);
+            bobArrayPush(&argumentTypes, &type, stringElement);
         }
-        const void* values[] = {message.selector, argumentTypes, message.resultType};
-        void* object = metaObject(metaClass, values, 3);
+        void* object = bobAllocObject(metaClass);
+        auto* fields = reinterpret_cast<MessageMetaFields*>(metaFields(object));
+        fields->selector = bob::runtime::stringOfObject(message.selector);
+        fields->argumentTypes = argumentTypes;
+        fields->resultType = bob::runtime::stringOfObject(message.resultType);
         bobArrayPush(array, &object, metaElement);
     }
 }
 
-[[noreturn]] void fieldMismatch(const BobClass* cls, const BobString* name, const char* problem)
+[[noreturn]] void fieldMismatch(const BobClass* cls, const BobStr* name, const char* problem)
 {
     writeError("bob: reflection: '");
     writeClassName(cls);
     writeError(" ");
-    if (name != nullptr) {
-        bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), name->bytes, name->byteCount);
+    if (bobStrCount(name) != 0) {
+        bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), bobStrBytes(name), bobStrCount(name));
     }
     writeError("' ");
     writeError(problem);
@@ -440,7 +467,8 @@ void* bobClassProtocols(const BobClass* cls, const BobElementType* stringElement
     void* array = nullptr;
     if (cls->meta != nullptr) {
         for (uint64_t i = 0; i < cls->meta->protocolCount; ++i) {
-            bobArrayPush(&array, &cls->meta->protocols[i], stringElement);
+            BobStr name = bob::runtime::stringOfObject(cls->meta->protocols[i]);
+            bobArrayPush(&array, &name, stringElement);
         }
     }
     return array;
@@ -462,7 +490,7 @@ void requireKindOf(const BobClass* cls, const void* object)
 
 }
 
-uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobString* name, const BobString* typeKey, uint32_t write)
+uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobStr* name, const BobString* typeKey, uint32_t write)
 {
     requireKindOf(cls, object);
     for (const BobClass* current = cls; current != nullptr; current = current->superclass) {
@@ -474,7 +502,7 @@ uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobS
             if (!sameString(field.name, name)) {
                 continue;
             }
-            if (!sameString(field.typeKey, typeKey)) {
+            if (!sameObjects(field.typeKey, typeKey)) {
                 fieldMismatch(cls, name, "has a different type");
             }
             if (field.ownership != 0) {
@@ -489,7 +517,7 @@ uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobS
     fieldMismatch(cls, name, "isn't a public field (or the class is below @[reflect: introspect])");
 }
 
-void* bobClassMethod(const BobClass* cls, const void* object, const BobString* selector, const BobString* signatureKey)
+void* bobClassMethod(const BobClass* cls, const void* object, const BobStr* selector, const BobString* signatureKey)
 {
     requireKindOf(cls, object);
     // From the object's own class, so an override is the one that runs.
@@ -502,7 +530,7 @@ void* bobClassMethod(const BobClass* cls, const void* object, const BobString* s
             if (!sameString(message.selector, selector)) {
                 continue;
             }
-            if (!sameString(message.signatureKey, signatureKey)) {
+            if (!sameObjects(message.signatureKey, signatureKey)) {
                 fieldMismatch(current, selector, "has a different signature than the call");
             }
             if (message.imp == nullptr) {
@@ -542,7 +570,7 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
 extern "C" __declspec(allocate(".bobcls$a")) const BobClass* const bobClassRegistryStart[] = {nullptr};
 extern "C" __declspec(allocate(".bobcls$z")) const BobClass* const bobClassRegistryEnd[] = {nullptr};
 
-const BobClass* bobClassNamed(const BobString* name)
+const BobClass* bobClassNamed(const BobStr* name)
 {
     const BobClass* const* first = bobClassRegistryStart + 1;
     const BobClass* const* last = bobClassRegistryEnd;
@@ -566,14 +594,16 @@ const BobClass* bobClassNamed(const BobString* name)
 
 void bobRuntimeReportLeaks()
 {
-    long long objects = liveObjects;
+    int64_t objects = 0;
+    int64_t bytes = 0;
+    bob::runtime::sumLiveCounts(objects, bytes);
     if (objects == 0) {
         return;
     }
     writeError("bob: leak: ");
     writeNumber(objects);
     writeError(" object(s), ");
-    writeNumber(liveBytes);
+    writeNumber(bytes);
     writeError(" bytes still allocated at exit\n");
 }
 

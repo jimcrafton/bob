@@ -64,6 +64,13 @@ void Generator::retainValue(llvm::Value* value, const Type* type)
         llvm::isa<llvm::ConstantAggregateZero>(value)) {
         return;
     }
+    if (sema::isString(type) || sema::isStringView(type)) {
+        // A literal is inline or immortal; otherwise only a heap buffer is counted.
+        if (!llvm::isa<llvm::Constant>(value)) {
+            builder_.CreateCall(retainFunction_, {stringObject(value)});
+        }
+        return;
+    }
     if (sema::isManaged(type)) {
         builder_.CreateCall(retainFunction_, {value});
         return;
@@ -85,6 +92,12 @@ void Generator::releaseValue(llvm::Value* value, const Type* type)
     type = sema::canonical(type);
     if (value == nullptr || !sema::needsCleanup(type) || llvm::isa<llvm::ConstantPointerNull>(value) ||
         llvm::isa<llvm::ConstantAggregateZero>(value)) {
+        return;
+    }
+    if (sema::isString(type) || sema::isStringView(type)) {
+        if (!llvm::isa<llvm::Constant>(value)) {
+            builder_.CreateCall(releaseFunction_, {stringObject(value)});
+        }
         return;
     }
     if (sema::isManaged(type)) {
@@ -483,19 +496,10 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
     }
     case SendKind::enumName: {
         const sema::EnumInfo* info = send.enumInfo;
-        llvm::GlobalVariable*& table = enumNameTables_[info];
-        if (table == nullptr) {
-            std::vector<llvm::Constant*> names;
-            for (const sema::EnumMemberInfo& member : info->members) {
-                names.push_back(stringLiteral(member.name));
-            }
-            llvm::ArrayType* arrayType = llvm::ArrayType::get(builder_.getPtrTy(), names.size());
-            table = new llvm::GlobalVariable(*module_, arrayType, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(arrayType, names),
-                                             "bob." + info->name + ".names");
-        }
+        llvm::GlobalVariable* table = enumNameTable(info);
         llvm::Value* ordinal = enumOrdinal(emitAs(unary->receiver, type), info);
-        // Names are immortal literals: the result needs no release, but follows the owned convention.
-        return builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateGEP(table->getValueType(), table, {builder_.getInt32(0), ordinal}));
+        // Names are inline or immortal literals: the result needs no release, but follows the owned convention.
+        return builder_.CreateLoad(stringType(), builder_.CreateGEP(table->getValueType(), table, {builder_.getInt32(0), ordinal}));
     }
     case SendKind::distinctFromValue:
         return emitAs(keyword->arguments[0], type);

@@ -87,7 +87,8 @@ TEST(Layout, MatchesTheCodeGenerator)
     }
     // Objects: the instance size the class info records.
     const bob::sema::ClassInfo* derived = model.classNamed("Derived");
-    EXPECT_EQ(bob::sema::objectSize(derived), 16u + 16 + 8 + 8 + bob::sema::sizeOf(derived->fields[4].type));
+    // Header, a and b, c padded to 8, the 16-byte string s, then n.
+    EXPECT_EQ(bob::sema::objectSize(derived), 16u + 16 + 8 + 16 + bob::sema::sizeOf(derived->fields[4].type));
     EXPECT_EQ(bob::sema::fieldOffset(model.recordNamed("Mixed"), 2), 16u);
     EXPECT_EQ(bob::sema::fieldOffset(model.recordNamed("Packed"), 2), 9u);
 

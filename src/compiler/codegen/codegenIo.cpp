@@ -24,8 +24,7 @@ std::pair<llvm::Value*, llvm::Value*> Generator::ioBytes(const Node* argument, b
         llvm::Value* count = arrayCount(value);
         return {builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), value, abi::arrayDataOffset), count};
     }
-    llvm::Value* count = stringCount(value);
-    return {builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), value, abi::stringBytesOffset), count};
+    return {stringBytesPointer(value), stringCount(value)};
 }
 
 // After a runtime call that set `errorSlot` (0, or the IoError + 1): `success` builds
@@ -112,7 +111,7 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
     if (operand->kind == TypeKind::meta && operand->instance == model_.types.console()) {
         if (op == "readLine") {
             llvm::AllocaInst* ok = entryAlloca(i32, "line.ok");
-            llvm::Value* line = builder_.CreateCall(runtimeFunction("bobConsoleReadLine", ptr, {ptr}), {ok});
+            llvm::Value* line = callStringResult("bobConsoleReadLine", {ptr}, {ok});
             llvm::Value* present = builder_.CreateICmpNE(builder_.CreateLoad(i32, ok), builder_.getInt32(0));
             return makeOptional(present, line, send.resultType);
         }
@@ -124,8 +123,9 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
             return emitTraceSteps();
         }
         int32_t stream = op == "error:" ? static_cast<int32_t>(abi::StreamId::error) : static_cast<int32_t>(abi::StreamId::out);
+        llvm::Value* text = stringRef(emitAs(keyword->arguments[0], string));
         builder_.CreateCall(runtimeFunction("bobConsoleWrite", voidType, {i32, ptr, i32}),
-                            {builder_.getInt32(stream), emitAs(keyword->arguments[0], string), builder_.getInt32(op == "printLine:" ? 1 : 0)});
+                            {builder_.getInt32(stream), text, builder_.getInt32(op == "printLine:" ? 1 : 0)});
         return nullptr;
     }
     if (operand->kind == TypeKind::meta && operand->instance == model_.types.clock()) {
@@ -149,20 +149,24 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
     const std::string& base = op;
     if (operand->kind == TypeKind::meta) {
         llvm::AllocaInst* slot = errorSlot();
-        if (base == "readText:" || base == "readBytes:") {
-            llvm::Value* path = emitAs(keyword->arguments[0], string);
-            llvm::Value* value = builder_.CreateCall(runtimeFunction("bobFileReadAll", ptr, {ptr, i32, ptr}),
-                                                     {path, builder_.getInt32(base == "readText:" ? 1 : 0), slot});
+        if (base == "readText:") {
+            llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
+            llvm::Value* value = callStringResult("bobFileReadText", {ptr, ptr}, {path, slot});
+            return emitIoOutcome(node, send, slot, [&] { return value; });
+        }
+        if (base == "readBytes:") {
+            llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
+            llvm::Value* value = builder_.CreateCall(runtimeFunction("bobFileReadBytes", ptr, {ptr, ptr}), {path, slot});
             return emitIoOutcome(node, send, slot, [&] { return value; });
         }
         if (base == "write:to:") {
             auto [bytes, count] = ioBytes(keyword->arguments[0], false);
-            llvm::Value* path = emitAs(keyword->arguments[1], string);
+            llvm::Value* path = stringRef(emitAs(keyword->arguments[1], string));
             builder_.CreateCall(runtimeFunction("bobFileWriteAll", voidType, {ptr, ptr, i64, ptr}), {path, bytes, count, slot});
             return emitIoOutcome(node, send, slot, [] { return nullptr; });
         }
         // open:mode:
-        llvm::Value* path = emitAs(keyword->arguments[0], string);
+        llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
         llvm::Value* mode = emitAs(keyword->arguments[1], model_.fileModeEnum->type);
         llvm::Value* handle = builder_.CreateCall(runtimeFunction("bobFileOpen", i64, {ptr, i32, ptr}), {path, mode, slot});
         return emitIoOutcome(node, send, slot, [&] {

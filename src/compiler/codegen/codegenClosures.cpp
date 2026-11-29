@@ -56,7 +56,7 @@ llvm::GlobalVariable* Generator::plainClass(const std::string& name, llvm::Struc
 {
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::StructType* type = classInfoType(0);
-    llvm::Constant* text = stringLiteral(name);
+    llvm::Constant* text = heapStringLiteral(name);
     llvm::Constant* null = llvm::ConstantPointerNull::get(ptr);
     uint64_t size = module_->getDataLayout().getTypeAllocSize(layout);
     llvm::Constant* initializer = llvm::ConstantStruct::get(

@@ -300,10 +300,18 @@ There's no `new` (design §4.3a).
 - `ifNotNil:`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap any optional. The two-block forms produce a value when both blocks end in expressions of a common type: `n := (d at: "k") ifNil: { 0 } ifNotNil: { [v] v };`.
 
 ## Strings (phase 5)
-- `string` is a value: a reference-counted UTF-8 buffer that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. The buffer stores its byte count (strings aren't NUL-terminated and may contain zero bytes).
-- `s := s + a + b …` on a string variable compiles to one `bobStringAppend`. If nothing else holds the string (count 1, not a literal, not one of the parts), it grows in place, doubling its room, so appending in a loop is linear. Otherwise it's copied first. Any other `a + b + c …` chain is one `bobStringConcatN`: one allocation for the whole result.
-- `=`/`<>` compare byte counts first. Comparing, hashing and copying work 8 bytes at a time. `s bytes count`, `s bytes at:` and `for b in s bytes` read the buffer inline, with no runtime call.
-- The empty string is a null pointer. Literals are immortal constants in read-only data: no allocation and no refcount traffic.
+- `string` is a value that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. Strings aren't NUL-terminated and may contain zero bytes.
+- **Layout: 16 bytes, two words** (`BobStr` in `objectModel.h`; the user's choice, 2026-11-29):
+  - **Inline**, up to 15 bytes: the bytes in place, and the top byte holds `0x80 | count`. Nothing is allocated or reference counted.
+  - **Heap**: a pointer to a reference-counted buffer (`BobString`, which also stores the count) and the byte count.
+  - **Zeroed** is the empty string, so records, fields and optionals start out holding `""`.
+  - Strings the runtime builds are inline when they fit. Either form may hold any length, so nothing assumes a short string is inline, and equality and hashing look only at the bytes. The runtime's own metadata (class names, selectors) points at immortal buffers, which `c name` and the reflection arrays hand out in heap form.
+  - The count comes from the value itself, so `s bytes count` and `s isEmpty` never read memory.
+  - Retain and release touch only a heap buffer: an inline string, or a literal, costs nothing.
+  - Runtime string functions take each string by address (`const BobStr*`) and return one through an `out` pointer, so the C ABI is the same on every platform.
+- `s := s + a + b …` on a string variable compiles to one `bobStringAppend`. If nothing else holds its heap buffer (count 1, not a literal, not one of the parts), it grows in place, doubling its room, so appending in a loop is linear. A result that fits stays inline. Otherwise it's copied first. Any other `a + b + c …` chain is one `bobStringConcatN`, with one allocation at most for the whole result and none when it fits in 15 bytes.
+- `=`/`<>` compare the two words first, then byte counts and bytes. Comparing, hashing and copying work 8 bytes at a time. `s bytes at:` and `for b in s bytes` read the bytes inline, with no runtime call.
+- Literals are inline constants when they fit, else immortal buffers in read-only data: no allocation and no refcount traffic.
 - `char` is a Unicode scalar value (`'é'`, stored as `uint32`): `c value`, `c asString`, `char fromValue: n` (`char?`), and comparisons.
 - There's no `size`, `length`, `count` or integer `at:` on a string (`sema.unknownMessage` says which view to use). Pick a view:
 

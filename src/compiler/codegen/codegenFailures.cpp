@@ -106,8 +106,7 @@ void Generator::recordTrace(const Node* node, int32_t kind, const std::string& m
     llvm::Constant* global = cached != traceSites_.end() ? cached->second : nullptr;
     if (global == nullptr) {
         llvm::Type* i32 = builder_.getInt32Ty();
-        llvm::Type* ptr = builder_.getPtrTy();
-        auto type = llvm::StructType::get(context_, {i32, i32, i32, ptr, ptr});
+        auto type = llvm::StructType::get(context_, {i32, i32, i32, stringType(), stringType()});
         llvm::Constant* value = llvm::ConstantStruct::get(
             type, {builder_.getInt32(static_cast<uint32_t>(kind)), builder_.getInt32(static_cast<uint32_t>(site.line)),
                    builder_.getInt32(static_cast<uint32_t>(site.column)), stringLiteral(site.file),

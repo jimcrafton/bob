@@ -102,9 +102,11 @@ uint64_t sizeOf(const Type* type)
         }
     case TypeKind::block:
     case TypeKind::slice:
+    case TypeKind::string:      // inline up to 15 bytes, or a buffer and its count (objectModel.h's BobStr)
+    case TypeKind::stringView:
         return 16;
     default:
-        return 8; // references, pointers, strings and containers are one pointer
+        return 8; // references, pointers and containers are one pointer
     }
 }
 

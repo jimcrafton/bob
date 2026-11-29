@@ -431,7 +431,7 @@ void Generator::emitClass(const sema::ClassInfo* info)
                                                       : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
     }
     llvm::StructType* type = classInfoType(info->vtable.size());
-    llvm::Constant* name = named ? stringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    llvm::Constant* name = named ? heapStringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     uint64_t size = module_->getDataLayout().getTypeAllocSize(objectType(info));
     llvm::Constant* superclass = info->superclass != nullptr ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
                                                              : llvm::ConstantPointerNull::get(builder_.getPtrTy());
@@ -781,6 +781,7 @@ llvm::Type* Generator::llvmType(const Type* type)
         return sema::isBitSet(type) ? static_cast<llvm::Type*>(builder_.getIntNTy(type->bits)) : builder_.getPtrTy();
     case TypeKind::string:
     case TypeKind::stringView:
+        return stringType();
     case TypeKind::array:
     case TypeKind::dictionary:
     case TypeKind::hashtable:

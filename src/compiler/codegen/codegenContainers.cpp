@@ -17,8 +17,16 @@ llvm::Type* i8(llvm::IRBuilder<>& b)
 
 }
 
+llvm::StructType* Generator::stringType()
+{
+    if (stringType_ == nullptr) {
+        stringType_ = llvm::StructType::get(context_, {builder_.getPtrTy(), builder_.getInt64Ty()});
+    }
+    return stringType_;
+}
+
 // An immortal constant { class, refCount, flags = immortal, byteCount, bytes }.
-llvm::Constant* Generator::stringLiteral(const std::string& text)
+llvm::Constant* Generator::heapStringLiteral(const std::string& text)
 {
     if (text.empty()) {
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
@@ -40,44 +48,115 @@ llvm::Constant* Generator::stringLiteral(const std::string& text)
     return global;
 }
 
+llvm::Constant* Generator::stringLiteral(const std::string& text)
+{
+    if (text.size() > bobStringInlineCapacity) {
+        return llvm::ConstantStruct::get(stringType(), {heapStringLiteral(text), builder_.getInt64(text.size())});
+    }
+    // Bytes 0..7 in the word, 8..14 in the info, whose top byte is 0x80 | count.
+    uint64_t word = 0;
+    uint64_t info = text.empty() ? 0 : bobStringInlineFlag | (uint64_t(text.size()) << 56);
+    for (size_t i = 0; i < text.size(); ++i) {
+        uint64_t byte = static_cast<uint8_t>(text[i]);
+        if (i < 8) {
+            word |= byte << (8 * i);
+        }
+        else {
+            info |= byte << (8 * (i - 8));
+        }
+    }
+    llvm::Constant* first = word == 0 ? static_cast<llvm::Constant*>(llvm::ConstantPointerNull::get(builder_.getPtrTy()))
+                                      : llvm::ConstantExpr::getIntToPtr(builder_.getInt64(word), builder_.getPtrTy());
+    return llvm::ConstantStruct::get(stringType(), {first, builder_.getInt64(info)});
+}
+
+llvm::Value* Generator::stringOfObject(llvm::Value* object)
+{
+    llvm::BasicBlock* from = builder_.GetInsertBlock();
+    llvm::BasicBlock* read = llvm::BasicBlock::Create(context_, "string.count", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "string.counted", function_);
+    builder_.CreateCondBr(builder_.CreateIsNotNull(object), read, done);
+    builder_.SetInsertPoint(read);
+    llvm::Value* count = builder_.CreateLoad(builder_.getInt64Ty(), builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), object, abi::stringCountOffset));
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    llvm::PHINode* counted = builder_.CreatePHI(builder_.getInt64Ty(), 2);
+    counted->addIncoming(builder_.getInt64(0), from);
+    counted->addIncoming(count, read);
+    llvm::Value* value = builder_.CreateInsertValue(llvm::UndefValue::get(stringType()), object, {0});
+    return builder_.CreateInsertValue(value, counted, {1});
+}
+
+llvm::Value* Generator::stringRef(llvm::Value* string)
+{
+    return spill(string, "string.arg");
+}
+
+llvm::Value* Generator::callStringResult(const char* name, std::vector<llvm::Type*> params, std::vector<llvm::Value*> args)
+{
+    llvm::AllocaInst* out = entryAlloca(stringType(), "string.out");
+    params.push_back(builder_.getPtrTy());
+    args.push_back(out);
+    builder_.CreateCall(runtimeFunction(name, builder_.getVoidTy(), params), args);
+    return builder_.CreateLoad(stringType(), out, "string");
+}
+
+llvm::Value* Generator::stringObject(llvm::Value* string)
+{
+    llvm::Value* isInline = builder_.CreateICmpSLT(builder_.CreateExtractValue(string, {1}), builder_.getInt64(0));
+    return builder_.CreateSelect(isInline, llvm::ConstantPointerNull::get(builder_.getPtrTy()), builder_.CreateExtractValue(string, {0}));
+}
+
+llvm::Value* Generator::stringBytesPointer(llvm::Value* string)
+{
+    llvm::Value* inlineBytes = stringRef(string);
+    llvm::Value* isInline = builder_.CreateICmpSLT(builder_.CreateExtractValue(string, {1}), builder_.getInt64(0));
+    llvm::Value* buffer = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), builder_.CreateExtractValue(string, {0}), abi::stringBytesOffset);
+    return builder_.CreateSelect(isInline, inlineBytes, buffer, "string.bytes");
+}
+
+llvm::GlobalVariable* Generator::enumNameTable(const sema::EnumInfo* info)
+{
+    llvm::GlobalVariable*& table = enumNameTables_[info];
+    if (table == nullptr) {
+        std::vector<llvm::Constant*> names;
+        for (const sema::EnumMemberInfo& member : info->members) {
+            names.push_back(stringLiteral(member.name));
+        }
+        llvm::ArrayType* arrayType = llvm::ArrayType::get(stringType(), names.size());
+        table = new llvm::GlobalVariable(*module_, arrayType, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(arrayType, names),
+                                         "bob." + info->name + ".names");
+    }
+    return table;
+}
+
 llvm::Value* Generator::printString(llvm::Value* value, const Type* type)
 {
     type = sema::decay(sema::canonical(type));
-    llvm::Type* ptr = builder_.getPtrTy();
     if (sema::isString(type)) {
         retainValue(value, type);
         return value;
     }
     if (sema::isInteger(type)) {
         llvm::Value* wide = type->isSigned ? builder_.CreateSExt(value, builder_.getInt64Ty()) : builder_.CreateZExtOrTrunc(value, builder_.getInt64Ty());
-        return builder_.CreateCall(runtimeFunction("bobStringFromInteger", ptr, {builder_.getInt64Ty(), builder_.getInt32Ty()}),
-                                   {wide, builder_.getInt32(type->isSigned ? 0 : 1)});
+        return callStringResult("bobStringFromInteger", {builder_.getInt64Ty(), builder_.getInt32Ty()}, {wide, builder_.getInt32(type->isSigned ? 0 : 1)});
     }
     if (sema::isReal(type)) {
         llvm::Value* wide = type->bits == 32 ? builder_.CreateFPExt(value, builder_.getDoubleTy()) : value;
-        return builder_.CreateCall(runtimeFunction("bobStringFromReal", ptr, {builder_.getDoubleTy()}), {wide});
+        return callStringResult("bobStringFromReal", {builder_.getDoubleTy()}, {wide});
     }
     if (type->kind == TypeKind::boolType) {
-        return builder_.CreateCall(runtimeFunction("bobStringFromBool", ptr, {i8(builder_)}), {builder_.CreateZExt(value, i8(builder_))});
+        return callStringResult("bobStringFromBool", {i8(builder_)}, {builder_.CreateZExt(value, i8(builder_))});
     }
     if (type->kind == TypeKind::character) {
-        return builder_.CreateCall(runtimeFunction("bobStringFromChar", ptr, {builder_.getInt32Ty()}), {value});
+        return callStringResult("bobStringFromChar", {builder_.getInt32Ty()}, {value});
     }
     if (sema::isEnum(type)) {
-        llvm::GlobalVariable*& table = enumNameTables_[type->enumInfo];
-        if (table == nullptr) {
-            std::vector<llvm::Constant*> names;
-            for (const sema::EnumMemberInfo& member : type->enumInfo->members) {
-                names.push_back(stringLiteral(member.name));
-            }
-            llvm::ArrayType* arrayType = llvm::ArrayType::get(ptr, names.size());
-            table = new llvm::GlobalVariable(*module_, arrayType, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(arrayType, names),
-                                             "bob." + type->enumInfo->name + ".names");
-        }
+        llvm::GlobalVariable* table = enumNameTable(type->enumInfo);
         llvm::Value* ordinal = enumOrdinal(value, type->enumInfo);
-        return builder_.CreateLoad(ptr, builder_.CreateGEP(table->getValueType(), table, {builder_.getInt32(0), ordinal}));
+        return builder_.CreateLoad(stringType(), builder_.CreateGEP(table->getValueType(), table, {builder_.getInt32(0), ordinal}));
     }
-    return llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    return llvm::Constant::getNullValue(stringType());
 }
 
 llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& send)
@@ -95,14 +174,16 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
         std::vector<const Node*> parts;
         collectConcatParts(node, parts);
         if (parts.size() == 2) {
-            return builder_.CreateCall(runtimeFunction("bobStringConcat", ptr, {ptr, ptr}), {emitAs(parts[0], string), emitAs(parts[1], string)});
+            llvm::Value* left = stringRef(emitAs(parts[0], string));
+            llvm::Value* right = stringRef(emitAs(parts[1], string));
+            return callStringResult("bobStringConcat", {ptr, ptr}, {left, right});
         }
         llvm::Value* array = emitStringParts(parts, 0);
-        return builder_.CreateCall(runtimeFunction("bobStringConcatN", ptr, {ptr, i64}), {array, builder_.getInt64(parts.size())});
+        return callStringResult("bobStringConcatN", {ptr, i64}, {array, builder_.getInt64(parts.size())});
     }
     case SendKind::stringCompare: {
-        llvm::Value* left = emitAs(receiver, string);
-        llvm::Value* right = emitAs(binary->argument, string);
+        llvm::Value* left = stringRef(emitAs(receiver, string));
+        llvm::Value* right = stringRef(emitAs(binary->argument, string));
         if (send.op == "=" || send.op == "<>") {
             llvm::Value* same = builder_.CreateCall(runtimeFunction("bobStringEquals", i8(builder_), {ptr, ptr}), {left, right});
             return send.op == "=" ? builder_.CreateICmpNE(same, builder_.getInt8(0)) : builder_.CreateICmpEQ(same, builder_.getInt8(0));
@@ -121,33 +202,39 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
             return stringCount(value);
         }
         const char* name = send.op == "codepoints" ? "bobStringCodepointCount" : "bobStringGraphemeCount";
-        return builder_.CreateCall(runtimeFunction(name, i64, {ptr}), {value});
+        return builder_.CreateCall(runtimeFunction(name, i64, {ptr}), {stringRef(value)});
     }
     case SendKind::stringByteAt: {
         llvm::Value* value = emitAs(receiver, model_.typeOf(receiver));
         llvm::Value* index = emitAs(keyword->arguments[0], send.operandType);
         llvm::Value* wide = checkedIndex(index, send.operandType, stringCount(value));
-        return stringByte(value, wide);
+        return stringByte(stringBytesPointer(value), wide);
     }
     case SendKind::stringIsEmpty:
-        return builder_.CreateICmpEQ(emitAs(receiver, string), llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        return builder_.CreateICmpEQ(stringCount(emitAs(receiver, string)), builder_.getInt64(0));
     case SendKind::stringPredicate: {
         int kind = send.op == "startsWith:" ? 0 : send.op == "endsWith:" ? 1 : 2;
-        llvm::Value* result = builder_.CreateCall(runtimeFunction("bobStringPredicate", i8(builder_), {ptr, ptr, i32}),
-                                                  {emitAs(receiver, string), emitAs(keyword->arguments[0], string), builder_.getInt32(kind)});
+        llvm::Value* subject = stringRef(emitAs(receiver, string));
+        llvm::Value* other = stringRef(emitAs(keyword->arguments[0], string));
+        llvm::Value* result = builder_.CreateCall(runtimeFunction("bobStringPredicate", i8(builder_), {ptr, ptr, i32}), {subject, other, builder_.getInt32(kind)});
         return builder_.CreateICmpNE(result, builder_.getInt8(0));
     }
-    case SendKind::stringSplit:
-        return builder_.CreateCall(runtimeFunction("bobStringSplit", ptr, {ptr, ptr}), {emitAs(receiver, string), emitAs(keyword->arguments[0], string)});
-    case SendKind::stringJoin:
-        return builder_.CreateCall(runtimeFunction("bobStringJoin", ptr, {ptr, ptr}),
-                                   {emitAs(receiver, string), emitAs(keyword->arguments[0], model_.typeOf(keyword->arguments[0]))});
+    case SendKind::stringSplit: {
+        llvm::Value* subject = stringRef(emitAs(receiver, string));
+        llvm::Value* separator = stringRef(emitAs(keyword->arguments[0], string));
+        return builder_.CreateCall(runtimeFunction("bobStringSplit", ptr, {ptr, ptr}), {subject, separator});
+    }
+    case SendKind::stringJoin: {
+        llvm::Value* separator = stringRef(emitAs(receiver, string));
+        llvm::Value* strings = emitAs(keyword->arguments[0], model_.typeOf(keyword->arguments[0]));
+        return callStringResult("bobStringJoin", {ptr, ptr}, {separator, strings});
+    }
     case SendKind::stringFromUtf8:
     case SendKind::stringFromUtf8Lossy: {
         bool lossy = send.kind == SendKind::stringFromUtf8Lossy;
         llvm::AllocaInst* ok = entryAlloca(i32, "utf8.ok");
         llvm::Value* bytes = emitAs(keyword->arguments[0], model_.typeOf(keyword->arguments[0]));
-        llvm::Value* result = builder_.CreateCall(runtimeFunction("bobStringFromUtf8", ptr, {ptr, i32, ptr}), {bytes, builder_.getInt32(lossy ? 1 : 0), ok});
+        llvm::Value* result = callStringResult("bobStringFromUtf8", {ptr, i32, ptr}, {bytes, builder_.getInt32(lossy ? 1 : 0), ok});
         if (lossy) {
             return result;
         }
@@ -155,7 +242,7 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
         return makeOptional(valid, result, send.resultType);
     }
     case SendKind::stringToUtf8:
-        return builder_.CreateCall(runtimeFunction("bobStringToUtf8", ptr, {ptr}), {emitAs(receiver, string)});
+        return builder_.CreateCall(runtimeFunction("bobStringToUtf8", ptr, {ptr}), {stringRef(emitAs(receiver, string))});
     case SendKind::printString:
         return printString(emitAs(receiver, send.operandType), send.operandType);
     case SendKind::charValue:
@@ -167,7 +254,7 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
         return makeOptional(ok, value, send.resultType);
     }
     case SendKind::stringFromChar:
-        return builder_.CreateCall(runtimeFunction("bobStringFromChar", ptr, {i32}), {emitAs(receiver, send.operandType)});
+        return callStringResult("bobStringFromChar", {i32}, {emitAs(receiver, send.operandType)});
     default:
         return nullptr;
     }
@@ -198,27 +285,17 @@ llvm::Value* Generator::arrayCount(llvm::Value* array)
     return phi;
 }
 
+// From the value alone: inline, the top byte's low seven bits; else the info word.
 llvm::Value* Generator::stringCount(llvm::Value* string)
 {
-    llvm::Value* isEmpty = builder_.CreateICmpEQ(string, llvm::ConstantPointerNull::get(builder_.getPtrTy()));
-    llvm::BasicBlock* before = builder_.GetInsertBlock();
-    llvm::BasicBlock* load = llvm::BasicBlock::Create(context_, "bytes.count", function_);
-    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "bytes.counted", function_);
-    builder_.CreateCondBr(isEmpty, done, load);
-    builder_.SetInsertPoint(load);
-    llvm::Value* address = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), string, abi::stringCountOffset);
-    llvm::Value* count = builder_.CreateLoad(builder_.getInt64Ty(), address, "byteCount");
-    builder_.CreateBr(done);
-    builder_.SetInsertPoint(done);
-    llvm::PHINode* phi = builder_.CreatePHI(builder_.getInt64Ty(), 2);
-    phi->addIncoming(builder_.getInt64(0), before);
-    phi->addIncoming(count, load);
-    return phi;
+    llvm::Value* info = builder_.CreateExtractValue(string, {1}, "string.info");
+    llvm::Value* isInline = builder_.CreateICmpSLT(info, builder_.getInt64(0));
+    llvm::Value* inlineCount = builder_.CreateAnd(builder_.CreateLShr(info, 56), builder_.getInt64(0x7F));
+    return builder_.CreateSelect(isInline, inlineCount, info, "byteCount");
 }
 
-llvm::Value* Generator::stringByte(llvm::Value* string, llvm::Value* index)
+llvm::Value* Generator::stringByte(llvm::Value* bytes, llvm::Value* index)
 {
-    llvm::Value* bytes = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), string, abi::stringBytesOffset);
     return builder_.CreateLoad(builder_.getInt8Ty(), builder_.CreateInBoundsGEP(builder_.getInt8Ty(), bytes, {index}), "byte");
 }
 
@@ -236,7 +313,7 @@ void Generator::collectConcatParts(const Node* node, std::vector<const Node*>& p
 
 llvm::Value* Generator::emitStringParts(const std::vector<const Node*>& parts, size_t first)
 {
-    auto* arrayType = llvm::ArrayType::get(builder_.getPtrTy(), parts.size() - first);
+    auto* arrayType = llvm::ArrayType::get(stringType(), parts.size() - first);
     llvm::AllocaInst* array = entryAlloca(arrayType, "parts");
     for (size_t i = first; i < parts.size(); ++i) {
         llvm::Value* part = emitAs(parts[i], model_.types.string());
@@ -546,7 +623,10 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
     std::function<void()> advance;
 
     if (sema::isStringView(type)) {
-        limit = type->count == 0 ? stringCount(source) : builder_.CreateCall(runtimeFunction("bobStringByteCount", i64, {ptr}), {source});
+        // The string stays in one stack slot for the whole loop: an inline one's bytes are there.
+        llvm::Value* sourceRef = stringRef(source);
+        llvm::Value* bytes = type->count == 0 ? stringBytesPointer(source) : nullptr;
+        limit = stringCount(source);
         builder_.CreateStore(builder_.getInt64(0), position);
         builder_.CreateBr(condition);
         builder_.SetInsertPoint(condition);
@@ -555,15 +635,15 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         llvm::Value* at = builder_.CreateLoad(i64, position);
         if (type->count == 0) {
             // In range by the loop test, so no check here.
-            bind(locals[0], stringByte(source, at), type->inner);
+            bind(locals[0], stringByte(bytes, at), type->inner);
             builder_.CreateStore(builder_.CreateAdd(at, builder_.getInt64(1)), position);
         }
         else if (type->count == 1) {
-            bind(locals[0], builder_.CreateCall(runtimeFunction("bobStringDecodeAt", builder_.getInt32Ty(), {ptr, ptr}), {source, position}), type->inner);
+            bind(locals[0], builder_.CreateCall(runtimeFunction("bobStringDecodeAt", builder_.getInt32Ty(), {ptr, ptr}), {sourceRef, position}), type->inner);
         }
         else {
-            llvm::Value* end = builder_.CreateCall(runtimeFunction("bobStringNextGrapheme", i64, {ptr, i64}), {source, at});
-            bind(locals[0], builder_.CreateCall(runtimeFunction("bobStringSlice", ptr, {ptr, i64, i64}), {source, at, end}), type->inner);
+            llvm::Value* end = builder_.CreateCall(runtimeFunction("bobStringNextGrapheme", i64, {ptr, i64}), {sourceRef, at});
+            bind(locals[0], callStringResult("bobStringSlice", {ptr, i64, i64}, {sourceRef, at, end}), type->inner);
             builder_.CreateStore(end, position);
         }
         // The position already moved past the element, so `continue` re-tests.

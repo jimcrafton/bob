@@ -126,13 +126,53 @@ struct BobElementType {
     uint32_t reserved;
 };
 
-// A string is a pointer to this (null = the empty string). Its bytes are always
-// valid UTF-8. Literals are immortal constants emitted by the compiler.
+// A string's heap buffer. Its bytes are always valid UTF-8. Literals are immortal
+// constants emitted by the compiler; the runtime's own metadata (class names,
+// selectors) points at these directly.
 struct BobString {
     BobObjectHeader header;
     uint64_t byteCount;
     uint8_t bytes[1];
 };
+
+// A `string` value: 16 bytes, two words (design §7.1, decided 2026-11-29).
+// - Inline: up to 15 bytes in place, bytes 0..14, and byte 15 (the top of `info`)
+//   is 0x80 | the count. Nothing is allocated or reference counted.
+// - Heap: `word` is a BobString (null with count 0: the empty string, so zeroed
+//   memory is ""), and `info` is its byte count.
+// Either form may hold any length; nothing assumes short strings are inline.
+struct BobStr {
+    void* word;
+    uint64_t info;
+};
+
+inline constexpr uint64_t bobStringInlineFlag = uint64_t(1) << 63;
+inline constexpr uint64_t bobStringInlineCapacity = 15;
+
+inline bool bobStrIsInline(const BobStr* s)
+{
+    return (s->info & bobStringInlineFlag) != 0;
+}
+
+inline uint64_t bobStrCount(const BobStr* s)
+{
+    return bobStrIsInline(s) ? (s->info >> 56) & 0x7F : s->info;
+}
+
+// The bytes, inside `s` itself for an inline string.
+inline const uint8_t* bobStrBytes(const BobStr* s)
+{
+    if (bobStrIsInline(s)) {
+        return reinterpret_cast<const uint8_t*>(s);
+    }
+    return s->word != nullptr ? static_cast<const BobString*>(s->word)->bytes : nullptr;
+}
+
+// The heap buffer, or null (inline or empty).
+inline BobString* bobStrObject(const BobStr* s)
+{
+    return bobStrIsInline(s) ? nullptr : static_cast<BobString*>(s->word);
+}
 
 // `array`: a pointer to this (null = empty), copied on write when shared.
 struct BobArray {

@@ -1030,7 +1030,8 @@ TEST_F(Modules, ContractsAcrossModules)
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("@[contract: \"post\"] msg level [int32];"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("contract: \"pre post\", contractFrame: \"16 8\"] msg bump [int32];"), std::string::npos) << bobi;
+    // `before` (an int32 in an 8-byte slot) and `tag` (a 16-byte string).
+    EXPECT_NE(bobi.find("contract: \"pre post\", contractFrame: \"24 8\"] msg bump [int32];"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[fails: meterkit.MeterError, contract: \"pre fails\"] msg take:"), std::string::npos) << bobi;
     // A class's contract runs only in its own module: classes are closed to it.
     EXPECT_NE(bobi.find("    msg withdraw: n:int32 [int32];"), std::string::npos) << bobi;

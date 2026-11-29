@@ -36,6 +36,46 @@ out\build\x64-Release\bin\bobBench.exe --markdown=results.md
 
 Peak memory is within a few MB of C++ on every row.
 
+**Objects** (2026-11-29, same setup, 9 runs). The objects are kept in an array so escape analysis can't put them on the stack. "Old heap" is the allocator before this round's rewrite.
+
+| benchmark | what | bob old heap (ms) | bob now (ms) | C++ (ms) | bob now / C++ | peak MB: old heap / now / C++ |
+|---|---|---:|---:|---:|---:|---:|
+| objectsSmall | 5 × 1M one-field (`int64`) objects in an array, summed, dropped | 181.8 | 120.0 | 192.7 `unique_ptr`, 292.2 `shared_ptr` | 0.62x, 0.41x | 73.5 / 42.9 / 26.5, 49.4 |
+| objectsLarge | 5 × 10k objects of about 5 KB in an array, summed, dropped | 150.7 | 28.5 | 90.5 `unique_ptr` | 0.31x | 83.2 / 52.4 / 52.7 |
+| objectsThreads | 8 tasks at once, each 4 × 250k one-field objects in an array, summed, dropped | 4042.4 | 55.5 | 82.7 `unique_ptr`, 129.2 `shared_ptr` | 0.67x, 0.43x | 80.7 / 85.1 / 54.3, 99.9 |
+
+On 24 logical processors. `objectsThreads` was 50× slower than C++ with one global heap lock: every allocation and free fought for it, and for the leak report's two global atomic counters. With a heap per thread and per-thread counts it's ahead of `new`/`delete`. Dropping the global atomics also helped single-threaded code (`stringConcat` 91 → 86 ms min).
+
+## The object heap
+How a heap object is laid out and allocated (`platform/common/pageHeap.cpp`, `core/objects.cpp`; rewritten 2026-11-29):
+- **Every object has a 16-byte header:** class pointer, 32-bit reference count, 32-bit flags (immortal, weak count, destroyed). This is the price of type-checked dispatch, reflection, weak references and the leak report, and it stays. Unlike C and C++, the runtime always knows what a block holds.
+- **Small and medium blocks (up to 256 KB) have no block header of their own.**
+  - **Size classes** are 16-byte steps up to 128 bytes, then four per power of two (160, 192, 224, 256, 320 …) up to 256 KB, 52 classes in all. A block wastes under a fifth of itself (the jemalloc/mimalloc scheme).
+  - **Chunks:** each class carves its blocks from chunks made of whole 64 KB slots (one slot, or enough for four blocks). Chunks are cut from 64 KB-aligned regions of 1 MB, growing to 16 MB as the program does.
+  - **The slot map:** one byte per 64 KB slot (per 4 GB window of addresses, a 64 KB table) says which class a slot's blocks belong to. Freeing a block, or asking its size, looks its class up there; no header is read.
+  - **Fast paths:** a class hands out freed blocks first (a free list), then fresh ones from its current chunk (a bump pointer, so untouched memory stays untouched).
+- **Large blocks (over 256 KB)** are page runs of their own with a 16-byte header, straight from the page source. They grow in place where it can (`HeapReAlloc`).
+- **Every block is zeroed before it's handed out**, a deliberate safety measure: a new object never sees an old one's data. Reused blocks are cleared; fresh ones are already zero from the page source.
+- **A block's size** (`platformBlockSize`) is what it can hold, its class size. A string's append uses that spare room, and the leak report counts the same size on allocate and free.
+- **Objects that don't escape go on the stack.** Escape analysis puts them there up to 4 KB (any size with `@[stack]`), so they're never heap-allocated at all. C++ only does that when the programmer writes a local.
+- **A heap per thread** (mimalloc's model). Each thread allocates from its own free lists and chunks, and frees its own blocks onto them, with no lock and no atomic.
+  - **Frees from other threads:** the slot map entry names the owning heap as well as the class, so a block freed by another thread goes onto the owner's remote list for that class, in one lock-free push. The owner takes the whole list when its own runs out.
+  - **Ended threads:** a thread that ends hands its heap to the next thread that starts, so heaps never outnumber the threads running at once. Blocks still in use elsewhere stay valid.
+  - **Shared state:** regions, the slot map and the heap registry sit behind one lock, taken at most once per 64 KB chunk.
+- **Bookkeeping:** the leak report's object and byte counts are plain per-thread numbers in the thread's state, summed when the report runs. Reference counts are atomic.
+
+Why the numbers look like this:
+- **Small objects:** a one-field `Node` is 16 (object header) + 8 = 24 bytes, so it takes a 32-byte slot. With the old heap's 16-byte block header and power-of-two classes it took 64. The remaining gap to `unique_ptr` (26.5 MB) is the object header: C++'s `new Node` is an 8-byte request in a 16-byte slot. `shared_ptr`, which also counts references, uses more than bob.
+- **Large objects:** a 5 KB object is now a 5,120-byte block in a medium class, recycled through its free list. It used to be two whole pages and a `HeapAlloc`/`HeapFree` each time.
+
+Not done yet (tracker P11-13):
+- **Giving memory back:** large blocks (over 256 KB) go back to the OS when freed. Freed small and medium blocks are reused by their class, but a class's free blocks can't serve another class, and their pages stay with the process. What others do:
+  - **Windows heap (MSVC `new`/`malloc`):** frees big blocks (about 512 KB and up, which it gets from `VirtualAlloc` directly) at once, and decommits free pages within its segments past a threshold.
+  - **glibc:** returns blocks over 128 KB (its `mmap` threshold) at once, and trims the top of the heap.
+  - **mimalloc and jemalloc:** purge pages of empty spans after a short delay (decay), so a burst doesn't pay for freeing and refaulting.
+
+  It matters for long-running programs (servers, GUI apps) whose memory peaks and then falls: their working set would stay at the peak. Planned: an all-free chunk goes back to a shared pool (any class or thread can reuse it), and after a delay its pages are decommitted.
+
 ## What changed
 - **Runtime build:** the release preset is `RelWithDebInfo`, whose `/Ob1` only inlines functions marked `inline`, so `bobrt` got four calls per `add:`. The runtime (and, for fairness, the C++ benchmarks) now build with `/Ob2`.
 - **Arrays:** `bobArrayPush` skips the copy-on-write call when the array is already unique, and copies 1-, 2-, 4- and 8-byte elements as one word.
@@ -62,11 +102,19 @@ None of these is a limit of the design.
   - **Copy-on-write:** one uniqueness check per mutation.
 
   Once the code is visible to LLVM (above), checks in counted loops can be hoisted or removed.
-- **Small strings (`stringConcat`, `dictionary`).** Every bob string is a heap object with an atomic reference count. MSVC's `std::string` keeps up to 15 bytes inside the object, so the `stringConcat` loop allocates nothing in C++ and twice per iteration in bob (`printString` and the result). The same goes for the 200k dictionary keys. Closing this means changing the string layout (an inline small-string form), which is a design decision.
+- **Small strings: closed 2026-11-29 (16-byte strings, up to 15 bytes inline).** Every string used to be a heap object with an atomic reference count, so the `stringConcat` loop allocated twice per iteration (`printString` and the result) and C++ allocated nothing. Now both of them fit inline:
+
+  | benchmark | bob before | bob now | C++ |
+  |---|---:|---:|---:|
+  | stringConcat | 90.0 | 43.4 | 51.7 |
+  | dictionary | 103.4 (83.9 min) | 68.7 (64.9 min) | 61.1 `unordered_map` |
+  | stringBytes | 17.0 | 12.4 | 16.6 |
+
+  The rest of the table is unchanged within noise. The dictionary's keys are now inline, so its remaining gap is the table call boundary below.
 - **`stringCompare`:** MSVC's `memcmp` compares 16 bytes at a time with SSE2; bob's loop compares 8.
 - **Hash tables already win:** `std::unordered_map` must be node-based with chaining, because the standard requires stable element addresses and buckets. bob's open-addressed table isn't bound by that.
 
 **File I/O.** Both bob and `fread` are thin layers over `ReadFile`/`WriteFile`, so they're close. The `fstream` variant reads whole files with `istreambuf_iterator`, the common idiom, which goes through the stream buffer one character at a time.
 - bob's peak memory (131 MB vs 67 MB) comes from `whole := File readBytes: path` inside a loop. The previous iteration's 64 MB array is released when the variable is reassigned, after the new one is read, not at the end of the iteration. Releasing loop-body locals at the end of each iteration would fix it.
 
-Not measured yet: object allocation and ARC traffic, closures, and dynamic sends.
+Not measured yet: ARC traffic on its own, closures, and dynamic sends. (Object allocation: see "The object heap".)
