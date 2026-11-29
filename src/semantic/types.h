@@ -77,6 +77,10 @@ enum class TypeKind : uint8_t {
     semaphore,
     // `Interrupts`: the receiver of `Interrupts runDeferred` (design §6.8 decision 8).
     interrupts,
+    // `type HWND := opaque;` (design §6.9 step 1): a word from C that bob only passes
+    // back, never null (`HWND?` is the nullable one), not reference counted; each
+    // declaration is its own type.
+    opaque,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -160,6 +164,7 @@ public:
     Type* addEnum(EnumInfo* info, const Type* storage);
     const Type* subrange(const Type* base, int64_t low, int64_t high, const std::string& name);
     const Type* distinct(const Type* base, const std::string& name);
+    const Type* opaque(const std::string& name);
 
     const Type* arrayOf(const Type* element);
     const Type* dictionaryOf(const Type* value);
@@ -258,6 +263,7 @@ bool isValueOptional(const Type* type);
 bool isPointer(const Type* type);
 bool isSlice(const Type* type);
 bool isCFunction(const Type* type);
+bool isOpaque(const Type* type);
 bool isTask(const Type* type);
 bool isTaskPool(const Type* type);
 bool isSemaphore(const Type* type);
@@ -266,6 +272,8 @@ bool isRuntimeHandle(const Type* type);
 bool isPort(const Type* type);
 // Never null and with no default (pointers, C functions): records and fixed arrays hold optional ones.
 bool isNonNullWord(const Type* type);
+// "pointer", "C function" or "handle", for messages.
+const char* nonNullWordName(const Type* type);
 // What can cross a C boundary (design §6.6): integers, reals, bool, char, enums,
 // records of plain data, pointers, C functions, and optional pointers and C functions.
 bool isCType(const Type* type);

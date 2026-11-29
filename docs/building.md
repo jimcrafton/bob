@@ -53,6 +53,7 @@ bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of comp
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
+bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)
 bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on at -O0, off otherwise)
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native

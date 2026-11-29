@@ -106,6 +106,37 @@ TEST(Semantic, LiteralOutOfRange)
     EXPECT_EQ(a->diagnostics.errorCount(), 2u) << a->text();
 }
 
+TEST(Semantic, UntypedConstantsAdaptAndCheckTheirValue)
+{
+    auto a = analyzeMain("b: uint8 := BIG;\nn: uint32 := NEG;\nw: uint32 := TYPED;\nok: uint32 := SMALL;\nreturn 0;", "",
+                         "@[constant] BIG := 300;\n@[constant] NEG := -1;\n@[constant] TYPED: int32 := 15;\n@[constant] SMALL := 15;");
+    EXPECT_NE(a->text().find("the constant BIG (300) doesn't fit in 'uint8'"), std::string::npos) << a->text();
+    EXPECT_NE(a->text().find("the constant NEG (-1) doesn't fit in 'uint32'"), std::string::npos) << a->text();
+    EXPECT_TRUE(a->hasCode("sema.typeMismatch")) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 3u) << a->text();
+}
+
+TEST(Semantic, OpaqueHandlesAreTheirOwnNeverNullTypes)
+{
+    auto a = analyzeMain("w := @[unsafe] (Window fromValue: 1);\n"
+                         "forged := Window fromValue: 2;\n"
+                         "w ifNotNil: { [h]\n"
+                         "    d: Device := h;\n"
+                         "    n := h + 1;\n"
+                         "    k: Window := 0;\n"
+                         "};\n"
+                         "bare: Window;\n"
+                         "return 0;",
+                         "", "type Window := opaque;\ntype Device := opaque;\nrecord Slot { owner: Window; }");
+    std::string text = a->text();
+    EXPECT_TRUE(a->hasCode("sema.unsafeRequired")) << text;
+    EXPECT_NE(text.find("making 'Window' from a number can forge a handle"), std::string::npos) << text;
+    EXPECT_TRUE(a->hasCode("sema.typeMismatch")) << text;
+    EXPECT_NE(text.find("a record's handle field must be optional: '[Window]?'"), std::string::npos) << text;
+    EXPECT_NE(text.find("'bare' is a handle, which is never null"), std::string::npos) << text;
+    EXPECT_GE(a->diagnostics.errorCount(), 6u) << text;
+}
+
 TEST(Semantic, MismatchedSignedness)
 {
     auto a = analyzeMain("a: int64 := 1;\nb: uint64 := 2;\nc := a + b;\nreturn 0;");

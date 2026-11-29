@@ -174,9 +174,13 @@ void Analyzer::checkConstant(ConstantInfo* constant)
     constant->state = 1;
     constant->item->context = compileTimeContext(constant->name);
     const Type* declared = constant->typeNode != nullptr ? resolveType(constant->typeNode) : nullptr;
+    // A bare literal with no type takes the smallest type that holds it (it adapts where used).
+    const Node* literal = literalConstantValue(constant);
+    constant->untyped = literal != nullptr;
+    const Type* expected = declared != nullptr ? declared : literal != nullptr ? literalConstantType(literal) : nullptr;
     FunctionContext saved = context_;
     context_.message = nullptr;
-    const Type* type = checkCompileTimeItem(constant->item, declared);
+    const Type* type = checkCompileTimeItem(constant->item, expected);
     context_ = saved;
     if (declared != nullptr) {
         // `@[constant] name: T := value;`: the value converts to T as an initializer would.

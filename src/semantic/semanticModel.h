@@ -371,7 +371,9 @@ struct ConstantInfo {
     const ast::Node* typeNode = nullptr;
     const ast::Node* value = nullptr;
     CompileTimeItem* item = nullptr;
+    // Without context; an untyped one (a bare literal, no written type) adapts at each use.
     const Type* type = nullptr;
+    bool untyped = false;
     int state = 0; // 1 while checking (cycles), 2 when checked
 };
 
@@ -434,6 +436,8 @@ enum class SendKind : uint8_t {
     inlineEnumDo,      // `Color do: { [c] ... }`
     distinctValue,     // `p value` on a distinct type: same bits, base type
     distinctFromValue, // `PhysAddr fromValue: n`
+    opaqueValue,       // `h value` on an opaque handle: its bits as a uint64
+    opaqueFromValue,   // `HWND fromValue: n` -> HWND? (nil for 0), unsafe
     subrangeFromValue, // `Percent fromValue: n` -> Percent?
     optionalCompare,   // `x = nil`, `x <> nil` on an optional of a plain value
     bitSetLiteral,     // `[Perm read, Perm write]` as a `set of: Perm`

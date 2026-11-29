@@ -820,6 +820,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::semaphore:
     case TypeKind::pointer:
     case TypeKind::cFunction:
+    case TypeKind::opaque:
     case TypeKind::nilType:
     case TypeKind::blockToInfer:
     case TypeKind::placeholder:
@@ -1532,6 +1533,28 @@ llvm::Value* Generator::emitLiteral(const Node* node)
     return builder_.getInt1(static_cast<const BoolLiteral*>(node)->value);
 }
 
+// A constant written as a bare literal takes the type its use gives it, as the literal
+// would (sema checked the value fits); others are their own type.
+llvm::Value* Generator::constantValue(const Node* use, const sema::ConstantInfo* constant)
+{
+    const Type* wanted = sema::canonical(model_.typeOf(use));
+    const Type* own = sema::canonical(constant->type);
+    const sema::ConstValue* value = constant->item->value;
+    if (wanted == nullptr || wanted == own || wanted->kind == TypeKind::error) {
+        return materialize(value, constant->type);
+    }
+    // Not evaluated yet (compile-time code is being compiled): a placeholder of the use's type.
+    if (value == nullptr) {
+        return materialize(nullptr, wanted);
+    }
+    if (sema::isInteger(own) && sema::isReal(wanted)) {
+        int64_t number = own->isSigned ? static_cast<int64_t>(value->bits << (64 - own->bits)) >> (64 - own->bits) : static_cast<int64_t>(value->bits);
+        double real = own->isSigned ? static_cast<double>(number) : static_cast<double>(value->bits);
+        return llvm::ConstantFP::get(llvmType(wanted), real);
+    }
+    return materialize(value, wanted);
+}
+
 llvm::Value* Generator::emit(const Node* expression)
 {
     switch (expression->kind) {
@@ -1549,7 +1572,7 @@ llvm::Value* Generator::emit(const Node* expression)
     case NodeKind::selfExpr: {
         const Type* type = model_.typeOf(expression);
         if (auto constant = model_.constantRefs.find(expression->id); constant != model_.constantRefs.end()) {
-            return materialize(constant->second->item->value, constant->second->type);
+            return constantValue(expression, constant->second);
         }
         llvm::Value* value = nullptr;
         if (auto field = model_.selfFieldRefs.find(expression->id); field != model_.selfFieldRefs.end()) {
@@ -1585,7 +1608,7 @@ llvm::Value* Generator::emit(const Node* expression)
     case NodeKind::fieldAccess: {
         auto access = static_cast<const FieldAccess*>(expression);
         if (auto constant = model_.constantRefs.find(access->id); constant != model_.constantRefs.end()) {
-            return materialize(constant->second->item->value, constant->second->type);
+            return constantValue(expression, constant->second);
         }
         const Type* type = model_.typeOf(access);
         if (llvm::Value* address = emitAddress(access)) {

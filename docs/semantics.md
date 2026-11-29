@@ -378,6 +378,12 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 **Constants**
 - `@[constant] NAME := expr;` or `@[constant] name: T := expr;` at unit level declares an immutable constant, computed during compilation.
   - With a type, the value converts to it as an initializer would (`@[constant] mask: uint64 := 255u8;`).
+  - **Untyped constants.** Without a type, and with a value that's a bare literal (`15`, `-2147483648`, `1.5`, no suffix), the constant stands for that literal: each use takes the type its context wants, exactly as the literal would there.
+    - So `WM_PAINT := 15` is a `uint32` compared with a `uint32`, a `uint8` passed as one, and a `real32` where one is wanted. `STYLE_A or STYLE_B` adapts as a whole, as `256 or 1024` does.
+    - The value is checked against that type at each use: `the constant BIG (300) doesn't fit in 'uint8'` (`sema.literalOutOfRange`).
+    - Where nothing wants a type (`x := WM_PAINT`), it's the smallest of `int32`, `int64` and `uint64` that holds the value (`real64` for a real).
+    - Any other value (an expression, a suffixed literal, a string) makes an ordinary constant of its own type. A written type always wins: `@[constant] TYPED: int32 := 15;` is an `int32` everywhere.
+    - Interfaces keep the distinction (`@[constant] WM_PAINT := 15;` is written without a type), so uses in importing units adapt too. Tools see it as `ConstantInfo::untyped`. Constants have no runtime metadata, so there's nothing to mark there.
   - The name's case doesn't matter.
   - `@[compiletime]` on the value is allowed but redundant.
   - A constant needs a value (`sema.invalidConstant`).
@@ -539,7 +545,7 @@ The model is Object Pascal's units (design §11.5).
 - `@[extern: "C"] msg name: a:T b:U [R];` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
-- Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records (all plain data), pointers, `cFunction`s, and optional pointers and `cFunction`s. The message explains what to do with a slice, a reference-counted value or another optional.
+- Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
 
 **Calling**
 - A call to an import needs an unsafe region (`sema.unsafeRequired`). Compile-time code can't call one (`sema.invalidExtern`). Exports are called like any message.
@@ -550,6 +556,13 @@ The model is Object Pascal's units (design §11.5).
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
 - `f value: a …` calls it, inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
+
+**Opaque handles (design §6.9 step 1)**
+- `type HWND := opaque;` declares a handle: one word that C hands out and bob only passes back. Each declaration is its own type, so an `HDC` where an `HWND` belongs is `sema.typeMismatch`; `@[alias] type HMODULE := HINSTANCE;` names the same one. `@[alias]` on `opaque` itself is `sema.invalidAttribute`.
+- Never null, like a pointer: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `HWND?` (`sema.invalidElementType`, `sema.uninitializedReference`, naming it a "handle"). `HWND?` is one word, nil is 0, so it's a C type and what C's nullable handles are.
+- There are no literals, arithmetic, ordering or conversions: `=`/`<>` compare two of the same type (or an optional one with nil) by value.
+- `HWND fromValue: n` (an `uint64`) answers `HWND?`, nil for 0, and needs an unsafe region (`sema.unsafeRequired`): it can forge a handle (`HWND_BROADCAST`, `INVALID_HANDLE_VALUE`). `h value` is its bits as a `uint64`.
+- Not reference counted, plain data (records may hold them), shareable between tasks, and in interfaces as `type HWND := opaque;`. Reflection's `typeName` is the handle's name.
 
 **ABI (Windows x64)**
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.

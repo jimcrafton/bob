@@ -33,7 +33,9 @@ add_subdirectory(src/runtime)
 add_subdirectory(src/syntax)
 add_subdirectory(src/semantic)
 add_subdirectory(src/compiler)
+add_subdirectory(src/import)
 add_subdirectory(src/tools/bobc)
+add_subdirectory(src/tools/bobimport)
 
 # The Python bindings (docs/python.md): built against the bundled Python in
 # 3rdparty/python (python-build-standalone 3.13 x64, not tracked; as in curvy), and

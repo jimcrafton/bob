@@ -15,6 +15,7 @@ add_executable(bobTests
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
+    importTests.cpp
     layoutTests.cpp
     lexerTests.cpp
     memoryTests.cpp
@@ -28,7 +29,7 @@ add_executable(bobTests
     "${PROJECT_SOURCE_DIR}/src/runtime/core/unicode.cpp"
 )
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
-target_link_libraries(bobTests PRIVATE bobCompiler GTest::gtest_main)
+target_link_libraries(bobTests PRIVATE bobCompiler bobImport GTest::gtest_main)
 # As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
 target_compile_options(bobTests PRIVATE /wd4702)
 # An assembled object for bobc to link (design §6.7: code that needs real assembly).
@@ -40,6 +41,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
+    BOB_TEST_DLLTOOL="${BOB_LLVM_DLLTOOL}"
 )
 add_dependencies(bobTests bobrt bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
 # Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.

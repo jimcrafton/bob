@@ -24,6 +24,8 @@ bool isArithmeticOperator(std::string_view op);
 bool isBitwiseOperator(std::string_view op);
 bool isComparisonOperator(std::string_view op);
 bool hasAttribute(const Node* node, std::string_view name);
+// The bare literal a constant with no written type is (`@[constant] WM_PAINT := 15;`), or null.
+const Node* literalConstantValue(const ConstantInfo* constant);
 // Number of arguments for `value`, `value:`, `value:value:` ...; -1 otherwise.
 int valueSelectorArity(const std::string& selector);
 // `ifNil:ifNotNil:` -> {"ifNil:", "ifNotNil:"}.
@@ -172,6 +174,13 @@ private:
     void checkArgument(const Node* argument, const Type* parameterType);
     bool requireAssignable(const Node* node, const Type* from, const Type* to, const char* verb);
     bool isUntypedLiteral(const Node* node) const;
+    // With no context: the smallest of int32, int64 and uint64 that holds a bare integer
+    // literal constant's value (real64 for a real one).
+    const Type* literalConstantType(const Node* value);
+    // A constant written as a bare literal, `@[constant] WM_PAINT := 15;`, adapts to its
+    // context as the literal would.
+    const ConstantInfo* literalConstantRef(const Node* node) const;
+    const Type* checkLiteralConstant(const Identifier* identifier, ConstantInfo* constant, const Type* expected);
     const Type* remember(const Node* node, const Type* type);
     void addSend(const Node* node, SendKind kind, std::string op, const Type* operandType, const Type* resultType);
 

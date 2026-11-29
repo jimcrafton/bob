@@ -342,8 +342,8 @@ void Analyzer::resolveRecord(RecordInfo* record)
         }
         if (isNonNullWord(type)) {
             error(field->type, "sema.invalidElementType",
-                  std::string("records start zero-filled and a ") + (isPointer(type) ? "pointer" : "C function") + " is never null, so a record's " +
-                      (isPointer(type) ? "pointer" : "C function") + " field must be optional: '[" + typeName(type) + "]?'");
+                  std::string("records start zero-filled and a ") + nonNullWordName(type) + " is never null, so a record's " + nonNullWordName(type) +
+                      " field must be optional: '[" + typeName(type) + "]?'");
             type = types_.error();
         }
         if (type->kind == TypeKind::record) {
@@ -1935,7 +1935,7 @@ void Analyzer::checkStatement(const Node* statement)
         }
         else if (isNonNullWord(type)) {
             error(decl->nameRange, "sema.uninitializedReference",
-                  "'" + decl->name + "' is a " + (isPointer(type) ? "pointer" : "C function") + ", which is never null, so it needs a value; declare it '[" +
+                  "'" + decl->name + "' is a " + nonNullWordName(type) + ", which is never null, so it needs a value; declare it '[" +
                       typeName(type) + "]?' to start it as nil");
         }
         else if (canonical(type)->kind == TypeKind::classObject) {
@@ -2363,8 +2363,67 @@ void Analyzer::addSend(const Node* node, SendKind kind, std::string op, const Ty
     model_.sends[node->id] = info;
 }
 
+// `@[constant] WM_PAINT := 15;`: a constant with no written type whose value is a bare
+// literal (or a negated one) stands for that literal wherever it's used.
+const Node* literalConstantValue(const ConstantInfo* constant)
+{
+    if (constant == nullptr || constant->typeNode != nullptr) {
+        return nullptr;
+    }
+    const Node* value = constant->value;
+    if (auto unary = nodeCast<UnarySend>(value); unary != nullptr && unary->selector == "negated") {
+        value = unary->receiver;
+    }
+    if (auto integer = nodeCast<IntegerLiteral>(value); integer != nullptr && integer->suffix.empty()) {
+        return constant->value;
+    }
+    if (auto real = nodeCast<RealLiteral>(value); real != nullptr && real->suffix.empty()) {
+        return constant->value;
+    }
+    return nullptr;
+}
+
+const Type* Analyzer::literalConstantType(const Node* value)
+{
+    bool negated = false;
+    if (auto unary = nodeCast<UnarySend>(value)) {
+        negated = true;
+        value = unary->receiver;
+    }
+    auto literal = nodeCast<IntegerLiteral>(value);
+    if (literal == nullptr) {
+        return types_.real64();
+    }
+    bool negative = literal->negative != negated;
+    for (const Type* type : {types_.int32(), types_.int64(), types_.integer(64, false)}) {
+        if (integerFits(literal->value, negative, type)) {
+            return type;
+        }
+    }
+    return types_.int64();
+}
+
+// The bare-literal constant an identifier names, if a local or field doesn't shadow it.
+const ConstantInfo* Analyzer::literalConstantRef(const Node* node) const
+{
+    auto identifier = nodeCast<Identifier>(node);
+    if (identifier == nullptr) {
+        return nullptr;
+    }
+    for (const auto& scope : scopes_) {
+        if (scope.count(identifier->name) != 0) {
+            return nullptr;
+        }
+    }
+    const ConstantInfo* constant = model_.constantNamed(identifier->name);
+    return literalConstantValue(constant) != nullptr ? constant : nullptr;
+}
+
 bool Analyzer::isUntypedLiteral(const Node* node) const
 {
+    if (literalConstantRef(node) != nullptr) {
+        return true;
+    }
     if (auto integer = nodeCast<IntegerLiteral>(node)) {
         return integer->suffix.empty();
     }
@@ -2433,7 +2492,12 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         type = types_.character();
         break;
     case NodeKind::identifier:
-        type = checkIdentifier(static_cast<const Identifier*>(node));
+        if (const ConstantInfo* constant = literalConstantRef(node); constant != nullptr && selfField(static_cast<const Identifier*>(node)->name) == nullptr) {
+            type = checkLiteralConstant(static_cast<const Identifier*>(node), const_cast<ConstantInfo*>(constant), expected);
+        }
+        else {
+            type = checkIdentifier(static_cast<const Identifier*>(node));
+        }
         break;
     case NodeKind::selfExpr: {
         MessageInfo* message = context_.message;
@@ -2562,6 +2626,45 @@ const Type* Analyzer::checkRealLiteral(const RealLiteral* literal, const Type* e
         return types_.error();
     }
     return types_.real64();
+}
+
+// A use of a bare-literal constant: typed by its context exactly as the literal would be,
+// the value checked against that type here.
+const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, ConstantInfo* constant, const Type* expected)
+{
+    checkConstant(constant);
+    model_.constantRefs[identifier->id] = constant;
+    if (context_.message != nullptr) {
+        context_.message->constantsUsed.push_back(constant);
+    }
+    if (constant->type == types_.error()) {
+        return constant->type;
+    }
+    const Node* value = literalConstantValue(constant);
+    bool negated = false;
+    if (auto unary = nodeCast<UnarySend>(value)) {
+        negated = true;
+        value = unary->receiver;
+    }
+    if (nodeCast<RealLiteral>(value) != nullptr) {
+        const Type* wanted = literalExpectation(expected, true);
+        return isReal(wanted) ? wanted : constant->type;
+    }
+    auto literal = static_cast<const IntegerLiteral*>(value);
+    bool negative = literal->negative != negated;
+    const Type* wanted = literalExpectation(expected, false);
+    if (isReal(wanted)) {
+        return wanted;
+    }
+    if (!isInteger(wanted) && !(isSubrange(wanted) && isInteger(wanted->inner))) {
+        return constant->type;
+    }
+    if (!integerFits(literal->value, negative, wanted)) {
+        error(identifier, "sema.literalOutOfRange",
+              "the constant " + constant->name + " (" + std::string(negative ? "-" : "") + std::to_string(literal->value) + ") doesn't fit in '" +
+                  typeName(wanted) + "'");
+    }
+    return wanted;
 }
 
 const Type* Analyzer::checkIdentifier(const Identifier* identifier)

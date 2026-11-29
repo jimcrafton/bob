@@ -122,6 +122,11 @@ const Type* TypeTable::distinct(const Type* base, const std::string& name)
     return own(std::move(copy));
 }
 
+const Type* TypeTable::opaque(const std::string& name)
+{
+    return own({TypeKind::opaque, name, 64, false});
+}
+
 namespace {
 
 std::string elementName(const Type* type)
@@ -524,8 +529,7 @@ bool needsCleanup(const Type* type)
 
 bool isValueOptional(const Type* type)
 {
-    return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner) && !isTask(type->inner) &&
-           !isRuntimeHandle(type->inner);
+    return isOptional(type) && !isClass(type->inner) && !isNonNullWord(type->inner) && !isTask(type->inner) && !isRuntimeHandle(type->inner);
 }
 
 bool isTask(const Type* type)
@@ -557,9 +561,20 @@ bool isCFunction(const Type* type)
     return type != nullptr && type->kind == TypeKind::cFunction;
 }
 
+bool isOpaque(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::opaque;
+}
+
 bool isNonNullWord(const Type* type)
 {
-    return isPointer(type) || isCFunction(type);
+    return isPointer(type) || isCFunction(type) || isOpaque(type);
+}
+
+const char* nonNullWordName(const Type* type)
+{
+    return isPointer(type) ? "pointer" : isOpaque(type) ? "handle" : "C function";
 }
 
 bool isCType(const Type* type)
@@ -576,6 +591,7 @@ bool isCType(const Type* type)
     case TypeKind::enumType:
     case TypeKind::pointer:
     case TypeKind::cFunction:
+    case TypeKind::opaque:
     case TypeKind::ioPort:
         return true;
     case TypeKind::record:
@@ -627,6 +643,7 @@ bool isPointee(const Type* type)
     case TypeKind::record:
     case TypeKind::pointer:
     case TypeKind::cFunction:
+    case TypeKind::opaque:
     case TypeKind::ioPort:
         return true;
     case TypeKind::fixedArray:
@@ -668,6 +685,7 @@ bool isValueType(const Type* type)
     case TypeKind::pointer:
     case TypeKind::slice:
     case TypeKind::cFunction:
+    case TypeKind::opaque:
     case TypeKind::ioPort:
     case TypeKind::task:
     case TypeKind::taskPool:

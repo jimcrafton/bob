@@ -360,7 +360,7 @@ void Analyzer::checkExports(const Unit* unit)
         default:
             break;
         }
-        if (type->distinctOf != nullptr || isSubrange(type)) {
+        if (type->distinctOf != nullptr || isSubrange(type) || isOpaque(type)) {
             for (const auto& named : model_.namedTypes) {
                 if (named->type == type) {
                     return named->origin.module != nullptr || named->origin.exported;

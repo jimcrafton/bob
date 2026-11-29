@@ -233,6 +233,8 @@ private:
     // A compile-time value as code: an LLVM constant where possible (strings and
     // arrays become immortal read-only objects), otherwise built at run time.
     llvm::Value* materialize(const sema::ConstValue* value, const Type* type);
+    // A reference to a constant, in the type its use has (a bare-literal constant adapts).
+    llvm::Value* constantValue(const Node* use, const sema::ConstantInfo* constant);
     llvm::Constant* constantOf(const sema::ConstValue& value, const Type* type);
     llvm::Value* emitCompileTimeSend(const Node* node, const sema::SendInfo& send);
     bool isCompileTimeContext(const sema::MessageInfo* message) const;

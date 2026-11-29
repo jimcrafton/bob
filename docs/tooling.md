@@ -4,6 +4,7 @@
 
 ## Design rules the library keeps
 - **Lossless.** `lexer::TokenStream` keeps every byte: tokens plus trivia (whitespace, newlines, line and block comments). `lexer::reconstructSource(stream, text)` reproduces the source exactly. That's what formatters and doc-comment extraction need.
+- **Reserved words.** `lexer::isReservedWord(word)` says whether a name can't be used, for tools that write bob source (bobimport, docs/bobimport.md).
 - **Never gives up.** The lexer turns bad input into `invalid` tokens. The parser turns syntax errors into diagnostics plus `Error` nodes and keeps going. You always get a complete stream and a complete tree, even for half-typed code in an editor.
 - **Precise positions.** Every node has a byte `range`. Declarations also carry the range of just the name (`nameRange`, `labelRange`, `selectorRange`, `fieldRange`, `partRanges`) for go-to-definition, rename and highlighting. `SourceFile::lineColumn()` converts offsets to 1-based line and column, counting columns in code points.
 - **Generic access.** Tools don't have to know every node type:

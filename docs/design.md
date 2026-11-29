@@ -1152,7 +1152,7 @@ Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the
 - **import libraries** beyond `kernel32` (§11.2's `--import-def` was never built);
 - **a GUI subsystem** (`/subsystem:windows`).
 
-**The tool: `bobimport`**, the idea behind newui's `reflectgen` (libclang over the real headers) aimed at bob.
+**The tool: `bobimport`**, the idea behind newui's `reflectgen` (libclang over the real headers) aimed at bob. **[Built 2026-11-29 (P12-01), stage 1: the generator, with `LPCWSTR` as `[pointer to: WCHAR]?` until strings into C exist. `examples/win32/hello.bob` opens a window, runs a message loop and paints GDI text through it. See docs/bobimport.md. Macro constants are written untyped and adapt to each use as literals do (P12-10, the user's call 2026-11-29). Handles are opaque types used as `HWND?` (P12-02).]**
 - **It uses libclang from bob's own LLVM build.** LLVM 23.1.2 ships `libclang.dll` and `clang-c/Index.h`, so there's no new toolchain. Clang 23 also parses current MSVC and Windows SDK headers without reflectgen's STL-version workaround.
 - **It's written in C++ over the libclang C API**, as a `tools/bobimport` executable. It's tested in `bobTests` like everything else, and built so the Python layer (§11.4) can drive it later.
 - **It reads a small manifest**: the headers, the defines (`WIN32_LEAN_AND_MEAN`, `UNICODE`, `_WIN32_WINNT`), and name filters for what to take (`CreateWindowExW`, `WM_*`, `WS_*`, …). It follows the type dependencies of what's selected, so a binding is the closure of what you asked for, not all of `windows.h`.
@@ -1168,7 +1168,7 @@ Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the
   - Names that collide with bob keywords are renamed, and the tool reports it.
 
 **Language work it needs, staged:**
-1. **Opaque pointer types.** A distinct named type per handle, one word, holding no reference count. For example `type HWND := opaque;`, or a pointer to an incomplete record; to be settled when the stage starts.
+1. **Opaque pointer types.** A distinct named type per handle, one word, holding no reference count. **[Built 2026-11-29 (P12-02): `type HWND := opaque;`, never null like a pointer, with `HWND?` the nullable word C uses; no literals or arithmetic; `HWND fromValue: n` is unsafe and answers `HWND?`; `h value` is its bits. bobimport writes every handle so, used as `HWND?`, and `typedef HINSTANCE HMODULE;` as an alias. Semantics in docs/semantics.md.]**
 2. **Strings into C, converted at the call.** A `string` argument to a parameter declared `@[cString: utf16]` (or `utf8`) is converted to a NUL-terminated temporary that lives until the call returns. Ownership stays clear and nothing leaks into safe code.
    - **Win32 is UTF-16; bob strings are UTF-8.** Only the `W` functions are bound (the user's call). The `A` functions convert to UTF-16 and call `W` anyway, even with the UTF-8 code page that Windows 10 1903+ allows, so they're only overhead.
    - **The conversion uses a stack buffer for short strings**, and the heap only for long ones, as the runtime's file paths already do (`MultiByteToWideChar`, `win64Io.cpp`).

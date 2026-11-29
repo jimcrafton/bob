@@ -102,7 +102,7 @@ private:
 
     std::string spellBare(const Type* type) const
     {
-        if (const NamedTypeInfo* named = (type->distinctOf != nullptr || isSubrange(type)) ? namedFor(type) : nullptr) {
+        if (const NamedTypeInfo* named = (type->distinctOf != nullptr || isSubrange(type) || type->kind == TypeKind::opaque) ? namedFor(type) : nullptr) {
             return moduleOf(named->origin) + "." + named->name;
         }
         switch (type->kind) {
@@ -404,6 +404,9 @@ private:
             out_ << "    type " << named.name << " := " << enumName << " " << info->members[static_cast<size_t>(type->low)].name << " to: " << enumName
                  << " " << info->members[static_cast<size_t>(type->high)].name << ";\n";
         }
+        else if (type->kind == TypeKind::opaque) {
+            out_ << "    type " << named.name << " := opaque;\n";
+        }
         else {
             out_ << "    type " << named.name << " := " << spell(type->distinctOf, false) << ";\n";
         }
@@ -470,6 +473,11 @@ private:
     void writeConstant(const ConstantInfo& constant)
     {
         if (constant.item == nullptr || constant.item->value == nullptr) {
+            return;
+        }
+        // A bare-literal constant stays one, so importers' uses adapt to context too.
+        if (constant.untyped) {
+            out_ << "    @[constant] " << constant.name << " := " << literal(*constant.item->value, constant.type) << ";\n";
             return;
         }
         out_ << "    @[constant] " << constant.name << ": " << spell(constant.type, false) << " := " << literal(*constant.item->value, constant.type)

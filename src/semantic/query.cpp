@@ -212,6 +212,8 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, inlineEnumDo)
         BOB_NAME(SendKind, distinctValue)
         BOB_NAME(SendKind, distinctFromValue)
+        BOB_NAME(SendKind, opaqueValue)
+        BOB_NAME(SendKind, opaqueFromValue)
         BOB_NAME(SendKind, subrangeFromValue)
         BOB_NAME(SendKind, optionalCompare)
         BOB_NAME(SendKind, bitSetLiteral)
@@ -349,6 +351,7 @@ const char* typeKindName(sema::TypeKind kind)
         BOB_NAME(TypeKind, taskPool)
         BOB_NAME(TypeKind, semaphore)
         BOB_NAME(TypeKind, interrupts)
+        BOB_NAME(TypeKind, opaque)
     }
     return "unknown";
 }

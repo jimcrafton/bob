@@ -503,6 +503,10 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
     }
     case SendKind::distinctFromValue:
         return emitAs(keyword->arguments[0], type);
+    case SendKind::opaqueValue:
+        return builder_.CreatePtrToInt(emitAs(unary->receiver, type), builder_.getInt64Ty());
+    case SendKind::opaqueFromValue:
+        return builder_.CreateIntToPtr(emitAs(keyword->arguments[0], type), builder_.getPtrTy());
     case SendKind::subrangeFromValue: {
         const Type* target = sema::canonical(send.resultType)->inner;
         llvm::Value* value = emitAs(keyword->arguments[0], type);

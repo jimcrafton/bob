@@ -169,6 +169,17 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
             error(decl->nameRange, "sema.invalidAttribute", "a subrange is already interchangeable with its base; '@[alias]' doesn't apply");
         }
     }
+    else if (auto name = nodeCast<TypeName>(decl->type);
+             name != nullptr && name->name == "opaque" && model_.namedType("opaque") == nullptr && model_.recordNamed("opaque") == nullptr) {
+        // `type HWND := opaque;`: a handle from C, its own type (design §6.9 step 1).
+        type = types_.opaque(info->name);
+        if (info->isAlias) {
+            error(decl->nameRange, "sema.invalidAttribute", "an opaque type is its own type, never another name for one; '@[alias]' doesn't apply");
+        }
+        if (decl->storageType != nullptr) {
+            error(decl->storageType, "sema.invalidStorage", "a storage type ('" + info->name + " : T') only applies to subranges");
+        }
+    }
     else {
         if (decl->storageType != nullptr) {
             error(decl->storageType, "sema.invalidStorage", "a storage type ('" + info->name + " : T') only applies to subranges");
@@ -338,7 +349,7 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         if (isBlock(type) || isNonNullWord(type)) {
             error(message->arguments[0], "sema.invalidElementType",
-                  "a fixed array's elements start out defaulted, and a " + std::string(isBlock(type) ? "block" : isPointer(type) ? "pointer" : "C function") +
+                  "a fixed array's elements start out defaulted, and a " + std::string(isBlock(type) ? "block" : nonNullWordName(type)) +
                       " has no default; use 'array of: " + typeName(type) + "'" + (isNonNullWord(type) ? " or optional ones" : ""));
             return types_.error();
         }
@@ -529,6 +540,14 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
             addSend(send, SendKind::subrangeFromValue, selector, decay(value), result);
             return result;
         }
+        if (isOpaque(instance)) {
+            // A handle made from a number (`HWND fromValue: 0xFFFF`): nil for 0.
+            requireUnsafe(send, "making '" + instance->name + "' from a number", "can forge a handle");
+            checkArgument(argument, types_.integer(64, false));
+            const Type* result = types_.optionalOf(instance);
+            addSend(send, SendKind::opaqueFromValue, selector, types_.integer(64, false), result);
+            return result;
+        }
         if (instance != nullptr && instance->distinctOf != nullptr) {
             checkArgument(argument, instance->distinctOf);
             addSend(send, SendKind::distinctFromValue, selector, instance->distinctOf, instance);
@@ -585,6 +604,10 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
     if (receiver->distinctOf != nullptr && selector == "value") {
         addSend(send, SendKind::distinctValue, selector, receiver, receiver->distinctOf);
         return receiver->distinctOf;
+    }
+    if (isOpaque(receiver) && selector == "value") {
+        addSend(send, SendKind::opaqueValue, selector, receiver, types_.integer(64, false));
+        return types_.integer(64, false);
     }
     if (isSubrange(receiver) && selector == "value") {
         addSend(send, SendKind::distinctValue, selector, receiver, receiver->inner);

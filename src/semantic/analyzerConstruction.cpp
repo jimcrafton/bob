@@ -123,7 +123,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
             if (!field.isPublic) {
                 std::string spelled = typeName(field.type).find(' ') != std::string::npos ? "[" + typeName(field.type) + "]" : typeName(field.type);
                 error(field.decl->nameRange, "sema.uninitializedReference",
-                      "private field '" + field.name + "' needs an initializer: a " + (classObject ? "Class" : pointer ? "pointer" : "block") +
+                      "private field '" + field.name + "' needs an initializer: a " + (classObject ? "Class" : pointer ? nonNullWordName(field.type) : "block") +
                           " has no default, and only public fields can be passed when constructing; make it optional ('" + spelled +
                           "?') or give it ':= …'");
             }
