@@ -3,7 +3,10 @@
 
 #include "analyzerInternal.h"
 
+#include "layout.h"
 #include "types.h"
+
+#include <algorithm>
 
 namespace bob::sema::detail {
 
@@ -90,10 +93,7 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
     }
     const char* part = section->isPost ? "post" : "pre";
     const ClassInfo* owner = message->owner;
-    if (owner != nullptr && owner->isProtocol) {
-        unsupported(section, "a contract on a protocol message (checked in every implementation)", "a later stage");
-    }
-    else if (!section->isPost && owner != nullptr && message->isInstance) {
+    if (!section->isPost && owner != nullptr && !owner->isProtocol && message->isInstance) {
         const MessageInfo* base = owner->superclass != nullptr ? owner->superclass->lookup(message->selector) : nullptr;
         for (const ClassInfo* protocol : owner->conformedProtocols()) {
             base = base != nullptr ? base : protocol->lookup(message->selector);
@@ -185,6 +185,69 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
         }
     }
     context_ = saved;
+}
+
+// The locals pre declares, at offsets in the frame its exported function shares with
+// post. Each slot is word-aligned so it also fits a box pointer.
+void Analyzer::layOutContractFrame(MessageInfo* message, size_t first)
+{
+    uint64_t size = 0;
+    uint64_t align = 8;
+    for (size_t i = first; i < message->locals.size(); ++i) {
+        const LocalInfo* local = message->locals[i];
+        uint64_t slotAlign = std::max<uint64_t>({alignmentOf(local->type), 8, local->align});
+        size = (size + slotAlign - 1) / slotAlign * slotAlign;
+        message->frameLocals.push_back(local);
+        message->frameOffsets.push_back(size);
+        size += std::max<uint64_t>(sizeOf(local->type), 8);
+        align = std::max(align, slotAlign);
+    }
+    message->frameSize = (size + align - 1) / align * align;
+    message->frameAlign = align;
+}
+
+// The contracts of the protocol messages a class message implements and of the
+// messages it overrides are checked inside it (design §5.6 item 3, decision 6).
+void Analyzer::collectInheritedContracts(MessageInfo* message)
+{
+    const ClassInfo* owner = message->owner;
+    if (owner == nullptr || owner->isProtocol || !message->isInstance || message->isCopy || message->isInit) {
+        return;
+    }
+    std::vector<MessageInfo*> candidates;
+    for (const ClassInfo* protocol : owner->conformedProtocols()) {
+        auto own = protocol->methods.find(message->selector);
+        if (own != protocol->methods.end()) {
+            candidates.push_back(own->second);
+        }
+    }
+    std::vector<const ClassInfo*> bases;
+    for (const ClassInfo* base = owner->superclass; base != nullptr; base = base->superclass) {
+        bases.insert(bases.begin(), base);
+    }
+    for (const ClassInfo* base : bases) {
+        auto own = base->methods.find(message->selector);
+        if (own != base->methods.end() && own->second->owner == base) {
+            candidates.push_back(own->second);
+        }
+    }
+    for (MessageInfo* candidate : candidates) {
+        if (candidate == message ||
+            std::find(message->inheritedContracts.begin(), message->inheritedContracts.end(), candidate) != message->inheritedContracts.end()) {
+            continue;
+        }
+        ensureChecked(candidate);
+        bool imported = candidate->imported || (candidate->owner != nullptr && candidate->owner->origin.module != nullptr);
+        if (imported ? !candidate->exportedPre && !candidate->exportedPost : candidate->pre == nullptr && candidate->post == nullptr) {
+            continue;
+        }
+        message->inheritedContracts.push_back(candidate);
+        // A guard of the inherited contract fails out of this message too.
+        if (candidate->contractFails && candidate->failureType != nullptr && !message->failureFixed) {
+            mergeFailure(message->failureType, message->failureSite, candidate->failureType, message->decl,
+                         "'" + contractMessageName(message) + "'");
+        }
+    }
 }
 
 const Type* Analyzer::checkContractCheck(const KeywordSend* send)

@@ -305,6 +305,21 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
             }
         }
     }
+    // A contract its module compiled for other modules to run (design §5.6 item 3, decision 6).
+    std::stringstream contract(stringAttribute(decl, "contract"));
+    while (contract >> name) {
+        message->exportedPre = message->exportedPre || name == "pre";
+        message->exportedPost = message->exportedPost || name == "post";
+        message->contractFails = message->contractFails || name == "fails";
+    }
+    std::stringstream frame(stringAttribute(decl, "contractFrame"));
+    if (frame >> message->frameSize >> message->frameAlign) {
+        message->frameAlign = std::max<uint64_t>(message->frameAlign, 1);
+    }
+    else {
+        message->frameSize = 0;
+        message->frameAlign = 1;
+    }
 }
 
 // ---------------------------------------------------------------------------

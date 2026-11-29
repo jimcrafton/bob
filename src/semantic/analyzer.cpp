@@ -83,6 +83,7 @@ void Analyzer::run(const Unit* unit)
     model_.program.name = unit->unitKind == UnitKind::fragment ? "" : unit->name;
     model_.program.type = types_.addProgram(&model_.program);
     model_.freestanding = options_.freestanding;
+    model_.errorTraces = options_.errorTraces;
     model_.platform.name = "Platform";
     unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts"});
     bool contracts = true;
@@ -148,7 +149,7 @@ void Analyzer::run(const Unit* unit)
         }
     }
     for (const auto& message : model_.messages) {
-        if (message->owner != nullptr && !message->isRequired && message->decl != nullptr) {
+        if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
             ensureChecked(message.get());
         }
     }
@@ -709,13 +710,15 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->owner = info;
     message->isInstance = !isStatic;
     // In an interface a protocol default has no body; @[default] marks it.
-    bool hasBody = decl->body != nullptr || (importing() && hasAttribute(decl, "default"));
+    bool contractOnly = info->isProtocol && isContractOnly(decl);
+    bool hasBody = (decl->body != nullptr && !contractOnly) || (importing() && hasAttribute(decl, "default"));
     message->isProtocolDefault = info->isProtocol && hasBody;
     message->isRequired = info->isProtocol && !hasBody;
+    message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
                      {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private", "deferred",
-                      "fails", "abiFails", "contracts"});
+                      "fails", "abiFails", "contracts", "contract", "contractFrame"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
@@ -1431,6 +1434,13 @@ const Type* Analyzer::resolveType(const Node* node)
             contractFailureType();
             return model_.contractPartEnum->type;
         }
+        if (name->name == "TraceStep") {
+            return traceStepType();
+        }
+        if (name->name == "TraceKind") {
+            traceStepType();
+            return model_.traceKindEnum->type;
+        }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
         return types_.error();
     }
@@ -1727,6 +1737,9 @@ void Analyzer::checkMessage(MessageInfo* message)
         scopes_.back()[param->name] = param;
     }
     auto body = message->decl != nullptr ? nodeCast<StatementGroup>(message->decl->body) : nullptr;
+    if (body != nullptr && !message->imported) {
+        collectInheritedContracts(message);
+    }
     if (body != nullptr) {
         message->errorSection = errorSectionOf(message->decl);
         message->pre = contractSectionOf(message->decl, false);
@@ -1736,13 +1749,16 @@ void Analyzer::checkMessage(MessageInfo* message)
         // pre's locals are visible in post, and only there (design §5.6 item 3 decision 5).
         std::unordered_map<std::string, LocalInfo*> preScope;
         if (message->pre != nullptr) {
+            size_t first = message->locals.size();
             pushScope();
             checkContractSection(message, message->pre);
             preScope = std::move(scopes_.back());
             popScope();
+            layOutContractFrame(message, first);
         }
         checkStatements(body->statements);
-        if (message->returnType != types_.voidType() && message->returnType != types_.error() && !alwaysReturns(body->statements)) {
+        if (message->returnType != types_.voidType() && message->returnType != types_.error() && !message->contractOnly &&
+            !alwaysReturns(body->statements)) {
             error(message->decl->selectorRange, "sema.missingReturn",
                   "'" + message->selector + "' doesn't return a value on every path");
         }
@@ -1762,6 +1778,11 @@ void Analyzer::checkMessage(MessageInfo* message)
             popScope();
             popScope();
             scopes_.back() = std::move(bodyScope);
+        }
+        // Classes are closed to their module, so only a protocol's contracts run elsewhere.
+        if (message->owner != nullptr && message->owner->isProtocol && message->owner->origin.exported && !message->imported) {
+            message->exportedPre = message->pre != nullptr;
+            message->exportedPost = message->post != nullptr;
         }
         if (message->errorSection != nullptr) {
             // The section sees the parameters, self and fields, not the body's locals.

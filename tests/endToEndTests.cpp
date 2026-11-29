@@ -1001,6 +1001,148 @@ TEST_F(Modules, FailuresAcrossModules)
     EXPECT_NE(output.find("'next' can fail with 'Bad'"), std::string::npos) << output;
 }
 
+// Contracts across modules (design §5.6 item 3, decision 6): the protocol's or base class's
+// module compiles its pre and post into functions, which implementations and overrides in
+// other modules run; pre's locals travel to post in a frame the caller provides.
+TEST_F(Modules, ContractsAcrossModules)
+{
+    std::string output;
+    write("meterkit.bob", "module meterkit, 1.0.0\n{\n    interface {\n"
+                          "        enum MeterError { badAmount; }\n"
+                          "        @[protocol] class Meter {\n"
+                          "            msg level [int32] { post { [r] check that: r >= 0 because: \"a level is never negative\"; } }\n"
+                          "            msg bump [int32] {\n"
+                          "                pre { before := self level; tag := \"bump\"; }\n"
+                          "                post { [r] check that: r = before + 1 and tag = \"bump\"; }\n"
+                          "            }\n"
+                          "            @[fails: MeterError] msg take: n:int32 [int32] {\n"
+                          "                pre { check that: n > 0; error { fail MeterError badAmount; } }\n"
+                          "            }\n"
+                          "            msg half: n:int32 [int32] { pre { check that: n % 2 = 0; error { return -1; } } }\n"
+                          "        }\n"
+                          "        class Account {\n"
+                          "            msg withdraw: n:int32 [int32] { pre { check that: n > 0; } return n; }\n"
+                          "        }\n"
+                          "    }\n"
+                          "}\n");
+    ASSERT_EQ(build("meterkit.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("meterkit.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[contract: \"post\"] msg level [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("contract: \"pre post\", contractFrame: \"16 8\"] msg bump [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[fails: meterkit.MeterError, contract: \"pre fails\"] msg take:"), std::string::npos) << bobi;
+    // A class's contract runs only in its own module: classes are closed to it.
+    EXPECT_NE(bobi.find("    msg withdraw: n:int32 [int32];"), std::string::npos) << bobi;
+    EXPECT_EQ(bobi.find("check that"), std::string::npos) << bobi;
+
+    const std::string head = "program reader, 1.0.0\nimport meterkit;\n{\n";
+    write("reader.bob", head + "    class Gauge implements Meter {\n"
+                               "        private { value: int32; }\n"
+                               "        msg level [int32] { return value; }\n"
+                               "        msg bump [int32] { value := value + 1; return value; }\n"
+                               "        msg take: n:int32 [int32] { value := value - n; return value; post { [r] check that: r < 1000; } }\n"
+                               "        msg half: n:int32 [int32] { return n / 2; }\n"
+                               "    }\n"
+                               // The contract's self sends come back into the object's turn, nested.
+                               "    @[shareable] class Shared implements Meter {\n"
+                               "        private { value: int32; }\n"
+                               "        msg level [int32] { return value; }\n"
+                               "        msg bump [int32] { value := value + 1; return value; }\n"
+                               "        msg take: n:int32 [int32] { return n; }\n"
+                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "    }\n"
+                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "            sh: Shared;\n"
+                               "            viaMeter: Meter := sh;\n"
+                               "            shared := sh bump = 1 and viaMeter bump = 2 and (sh take: 0 ifFailed: { -3 }) = -3;\n"
+                               "            g: Gauge;\n"
+                               "            ok := shared and g bump = 1 and g bump = 2 and g level = 2;\n"
+                               "            a := g take: 1 ifFailed: { -5 };\n"
+                               "            b := g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } };\n"
+                               "            m: Meter := g;\n"
+                               "            c := m take: 0 ifFailed: { 42 };\n"
+                               "            ok := ok and a = 1 and b = -7 and c = 42 and (g half: 4) = 2 and (g half: 3) = -1 and (m half: 5) = -1;\n"
+                               "            return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    // The trap is the protocol's: its text and location, from its module.
+    write("reader.bob", head + "    class Broken implements Meter {\n"
+                               "        msg level [int32] { return -3; }\n"
+                               "        msg bump [int32] { return 0; }\n"
+                               "        msg take: n:int32 [int32] { return n; }\n"
+                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "    }\n"
+                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "            b: Broken;\n            return b level;\n        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 101) << run.stdOut;
+
+    // A direct send to an implementation that inherits a failing guard must handle it.
+    write("reader.bob", head + "    class Gauge implements Meter {\n"
+                               "        msg level [int32] { return 0; }\n"
+                               "        msg bump [int32] { return 1; }\n"
+                               "        msg take: n:int32 [int32] { return n; }\n"
+                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "    }\n"
+                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "            g: Gauge;\n            return g take: 1;\n        }\n    }\n}\n");
+    EXPECT_NE(build("reader.bob", output), 0);
+    EXPECT_NE(output.find("'take:' can fail with 'MeterError'"), std::string::npos) << output;
+}
+
+// Error-return traces (design §5.6 item 4): on by default at -O0, off at -O2, and
+// `--error-traces=` overrides either. traces.bob exits with its first trace's length.
+TEST_F(EndToEnd, ErrorReturnTraces)
+{
+    const std::string onTrace = "bob: error trace, oldest first:\n"
+                                "  traces.bob:9:24 in 'Lexer next:': fails\n"
+                                "  traces.bob:17:20 in 'Parser term:': caught\n"
+                                "  traces.bob:18:25 in 'Parser term:': passes it on\n"
+                                "  traces.bob:25:18 in 'traces main:': caught\n"
+                                "bob: error trace, oldest first:\n"
+                                "  traces.bob:30:21 in 'File readText:': fails\n"
+                                "  traces.bob:30:21 in 'traces main:': caught\n";
+    const std::string off = "bob: error traces are off in this build (compile with --error-traces=on)\n";
+    struct Case {
+        int optLevel;
+        std::optional<bool> traces;
+        int exitCode;
+        std::string stdErr;
+    };
+    const Case cases[] = {{0, std::nullopt, 4, onTrace}, {2, std::nullopt, 0, off + off}, {2, true, 4, onTrace}, {0, false, 0, off + off}};
+    for (const Case& c : cases) {
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/traces/traces.bob";
+        options.outputPath = workPath("traces.exe");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = c.optLevel;
+        options.errorTraces = c.traces;
+        std::string diagnostics;
+        {
+            llvm::raw_string_ostream out(diagnostics);
+            llvm::raw_string_ostream err(diagnostics);
+            bob::driver::Driver driver(out, err);
+            ASSERT_EQ(driver.run(options), 0) << diagnostics;
+        }
+        std::string outPath = workPath("traces.out");
+        std::string errPath = workPath("traces.err");
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(outPath), llvm::StringRef(errPath)};
+        llvm::StringRef args[] = {options.outputPath};
+        std::string error;
+        int exitCode = llvm::sys::ExecuteAndWait(options.outputPath, args, std::nullopt, redirects, 30, 0, &error);
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(errPath);
+        std::string stdErr = buffer ? std::string((*buffer)->getBuffer()) : std::string();
+        std::string label = "-O" + std::to_string(c.optLevel) + (c.traces ? (*c.traces ? " on" : " off") : " default");
+        EXPECT_EQ(exitCode, c.exitCode) << label << "\n" << stdErr << error;
+        EXPECT_EQ(stdErr, c.stdErr) << label;
+    }
+}
+
 // Console, File and Clock (design §10.3): io.bob gets a scratch directory as its
 // argument and four lines on standard input; it checks itself and exits 0.
 TEST_F(EndToEnd, ConsoleFileAndClock)

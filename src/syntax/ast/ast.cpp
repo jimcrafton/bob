@@ -606,6 +606,20 @@ const ContractSection* contractSectionOf(const MessageDecl* decl, bool post)
     return nullptr;
 }
 
+bool isContractOnly(const MessageDecl* decl)
+{
+    auto body = decl != nullptr ? nodeCast<StatementGroup>(decl->body) : nullptr;
+    if (body == nullptr || body->statements.empty()) {
+        return false;
+    }
+    for (const Node* statement : body->statements) {
+        if (statement->kind != NodeKind::contractSection) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const ErrorSection* guardOf(const ContractSection* section)
 {
     auto block = section != nullptr ? nodeCast<BlockLiteral>(section->block) : nullptr;

@@ -10,7 +10,21 @@ program io, 0.1.0
         # Opens and drops a File: its last release closes the handle.
         @[static] msg openAndDrop: path:string [bool] {
             f := File open: path mode: FileMode write;
-            return f <> nil;
+            return f isOpen;
+            error { return false; }
+        }
+
+        # File failures reach the error section like any failing send's.
+        @[static] msg lengthOf: path:string [int64] {
+            text := File readText: path;
+            return text codepoints count;
+            error { [e] return e = IoError notFound ifTrue: { -1 } ifFalse: { -2 }; }
+        }
+
+        # And pass on from it with `fail e`.
+        @[static] msg copy: from:string to:target:string {
+            File write: (File readBytes: from) to: target;
+            error { [e] fail e; }
         }
 
         @[static] msg main: args:array [int32] {
@@ -36,13 +50,13 @@ program io, 0.1.0
 
             # Whole files: text round trip, bytes, a missing file both ways.
             notes := dir + "\\notes.txt";
-            wrote := File write: "héllo\nwörld" to: notes;
+            wrote := true;
+            File write: "héllo\nwörld" to: notes ifFailed: { wrote := false; };
             text := File readText: notes ifFailed: { [e] "failed" };
             failures := failures + (self check: wrote and text = "héllo\nwörld" id: 3);
-            bytes := File readBytes: notes ifFailed: { [e] [0] };
+            bytes := (File readBytes: notes) ifFailed: { [e] [0] };
             failures := failures + (self check: bytes count = 13 id: 4);
-            missing := File readText: dir + "\\nothing.txt";
-            failures := failures + (self check: missing = nil id: 5);
+            failures := failures + (self check: (self lengthOf: dir + "\\nothing.txt") = -1 and (self lengthOf: notes) = 11 id: 5);
             why := IoError other;
             File readText: dir + "\\nothing.txt" ifFailed: { [e] why := e; "" };
             failures := failures + (self check: why = IoError notFound id: 6);
@@ -58,21 +72,21 @@ program io, 0.1.0
             log := dir + "\\log.txt";
             out := File open: log mode: FileMode write ifFailed: { [e] return 50; };
             out write: "abc" ifFailed: { [e] failures := failures + 100; };
-            out write: "def";
+            out write: "def" ifFailed: { failures := failures + 100; };
             out close;
             failures := failures + (self check: out isOpen not id: 8);
             closedError := IoError other;
             out write: "x" ifFailed: { [e] closedError := e; };
             failures := failures + (self check: closedError = IoError closed id: 9);
             more := File open: log mode: FileMode append ifFailed: { [e] return 51; };
-            more write: "ghi";
+            more write: "ghi" ifFailed: { failures := failures + 100; };
             more close;
 
             inp := File open: log mode: FileMode read ifFailed: { [e] return 52; };
             buffer: array of: uint8 by: [0 to: 3];
             n := inp readInto: buffer ifFailed: { [e] -1 };
             failures := failures + (self check: n = 4 and (buffer at: 0) = 97 and (buffer at: 3) = 100 id: 10);
-            size := inp size ifNil: { -1 } ifNotNil: { [s] s };
+            size := inp size ifFailed: { -1 };
             failures := failures + (self check: size = 9 id: 11);
             inp seek: 7 ifFailed: { [e] failures := failures + 100; };
             n := inp readInto: buffer ifFailed: { [e] -1 };
@@ -89,6 +103,13 @@ program io, 0.1.0
             failures := failures + (self check: denied = IoError accessDenied id: 15);
             keep close;
             failures := failures + (self check: (self openAndDrop: locked) id: 16);
+
+            # A failure passed on through an error section.
+            copied := dir + "\\copy.txt";
+            copyError := IoError other;
+            self copy: notes to: copied ifFailed: { [e] copyError := e; };
+            self copy: dir + "\\nothing.txt" to: copied ifFailed: { [e] copyError := e; };
+            failures := failures + (self check: copyError = IoError notFound and (self lengthOf: copied) = 11 id: 19);
 
             # Clocks.
             t0 := Clock nanoseconds;

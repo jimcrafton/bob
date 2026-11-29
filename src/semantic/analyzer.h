@@ -22,6 +22,8 @@ struct AnalyzeOptions {
     std::string entrySymbol;
     // `--contracts=off` (design §5.6 item 3): removes plain `pre`/`post` checks; guards stay.
     bool contractsOff = false;
+    // `--error-traces` (design §5.6 item 4): record where each failure starts and passes on.
+    bool errorTraces = false;
     // The unit's source, for contract reports (the condition's text, file, line); optional.
     const SourceFile* source = nullptr;
 };

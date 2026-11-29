@@ -1207,21 +1207,22 @@ TEST(Semantic, ConsoleFileAndClockRules)
 {
     auto clean = analyzeMain("Console printLine: \"hi\";\n"
                              "t := File readText: \"a.txt\" ifFailed: { [e] \"\" };\n"
-                             "b := File readBytes: \"a.bin\";\n"
-                             "ok := File write: [1, 2] to: \"b.bin\";\n"
+                             "b := (File readBytes: \"a.bin\") ifFailed: { [e] [0] };\n"
+                             "File write: [1, 2] to: \"b.bin\" ifFailed: { [e: IoError] return 2; };\n"
                              "f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; };\n"
                              "buffer: array of: uint8 by: [0 to: 7];\n"
                              "n := f readInto: buffer ifFailed: { [e] 0 };\n"
+                             "s := f size ifFailed: { 0 };\n"
                              "f close;\n"
                              "ns := Clock nanosecondsToRun: { x := 1; };\n"
                              "return 0;");
     EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     ASSERT_NE(clean->model.fileClass, nullptr);
     EXPECT_EQ(localNamed(*clean, "t")->type, clean->model.types.string());
-    EXPECT_EQ(localNamed(*clean, "b")->type->kind, bob::sema::TypeKind::optional);
-    EXPECT_EQ(localNamed(*clean, "ok")->type, clean->model.types.boolType());
+    EXPECT_EQ(localNamed(*clean, "b")->type->kind, bob::sema::TypeKind::array);
     EXPECT_EQ(localNamed(*clean, "f")->type, clean->model.fileClass->type);
     EXPECT_EQ(localNamed(*clean, "n")->type, clean->model.types.int64());
+    EXPECT_EQ(localNamed(*clean, "s")->type, clean->model.types.int64());
     EXPECT_EQ(localNamed(*clean, "ns")->type, clean->model.types.int64());
 
     struct Case {
@@ -1230,11 +1231,15 @@ TEST(Semantic, ConsoleFileAndClockRules)
         const char* expected;
     };
     const Case cases[] = {
-        {"Console shout: \"x\"; return 0;", "sema.unknownMessage", "it understands print:, printLine:, error: and readLine"},
-        {"File write: 3 to: \"p\"; return 0;", "sema.typeMismatch", "'write:to:' writes a string, an 'array of: uint8'"},
-        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; n := f readInto: [1, 2]; return 0;", "sema.typeMismatch",
-         "'readInto:' reads into a fixed array of uint8"},
-        {"t := File readText: \"a\" ifFailed: { 0 }; return 0;", "sema.inlinedNeedsBlock", "needs a block literal with one parameter, the IoError"},
+        {"Console shout: \"x\"; return 0;", "sema.unknownMessage", "it understands print:, printLine:, error:, readLine, writeTrace and trace"},
+        {"File write: 3 to: \"p\" ifFailed: { }; return 0;", "sema.typeMismatch", "'write:to:' writes a string, an 'array of: uint8'"},
+        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; n := f readInto: [1, 2] ifFailed: { 0 }; return 0;",
+         "sema.typeMismatch", "'readInto:' reads into a fixed array of uint8"},
+        {"t := File readText: \"a\" ifFailed: 0; return 0;", "sema.inlinedNeedsBlock", "'ifFailed:' needs a block literal"},
+        {"t := File readText: \"a\" ifFailed: { [e: int32] \"\" }; return 0;", "sema.typeMismatch", "the error, a 'IoError'"},
+        {"t := File readText: \"a\"; return 0;", "sema.unhandledFailure", "'readText:' can fail with 'IoError'"},
+        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; f close ifFailed: { }; return 0;", "sema.cannotFail",
+         "can't fail"},
         {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; f rewind; return 0;", "sema.unknownMessage",
          "'File' doesn't understand 'rewind'"},
     };
@@ -1248,7 +1253,7 @@ TEST(Semantic, ConsoleFileAndClockRules)
     auto own = analyzeMain("return File answer;", "", "class File { @[static] msg answer [int32] { return 42; } }");
     EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
     EXPECT_EQ(own->model.fileClass, nullptr);
-    auto bare = analyzeFreestanding("", kernelEntry + std::string("\n@[static] msg log { Console print: \"x\"; t := File readText: \"a\"; }"));
+    auto bare = analyzeFreestanding("", kernelEntry + std::string("\n@[static] msg log { Console print: \"x\"; t := File readText: \"a\" ifFailed: { \"\" }; }"));
     EXPECT_TRUE(bare->hasCode("sema.platformHosted")) << bare->text();
     EXPECT_EQ(bare->diagnostics.errorCount(), 1u) << bare->text();
 }
@@ -1784,4 +1789,67 @@ TEST(Semantic, ContractRules)
     auto built = analyzeMain("return 0;", messages, "", off);
     EXPECT_FALSE(enabled(*built, "plain:"));
     EXPECT_TRUE(enabled(*built, "guard:"));
+}
+
+TEST(Semantic, ProtocolContracts)
+{
+    const char* items = "enum Bad { no; }\n"
+                        "@[protocol] class Meter {\n"
+                        "  msg level [int32] { post { [r] check that: r >= 0; } }\n"
+                        "  @[fails: Bad] msg take: n:int32 [int32] { pre { check that: n > 0; error { fail Bad no; } } }\n"
+                        "}\n"
+                        "class Gauge implements Meter {\n"
+                        "  msg level [int32] { return 1; }\n"
+                        "  msg take: n:int32 [int32] { return n; }\n"
+                        "}\n"
+                        "class Base { msg go: k:int32 [int32] { post { [r] check that: r > 0; } return k; } }\n"
+                        "class Sub inherits Base { msg go: k:int32 [int32] { return 1; } }\n";
+    auto clean = analyzeMain("g: Gauge; x := g take: 1 ifFailed: { 0 }; return 0;", "", items);
+    ASSERT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    const bob::sema::ClassInfo* meter = clean->model.classNamed("Meter");
+    ASSERT_NE(meter, nullptr);
+    const bob::sema::MessageInfo* level = meter->methods.at("level");
+    EXPECT_TRUE(level->isRequired);
+    EXPECT_TRUE(level->contractOnly);
+    EXPECT_FALSE(level->isProtocolDefault);
+    const bob::sema::MessageInfo* gaugeLevel = clean->model.classNamed("Gauge")->methods.at("level");
+    ASSERT_EQ(gaugeLevel->inheritedContracts.size(), 1u);
+    EXPECT_EQ(gaugeLevel->inheritedContracts[0], level);
+    // The protocol's failing guard makes the implementation fail.
+    const bob::sema::MessageInfo* gaugeTake = clean->model.classNamed("Gauge")->methods.at("take:");
+    ASSERT_NE(gaugeTake->failureType, nullptr);
+    EXPECT_EQ(gaugeTake->failureType, clean->model.enumNamed("Bad")->type);
+    const bob::sema::MessageInfo* subGo = clean->model.classNamed("Sub")->methods.at("go:");
+    ASSERT_EQ(subGo->inheritedContracts.size(), 1u);
+    EXPECT_EQ(subGo->inheritedContracts[0], clean->model.classNamed("Base")->methods.at("go:"));
+
+    struct Case {
+        const char* items;
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        // A direct send to an implementation that inherits a failing guard must be handled.
+        {items, "g: Gauge; x := g take: 1; return 0;", "sema.unhandledFailure", "'take:' can fail with 'Bad'"},
+        // A protocol guard fails with the declared type.
+        {"@[protocol] class P { msg go: n:int32 [int32] { pre { check that: n > 0; error { fail 3; } } } }", "return 0;", "sema.protocolFailure",
+         "can't fail"},
+        // An implementation can't add a pre.
+        {"@[protocol] class P { msg go: n:int32 [int32] { post { [r] check that: r > 0; } } }\n"
+         "class C implements P { msg go: n:int32 [int32] { pre { check that: n > 0; } return n; } }",
+         "return 0;", "sema.preOnOverride", "can't demand more"},
+        // A contract-only protocol message is still a requirement.
+        {"@[protocol] class P { msg go [int32] { post { [r] check that: r > 0; } } }\nclass C implements P { }", "return 0;", "", "'go'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        if (std::string(c.code).empty()) {
+            EXPECT_GT(a->diagnostics.errorCount(), 0u) << c.items << "\n" << a->text();
+        }
+        else {
+            EXPECT_TRUE(a->hasCode(c.code)) << c.items << "\n" << a->text();
+        }
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+    }
 }

@@ -29,7 +29,7 @@ program fileIo, 1.0.0
                 whole := File readBytes: path ifFailed: { [e] return 5; };
                 total := total + whole count + (whole at: 1000);
             }
-            File write: "" to: path;
+            File write: "" to: path ifFailed: { return 6; };
             return (total % 1000003) asInt32;
         }
     }

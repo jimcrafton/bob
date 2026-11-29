@@ -104,6 +104,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.freestanding = isFreestanding(options);
     analyzeOptions.entrySymbol = options.entrySymbol;
     analyzeOptions.contractsOff = options.contractsOff;
+    analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
     analyzeOptions.source = &file;
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     if (reportDiagnostics(diagnostics, file) != 0) {

@@ -129,19 +129,34 @@ volatile bool defaultReady = false;
 bool defaultFailed = false;
 bool threadsBegun = false;
 
+// What the runtime keeps per thread (the platform's one thread value points to it):
+// a worker's pool, and the error-return trace (design §5.6 item 4).
+struct ThreadState {
+    Pool* pool;
+    BobTrace trace;
+};
+
+ThreadState mainThread;
+
+ThreadState* threadState()
+{
+    auto* state = static_cast<ThreadState*>(platformThreadValue());
+    return state != nullptr ? state : &mainThread;
+}
+
 // The first task or pool is made on the main thread, before any other exists.
 void beginThreads()
 {
     if (!threadsBegun) {
         threadsBegun = true;
         multithreaded = true;
-        platformSetThreadValue(nullptr);
+        platformSetThreadValue(&mainThread);
     }
 }
 
 Pool* currentPool()
 {
-    return static_cast<Pool*>(platformThreadValue());
+    return threadState()->pool;
 }
 
 void* popTask(Pool* pool)
@@ -182,10 +197,20 @@ void releasePool(Pool* pool)
     }
 }
 
+// A task on a thread of its own.
+void taskThread(void* argument)
+{
+    ThreadState state{};
+    platformSetThreadValue(&state);
+    taskMain(argument);
+}
+
 void poolWorker(void* argument)
 {
     auto* pool = static_cast<Pool*>(argument);
-    platformSetThreadValue(pool);
+    ThreadState state{};
+    state.pool = pool;
+    platformSetThreadValue(&state);
     for (;;) {
         platformSemaphoreWait(pool->semaphore);
         pool->lock.lock();
@@ -306,6 +331,11 @@ bool waitForEvent(int64_t event, int64_t timeoutNanoseconds)
 uint32_t runningTasks()
 {
     return tasksRunning;
+}
+
+BobTrace* currentTrace()
+{
+    return &threadState()->trace;
 }
 
 }
@@ -489,7 +519,7 @@ void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, vo
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
     BobTask* task = newTask(run, function, environment, resultSize, resultType);
-    if (!platformThreadStart(taskMain, task)) {
+    if (!platformThreadStart(taskThread, task)) {
         taskMain(task);
     }
     return task;
@@ -529,6 +559,11 @@ void bobTurnEnter(void* object, const char* what)
     auto* turn = static_cast<BobTurn*>(object);
     uint64_t me = platformCurrentThread();
     lockGuard(turn);
+    if (turn->owner == me && turn->contractDepth != 0) {
+        ++turn->nested;
+        unlockGuard(turn);
+        return;
+    }
     if (turn->owner == me) {
         const char* running = turn->running;
         unlockGuard(turn);
@@ -554,7 +589,22 @@ void bobTurnEnter(void* object, const char* what)
 
 void bobTurnLeave(void* object)
 {
-    turnLeave(static_cast<BobTurn*>(object));
+    auto* turn = static_cast<BobTurn*>(object);
+    if (turn->nested != 0 && turn->owner == platformCurrentThread()) {
+        lockGuard(turn);
+        --turn->nested;
+        unlockGuard(turn);
+        return;
+    }
+    turnLeave(turn);
+}
+
+// Around a protocol's contract checked inside a @[shareable] object's message: `delta`
+// is 1 before it and -1 after. Only the thread that owns the turn changes it.
+void bobTurnContract(void* object, int32_t delta)
+{
+    auto* turn = static_cast<BobTurn*>(object);
+    turn->contractDepth = static_cast<uint16_t>(turn->contractDepth + delta);
 }
 
 // An @[async] send to a @[shareable] object: a task that runs in the object's

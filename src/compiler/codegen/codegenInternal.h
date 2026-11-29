@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bob::codegen::detail {
@@ -46,6 +47,9 @@ struct CSignature {
     std::vector<const sema::Type*> paramTypes;
     const sema::Type* resultType = nullptr;
 };
+
+// Stores of large aggregate values become memset/memcpy/memmove (codegenAggregates.cpp).
+void lowerLargeAggregates(llvm::Module& module);
 
 class Generator {
 public:
@@ -340,6 +344,13 @@ private:
     void appendFailureSlot(const sema::MessageInfo* target, std::vector<llvm::Value*>& args);
     llvm::Value* emitFailingSend(const Node* node, const sema::SendInfo& send, const sema::Failure& failure);
     void emitFail(const FailStmt* statement);
+    // Error-return traces: a step at `node` as sema recorded it (`kind` < 0) or with `kind`,
+    // when the unit records traces. The step is a constant laid out as the TraceStep record.
+    void recordTrace(const Node* node, int32_t kind = -1, const std::string& message = {});
+    llvm::Value* emitTraceSteps();
+    std::map<std::pair<ast::NodeId, int32_t>, llvm::Constant*> traceSites_;
+    // Its own post or an inherited one (a protocol's, an overridden message's) is compiled.
+    bool runsPost(const sema::MessageInfo* message);
     // Leaves the body for the error section with `owned` (the error): what `return` releases, then a branch.
     void enterErrorSection(llvm::Value* owned);
     void emitErrorSection(const sema::MessageInfo* message);
@@ -348,15 +359,39 @@ private:
     // checks and then really returns.
     void emitPre(const sema::MessageInfo* message);
     void emitPost(const sema::MessageInfo* message);
+    // A @[shareable] class's message checking an inherited contract: its turn is marked so
+    // the contract's sends to self (through the protocol, which takes the turn) run nested.
+    // Every return while it's marked unmarks it first (emitReturn).
+    void beginContractTurn();
+    void endContractTurn();
+    llvm::Value* contractTurn_ = nullptr;
     llvm::Value* emitContractCheck(const KeywordSend* send);
     llvm::BasicBlock* postBlock_ = nullptr;
     llvm::AllocaInst* resultSlot_ = nullptr;
     llvm::Value* failureSlot_ = nullptr;
     llvm::BasicBlock* errorBlock_ = nullptr;
     llvm::Value* lastFailureSlot_ = nullptr;
+    // ---- contracts other modules run (codegenContracts.cpp, design §5.6 item 3 decision 6) ----
+    // `<symbol>.pre` (part 0) and `.post` (1): i32 (self, params..., frame, [result,] failure, result out),
+    // answering a ContractStatus; `.drop` (2): void (frame) releases pre's locals.
+    enum class ContractStatus : uint32_t { proceed = 0, returned = 1, failed = 2 };
+    llvm::Function* contractFunction(const sema::MessageInfo* message, int part);
+    void emitExportedContracts();
+    void emitContractFunction(const sema::MessageInfo* message, bool isPost);
+    void emitContractDrop(const sema::MessageInfo* message);
+    // In a contract function: leaves it with `status`, a guard's `return` value put in the result out.
+    void emitContractExit(ContractStatus status, llvm::Value* value);
+    // In a message running an imported contract: the frame, then calling a part and acting on its status.
+    void openImportedContract(const sema::MessageInfo* contract);
+    void runImportedContract(const sema::MessageInfo* contract, bool isPost);
+    std::map<std::pair<const sema::MessageInfo*, int>, llvm::Function*> contractFunctions_;
+    bool inContractFunction_ = false;
+    llvm::Value* contractResult_ = nullptr;
+    std::unordered_set<const sema::LocalInfo*> frameLocals_;
+    std::vector<std::pair<const sema::MessageInfo*, llvm::Value*>> contractFrames_;
     // Console, Clock and File sends (codegenIo.cpp, design §10.3).
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
-    llvm::Value* emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,
+    llvm::Value* emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                const std::function<llvm::Value*()>& success);
     // The bytes and count of a string, byte array, fixed byte array or byte slice argument.
     std::pair<llvm::Value*, llvm::Value*> ioBytes(const Node* argument, bool writable);
@@ -413,7 +448,8 @@ private:
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> functions_;
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;
-    std::unordered_map<const sema::LocalInfo*, llvm::AllocaInst*> slots_;
+    // An alloca, or in an exported contract function a place in pre's frame.
+    std::unordered_map<const sema::LocalInfo*, llvm::Value*> slots_;
     struct StackSlot {
         llvm::AllocaInst* object;
         llvm::AllocaInst* built;

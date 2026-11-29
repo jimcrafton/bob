@@ -322,6 +322,20 @@ private:
         if (message.slotFailureType != nullptr && (fails == nullptr || canonical(fails) != canonical(message.slotFailureType))) {
             attributes.push_back("abiFails: " + spell(message.slotFailureType, false));
         }
+        // The contract's compiled functions, which implementations and overrides elsewhere run.
+        if (message.exportedPre || message.exportedPost) {
+            std::string parts = message.exportedPre ? "pre" : "";
+            if (message.exportedPost) {
+                parts += parts.empty() ? "post" : " post";
+            }
+            if (message.contractFails) {
+                parts += " fails";
+            }
+            attributes.push_back("contract: \"" + parts + "\"");
+            if (message.frameSize != 0) {
+                attributes.push_back("contractFrame: \"" + std::to_string(message.frameSize) + " " + std::to_string(message.frameAlign) + "\"");
+            }
+        }
         std::string out;
         if (!attributes.empty()) {
             out += "@[";

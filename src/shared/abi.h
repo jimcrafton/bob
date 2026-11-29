@@ -98,4 +98,13 @@ enum class ContractPart : int32_t {
     post = 1,
 };
 
+// The built-in enum TraceKind (error-return traces, design §5.6 item 4): a step where a
+// failure starts, where a handler passes it on with `fail`, and where a send's failure is caught.
+enum class TraceKind : int32_t {
+    fails = 0,
+    passesOn = 1,
+    caught = 2,
+};
+inline constexpr const char* traceKindNames[] = {"fails", "passesOn", "caught"};
+
 }

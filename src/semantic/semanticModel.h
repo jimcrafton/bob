@@ -213,6 +213,23 @@ struct MessageInfo {
     bool preActive = false;
     bool postActive = false;
     LocalInfo* resultLocal = nullptr;
+    // A protocol message with only pre/post: a requirement whose contract every implementation runs.
+    bool contractOnly = false;
+    // A guard in its contract can fail, so every message running the contract can.
+    bool contractFails = false;
+    // The protocol messages and overridden messages whose contracts this one runs,
+    // outermost first; each is checked inside this message's function (design §5.6 item 3, decision 6).
+    std::vector<const MessageInfo*> inheritedContracts;
+    // How other modules run the contract (decision 6, codegenContracts.cpp): the unit that
+    // writes it also compiles its pre and post into functions of their own, `<symbol>.pre`,
+    // `.post` and `.drop`; pre's locals live in a frame the caller provides. An imported
+    // message has these from its interface.
+    bool exportedPre = false;
+    bool exportedPost = false;
+    std::vector<const LocalInfo*> frameLocals;
+    std::vector<uint64_t> frameOffsets;
+    uint64_t frameSize = 0;
+    uint64_t frameAlign = 1;
 };
 
 struct ClassInfo {
@@ -575,6 +592,15 @@ struct Failure {
     bool toSection = false;
 };
 
+// A step of an error-return trace, written into the program as a constant.
+struct TraceSite {
+    int32_t kind = 0;  // abi::TraceKind
+    std::string file;
+    int32_t line = 0;
+    int32_t column = 0;
+    std::string message;
+};
+
 // How a send node is implemented. `operandType` is the type every operand is
 // converted to before the operation; `op` is the operator ("+", "<") for
 // arithmetic-like kinds.
@@ -713,6 +739,14 @@ public:
     // on first use and kept out of `records` (and so out of interfaces), like interruptFrameRecord.
     std::unique_ptr<RecordInfo> contractFailureRecord;
     EnumInfo* contractPartEnum = nullptr;
+    // Error-return traces (design §5.6 item 4): whether this unit records them
+    // (--error-traces), where each `fail` and caught failing send is, and the built-in
+    // `TraceStep { kind: TraceKind; line, column: int32; file, message: string }` that
+    // `Console trace` answers an array of (made on first use, like ContractFailure).
+    bool errorTraces = false;
+    std::unordered_map<ast::NodeId, TraceSite> traceSites;
+    std::unique_ptr<RecordInfo> traceStepRecord;
+    EnumInfo* traceKindEnum = nullptr;
 
     const Failure* failureOf(const ast::Node* node) const;
     const Type* typeOf(const ast::Node* node) const;

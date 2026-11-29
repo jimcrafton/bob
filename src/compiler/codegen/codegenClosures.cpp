@@ -135,7 +135,7 @@ llvm::GlobalVariable* Generator::boxClass(const sema::LocalInfo* local)
 
 void Generator::allocateBox(const sema::LocalInfo* local)
 {
-    llvm::AllocaInst* slot = slots_.at(local);
+    llvm::Value* slot = slots_.at(local);
     llvm::Value* old = builder_.CreateLoad(builder_.getPtrTy(), slot, local->name + ".oldbox");
     builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), slot);
     builder_.CreateCall(releaseFunction_, {old});

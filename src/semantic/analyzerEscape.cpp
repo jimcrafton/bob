@@ -991,6 +991,11 @@ private:
                     why = "'" + c->name + " init' keeps 'self'";
                 }
             }
+            if (where == nullptr && message->exportedPre &&
+                std::find(message->frameLocals.begin(), message->frameLocals.end(), site.local) != message->frameLocals.end()) {
+                where = site.statement;
+                why = "a 'pre' variable outlives the frame, kept for 'post' when another module runs the contract";
+            }
             const LocalInfo* root = find(site.local);
             for (const LocalInfo* other : tracked_) {
                 if (where != nullptr || find(other) != root) {

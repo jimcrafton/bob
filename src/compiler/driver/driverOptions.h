@@ -47,6 +47,8 @@ struct DriverOptions {
     std::string reflectMax = "invoke";
     // `--contracts=off` (design §5.6 item 3): removes plain pre/post checks; guards stay.
     bool contractsOff = false;
+    // `--error-traces=on|off` (design §5.6 item 4); unset: on at -O0, off otherwise.
+    std::optional<bool> errorTraces;
     bool compileOnly = false;
     bool verbose = false;
     bool showHelp = false;

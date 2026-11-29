@@ -333,6 +333,8 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 | `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool` or strings |
 | `set` | `s: set of: string := ["a"];`, `s: set;` | a bitmask when the element is an enum (above) |
 
+**Large values in code generation.** Fixed arrays and records are values, copied on assignment. When one is 256 bytes or more, the code generator turns storing it into memory operations (`codegenAggregates.cpp`): zeroing becomes `memset`, another constant a `memcpy` from read-only data, and a copy (`b := a`) a `memmove`. LLVM's instruction selector can't handle whole values of tens of kilobytes. Not yet: passing or returning one by value as a message parameter or result still crashes LLVM at -O0 for large sizes. Pass a `slice of: T` instead.
+
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
 - From the first store into a bare `array`/`dictionary`/`hashtable`/`set` local, field or `[array]` result: `add:`, `at:put:`, an assignment, or a returned value. Later stores must match.
@@ -668,10 +670,16 @@ Console printLine: "n = " + n printString;
 line := Console readLine;                                     # string?, nil at the end of input
 text := File readText: path ifFailed: { [e] return 2; };      # string; e: IoError
 log := File open: path mode: FileMode append ifFailed: { [e] … };
-log write: "entry\n";
+log write: "entry\n" ifFailed: { };
 buffer: array of: uint8 by: [0 to: 4095];
 n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
 spent := Clock nanosecondsToRun: { self work };
+
+msg load: path:string [int64] {
+    text := File readText: path;                              # a failure goes to the section
+    return text codepoints count;
+    error { [e] return e = IoError notFound ifTrue: { 0 } ifFalse: { -1 }; }
+}
 ```
 **Names.** `Console`, `Clock` and `File` are built-ins like `Cpu`. `File`, `IoError` and `FileMode` are created the first time a unit uses them, unless it declares those names itself (then its own wins).
 - `IoError` is an enum: `notFound accessDenied alreadyExists invalidUtf8 closed other`.
@@ -681,31 +689,35 @@ spent := Clock nanosecondsToRun: { self work };
   - `append`: create, every write goes to the end;
   - `readWrite`: an existing file.
 
-**Failures are values, never traps.** Every operation that can fail has two forms:
-- **plain:** answers an optional (`string?`, `[array of: uint8]?`, `File?`, `int64?`), or `bool` (true on success) when it has no result;
-- **`…ifFailed: { [e] … }`:** answers the plain result type. When the operation fails, the block runs with `e` (the `IoError`), and its value stands in for the result. The block may leave instead (`return`, `break`). Its parameter may be written `[e: IoError]`. It needs a block literal with one parameter (`sema.inlinedNeedsBlock`).
+**Failures are ordinary failures, never traps.** A `File` operation that can fail is a failing send with an `IoError` (an enum, so nothing allocates), handled like any other (see Error handling below):
+- `…ifFailed: { [e] … }` on the send, in the combined form (`File readText: p ifFailed: { … }`) or on a parenthesized send (`(File readText: p) ifFailed: { … }`, `f size ifFailed: { … }`). The parameter is optional and may be written `[e: IoError]`.
+- Or the message's `error { [e] … }` section, which can pass the failure on with `fail e`.
+- Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed:` is `sema.cannotFail`.
+- There are no plain forms answering an optional or a `bool`: one send means one thing wherever it's written. (`Console readLine`'s nil is the end of input, not a failure.)
 
-| Send | Result (plain form) | Notes |
+| Send | Result | Notes |
 |---|---|---|
 | `Console print: s`, `printLine: s`, `error: s` | — | stdout, stdout plus `"\n"`, stderr; never fail |
 | `Console readLine` | `string?` | One line of stdin without `\n`/`\r\n`; nil at the end. Invalid UTF-8 becomes U+FFFD. A console's input is converted from UTF-16 |
+| `Console writeTrace` | — | The current error-return trace to stderr; allocates nothing (see "Error-return traces") |
+| `Console trace` | `array of: TraceStep` | The same steps as values, oldest first; empty when traces are off |
 | `Clock nanoseconds` | `int64` | Monotonic, from an arbitrary start (QueryPerformanceCounter) |
 | `Clock wallNanoseconds` | `int64` | Since 1970-01-01 UTC |
 | `Clock nanosecondsToRun: { … }` | `int64` | The block is inlined |
-| `File readText: path` | `string?` | The whole file; not valid UTF-8 → `invalidUtf8` |
-| `File readBytes: path` | `[array of: uint8]?` | The whole file |
-| `File write: bytes to: path` | `bool` | Creates or truncates |
-| `File open: path mode: m` | `File?` | |
-| `f readInto: target` | `int64?` | Bytes read, 0 at the end. `target` is a fixed array of `uint8` (a variable: its bytes are written in place) or a `slice of: uint8` |
-| `f write: bytes` | `bool` | All of them |
-| `f seek: offset` | `bool` | From the start |
-| `f size` | `int64?` | No `ifFailed:` form |
+| `File readText: path` | `string`, fails | The whole file; not valid UTF-8 → `invalidUtf8` |
+| `File readBytes: path` | `array of: uint8`, fails | The whole file |
+| `File write: bytes to: path` | —, fails | Creates or truncates |
+| `File open: path mode: m` | `File`, fails | |
+| `f readInto: target` | `int64`, fails | Bytes read, 0 at the end. `target` is a fixed array of `uint8` (a variable: its bytes are written in place) or a `slice of: uint8` |
+| `f write: bytes` | —, fails | All of them |
+| `f seek: offset` | —, fails | From the start |
+| `f size` | `int64`, fails | |
 | `f isOpen` | `bool` | |
 | `f close` | — | |
 
 - **Bytes to write:** a `string`, an `array of: uint8`, a fixed array of `uint8`, or a `slice of: uint8`. An array literal there is bytes (`File write: [104, 105] to: p`). Anything else is `sema.typeMismatch`.
 - **Paths** are UTF-8 strings (converted to UTF-16 on Windows). An empty path is `notFound`.
-- **Closing.** A `File` is an object (`File?` is nil-able, it can sit in fields and containers). It has one private field, its handle. Its last release closes the handle, so files close deterministically, like RAII. `close` does it early.
+- **Closing.** A `File` is an object (it can sit in fields and containers, and `File?` is nil-able). It has one private field, its handle. Its last release closes the handle, so files close deterministically, like RAII. `close` does it early.
   - After `close`, and on a default-constructed `File`, every operation fails with `closed`.
   - Windows opens files shared for reading, so a second open for writing while one is held fails with `accessDenied`.
 - **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
@@ -714,7 +726,7 @@ spent := Clock nanosecondsToRun: { self work };
   - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds [int64]`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
   - `File` is `sema.platformHosted`.
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
-- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code comes back in a stack slot, and the result branches on it. The OS work is `platform.h`'s (`docs/porting.md`).
+- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed:` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
 ## Tasks and durations (design §10.4, stages 1–4)
 ```
@@ -1000,6 +1012,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[async]` and `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`).
 - **Recursion.** A message's failure is known once its first `fail` has been checked. A send in a cycle that runs before that is `sema.failureCycle`.
 - **Traps aren't failures.** Overflow, bounds and the other runtime checks stay fatal (design §5.6 item 4, decision 5).
+- **Built-in failing sends:** `File`'s operations fail with `IoError` (see "Console, File and Clock").
 
 **Code generation.** A message whose family fails (`slotFailureType`) takes a hidden last parameter, a pointer to the caller's slot `{ i1 failed, E error }`. Nothing unwinds. A send that can't fail (a non-failing member, called directly) still passes a slot but doesn't test it.
 - **The caller** clears `failed` before the call and tests it after.
@@ -1012,6 +1025,31 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed:` handler and bound local, and whether it goes to the section;
   - `SendKind::failureHandler` for the outer node of `send ifFailed: { … }`;
   - in Python, `Message.failure`.
+
+### Error-return traces (design §5.6 item 4, decision 1)
+A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:
+```
+v := parser term: 0 ifFailed: { [e]
+    Console writeTrace;          # to stderr, allocates nothing
+    -1
+};
+steps := Console trace;          # array of: TraceStep, oldest first
+```
+```
+bob: error trace, oldest first:
+  traces.bob:9:24 in 'Lexer next:': fails
+  traces.bob:17:20 in 'Parser term:': caught
+  traces.bob:18:25 in 'Parser term:': passes it on
+  traces.bob:25:18 in 'traces main:': caught
+```
+- **The steps.** Each step is recorded when the program reaches it:
+  - **`fails`:** a `fail` outside any handler starts a new trace. So does a `File` send that fails, its step naming the operation (`'File readText:'`).
+  - **`passes it on`:** a `fail` inside an `error { }` section or an `ifFailed:` block (`fail e`, or a converted error) continues the trace of the failure being handled.
+  - **`caught`:** a failing send whose failure reaches an `ifFailed:` block or the message's `error` section.
+- **`TraceStep`** is a built-in record, made on first use like `ContractFailure`: `kind: TraceKind` (`fails`, `passesOn`, `caught`), `line`, `column: int32`, `file`, `message: string`. `message` is where the step is (`'Lexer next:'`; a program's own messages are named with the program, `'traces main:'`). `file` is the source file's name without its directory.
+- **The build switch.** `--error-traces=on|off`, on by default at `-O0` and off at `-O1` and above (the user's call). When it's off nothing is recorded, `Console writeTrace` prints `bob: error traces are off in this build (compile with --error-traces=on)`, and `Console trace` answers an empty array. The setting belongs to each unit, so a module built without traces leaves its steps out of a traced program's trace.
+- **Limits.** Each thread has its own trace, holding the first 32 steps; `writeTrace` says how many more were dropped. A new failure replaces the trace, so a handler that runs other failing code before reading it sees the newer one.
+- **Code generation** (`recordTrace`, codegenFailures.cpp). Sema records a `TraceSite` per step in `SemanticModel::traceSites` (`noteTraceSite`). Codegen writes each as a private constant laid out as `TraceStep` (strings are immortal literals) and calls `bobTraceFail` (a `fails` step) or `bobTraceStep` with it on that path, after the failure is known, so a send that succeeds pays nothing. The runtime (`core/traces.cpp`) keeps pointers to the constants in a fixed buffer in the thread's state, the same per-thread record that names a pool worker's pool. `Console trace` copies the steps into a new array.
 
 ## Contracts (design §5.6 item 3)
 ```
@@ -1057,9 +1095,40 @@ bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
 - **`bobc --contracts=off`** removes every plain check in the unit. It never turns on what the source turned off.
 - A removed check isn't evaluated. When `post` is compiled but a plain `pre` isn't (a guard post), pre's statements still run for their locals, with its checks removed.
 
-**Overrides and protocols (partial):**
-- A `pre` on a message that overrides another, or that implements a protocol message, is `sema.preOnOverride`: it would demand more than the message it stands in for. An added `post` is allowed.
-- **Not yet:** contracts on protocol messages (`sema.unsupported`), and inheriting the base message's contract into overrides.
+**Protocols and overrides** (design §5.6 item 3, decision 6):
+```
+@[protocol] class Meter {
+    msg level [int32] { post { [r] check that: r >= 0; } }          # still a requirement
+    @[fails: MeterError] msg take: n:int32 [int32] {
+        pre { check that: n > 0; error { fail MeterError badAmount; } }
+    }
+}
+class Gauge implements Meter {
+    msg level [int32] { return value; }                              # Meter's post runs here
+    msg take: n:int32 [int32] { … post { [r] check that: r < 1000; } }   # and may add a post
+}
+```
+- **A protocol message whose body holds only `pre`/`post` sections** is still a requirement (`MessageInfo::contractOnly`, `isRequired`), not a default: a class that conforms must implement it. A protocol default (a real body) may have a contract too.
+- **Inherited contracts.** A class's instance message runs the contracts of the protocol messages it implements and of the messages it overrides, all the way up (`MessageInfo::inheritedContracts`: protocols first, then base classes from the root down). They're checked inside the message itself, so a direct send checks them as well as a send through the protocol or base class.
+- **Each contract is checked once, where it's written** (`self` is the protocol, or the base class). Its plain checks are on or off by that message's own `@[contracts:]` setting and the unit's `--contracts=off`. The trap report names the message the contract is written on (`'Meter level'`).
+- **A `pre` on an implementation or override** is `sema.preOnOverride`: it would demand more than the message it stands in for. An added `post` is allowed and runs along with the inherited ones.
+- **A guard in a protocol's contract** fails with the protocol message's declared `@[fails: T]` (`sema.protocolFailure` otherwise). An implementation or override that inherits a failing guard fails with that type too (`MessageInfo::contractFails`), so a direct send to it must handle the failure.
+- **Code generation.** The inherited contract's `self`, parameters and `[result]` share this function's slots. Its `pre` locals get slots of their own. Inherited `pre`s run before the message's own, and its own `post` runs before the inherited ones. A guard's `return` answers the stand-in result and skips the remaining posts.
+- **On a `@[shareable]` class** (design §10.4 decision 6). The implementation already holds the object's turn when it checks an inherited contract. The contract's sends to `self` go through the protocol (or the protocol's module), which takes the turn, so they would trap as re-entry. Instead, the message marks its turn around each inherited contract (`bobTurnContract`, +1 before and -1 after, also on a guard's early `return` or `fail`). While it's marked, a send back into the object from the owning thread runs nested (`BobTurn::contractDepth`, `nested`) instead of trapping. It's safe because a contract only reads, and pre and post run between the message's steps. Outside a contract, re-entry still traps.
+- **Across modules** (`codegenContracts.cpp`). An implementation in another module doesn't compile the protocol's contract itself. It calls functions that the protocol's own module compiled, so the check text, the trap's file and line, and the `@[contracts:]` / `--contracts=off` setting all stay with the unit that wrote the contract.
+  - **Which messages:** only protocol messages export their contracts. Classes are closed to their module (`sema.closedClass`), so an override is always in the same unit as the message it overrides.
+  - **The functions.** For every exported protocol message with a `pre` or `post`, its module defines:
+    - `<symbol>.pre`: `i32 (self, params…, frame, failure, resultOut)`;
+    - `<symbol>.post`: `i32 (self, params…, frame, [result,] failure, resultOut)`;
+    - `<symbol>.drop`: `void (frame)`, only when the frame isn't empty.
+
+    They exist whether or not the contract is switched on: switched off, they just answer "proceed", so the interface doesn't change with the setting.
+  - **The status** each pre/post function answers:
+    - `0`: proceed;
+    - `1`: a guard returned. Its stand-in result, owned, is in `*resultOut`, and the implementation returns it without running any post.
+    - `2`: a guard failed. The protocol's failure slot `{ i1, E }` holds the error, and the implementation copies it into its own slot and returns.
+  - **The frame.** pre's locals (`MessageInfo::frameLocals`, laid out by sema in `frameOffsets`, each slot at least a word so a closure's box pointer fits) live in a byte buffer of `frameSize` bytes that the implementation allocates in its own stack frame. It zeroes the buffer at entry, passes it to pre and post, and calls `drop` on every return. A heap object made in pre for one of these locals isn't placed on the stack: it would outlive pre.
+  - **The interface** writes `@[contract: "pre post fails", contractFrame: "<size> <align>"]` on the protocol message. `fails` means a guard can fail; `contractFrame` is left out when pre declares nothing. The importer reads these into `exportedPre`, `exportedPost`, `contractFails` and `frameSize`/`frameAlign`; the contract's source isn't in the `.bobi`.
 
 **Code generation.**
 - pre's statements come first in the function.

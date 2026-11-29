@@ -4,6 +4,7 @@
 // (analyzer.cpp, analyzerTypes.cpp, analyzerContainers.cpp). Not part of the
 // library's public interface; tools use analyzer.h and the SemanticModel.
 
+#include "abi.h"
 #include "analyzer.h"
 
 #include <functional>
@@ -44,6 +45,8 @@ struct FunctionContext {
     // `error { }` block (inGuard), whether its checks are compiled, and the guard.
     int contractPart = 0;
     bool inGuard = false;
+    // Inside an `ifFailed:` block: a `fail` there passes a failure on (error-return traces).
+    int inFailureHandler = 0;
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
     const LocalInfo* guardLocal = nullptr;
@@ -388,8 +391,13 @@ private:
     bool contractsOn(const MessageInfo* message);
     std::unordered_set<const Attribute*> reportedContracts_;
     void checkContractSection(MessageInfo* message, const ContractSection* section);
+    void collectInheritedContracts(MessageInfo* message);
+    void layOutContractFrame(MessageInfo* message, size_t first);
     const Type* checkContractCheck(const KeywordSend* send);
     const Type* contractFailureType();
+    const Type* traceStepType();
+    // Records a step of the error-return trace at `node` (design §5.6 item 4), when traces are on.
+    void noteTraceSite(const Node* node, abi::TraceKind kind);
     // A plain `pre`/`post` must not change anything: assigning a field (or `fail`, `return`) there.
     bool inPlainContract() const { return context_.contractPart != 0 && !context_.inGuard; }
     // Error handling (design §5.6 item 4, analyzerFailures.cpp).
@@ -408,6 +416,8 @@ private:
     // After a send of `target` is recorded: its failure goes to the enclosing
     // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
     void noteFailingSend(const Node* send, const MessageInfo* target);
+    // The same for a send that fails with `failure` without a target message (File's).
+    void noteFailure(const Node* send, const std::string& selector, const Type* failure);
     // Checks `send` with `checkSend` as the failing send that `handler` (an `ifFailed:`
     // argument) handles; answers the send's result type.
     const Type* checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
@@ -437,7 +447,7 @@ private:
     const Type* checkIoUnary(const UnarySend* send, const Type* receiver);
     const Type* checkIoKeyword(const KeywordSend* send, const Type* receiver);
     bool checkIoBytes(const Node* argument, const char* selector, bool writable);
-    void checkFailureBlock(const Node* argument, const std::string& selector, const Type* result);
+    const Type* checkFileKeyword(const KeywordSend* send, const Type* operand, const std::string& selector, const std::vector<Node*>& args);
     // Freestanding programs (design §6.4, analyzerHardware.cpp): `extends Platform`
     // hooks, their fixed signatures and allocation-free bodies, and the entry export.
     void declarePlatformHooks(const ExtendsDecl* decl);

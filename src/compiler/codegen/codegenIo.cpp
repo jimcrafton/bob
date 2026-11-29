@@ -1,19 +1,10 @@
 // Console, Clock and File (design §10.3): each send is a call into the runtime's
-// io.cpp. Failures come back as an IoError code in a stack slot; the plain forms
-// turn it into an optional or a bool, `…ifFailed:` branches to the block.
+// io.cpp. Failures come back as an IoError code in a stack slot and are handled
+// like any failing send's.
 
 #include "codegenInternal.h"
 
 namespace bob::codegen::detail {
-
-namespace {
-
-bool endsWithIfFailed(const std::string& selector)
-{
-    return selector.size() > 9 && selector.compare(selector.size() - 9, 9, "ifFailed:") == 0;
-}
-
-}
 
 std::pair<llvm::Value*, llvm::Value*> Generator::ioBytes(const Node* argument, bool writable)
 {
@@ -37,14 +28,15 @@ std::pair<llvm::Value*, llvm::Value*> Generator::ioBytes(const Node* argument, b
     return {builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), value, abi::stringBytesOffset), count};
 }
 
-// After a runtime call that set `errorSlot`: `success` builds the result on the
-// success path; a plain send wraps it (optional, or true for a send with none),
-// an `ifFailed:` send runs the block with the IoError on the other path.
-llvm::Value* Generator::emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,
+// After a runtime call that set `errorSlot` (0, or the IoError + 1): `success` builds
+// the result; on failure the IoError goes to the send's `ifFailed:` block or to the
+// message's error section, as for any failing send.
+llvm::Value* Generator::emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                       const std::function<llvm::Value*()>& success)
 {
     const Type* result = sema::canonical(send.resultType);
     bool hasValue = result->kind != TypeKind::voidType;
+    const sema::Failure* failure = model_.failureOf(node);
     llvm::Value* code = builder_.CreateLoad(builder_.getInt32Ty(), errorSlot, "ioError");
     llvm::BasicBlock* ok = llvm::BasicBlock::Create(context_, "io.ok", function_);
     llvm::BasicBlock* failed = llvm::BasicBlock::Create(context_, "io.failed", function_);
@@ -53,31 +45,33 @@ llvm::Value* Generator::emitIoOutcome(const sema::SendInfo& send, const BlockLit
 
     builder_.SetInsertPoint(ok);
     llvm::Value* value = success();
-    if (failBlock == nullptr && result->kind == TypeKind::boolType) {
-        value = builder_.getTrue();
-    }
-    else if (failBlock == nullptr && hasValue) {
-        value = makeOptional(builder_.getTrue(), value, result);
-    }
     llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     builder_.CreateBr(done);
 
     builder_.SetInsertPoint(failed);
+    // The failure starts in the runtime, so its trace starts at the send.
+    recordTrace(node, static_cast<int32_t>(abi::TraceKind::fails), "File " + send.op);
+    recordTrace(node);
+    llvm::Value* error = builder_.CreateSub(code, builder_.getInt32(1), "error");
     llvm::Value* fallback = nullptr;
-    if (failBlock != nullptr) {
-        const sema::LocalInfo* bound = model_.blockOf(failBlock)->params[0];
-        storeLocal(bound, builder_.CreateSub(code, builder_.getInt32(1)));
+    if (failure != nullptr && failure->handler != nullptr) {
+        if (failure->bound != nullptr) {
+            storeLocal(failure->bound, error);
+        }
         size_t mark = temporaries_.size();
         if (hasValue) {
-            fallback = emitInlinedBody(failBlock, result);
+            fallback = emitInlinedBody(failure->handler, result);
         }
         else {
-            emitStatements(failBlock->statements);
+            emitStatements(failure->handler->statements);
         }
         flushTemporaries(mark);
     }
-    else if (hasValue) {
-        fallback = result->kind == TypeKind::boolType ? static_cast<llvm::Value*>(builder_.getFalse()) : defaultValue(result);
+    else if (failure != nullptr && failure->toSection) {
+        enterErrorSection(error);
+    }
+    else {
+        builder_.CreateUnreachable();
     }
     llvm::BasicBlock* failEnd = builder_.GetInsertBlock();
     bool failLeaves = blockTerminated();
@@ -114,7 +108,6 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
         builder_.CreateStore(builder_.getInt32(0), slot);
         return slot;
     };
-    const BlockLiteral* failBlock = keyword != nullptr && endsWithIfFailed(op) ? static_cast<const BlockLiteral*>(keyword->arguments.back()) : nullptr;
 
     if (operand->kind == TypeKind::meta && operand->instance == model_.types.console()) {
         if (op == "readLine") {
@@ -122,6 +115,13 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
             llvm::Value* line = builder_.CreateCall(runtimeFunction("bobConsoleReadLine", ptr, {ptr}), {ok});
             llvm::Value* present = builder_.CreateICmpNE(builder_.CreateLoad(i32, ok), builder_.getInt32(0));
             return makeOptional(present, line, send.resultType);
+        }
+        if (op == "writeTrace") {
+            builder_.CreateCall(runtimeFunction("bobTraceWrite", voidType, {i32}), {builder_.getInt32(model_.errorTraces ? 1 : 0)});
+            return nullptr;
+        }
+        if (op == "trace") {
+            return emitTraceSteps();
         }
         int32_t stream = op == "error:" ? static_cast<int32_t>(abi::StreamId::error) : static_cast<int32_t>(abi::StreamId::out);
         builder_.CreateCall(runtimeFunction("bobConsoleWrite", voidType, {i32, ptr, i32}),
@@ -146,26 +146,26 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
 
     const sema::ClassInfo* file = model_.fileClass;
     const sema::FieldInfo* handleField = &file->fields[0];
-    std::string base = failBlock != nullptr ? op.substr(0, op.size() - 9) : op;
+    const std::string& base = op;
     if (operand->kind == TypeKind::meta) {
         llvm::AllocaInst* slot = errorSlot();
         if (base == "readText:" || base == "readBytes:") {
             llvm::Value* path = emitAs(keyword->arguments[0], string);
             llvm::Value* value = builder_.CreateCall(runtimeFunction("bobFileReadAll", ptr, {ptr, i32, ptr}),
                                                      {path, builder_.getInt32(base == "readText:" ? 1 : 0), slot});
-            return emitIoOutcome(send, failBlock, slot, [&] { return value; });
+            return emitIoOutcome(node, send, slot, [&] { return value; });
         }
         if (base == "write:to:") {
             auto [bytes, count] = ioBytes(keyword->arguments[0], false);
             llvm::Value* path = emitAs(keyword->arguments[1], string);
             builder_.CreateCall(runtimeFunction("bobFileWriteAll", voidType, {ptr, ptr, i64, ptr}), {path, bytes, count, slot});
-            return emitIoOutcome(send, failBlock, slot, [] { return nullptr; });
+            return emitIoOutcome(node, send, slot, [] { return nullptr; });
         }
         // open:mode:
         llvm::Value* path = emitAs(keyword->arguments[0], string);
         llvm::Value* mode = emitAs(keyword->arguments[1], model_.fileModeEnum->type);
         llvm::Value* handle = builder_.CreateCall(runtimeFunction("bobFileOpen", i64, {ptr, i32, ptr}), {path, mode, slot});
-        return emitIoOutcome(send, failBlock, slot, [&] {
+        return emitIoOutcome(node, send, slot, [&] {
             llvm::Value* object = builder_.CreateCall(allocFunction_, {classGlobals_.at(file)}, "file");
             builder_.CreateStore(handle, fieldAddress(object, handleField));
             builder_.CreateCall(initFunctions_.at(file), {object, builder_.getInt64(1)});
@@ -188,22 +188,22 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
     llvm::AllocaInst* slot = errorSlot();
     if (op == "size") {
         llvm::Value* size = builder_.CreateCall(runtimeFunction("bobFileSize", i64, {i64, ptr}), {handle, slot});
-        return emitIoOutcome(send, nullptr, slot, [&] { return size; });
+        return emitIoOutcome(node, send, slot, [&] { return size; });
     }
     if (base == "readInto:") {
         auto [bytes, count] = ioBytes(keyword->arguments[0], true);
         llvm::Value* read = builder_.CreateCall(runtimeFunction("bobFileRead", i64, {i64, ptr, i64, ptr}), {handle, bytes, count, slot});
-        return emitIoOutcome(send, failBlock, slot, [&] { return read; });
+        return emitIoOutcome(node, send, slot, [&] { return read; });
     }
     if (base == "write:") {
         auto [bytes, count] = ioBytes(keyword->arguments[0], false);
         builder_.CreateCall(runtimeFunction("bobFileWrite", voidType, {i64, ptr, i64, ptr}), {handle, bytes, count, slot});
-        return emitIoOutcome(send, failBlock, slot, [] { return nullptr; });
+        return emitIoOutcome(node, send, slot, [] { return nullptr; });
     }
     // seek:
     llvm::Value* offset = emitAs(keyword->arguments[0], model_.types.int64());
     builder_.CreateCall(runtimeFunction("bobFileSeek", voidType, {i64, i64, ptr}), {handle, offset, slot});
-    return emitIoOutcome(send, failBlock, slot, [] { return nullptr; });
+    return emitIoOutcome(node, send, slot, [] { return nullptr; });
 }
 
 }

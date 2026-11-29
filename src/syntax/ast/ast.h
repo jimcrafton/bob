@@ -476,6 +476,8 @@ std::vector<Property> propertiesOf(const Node* node);
 const ErrorSection* errorSectionOf(const MessageDecl* decl);
 // The `pre { }` or `post { }` section of a message body, or null.
 const ContractSection* contractSectionOf(const MessageDecl* decl, bool post);
+// A body holding `pre`/`post` sections and nothing else (a protocol requirement with a contract).
+bool isContractOnly(const MessageDecl* decl);
 // The guard's `error { }` inside a contract section's block, or null.
 const ErrorSection* guardOf(const ContractSection* section);
 

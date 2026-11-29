@@ -162,9 +162,13 @@ struct BobTable {
 // The turn of a @[shareable] object (design §10.4 decision 6), right after its
 // header: which thread is inside (`owner`, 0 = none) running which message, and
 // the threads and queued @[async] tasks waiting, first come first served.
+// While the owner checks a protocol's contract (`contractDepth`, design §5.6 item 3),
+// a send back into the object from its thread runs nested (`nested` counts them)
+// instead of trapping: a contract only reads, between the message's steps.
 struct BobTurn {
     volatile uint32_t guard;
-    uint32_t reserved;
+    uint16_t contractDepth;
+    uint16_t nested;
     volatile uint64_t owner;
     const char* running;
     struct BobTurnWaiter* head;

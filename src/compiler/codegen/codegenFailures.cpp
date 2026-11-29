@@ -43,6 +43,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     builder_.CreateBr(done);
 
     builder_.SetInsertPoint(failedBlock);
+    recordTrace(node);
     llvm::Value* error = builder_.CreateLoad(llvmType(errorType), builder_.CreateStructGEP(slotType, slot, 1), "error");
     llvm::Value* fallback = nullptr;
     if (failure.handler != nullptr) {
@@ -92,12 +93,69 @@ void Generator::enterErrorSection(llvm::Value* owned)
     builder_.CreateBr(errorBlock_);
 }
 
+void Generator::recordTrace(const Node* node, int32_t kind, const std::string& message)
+{
+    auto found = model_.errorTraces ? model_.traceSites.find(node->id) : model_.traceSites.end();
+    if (found == model_.traceSites.end()) {
+        return;
+    }
+    const sema::TraceSite& site = found->second;
+    kind = kind < 0 ? site.kind : kind;
+    auto key = std::make_pair(node->id, kind);
+    auto cached = traceSites_.find(key);
+    llvm::Constant* global = cached != traceSites_.end() ? cached->second : nullptr;
+    if (global == nullptr) {
+        llvm::Type* i32 = builder_.getInt32Ty();
+        llvm::Type* ptr = builder_.getPtrTy();
+        auto type = llvm::StructType::get(context_, {i32, i32, i32, ptr, ptr});
+        llvm::Constant* value = llvm::ConstantStruct::get(
+            type, {builder_.getInt32(static_cast<uint32_t>(kind)), builder_.getInt32(static_cast<uint32_t>(site.line)),
+                   builder_.getInt32(static_cast<uint32_t>(site.column)), stringLiteral(site.file),
+                   stringLiteral(message.empty() ? site.message : message)});
+        global = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, value, "trace.site");
+        traceSites_[key] = global;
+    }
+    bool starts = kind == static_cast<int32_t>(abi::TraceKind::fails);
+    builder_.CreateCall(runtimeFunction(starts ? "bobTraceFail" : "bobTraceStep", builder_.getVoidTy(), {builder_.getPtrTy()}), {global});
+}
+
+// `Console trace`: the current trace as an array of TraceStep, copied out of the runtime's buffer.
+llvm::Value* Generator::emitTraceSteps()
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    llvm::AllocaInst* slot = entryAlloca(ptr, "trace");
+    builder_.CreateStore(llvm::ConstantPointerNull::get(builder_.getPtrTy()), slot);
+    if (!model_.errorTraces) {
+        return builder_.CreateLoad(ptr, slot);
+    }
+    llvm::Value* count = builder_.CreateCall(runtimeFunction("bobTraceCount", i32, {}), {}, "steps");
+    llvm::BasicBlock* before = builder_.GetInsertBlock();
+    llvm::BasicBlock* loop = llvm::BasicBlock::Create(context_, "trace.loop", function_);
+    llvm::BasicBlock* body = llvm::BasicBlock::Create(context_, "trace.step", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "trace.done", function_);
+    builder_.CreateBr(loop);
+    builder_.SetInsertPoint(loop);
+    llvm::PHINode* index = builder_.CreatePHI(i32, 2, "i");
+    index->addIncoming(builder_.getInt32(0), before);
+    builder_.CreateCondBr(builder_.CreateICmpULT(index, count), body, done);
+    builder_.SetInsertPoint(body);
+    llvm::Value* step = builder_.CreateCall(runtimeFunction("bobTraceAt", ptr, {i32}), {index}, "step");
+    builder_.CreateCall(runtimeFunction("bobArrayPush", builder_.getVoidTy(), {ptr, ptr, ptr}),
+                        {slot, step, elementDescriptor(model_.traceStepRecord->type)});
+    index->addIncoming(builder_.CreateAdd(index, builder_.getInt32(1)), builder_.GetInsertBlock());
+    builder_.CreateBr(loop);
+    builder_.SetInsertPoint(done);
+    return builder_.CreateLoad(ptr, slot);
+}
+
 void Generator::emitFail(const FailStmt* statement)
 {
     const sema::Failure* failure = model_.failureOf(statement);
     if (failure == nullptr) {
         return;
     }
+    recordTrace(statement);
     if (failure->toSection) {
         llvm::Value* value = emitOwnedAs(statement->value, message_->sectionErrorType);
         enterErrorSection(value);
@@ -107,17 +165,67 @@ void Generator::emitFail(const FailStmt* statement)
     llvm::StructType* slotType = failureSlotType(message_->slotFailureType);
     builder_.CreateStore(value, builder_.CreateStructGEP(slotType, failureSlot_, 1));
     builder_.CreateStore(builder_.getTrue(), builder_.CreateStructGEP(slotType, failureSlot_, 0));
+    if (inContractFunction_ && block_ == nullptr) {
+        emitContractExit(ContractStatus::failed, nullptr);
+        return;
+    }
     const Type* returnType = message_->returnType;
     emitReturn(returnType->kind == TypeKind::voidType ? nullptr : defaultValue(returnType), false);
+}
+
+bool Generator::runsPost(const sema::MessageInfo* message)
+{
+    if (message->post != nullptr && message->postActive) {
+        return true;
+    }
+    for (const sema::MessageInfo* contract : message->inheritedContracts) {
+        if ((contract->post != nullptr && contract->postActive) || (contract->imported && contract->exportedPost)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Generator::beginContractTurn()
+{
+    if (message_->owner == nullptr || !message_->owner->isShareable || message_->self == nullptr || blockTerminated()) {
+        return;
+    }
+    llvm::Value* self = builder_.CreateLoad(builder_.getPtrTy(), slots_.at(message_->self), "self");
+    contractTurn_ = turnOf(self);
+    builder_.CreateCall(runtimeFunction("bobTurnContract", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getInt32Ty()}),
+                        {contractTurn_, builder_.getInt32(1)});
+}
+
+void Generator::endContractTurn()
+{
+    if (contractTurn_ == nullptr) {
+        return;
+    }
+    if (!blockTerminated()) {
+        builder_.CreateCall(runtimeFunction("bobTurnContract", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getInt32Ty()}),
+                            {contractTurn_, builder_.getInt32(static_cast<uint32_t>(-1))});
+    }
+    contractTurn_ = nullptr;
 }
 
 void Generator::emitPre(const sema::MessageInfo* message)
 {
     // A compiled post needs pre's locals, so pre's statements run then too (its checks only when it's compiled itself).
-    if (message->pre == nullptr || (!message->preActive && !message->postActive)) {
-        return;
+    auto run = [&](const sema::MessageInfo* owner) {
+        if (owner->imported && owner->exportedPre && !blockTerminated()) {
+            runImportedContract(owner, false);
+        }
+        else if (owner->pre != nullptr && (owner->preActive || owner->postActive) && !blockTerminated()) {
+            emitStatements(static_cast<const BlockLiteral*>(owner->pre->block)->statements);
+        }
+    };
+    for (const sema::MessageInfo* contract : message->inheritedContracts) {
+        beginContractTurn();
+        run(contract);
+        endContractTurn();
     }
-    emitStatements(static_cast<const BlockLiteral*>(message->pre->block)->statements);
+    run(message);
 }
 
 void Generator::emitPost(const sema::MessageInfo* message)
@@ -129,13 +237,28 @@ void Generator::emitPost(const sema::MessageInfo* message)
     // A guard's `return` inside the post returns for real.
     postBlock_ = nullptr;
     builder_.SetInsertPoint(block);
-    if (message->resultLocal != nullptr && resultSlot_ != nullptr) {
-        auto slot = slots_.find(message->resultLocal);
-        if (slot != slots_.end()) {
-            builder_.CreateStore(builder_.CreateLoad(resultSlot_->getAllocatedType(), resultSlot_), slot->second);
+    std::vector<const sema::MessageInfo*> owners{message};
+    owners.insert(owners.end(), message->inheritedContracts.begin(), message->inheritedContracts.end());
+    for (const sema::MessageInfo* owner : owners) {
+        if (owner->resultLocal != nullptr && resultSlot_ != nullptr) {
+            auto slot = slots_.find(owner->resultLocal);
+            if (slot != slots_.end()) {
+                builder_.CreateStore(builder_.CreateLoad(resultSlot_->getAllocatedType(), resultSlot_), slot->second);
+            }
         }
     }
-    emitStatements(static_cast<const BlockLiteral*>(message->post->block)->statements);
+    for (const sema::MessageInfo* owner : owners) {
+        if (owner != message) {
+            beginContractTurn();
+        }
+        if (owner->imported && owner->exportedPost && !blockTerminated()) {
+            runImportedContract(owner, true);
+        }
+        else if (owner->post != nullptr && owner->postActive && !blockTerminated()) {
+            emitStatements(static_cast<const BlockLiteral*>(owner->post->block)->statements);
+        }
+        endContractTurn();
+    }
     if (!blockTerminated()) {
         releaseLocals();
         if (resultSlot_ != nullptr) {

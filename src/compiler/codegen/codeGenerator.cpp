@@ -48,6 +48,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
             emitMessage(message.get());
         }
     }
+    emitExportedContracts();
     for (const auto& info : model_.classes) {
         emitClass(info.get());
     }
@@ -60,6 +61,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     else if (model_.program.main != nullptr) {
         emitEntryPoint();
     }
+    lowerLargeAggregates(*module_);
     return std::move(module_);
 }
 
@@ -692,7 +694,13 @@ void Generator::flushTemporaries(size_t mark)
 
 void Generator::releaseLocals()
 {
+    for (const auto& [contract, frame] : contractFrames_) {
+        builder_.CreateCall(contractFunction(contract, 2), {frame});
+    }
     for (const auto& [local, slot] : slots_) {
+        if (frameLocals_.count(local) != 0) {
+            continue;
+        }
         if (isBoxed(local)) {
             // The box releases the value when the last closure sharing it lets go.
             builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot)});
@@ -712,6 +720,15 @@ void Generator::emitReturn(llvm::Value* value, bool runPost)
     waitForGroups(0, true);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
+    }
+    if (inContractFunction_ && block_ == nullptr) {
+        emitContractExit(ContractStatus::returned, value);
+        return;
+    }
+    // A guard leaving the message from an inherited contract: the turn is no longer in it.
+    if (contractTurn_ != nullptr && block_ == nullptr) {
+        builder_.CreateCall(runtimeFunction("bobTurnContract", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getInt32Ty()}),
+                            {contractTurn_, builder_.getInt32(static_cast<uint32_t>(-1))});
     }
     // The message's post checks the result before the locals are released (emitPost).
     if (runPost && postBlock_ != nullptr && block_ == nullptr) {
@@ -740,6 +757,11 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     loops_.clear();
     groups_.clear();
     temporaries_.clear();
+    contractFrames_.clear();
+    frameLocals_.clear();
+    inContractFunction_ = false;
+    contractResult_ = nullptr;
+    contractTurn_ = nullptr;
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     createSlots(locals);
     stackSlots_.clear();
@@ -992,13 +1014,39 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         }
     }
 
+    // An inherited contract was checked as its own message: its self, parameters and
+    // result are this message's, its pre's locals get slots here.
+    for (const sema::MessageInfo* contract : message->inheritedContracts) {
+        if (contract->imported) {
+            openImportedContract(contract);
+            continue;
+        }
+        std::vector<sema::LocalInfo*> own;
+        for (sema::LocalInfo* local : contract->locals) {
+            auto position = std::find(contract->params.begin(), contract->params.end(), local);
+            if (local == contract->self) {
+                slots_[local] = slots_.at(message->self);
+            }
+            else if (position != contract->params.end()) {
+                auto slot = slots_.find(message->params[static_cast<size_t>(position - contract->params.begin())]);
+                if (slot != slots_.end()) {
+                    slots_[local] = slot->second;
+                }
+            }
+            else {
+                own.push_back(local);
+            }
+        }
+        createSlots(own);
+    }
+
     failureSlot_ = message->slotFailureType != nullptr ? function_->getArg(static_cast<unsigned>(function_->arg_size() - 1)) : nullptr;
     errorBlock_ = message->errorSection != nullptr && message->sectionErrorType != nullptr
                       ? llvm::BasicBlock::Create(context_, "error.section", function_)
                       : nullptr;
     postBlock_ = nullptr;
     resultSlot_ = nullptr;
-    if (message->post != nullptr && message->postActive) {
+    if (runsPost(message)) {
         postBlock_ = llvm::BasicBlock::Create(context_, "post", function_);
         if (message->returnType->kind != TypeKind::voidType) {
             resultSlot_ = entryAlloca(llvmType(message->returnType), "result.slot");
@@ -1911,6 +1959,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::BasicBlock* savedErrorBlock = errorBlock_;
     failureSlot_ = nullptr;
     errorBlock_ = nullptr;
+    auto savedFrames = std::move(contractFrames_);
+    contractFrames_.clear();
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
 
     const Type* blockType = info->type;
@@ -1944,6 +1994,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     stackSlots_ = std::move(savedStack);
     failureSlot_ = savedFailureSlot;
     errorBlock_ = savedErrorBlock;
+    contractFrames_ = std::move(savedFrames);
     builder_.restoreIP(savedPoint);
     return function;
 }

@@ -52,6 +52,24 @@ private:
 bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
 uint32_t runningTasks();
 
+// The error-return trace (design §5.6 item 4, traces.cpp): the steps of the current
+// thread's latest failure, oldest first. A step is a compiler-made constant laid out as
+// the TraceStep record { kind, line, column: int32; file, message: string }.
+struct TraceSite {
+    int32_t kind;
+    int32_t line;
+    int32_t column;
+    void* file;
+    void* message;
+};
+constexpr uint32_t traceCapacity = 32;
+struct BobTrace {
+    uint32_t count;
+    uint32_t dropped;
+    const TraceSite* steps[traceCapacity];
+};
+BobTrace* currentTrace();
+
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);
 uint64_t elementHash(const BobElementType* type, const void* element);

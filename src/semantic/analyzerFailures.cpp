@@ -23,6 +23,52 @@ std::string messageName(const MessageInfo* message)
     return message->selector;
 }
 
+std::string baseName(const std::string& path)
+{
+    size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+}
+
+void Analyzer::noteTraceSite(const Node* node, abi::TraceKind kind)
+{
+    if (!options_.errorTraces || options_.source == nullptr || context_.message == nullptr) {
+        return;
+    }
+    LineColumn where = options_.source->lineColumn(node->range.begin);
+    TraceSite site;
+    site.kind = static_cast<int32_t>(kind);
+    site.file = baseName(options_.source->path());
+    site.line = static_cast<int32_t>(where.line);
+    site.column = static_cast<int32_t>(where.column);
+    const MessageInfo* message = context_.message;
+    site.message = message->owner == nullptr && message->extension == nullptr ? model_.program.name + " " + message->selector : messageName(message);
+    model_.traceSites[node->id] = std::move(site);
+}
+
+const Type* Analyzer::traceStepType()
+{
+    if (model_.traceStepRecord == nullptr) {
+        model_.traceKindEnum = builtinEnum("TraceKind", abi::traceKindNames, std::size(abi::traceKindNames));
+        auto record = std::make_unique<RecordInfo>();
+        record->name = "TraceStep";
+        record->type = types_.addRecord(record.get());
+        // In the runtime's TraceSite order: the trace's constants are read as these records.
+        const std::pair<const char*, const Type*> fields[] = {{"kind", model_.traceKindEnum->type}, {"line", types_.int32()},
+                                                              {"column", types_.int32()},          {"file", types_.string()},
+                                                              {"message", types_.string()}};
+        for (const auto& [name, type] : fields) {
+            FieldInfo field;
+            field.name = name;
+            field.type = type;
+            field.index = static_cast<uint32_t>(record->fields.size());
+            record->fields.push_back(field);
+        }
+        record->resolved = true;
+        model_.traceStepRecord = std::move(record);
+    }
+    return model_.traceStepRecord->type;
 }
 
 bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumulatedSite, const Type* type, const Node* site,
@@ -59,6 +105,11 @@ void Analyzer::checkFail(const FailStmt* statement)
     }
     // A guard's `fail` leaves the message directly, not through the body's error section.
     bool toSection = message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0;
+    // In a handler, `fail` carries on the trace of the failure being handled.
+    bool passesOn = context_.inErrorSection || context_.inFailureHandler > 0;
+    if (context_.contractPart != 0) {
+        message->contractFails = true;
+    }
     const Type*& accumulated = toSection ? message->sectionErrorType : message->failureType;
     const ast::Node*& site = toSection ? message->sectionErrorSite : message->failureSite;
     bool objectError = accumulated != nullptr && isClass(accumulated);
@@ -85,6 +136,7 @@ void Analyzer::checkFail(const FailStmt* statement)
             return;
         }
         model_.failures[statement->id] = Failure{message->failureType, nullptr, nullptr, false};
+        noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
         return;
     }
     std::string what = toSection ? "the body of '" + messageName(message) + "'" : "'" + messageName(message) + "'";
@@ -92,6 +144,7 @@ void Analyzer::checkFail(const FailStmt* statement)
         return;
     }
     model_.failures[statement->id] = Failure{type, nullptr, nullptr, toSection};
+    noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
 }
 
 bool Analyzer::isErrorType(const Type* type) const
@@ -204,12 +257,17 @@ void Analyzer::noteFailingSend(const Node* send, const MessageInfo* target)
     if (failure == nullptr) {
         return;
     }
+    noteFailure(send, target->selector, failure);
+}
+
+void Analyzer::noteFailure(const Node* send, const std::string& selector, const Type* failure)
+{
     if (send == handledSend_) {
         handledFailure_ = failure;
         return;
     }
     MessageInfo* message = context_.message;
-    std::string sent = "'" + target->selector + "' can fail with '" + typeName(failure) + "'";
+    std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
     if (context_.block != nullptr || message == nullptr) {
         error(send, "sema.unhandledFailure",
               sent + ", and this block runs as its own function, so the failure can't reach the message's 'error' section; handle it here "
@@ -219,6 +277,7 @@ void Analyzer::noteFailingSend(const Node* send, const MessageInfo* target)
     if (message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0) {
         if (mergeFailure(message->sectionErrorType, message->sectionErrorSite, failure, send, "the body of '" + messageName(message) + "'")) {
             model_.failures[send->id] = Failure{failure, nullptr, nullptr, true};
+            noteTraceSite(send, abi::TraceKind::caught);
         }
         return;
     }
@@ -293,6 +352,7 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
         info->params.push_back(bound);
         model_.localRefs[param->id] = bound;
     }
+    ++context_.inFailureHandler;
     if (result == types_.voidType()) {
         checkStatements(literal->statements);
         remember(literal, types_.voidType());
@@ -304,8 +364,10 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
             requireAssignable(argument, value, result, "produce");
         }
     }
+    --context_.inFailureHandler;
     popScope();
     model_.failures[failingSend->id] = Failure{failure, literal, bound, false};
+    noteTraceSite(failingSend, abi::TraceKind::caught);
 }
 
 void Analyzer::checkErrorSection(MessageInfo* message)

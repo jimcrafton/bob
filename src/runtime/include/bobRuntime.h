@@ -105,6 +105,9 @@ bool bobTasksQuiesce();
 // outside enters and leaves around the call; an @[async] one queues a task.
 void bobTurnEnter(void* turn, const char* what);
 void bobTurnLeave(void* turn);
+// Around a protocol's contract checked inside the object's own message (+1, then -1):
+// a send back into the object from its thread meanwhile runs nested instead of trapping.
+void bobTurnContract(void* turn, int32_t delta);
 void* bobTaskStartOn(void* turn, const char* what, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
                      const BobElementType* resultType);
 // @[mutex] fields (design §10.4 decision 7): `mutex` is the field's BobMutex, `name` the

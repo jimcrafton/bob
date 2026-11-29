@@ -127,6 +127,13 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
             }
             options.contractsOff = value == "off";
         }
+        else if (arg.starts_with("--error-traces=")) {
+            std::string_view value = arg.substr(std::string_view("--error-traces=").size());
+            if (value != "off" && value != "on") {
+                return "--error-traces takes off or on, not '" + std::string(value) + "'";
+            }
+            options.errorTraces = value == "on";
+        }
         else if (arg.starts_with("-")) {
             return "unknown option '" + std::string(arg) + "'";
         }
@@ -200,6 +207,8 @@ const char* driverUsage()
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"
            "  --contracts=off|on      off removes plain pre/post checks (guards stay); on (default) keeps them\n"
+           "  --error-traces=on|off   record where each failure starts and passes on, for 'Console writeTrace'\n"
+           "                          and 'Console trace' (default: on at -O0, off at -O1 and above)\n"
            "  --syntax-only           parse a .bob file and report errors, nothing else\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"

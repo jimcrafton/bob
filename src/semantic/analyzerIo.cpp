@@ -1,7 +1,6 @@
 // Console, Clock and File (design §10.3). They're built-in names like `Cpu`, so a
-// unit's own declaration of the same name wins. Failures are values: a plain send
-// answers an optional (or bool), and `…ifFailed: { [e] … }` runs the block with
-// the IoError instead, its value standing in for the result.
+// unit's own declaration of the same name wins. File's failing sends fail with an
+// IoError through the general error handling (design §5.6 item 4).
 
 #include "abi.h"
 #include "analyzerInternal.h"
@@ -10,14 +9,22 @@ namespace bob::sema::detail {
 
 namespace {
 
-const char* const consoleMessages = "print:, printLine:, error: and readLine";
+const char* const consoleMessages = "print:, printLine:, error:, readLine, writeTrace and trace";
 const char* const clockMessages = "nanoseconds, wallNanoseconds and nanosecondsToRun:";
-const char* const fileClassMessages = "readText:, readBytes:, write:to: and open:mode: (each also with ifFailed:)";
-const char* const fileMessages = "readInto:, write:, seek: (each also with ifFailed:), size, isOpen and close";
+const char* const fileClassMessages = "readText:, readBytes:, write:to: and open:mode:";
+const char* const fileMessages = "readInto:, write:, seek:, size, isOpen and close";
 
 bool endsWithIfFailed(const std::string& selector)
 {
     return selector.size() > 9 && selector.compare(selector.size() - 9, 9, "ifFailed:") == 0;
+}
+
+bool fileUnderstands(bool classSide, const std::string& selector)
+{
+    if (classSide) {
+        return selector == "readText:" || selector == "readBytes:" || selector == "write:to:" || selector == "open:mode:";
+    }
+    return selector == "readInto:" || selector == "write:" || selector == "seek:";
 }
 
 }
@@ -108,43 +115,46 @@ bool Analyzer::checkIoBytes(const Node* argument, const char* selector, bool wri
     return true;
 }
 
-// `{ [e] … }`: e is the IoError. For a send with a result the block's value stands
-// in for it, unless the block leaves (return, break).
-void Analyzer::checkFailureBlock(const Node* argument, const std::string& selector, const Type* result)
+// A File send that fails, fails with an IoError like any failing message (design §5.6 item 4).
+const Type* Analyzer::checkFileKeyword(const KeywordSend* send, const Type* operand, const std::string& selector, const std::vector<Node*>& args)
 {
-    auto literal = nodeCast<BlockLiteral>(argument);
-    if (literal == nullptr || literal->params.size() != 1) {
-        check(argument, nullptr);
-        error(argument, "sema.inlinedNeedsBlock", "'" + selector + "' needs a block literal with one parameter, the IoError, such as '{ [e] ... }'");
-        return;
-    }
-    ensureIoType("IoError", nullptr);
-    const Type* errorType = model_.ioErrorEnum->type;
-    auto param = static_cast<const BlockParam*>(literal->params[0]);
-    if (param->type != nullptr) {
-        const Type* declared = resolveType(param->type);
-        if (declared != types_.error() && canonical(declared) != errorType) {
-            error(param, "sema.typeMismatch", "the block's parameter is the 'IoError'");
+    bool classSide = operand->kind == TypeKind::meta;
+    const Type* result = nullptr;
+    if (classSide) {
+        if (selector == "readText:" || selector == "readBytes:") {
+            checkArgument(args[0], types_.string());
+            result = selector == "readText:" ? types_.string() : types_.arrayOf(types_.uint8());
+        }
+        else if (selector == "write:to:") {
+            checkIoBytes(args[0], "write:to:", false);
+            checkArgument(args[1], types_.string());
+            result = types_.voidType();
+        }
+        else if (selector == "open:mode:") {
+            checkArgument(args[0], types_.string());
+            ensureIoType("FileMode", nullptr);
+            checkArgument(args[1], model_.fileModeEnum->type);
+            result = model_.fileClass->type;
         }
     }
-    BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
-    LocalInfo* local = declareLocal(param->name, errorType, param, param->range);
-    local->readOnly = true;
-    info->params.push_back(local);
-    model_.localRefs[param->id] = local;
-    if (result == types_.voidType()) {
-        checkStatements(literal->statements);
-        popScope();
-        remember(literal, types_.voidType());
-        return;
+    else if (selector == "readInto:") {
+        checkIoBytes(args[0], "readInto:", true);
+        result = types_.int64();
     }
-    const Type* value = checkBlockValue(literal->statements, result, false);
-    popScope();
-    remember(literal, value);
-    if (!alwaysReturns(literal->statements)) {
-        requireAssignable(argument, value, result, "produce");
+    else if (selector == "write:") {
+        checkIoBytes(args[0], "write:", false);
+        result = types_.voidType();
     }
+    else if (selector == "seek:") {
+        checkArgument(args[0], types_.int64());
+        result = types_.voidType();
+    }
+    if (result == nullptr) {
+        return nullptr;
+    }
+    addSend(send, SendKind::ioOperation, selector, operand, result);
+    noteFailure(send, selector, model_.ioErrorEnum->type);
+    return result;
 }
 
 const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
@@ -153,6 +163,16 @@ const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
     if (receiver->kind == TypeKind::meta && receiver->instance == types_.console()) {
         if (selector == "readLine") {
             const Type* result = types_.optionalOf(types_.string());
+            addSend(send, SendKind::ioOperation, selector, receiver, result);
+            return result;
+        }
+        // The current error-return trace (design §5.6 item 4): written to standard error, or as values.
+        if (selector == "writeTrace") {
+            addSend(send, SendKind::ioOperation, selector, receiver, types_.voidType());
+            return types_.voidType();
+        }
+        if (selector == "trace") {
+            const Type* result = types_.arrayOf(traceStepType());
             addSend(send, SendKind::ioOperation, selector, receiver, result);
             return result;
         }
@@ -172,9 +192,11 @@ const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
     }
     const Type* result = nullptr;
     if (selector == "size") {
-        result = types_.optionalOf(types_.int64());
+        addSend(send, SendKind::ioOperation, selector, model_.fileClass->type, types_.int64());
+        noteFailure(send, selector, model_.ioErrorEnum->type);
+        return types_.int64();
     }
-    else if (selector == "isOpen") {
+    if (selector == "isOpen") {
         result = types_.boolType();
     }
     else if (selector == "close") {
@@ -230,53 +252,19 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
         return done(types_.int64());
     }
 
-    bool failing = endsWithIfFailed(selector);
-    std::string base = failing ? selector.substr(0, selector.size() - 9) : selector;
-    const Type* bytesArray = types_.arrayOf(types_.uint8());
-    const Type* result = nullptr;
-    if (isFileClass) {
-        if (base == "readText:" || base == "readBytes:") {
-            checkArgument(args[0], types_.string());
-            result = base == "readText:" ? types_.string() : bytesArray;
-        }
-        else if (base == "write:to:") {
-            checkIoBytes(args[0], "write:to:", false);
-            checkArgument(args[1], types_.string());
-            result = types_.voidType();
-        }
-        else if (base == "open:mode:") {
-            checkArgument(args[0], types_.string());
-            ensureIoType("FileMode", nullptr);
-            checkArgument(args[1], model_.fileModeEnum->type);
-            result = model_.fileClass->type;
-        }
-        else {
-            return unknown("File", fileClassMessages);
+    const Type* operand = isFile ? model_.fileClass->type : receiver;
+    if (const Type* result = checkFileKeyword(send, operand, selector, args)) {
+        return result;
+    }
+    // `File readText: p ifFailed: { [e] … }`: readText:, handled.
+    if (endsWithIfFailed(selector) && args.size() >= 2) {
+        std::string prefix = selector.substr(0, selector.size() - 9);
+        if (fileUnderstands(isFileClass, prefix)) {
+            std::vector<Node*> head(args.begin(), args.end() - 1);
+            return checkHandledSend(send, args.back(), prefix, [&]() { return checkFileKeyword(send, operand, prefix, head); });
         }
     }
-    else {
-        if (base == "readInto:") {
-            checkIoBytes(args[0], "readInto:", true);
-            result = types_.int64();
-        }
-        else if (base == "write:") {
-            checkIoBytes(args[0], "write:", false);
-            result = types_.voidType();
-        }
-        else if (base == "seek:") {
-            checkArgument(args[0], types_.int64());
-            result = types_.voidType();
-        }
-        else {
-            return unknown("File", fileMessages);
-        }
-    }
-    if (failing) {
-        checkFailureBlock(args.back(), selector, result);
-        return done(result);
-    }
-    // Without a failure block: an optional result, or true when a send with none succeeds.
-    return done(result == types_.voidType() ? types_.boolType() : types_.optionalOf(result));
+    return unknown("File", isFileClass ? fileClassMessages : fileMessages);
 }
 
 }
