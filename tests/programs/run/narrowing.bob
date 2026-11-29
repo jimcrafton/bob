@@ -15,10 +15,6 @@ program narrowing, 0.1.0
     record Node { value: int32; next: [pointer to: Node]?; }
 
     extends narrowing {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         # The walk the syntax review asked for: no ifNotNil: inside the loop.
         @[static] msg sum: list:Link? -> int32 {
             total := 0;
@@ -72,15 +68,13 @@ program narrowing, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             c := Link value: 3 next: nil;
             b := Link value: 2 next: c;
             a := Link value: 1 next: b;
-            failures := failures + (self check: (self sum: a) = 6 id: 1);
-            failures := failures + (self check: (self sum: nil) = 0 id: 2);
-            failures := failures + (self check: (self first: a) = 1 id: 3);
-            failures := failures + (self check: (self first: nil) = -1 id: 4);
+            check that: (self sum: a) = 6;
+            check that: (self sum: nil) = 0;
+            check that: (self first: a) = 1;
+            check that: (self first: nil) = -1;
 
             n3: Node;
             n3.value := 30;
@@ -91,14 +85,14 @@ program narrowing, 0.1.0
             @[unsafe] {
                 n2.next := n3 address;
                 n1.next := n2 address;
-                failures := failures + (self check: (self length: n1 address) = 60 id: 5);
+                check that: (self length: n1 address) = 60;
             }
 
-            failures := failures + (self check: (self plusOne: 41) = 42 id: 6);
-            failures := failures + (self check: (self plusOne: nil) = 0 id: 7);
-            failures := failures + (self check: (self describe: "hello") = 5 id: 8);
-            failures := failures + (self check: (self describe: nil) = 0 id: 9);
-            failures := failures + (self check: (self later: a) = 2 id: 10);
+            check that: (self plusOne: 41) = 42;
+            check that: (self plusOne: nil) = 0;
+            check that: (self describe: "hello") = 5;
+            check that: (self describe: nil) = 0;
+            check that: (self later: a) = 2;
 
             # A record optional: field reads and writes go to the payload.
             p: Point? := nil;
@@ -106,7 +100,7 @@ program narrowing, 0.1.0
                 p := Point x: 1 y: 2;
             }
             p.x := p.x + 10;
-            failures := failures + (self check: (p.x = 11) and (p.y = 2) id: 11);
+            check that: (p.x = 11) and (p.y = 2);
 
             # `else`, `not`, `or`, and re-narrowing by assignment.
             maybe: Link? := nil;
@@ -117,26 +111,26 @@ program narrowing, 0.1.0
             else {
                 got := maybe value;
             }
-            failures := failures + (self check: got = 1 id: 12);
+            check that: got = 1;
             maybe := b;
             if (maybe = nil) not {
                 got := maybe value;
             }
-            failures := failures + (self check: got = 2 id: 13);
-            failures := failures + (self check: (maybe = nil) or (maybe value = 2) id: 14);
+            check that: got = 2;
+            check that: (maybe = nil) or (maybe value = 2);
 
             # A copy of a narrowed variable keeps the optional type and starts narrowed.
             copy := maybe;
-            failures := failures + (self check: copy value = 2 id: 15);
+            check that: copy value = 2;
             copy := nil;
-            failures := failures + (self check: copy = nil id: 16);
+            check that: copy = nil;
 
             # A string optional narrowed, then used as a string.
             name: string? := "bob";
             if name <> nil {
-                failures := failures + (self check: name + "!" = "bob!" id: 17);
+                check that: name + "!" = "bob!";
             }
-            return failures;
+            return 0;
         }
     }
 }

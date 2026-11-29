@@ -32,43 +32,37 @@ program blocks, 0.1.0
             return -1;
         }
 
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
-            failures := failures + (self check: (self apply: { [n] n * 2 } to: 21) = 42 id: 1);
+            check that: (self apply: { [n] n * 2 } to: 21) = 42;
 
             total := 0;
             self upTo: 4 each: { [k] total := total + k; };
-            failures := failures + (self check: total = 10 id: 2);
+            check that: total = 10;
 
-            failures := failures + (self check: (self twice: { [n] n + 3 } on: 1) = 7 id: 3);
-            failures := failures + (self check: (self combine: 6 with: 7 using: { [a, b] a * b }) = 42 id: 4);
+            check that: (self twice: { [n] n + 3 } on: 1) = 7;
+            check that: (self combine: 6 with: 7 using: { [a, b] a * b }) = 42;
 
             sq := { [i: int32] i * i };
-            failures := failures + (self check: (sq value: 9) = 81 id: 5);
+            check that: (sq value: 9) = 81;
 
             counter := 0;
             bump: block := { counter := counter + 1; };
             bump value;
             bump value;
-            failures := failures + (self check: counter = 2 id: 6);
+            check that: counter = 2;
 
             outer := 5;
             nested := { [x: int32] ({ [y: int32] y + outer } value: x) * 2 };
-            failures := failures + (self check: (nested value: 1) = 12 id: 7);
+            check that: (nested value: 1) = 12;
 
             m := (outer > 3) ifTrue: { 100 } ifFalse: { 200 };
-            failures := failures + (self check: m = 100 id: 8);
+            check that: m = 100;
 
-            failures := failures + (self check: (self firstAbove: 50) = 8 id: 9);
+            check that: (self firstAbove: 50) = 8;
 
             reps := 0;
             3 timesRepeat: { reps := reps + 2; };
-            failures := failures + (self check: reps = 6 id: 10);
+            check that: reps = 6;
 
             hits := 0;
             1 to: 10 do: { [i]
@@ -77,9 +71,9 @@ program blocks, 0.1.0
                 };
                 hits := hits + 1;
             };
-            failures := failures + (self check: hits = 4 id: 11);
+            check that: hits = 4;
 
-            return failures;
+            return 0;
         }
     }
 }

@@ -65,10 +65,6 @@ program contracts, 0.1.0
     }
 
     extends contracts {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg where: n:int32 -> int32 {
             r := 0;
             s: Stack;
@@ -77,19 +73,18 @@ program contracts, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
             s: Stack;
-            failures := failures + (self check: (s push: 5) = 1 and (s push: 6) = 2 id: 1);
-            failures := failures + (self check: (s pop ifFailed: { -1 }) = 6 id: 2);
-            failures := failures + (self check: (s pop ifFailed: { -1 }) = 5 id: 3);
-            failures := failures + (self check: (s pop ifFailed: { -1 }) = -1 id: 4);
-            failures := failures + (self check: s peekOr = -1 id: 5);
+            check that: (s push: 5) = 1 and (s push: 6) = 2;
+            check that: (s pop ifFailed: { -1 }) = 6;
+            check that: (s pop ifFailed: { -1 }) = 5;
+            check that: (s pop ifFailed: { -1 }) = -1;
+            check that: s peekOr = -1;
             s push: 9;
-            failures := failures + (self check: s peekOr = 9 and s allSmall id: 6);
-            failures := failures + (self check: (self where: 0) = 7 id: 7);
+            check that: s peekOr = 9 and s allSmall;
+            check that: (self where: 0) = 7;
             lenient: Lenient;
-            failures := failures + (self check: (lenient take: 3) = 3 and (lenient guarded: 3) = 0 and (lenient guarded: 300) = 300 id: 8);
-            return failures;
+            check that: (lenient take: 3) = 3 and (lenient guarded: 3) = 0 and (lenient guarded: 300) = 300;
+            return 0;
         }
     }
 }

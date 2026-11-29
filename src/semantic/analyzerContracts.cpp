@@ -252,18 +252,17 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
 
 const Type* Analyzer::checkContractCheck(const KeywordSend* send)
 {
-    if (context_.contractPart == 0 || context_.inGuard) {
+    if (context_.inGuard) {
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
         }
-        error(send->receiver, "sema.checkOutsideContract",
-              context_.inGuard ? "a guard's 'error' block runs once a check is false; it can't 'check that:' itself"
-                               : "'check that:' only exists inside a message's 'pre { }' and 'post { }' sections");
+        error(send->receiver, "sema.checkOutsideContract", "a guard's 'error' block runs once a check is false; it can't 'check that:' itself");
         return types_.error();
     }
     checkCondition(send->arguments[0], "check that:");
     ContractCheck info;
     info.isPost = context_.contractPart == 2;
+    info.inBody = context_.contractPart == 0;
     if (send->arguments.size() == 2) {
         auto because = nodeCast<StringLiteral>(send->arguments[1]);
         if (because == nullptr) {
@@ -284,10 +283,16 @@ const Type* Analyzer::checkContractCheck(const KeywordSend* send)
         info.line = where.line;
         info.column = where.column;
     }
-    info.message = contractMessageName(context_.message);
-    info.enabled = context_.checksEnabled;
-    info.guard = context_.guardBlock;
-    info.bound = context_.guardLocal;
+    info.message = context_.message != nullptr ? contractMessageName(context_.message) : "";
+    if (info.inBody) {
+        // An assertion obeys the same switches as a plain contract check.
+        info.enabled = context_.message == nullptr || contractsOn(context_.message);
+    }
+    else {
+        info.enabled = context_.checksEnabled;
+        info.guard = context_.guardBlock;
+        info.bound = context_.guardLocal;
+    }
     model_.contractChecks[send->id] = std::move(info);
     addSend(send, SendKind::contractCheck, send->selector, types_.boolType(), types_.voidType());
     return types_.voidType();

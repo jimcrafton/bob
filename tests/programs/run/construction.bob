@@ -43,47 +43,41 @@ program construction, 0.1.0
     }
 
     extends construction {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             log: Log;
             b := Base log: log;
-            failures := failures + (self check: b size = 5 and b doubled = 10 and log steps = 1 id: 1);
+            check that: b size = 5 and b doubled = 10 and log steps = 1;
             big := Base log: log size: 21;
-            failures := failures + (self check: big doubled = 42 id: 2);
+            check that: big doubled = 42;
 
             # superclass init runs first, then the subclass's
             trace: Log;
             d := Derived log: trace size: 1 extra: 9;
-            failures := failures + (self check: trace steps = 12 and d doubled = 2 and d extra = 9 id: 3);
+            check that: trace steps = 12 and d doubled = 2 and d extra = 9;
 
             # default-constructed fields and locals
             a: Account;
-            failures := failures + (self check: a owner name = "nobody" and a balance = 100 id: 4);
+            check that: a owner name = "nobody" and a balance = 100;
             ann := Person name: "ann";
             rich := Account owner: ann balance: 5000;
-            failures := failures + (self check: rich owner = ann and rich owner name = "ann" id: 5);
+            check that: rich owner = ann and rich owner name = "ann";
             w: Wallet;
-            failures := failures + (self check: w account balance = 100 and w historyCount = 2 id: 6);
+            check that: w account balance = 100 and w historyCount = 2;
 
             # copy: same class (even through a superclass type), fields shared, init runs again
             base: Base := d;
             copied := base copy;
-            failures := failures + (self check: trace steps = 1212 and copied size = 1 and copied doubled = 2 id: 7);
-            failures := failures + (self check: copied <> base and copied log = trace id: 8);
+            check that: trace steps = 1212 and copied size = 1 and copied doubled = 2;
+            check that: copied <> base and copied log = trace;
             other := ann copy;
             other name: "bob";
-            failures := failures + (self check: ann name = "ann" and other name = "bob" id: 9);
+            check that: ann name = "ann" and other name = "bob";
 
             for i in 1 to: 100 {
                 temp := Account owner: (Person name: i printString);
-                failures := failures + (self check: temp owner name = i printString id: 10);
+                check that: temp owner name = i printString;
             }
-            return failures;
+            return 0;
         }
     }
 }

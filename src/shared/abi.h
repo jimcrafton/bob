@@ -95,9 +95,12 @@ enum class TrapReason : int32_t {
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.
+// `body` is a `check that:` in ordinary code; it has no guard, so the built-in enum
+// `ContractPart` (what a guard sees) only has pre and post.
 enum class ContractPart : int32_t {
     pre = 0,
     post = 1,
+    body = 2,
 };
 
 // The built-in enum TraceKind (error-return traces, design §5.6 item 4): a step where a

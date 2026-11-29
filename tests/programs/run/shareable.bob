@@ -39,10 +39,6 @@ program shareable, 0.1.0
     }
 
     extends shareable {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg hammer: c:Counter times:int64 {
             for i in 1 to: times {
                 c bump;
@@ -50,25 +46,23 @@ program shareable, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             c: Counter;
             Tasks run: { [group]
                 for i in 1 to: 8 {
                     group start: { self hammer: c times: 20000; };
                 }
             };
-            failures := failures + (self check: c total = 160000 id: 1);
+            check that: c total = 160000;
 
             # Plain and @[async] sends share one order on the object.
             for i in 1 to: 200 {
                 c record: i;
             }
-            failures := failures + (self check: c logged = 200 id: 2);
-            failures := failures + (self check: c inOrder id: 3);
+            check that: c logged = 200;
+            check that: c inOrder;
 
             t := c later;
-            failures := failures + (self check: t wait = 320000 id: 4);
+            check that: t wait = 320000;
 
             # Overrides and inherited messages all take the turn.
             tally := Tally total: 0;
@@ -77,7 +71,7 @@ program shareable, 0.1.0
                     group start: { for j in 1 to: 1000 { tally bumpBy: 1; tally bump; } };
                 }
             };
-            failures := failures + (self check: tally total = 44000 id: 5);
+            check that: tally total = 44000;
 
             # Through a protocol the object still takes its turn.
             box := Box sum: 0;
@@ -90,14 +84,14 @@ program shareable, 0.1.0
                     sink take: 1;
                 }
             };
-            failures := failures + (self check: box sum = 25000 id: 6);
+            check that: box sum = 25000;
 
             # A copy is a new object, with a turn of its own.
             other := c copy;
             other bump;
-            failures := failures + (self check: other total = 160001 id: 7);
-            failures := failures + (self check: c total = 160000 id: 8);
-            return failures;
+            check that: other total = 160001;
+            check that: c total = 160000;
+            return 0;
         }
     }
 }

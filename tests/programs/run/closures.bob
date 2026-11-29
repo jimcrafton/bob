@@ -33,10 +33,6 @@ program closures, 0.1.0
     }
 
     extends closures {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         # `count` is captured and changed by the returned block: it lives in a box.
         @[static] msg makeCounter -> { -> int32 } {
             count := 0;
@@ -76,46 +72,44 @@ program closures, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             a := self makeCounter;
             b := self makeCounter;
             a value;
             a value;
-            failures := failures + (self check: a value = 3 id: 1);
-            failures := failures + (self check: b value = 1 id: 2);
+            check that: a value = 3;
+            check that: b value = 1;
 
             add5 := self adder: 5;
-            failures := failures + (self check: (add5 value: 10) = 15 id: 3);
-            failures := failures + (self check: ((self twice: add5) value: 1) = 11 id: 4);
-            failures := failures + (self check: (((self curried: 1) value: 2) value: 3) = 6 id: 5);
+            check that: (add5 value: 10) = 15;
+            check that: ((self twice: add5) value: 1) = 11;
+            check that: (((self curried: 1) value: 2) value: 3) = 6;
 
             scale := 3;
             button := Button onPress: { [n: int32] n * scale };
-            failures := failures + (self check: (button press: 7) = 21 id: 6);
+            check that: (button press: 7) = 21;
             scale := 4;
-            failures := failures + (self check: (button press: 7) = 28 id: 7);
-            failures := failures + (self check: button hover = -1 id: 8);
+            check that: (button press: 7) = 28;
+            check that: button hover = -1;
             button onHover: { scale + 100 };
-            failures := failures + (self check: button hover = 104 id: 9);
+            check that: button hover = 104;
 
             # each pass of the loop declares a new `x`
-            failures := failures + (self check: (self sum: self handlers) = 60 id: 10);
+            check that: (self sum: self handlers) = 60;
 
             account: Account;
             deposit := account depositor;
             deposit value: 40i64;
             deposit value: 2i64;
-            failures := failures + (self check: account balance = 42i64 id: 11);
+            check that: account balance = 42i64;
 
             # a stack block still works as before
             hits := 0;
             tick := { hits := hits + 1; };
             tick value;
             tick value;
-            failures := failures + (self check: hits = 2 id: 12);
+            check that: hits = 2;
 
-            return failures;
+            return 0;
         }
     }
 }

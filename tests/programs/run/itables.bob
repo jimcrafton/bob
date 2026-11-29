@@ -41,10 +41,6 @@ program itables, 0.1.0
     }
 
     extends itables {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg widthOf: s:Shape -> int32 {
             b := s bounds;
             return b.w;
@@ -56,24 +52,22 @@ program itables, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             r := Rect w: 4 h: 5;
-            failures := failures + (self check: (self widthOf: r) = 4 id: 1);
-            failures := failures + (self check: r summary = "area 20!" id: 2);
+            check that: (self widthOf: r) = 4;
+            check that: r summary = "area 20!";
 
             sq := Square w: 3 h: 3;
             shape: Shape := sq;
-            failures := failures + (self check: shape summary = "square of area 9!" id: 3);
-            failures := failures + (self check: (self grow: sq) = 36 id: 4);
+            check that: shape summary = "square of area 9!";
+            check that: (self grow: sq) = 36;
 
             named: Named := sq;
-            failures := failures + (self check: named name = "square" id: 5);
+            check that: named name = "square";
 
             # an upcast from the refined protocol to the protocol it refines
             scalable: Scalable := r;
             plain: Shape := scalable;
-            failures := failures + (self check: plain area = 20 id: 6);
+            check that: plain area = 20;
 
             d: Dot;
             shapes: array of: Shape := [r, sq, d];
@@ -84,8 +78,8 @@ program itables, 0.1.0
                 b := s bounds;
                 widths := widths + b.w;
             }
-            failures := failures + (self check: total = 56 and widths = 11 id: 7);
-            return failures;
+            check that: total = 56 and widths = 11;
+            return 0;
         }
     }
 }

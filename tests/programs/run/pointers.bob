@@ -6,10 +6,6 @@ program pointers, 0.1.0
     record Node { value: int32; next: [pointer to: Node]?; }
 
     extends pointers {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] @[unsafe] msg bump: p:[pointer to: int32] { p contents: p contents + 1; }
 
         # A slice is used in safe code: bounds-checked indexing and iteration.
@@ -30,12 +26,10 @@ program pointers, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             # Address of a local, load and store, passed to a message that doesn't keep it.
             x: int32 := 41;
             @[unsafe] (self bump: x address);
-            failures := failures + (self check: x = 42 id: 1);
+            check that: x = 42;
 
             # Fields through a pointer, also nested, without loading the whole record.
             r: Regs;
@@ -48,14 +42,14 @@ program pointers, 0.1.0
                 fp := f address;
                 fp.hdr.id := 5;
             }
-            failures := failures + (self check: r.id = 7 and r.eoi = 8 and f.hdr.id = 5 id: 2);
+            check that: r.id = 7 and r.eoi = 8 and f.hdr.id = 5;
 
             # Reinterpret a record as bytes, then a bounds-checked slice over it.
             bytes := @[unsafe] ((f address asPointer: uint8) slice: f meta size);
-            failures := failures + (self check: bytes count = 16 and (self total: bytes) = 14 id: 3);
-            failures := failures + (self check: (bytes at: 11) = 9 id: 4);
+            check that: bytes count = 16 and (self total: bytes) = 14;
+            check that: (bytes at: 11) = 9;
             bytes at: 12 put: 4;
-            failures := failures + (self check: (f.data at: 4) = 4 id: 5);
+            check that: (f.data at: 4) = 4;
 
             # Through an address and back; pointers compare by identity.
             same := false;
@@ -70,9 +64,9 @@ program pointers, 0.1.0
                 # Every access through a volatilePointer is a volatile load or store.
                 device: volatilePointer to: Regs := back asPointer;
                 device.eoi := 3;
-                failures := failures + (self check: device.eoi = 3 and r.eoi = 3 id: 6);
+                check that: device.eoi = 3 and r.eoi = 3;
             }
-            failures := failures + (self check: same and nothing id: 7);
+            check that: same and nothing;
 
             # advancedBy: counts elements.
             pair: array of: uint32 by: [0 to: 1];
@@ -80,7 +74,7 @@ program pointers, 0.1.0
                 first: pointer to: uint32 := pair address asPointer;
                 (first advancedBy: 1) contents: 77;
             }
-            failures := failures + (self check: (pair at: 1) = 77 id: 8);
+            check that: (pair at: 1) = 77;
 
             # Optional pointers in records, unwrapped with ifNotNil:.
             c: Node;
@@ -93,9 +87,9 @@ program pointers, 0.1.0
                 a.next := b address;
                 count := self length: a address;
             }
-            failures := failures + (self check: count = 3 id: 9);
+            check that: count = 3;
 
-            return failures;
+            return 0;
         }
     }
 }

@@ -63,10 +63,6 @@ program locks, 0.1.0
     }
 
     extends locks {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg spin: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
@@ -76,7 +72,6 @@ program locks, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
             stats: Stats;
 
             # Atomic counting from many tasks at once loses nothing.
@@ -89,11 +84,11 @@ program locks, 0.1.0
                     };
                 }
             };
-            failures := failures + (self check: stats hits = 160000 id: 1);
+            check that: stats hits = 160000;
 
             # Through the public accessor, from outside: still one atomic step.
             now := stats hits add: 5;
-            failures := failures + (self check: now = 160005 and stats hits = 160005 id: 2);
+            check that: now = 160005 and stats hits = 160005;
 
             # A mutex record and a mutex table, changed by many tasks.
             words := ["ant", "bee", "cat", "ant"];
@@ -109,8 +104,8 @@ program locks, 0.1.0
                     };
                 }
             };
-            failures := failures + (self check: stats apples = 8000 id: 3);
-            failures := failures + (self check: (stats seen: "ant") = 16 and (stats seen: "cat") = 8 and (stats seen: "dog") = 0 id: 4);
+            check that: stats apples = 8000;
+            check that: (stats seen: "ant") = 16 and (stats seen: "cat") = 8 and (stats seen: "dog") = 0;
 
             # waitUntil:then: — a consumer waits for values a producer pushes later.
             consumer := {
@@ -123,21 +118,21 @@ program locks, 0.1.0
             for v in 1 to: 100 {
                 stats push: v;
             }
-            failures := failures + (self check: consumer wait = 5050 id: 5);
+            check that: consumer wait = 5050;
 
             # `return` out of a use: block unlocks, so the next use: gets in.
             stats push: 3;
             stats push: 70;
             stats push: 9;
-            failures := failures + (self check: (stats firstOver: 50) = 70 and stats queued = 3 id: 6);
+            check that: (stats firstOver: 50) = 70 and stats queued = 3;
 
             # compare:swap:, exchange: and subtract: on bool, enum and unsigned fields.
             first := stats claim;
             second := stats claim;
-            failures := failures + (self check: first and second not and stats flagged id: 7);
+            check that: first and second not and stats flagged;
             before := stats start;
-            failures := failures + (self check: before = Phase idle and stats phaseNow = Phase busy id: 8);
-            failures := failures + (self check: stats countDown = 2 and stats countDown = 1 id: 9);
+            check that: before = Phase idle and stats phaseNow = Phase busy;
+            check that: stats countDown = 2 and stats countDown = 1;
 
             # A Semaphore caps how many are inside at once.
             slots := Semaphore count: 2;
@@ -153,19 +148,19 @@ program locks, 0.1.0
                     };
                 }
             };
-            failures := failures + (self check: gauge mostAtOnce >= 1 and gauge mostAtOnce <= 2 id: 10);
+            check that: gauge mostAtOnce >= 1 and gauge mostAtOnce <= 2;
 
             # acquire/release by hand, handing a unit to a waiting task.
             signal := Semaphore count: 0;
             waiter := { signal acquire; 42 } start;
             signal release;
-            failures := failures + (self check: waiter wait = 42 id: 11);
+            check that: waiter wait = 42;
 
             # copy: the atomics and the mutex values come across; later changes don't.
             twin := stats copy;
             twin addApples: 1;
-            failures := failures + (self check: twin apples = 8001 and stats apples = 8000 and twin hits = 160005 id: 12);
-            return failures;
+            check that: twin apples = 8001 and stats apples = 8000 and twin hits = 160005;
+            return 0;
         }
     }
 }

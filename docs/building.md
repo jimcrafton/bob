@@ -74,7 +74,7 @@ After changing only a module's implementation, rebuild just that module. If its 
 The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runtime traps (overflow, division by zero…) print to stderr and exit with code 101. If objects are still allocated when `main` returns, the runtime prints `bob: leak: …` to stderr.
 
 ## Test programs
-`tests/programs/run/*.bob` are compiled and run by `bobTests` at `-O0` and `-O2`. Each declares its outcome in header comments: `# expect-exit: <code>` and optionally `# expect-stderr: <text>`. Every program must also exit without a leak report, unless its expected stderr is the leak report itself. To add a test, drop in a new file. No other registration is needed.
+`tests/programs/run/*.bob` are compiled and run by `bobTests` at `-O0` and `-O2`. Each declares its outcome in header comments: `# expect-exit: <code>` and optionally `# expect-stderr: <text>`. Every program must also exit without a leak report, unless its expected stderr is the leak report itself. To add a test, drop in a new file. No other registration is needed. Programs assert with `check that: cond;`: a false check traps with its condition and location (`bob: check failed in 'main:': … (file.bob:12:13)`), so the test fails with exit 101 and says which check.
 
 `Freestanding.UefiHelloBootsUnderQemu` builds `tests/programs/uefi/uefiHello.bob` with `--profile=uefi` and boots it under QEMU with OVMF. It looks for `qemu-system-x86_64` on PATH, then in `C:\Program Files\qemu`, and for `share\edk2-x86_64-code.fd` next to it. Without them the test is skipped. QEMU is optional: install it from qemu.org (the Windows build ships the edk2 firmware).
 

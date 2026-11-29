@@ -35,113 +35,108 @@ program reflection, 0.1.0
     }
 
     extends reflection {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg nameOf: s:Shape -> string {
             return s class name;
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
             r: Rect;
             q: Square;
 
-            failures := failures + (self check: r class name = "Rect" id: 1);
-            failures := failures + (self check: r class = Rect class id: 2);
-            failures := failures + (self check: q class <> Rect class id: 3);
-            failures := failures + (self check: (q class isKindOf: Rect class) id: 4);
-            failures := failures + (self check: (r class isKindOf: Square class) not id: 5);
+            check that: r class name = "Rect";
+            check that: r class = Rect class;
+            check that: q class <> Rect class;
+            check that: (q class isKindOf: Rect class);
+            check that: (r class isKindOf: Square class) not;
 
             # superclass is optional: Rect has none, Square's is Rect.
-            failures := failures + (self check: r class superclass = nil id: 6);
-            failures := failures + (self check: (q class superclass ifNil: { "" } ifNotNil: { [c] c name }) = "Rect" id: 7);
+            check that: r class superclass = nil;
+            check that: (q class superclass ifNil: { "" } ifNotNil: { [c] c name }) = "Rect";
 
             # respondsTo: counts inherited messages; the name can be built at runtime.
-            failures := failures + (self check: (q class respondsTo: "area") id: 8);
-            failures := failures + (self check: (q class respondsTo: "side") id: 9);
-            failures := failures + (self check: (r class respondsTo: "side") not id: 10);
-            failures := failures + (self check: (r class respondsTo: "ar" + "ea") id: 11);
+            check that: (q class respondsTo: "area");
+            check that: (q class respondsTo: "side");
+            check that: (r class respondsTo: "side") not;
+            check that: (r class respondsTo: "ar" + "ea");
 
             # Through a protocol: the dynamic class.
-            failures := failures + (self check: (self nameOf: q) = "Square" id: 12);
+            check that: (self nameOf: q) = "Square";
 
             # `none` emits no name and no selectors; `identity` both.
             s: Secret;
-            failures := failures + (self check: s class name = "" id: 13);
-            failures := failures + (self check: (s class respondsTo: "reveal") not id: 14);
-            failures := failures + (self check: s reveal = 7 id: 15);
+            check that: s class name = "";
+            check that: (s class respondsTo: "reveal") not;
+            check that: s reveal = 7;
             t: Tag;
-            failures := failures + (self check: t class name = "Tag" id: 16);
-            failures := failures + (self check: (t class respondsTo: "label") id: 17);
+            check that: t class name = "Tag";
+            check that: (t class respondsTo: "label");
 
             # A Class is a plain value: stored in fields, compared, passed around.
             h := Holder kind: Square class;
-            failures := failures + (self check: h kind = q class id: 18);
+            check that: h kind = q class;
             c: Class? := nil;
-            failures := failures + (self check: c = nil id: 19);
+            check that: c = nil;
             c := r class;
-            failures := failures + (self check: (c ifNil: { "" } ifNotNil: { [k] k name }) = "Rect" id: 20);
+            check that: (c ifNil: { "" } ifNotNil: { [k] k name }) = "Rect";
 
             # Escape analysis kept these objects on the stack; asking doesn't move them.
-            failures := failures + (self check: r isOnStack id: 21);
+            check that: r isOnStack;
             heap := Holder kind: Rect class;
             keep: array of: Holder;
             keep add: heap;
-            failures := failures + (self check: heap isOnStack not id: 22);
+            check that: heap isOnStack not;
 
             # Introspection: public fields superclass first, with their types and offsets.
             names := "";
             for f in q class fields {
                 names := names + f name + ":" + f typeName + "@" + f offset printString + "/" + f size printString + ";";
             }
-            failures := failures + (self check: names = "w:int64@16/8;h:int64@24/8;" id: 23);
+            check that: names = "w:int64@16/8;h:int64@24/8;";
             p: Panel;
             names := "";
             for f in p class fields {
                 names := names + f name + ":" + f typeName + ";";
             }
-            failures := failures + (self check: names = "title:string;owner:Rect?;" id: 24);
+            check that: names = "title:string;owner:Rect?;";
 
             # Runtime and compile-time field metadata agree.
             atRuntime: int64 := 0;
             for f in Rect class fields { atRuntime := atRuntime + f offset; }
             atCompileTime: int64 := 0;
             for f in Rect meta fields { atCompileTime := atCompileTime + f offset; }
-            failures := failures + (self check: atRuntime = atCompileTime id: 25);
+            check that: atRuntime = atCompileTime;
 
             # Messages with their signatures, inherited ones first; `init` is never listed.
             names := "";
             for m in q class messages {
                 names := names + m selector + "[" + m resultType + "];";
             }
-            failures := failures + (self check: names = "area[int64];side[int64];" id: 26);
+            check that: names = "area[int64];side[int64];";
             names := "";
             for m in p class messages {
                 names := names + m selector + "(" + (", " join: m argumentTypes) + ")" + m resultType + ";";
             }
-            failures := failures + (self check: names = "resize:by:(int64, int32)bool;reset()void;" id: 27);
-            failures := failures + (self check: (", " join: q class protocols) = "Shape" id: 28);
+            check that: names = "resize:by:(int64, int32)bool;reset()void;";
+            check that: (", " join: q class protocols) = "Shape";
 
             # Below introspect there's no metadata.
-            failures := failures + (self check: s class fields count = 0 and t class fields count = 0 id: 29);
-            failures := failures + (self check: t class messages count = 0 and s class protocols count = 0 id: 30);
+            check that: s class fields count = 0 and t class fields count = 0;
+            check that: t class messages count = 0 and s class protocols count = 0;
 
             # get:of: reads a public field, typed by context; checked at compile time here ...
             w: int64 := Rect class get: "w" of: r;
-            failures := failures + (self check: w = 2 id: 31);
+            check that: w = 2;
             # ... and at runtime through a dynamic class, including inherited fields.
             k: Class := q class;
             hh: int64 := k get: "h" of: q;
-            failures := failures + (self check: hh = 3 id: 32);
+            check that: hh = 3;
             field := "ti" + "tle";
             title: string := p class get: field of: p;
-            failures := failures + (self check: title = "main" id: 33);
+            check that: title = "main";
             owner: Rect? := p class get: "owner" of: p;
-            failures := failures + (self check: owner = nil id: 34);
+            check that: owner = nil;
 
-            return failures;
+            return 0;
         }
     }
 }

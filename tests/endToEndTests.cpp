@@ -354,6 +354,11 @@ TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("couldn't run constant 'BAD': it trapped: division by zero"), std::string::npos) << output;
 
+    output = compileSource(workPath(""), "@[constant] LIMIT := self limit;",
+                           "@[static] msg limit -> int32 { check that: 3 > 5 because: \"the limit is above five\"; return 3; }", exitCode);
+    EXPECT_NE(exitCode, 0);
+    EXPECT_NE(output.find("bob: check failed in 'limit': the limit is above five"), std::string::npos) << output;
+
     output = compileSource(workPath(""), "@[compiletime] { compiler warning: \"just so you know\"; compiler error: \"stop here\"; }", "", exitCode);
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("warning: just so you know"), std::string::npos) << output;

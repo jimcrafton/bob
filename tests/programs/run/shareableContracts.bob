@@ -41,19 +41,14 @@ program shareableContracts, 0.1.0
     }
 
     extends shareableContracts {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg main: args:array -> int32 {
-            failures := 0;
             g: Gauge;
             m: Meter := g;
-            failures := failures + (self check: g bump = 1 and m bump = 2 id: 1);
+            check that: g bump = 1 and m bump = 2;
             # Guards that leave early take the turn out of the contract too.
-            failures := failures + (self check: (g take: 5 ifFailed: { -7 }) = -7 and (m take: 5 ifFailed: { -8 }) = -8 id: 2);
-            failures := failures + (self check: (g take: 1 ifFailed: { -9 }) = 1 id: 3);
-            failures := failures + (self check: g half = -1 and m half = -1 id: 4);
+            check that: (g take: 5 ifFailed: { -7 }) = -7 and (m take: 5 ifFailed: { -8 }) = -8;
+            check that: (g take: 1 ifFailed: { -9 }) = 1;
+            check that: g half = -1 and m half = -1;
             # From other threads: each send waits for the turn, and its contract runs nested inside it.
             a := {
                 for i in 1 to: 500 {
@@ -69,8 +64,8 @@ program shareableContracts, 0.1.0
             } start;
             a wait;
             b wait;
-            failures := failures + (self check: g level = 1001 id: 5);
-            return failures;
+            check that: g level = 1001;
+            return 0;
         }
     }
 }

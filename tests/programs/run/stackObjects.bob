@@ -21,10 +21,6 @@ program stackObjects, 0.1.0
     }
 
     extends stackObjects {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         # The stack object's fields hold heap strings and arrays: every exit path
         # must release them (the harness fails on any leak).
         @[static] msg firstLong: limit:int32 -> int32 {
@@ -53,11 +49,9 @@ program stackObjects, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             @[stack] label := Label text: "a";
             label child name: "x";
-            failures := failures + (self check: label describe = "a/x" id: 1);
+            check that: label describe = "a/x";
 
             # the slot is reused on every pass: the previous object's fields are released first
             names := "";
@@ -68,10 +62,10 @@ program stackObjects, 0.1.0
                     names := names + l describe + ";";
                 }
             }
-            failures := failures + (self check: names = "250/c250;500/c500;750/c750;1000/c1000;" id: 2);
+            check that: names = "250/c250;500/c500;750/c750;1000/c1000;";
 
-            failures := failures + (self check: (self firstLong: 7) = 7 and (self firstLong: 99) = -1 id: 3);
-            failures := failures + (self check: (self sum: 10) = 20 id: 4);
+            check that: (self firstLong: 7) = 7 and (self firstLong: 99) = -1;
+            check that: (self sum: 10) = 20;
 
             count := 0;
             loop {
@@ -81,14 +75,14 @@ program stackObjects, 0.1.0
                     break;
                 }
             }
-            failures := failures + (self check: count = 3 id: 5);
+            check that: count = 3;
 
             # a heap copy of a stack object outlives it
             keep: Label?;
             @[stack] original := Label text: "orig";
             keep := original copy;
-            keep ifNotNil: { [k] failures := failures + (self check: k text = "orig" id: 6); };
-            return failures;
+            keep ifNotNil: { [k] check that: k text = "orig"; };
+            return 0;
         }
     }
 }

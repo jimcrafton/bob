@@ -178,10 +178,6 @@ program errorHandling, 0.1.0
             error { [e] return "none"; }
         }
 
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg tryOpen: port:int32 -> int32 {
             c := Connection open: port;
             return 0;
@@ -195,33 +191,32 @@ program errorHandling, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
             p: Parser;
 
-            failures := failures + (self check: (p digitOrZero: 5) = 5 id: 1);
-            failures := failures + (self check: (p digitOrZero: -3) = 0 id: 2);
-            failures := failures + (self check: (p sum: 2 with: 3) = 5 id: 3);
-            failures := failures + (self check: (p sum: -1 with: 3) = -1 id: 4);
-            failures := failures + (self check: (p sum: 2 with: 300) = -2 id: 5);
+            check that: (p digitOrZero: 5) = 5;
+            check that: (p digitOrZero: -3) = 0;
+            check that: (p sum: 2 with: 3) = 5;
+            check that: (p sum: -1 with: 3) = -1;
+            check that: (p sum: 2 with: 300) = -2;
 
             code := p strict: 500 ifFailed: { [e] e code + 1000 };
-            failures := failures + (self check: code = 1001 id: 6);
+            check that: code = 1001;
             text := "";
             p strict: -5 ifFailed: { [e] text := e text; 0 };
-            failures := failures + (self check: text = "bad digit" id: 7);
+            check that: text = "bad digit";
 
-            failures := failures + (self check: (p fixedAt: 0) = 7 id: 8);
-            failures := failures + (self check: (p fixedAt: 4) = 8 id: 9);
-            failures := failures + (self check: (p early: -1) = 99 id: 10);
-            failures := failures + (self check: (p early: 4) = 5 id: 11);
-            failures := failures + (self check: p countChecks = 3 id: 12);
+            check that: (p fixedAt: 0) = 7;
+            check that: (p fixedAt: 4) = 8;
+            check that: (p early: -1) = 99;
+            check that: (p early: 4) = 5;
+            check that: p countChecks = 3;
 
-            failures := failures + (self check: (self tryOpen: 1) = 1 id: 13);
-            failures := failures + (self check: (self tryOpen: 2) = 2 id: 14);
-            failures := failures + (self check: (self tryOpen: 3) = 0 id: 15);
+            check that: (self tryOpen: 1) = 1;
+            check that: (self tryOpen: 2) = 2;
+            check that: (self tryOpen: 3) = 0;
 
             r := self risky ifFailed: { [e] e * 2 };
-            failures := failures + (self check: r = 14 id: 16);
+            check that: r = 14;
 
             base: Shape;
             square: Square;
@@ -229,45 +224,45 @@ program errorHandling, 0.1.0
             a := base area: 0 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
             b := shape area: -1 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
             c := shape area: 3 ifFailed: { 0 };
-            failures := failures + (self check: a = 50 and b = 60 and c = 9 id: 17);
+            check that: a = 50 and b = 60 and c = 9;
 
             m := Meters value: 7;
             h := m halved ifFailed: { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
             even := (Meters value: 8) halved ifFailed: { 0 };
-            failures := failures + (self check: h = -1 and even = 4 id: 18);
+            check that: h = -1 and even = 4;
 
             # Handled inside a block that runs as its own function.
             digitOf := { [n: int32] p digit: n ifFailed: { [e] -5 } };
-            failures := failures + (self check: (digitOf value: -1) = -5 and (digitOf value: 3) = 3 id: 19);
+            check that: (digitOf value: -1) = -5 and (digitOf value: 3) = 3;
 
             # An object error nobody looks at is released.
             ignored := p strict: 500 ifFailed: { 0 };
-            failures := failures + (self check: ignored = 0 id: 20);
-            failures := failures + (self check: (self label: 4) = "44" and (self label: -1) = "none" id: 21);
+            check that: ignored = 0;
+            check that: (self label: 4) = "44" and (self label: -1) = "none";
 
             # A leaf class's own message doesn't fail: no handler. Through the base class, any override may run.
             loose: LooseReader;
             strict: StrictReader;
             reader: Reader := strict;
-            failures := failures + (self check: (loose read: 4) = 8 id: 22);
+            check that: (loose read: 4) = 8;
             r1 := reader read: -1 ifFailed: { -7 };
             r2 := reader read: 1 ifFailed: { -7 };
             reader := loose;
             r3 := reader read: 3 ifFailed: { -7 };
-            failures := failures + (self check: r1 = -7 and r2 = 101 and r3 = 6 id: 23);
+            check that: r1 = -7 and r2 = 101 and r3 = 6;
 
             countdown := Countdown left: 2;
             source: Source := countdown;
             t1 := source take ifFailed: { -1 };
             t2 := source take ifFailed: { -1 };
             t3 := source take ifFailed: { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
-            failures := failures + (self check: t1 = 1 and t2 = 0 and t3 = -2 id: 24);
+            check that: t1 = 1 and t2 = 0 and t3 = -2;
             forever: Forever;
             source := forever;
-            failures := failures + (self check: (forever take) = 1 and (source takeTwice ifFailed: { 0 }) = 2 id: 25);
+            check that: (forever take) = 1 and (source takeTwice ifFailed: { 0 }) = 2;
             source := Countdown left: 1;
-            failures := failures + (self check: (source takeTwice ifFailed: { -9 }) = -9 id: 26);
-            return failures;
+            check that: (source takeTwice ifFailed: { -9 }) = -9;
+            return 0;
         }
     }
 }

@@ -57,37 +57,31 @@ program weakRefs, 0.1.0
     }
 
     extends weakRefs {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             root := TreeNode name: "root";
             leaf := TreeNode name: "leaf";
             root add: leaf;
             root add: (TreeNode name: "other");
-            failures := failures + (self check: leaf parentName = "root" id: 1);
-            failures := failures + (self check: root parentName = "none" id: 2);
+            check that: leaf parentName = "root";
+            check that: root parentName = "none";
 
             holder: Item? := Item tag: 7;
             @[weak] w := holder;
-            failures := failures + (self check: w <> nil id: 3);
-            failures := failures + (self check: (w ifNil: { 0 } ifNotNil: { [i] i tag }) = 7 id: 4);
+            check that: w <> nil;
+            check that: (w ifNil: { 0 } ifNotNil: { [i] i tag }) = 7;
             holder := nil;
-            failures := failures + (self check: w = nil id: 5);
+            check that: w = nil;
 
             button: Button;
             button wire;
             button press;
-            failures := failures + (self check: button press = 2 id: 6);
+            check that: button press = 2;
 
             customer: Customer;
             customer issue;
-            failures := failures + (self check: (customer card ifNil: { "" } ifNotNil: { [c] c ownerName }) = "ann" id: 7);
+            check that: (customer card ifNil: { "" } ifNotNil: { [c] c ownerName }) = "ann";
 
-            return failures;
+            return 0;
         }
     }
 }

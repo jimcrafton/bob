@@ -65,10 +65,6 @@ program classes, 0.1.0
     }
 
     extends classes {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg listSum: head:Node? -> int32 {
             total := 0;
             current := head;
@@ -87,51 +83,49 @@ program classes, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             c: Counter;
             c increment;
             c increment;
             c addAll: 3;
-            failures := failures + (self check: c count = 5 id: 1);
-            failures := failures + (self check: (c sumWithBlock: 4) = 15 id: 2);
+            check that: c count = 5;
+            check that: (c sumWithBlock: 4) = 15;
 
             p := Point x: 1 y: 2;
             q := p plus: (Point x: 10 y: 20);
-            failures := failures + (self check: q x = 11 and q y = 22 id: 3);
+            check that: q x = 11 and q y = 22;
             fresh: Point;
-            failures := failures + (self check: fresh x = 0 and fresh y = 7 id: 4);
+            check that: fresh x = 0 and fresh y = 7;
             o := Point origin;
-            failures := failures + (self check: o x = 0 and o y = 0 id: 13);
+            check that: o x = 0 and o y = 0;
             fresh x: 5;
-            failures := failures + (self check: fresh x = 5 id: 5);
+            check that: fresh x = 5;
 
             b: Bird;
-            failures := failures + (self check: b describe = 41 and b legs = 4 id: 6);
+            check that: b describe = 41 and b legs = 4;
             a: Animal := b;
-            failures := failures + (self check: a describe = 41 id: 7);
+            check that: a describe = 41;
 
             head: Node? := nil;
             for i in 1 to: 5 {
                 n := Node value: i next: head;
                 head := n;
             }
-            failures := failures + (self check: (self listSum: head) = 15 id: 8);
-            failures := failures + (self check: head <> nil id: 9);
+            check that: (self listSum: head) = 15;
+            check that: head <> nil;
             head := nil;
-            failures := failures + (self check: head = nil id: 10);
+            check that: head = nil;
 
             h: Holder;
             h bump;
-            failures := failures + (self check: h bump = 2 id: 11);
+            check that: h bump = 2;
 
             for k in 1 to: 1000 {
                 temp: Counter;
                 temp increment;
                 other := Point y: k;
-                failures := failures + (self check: other y = k and other x = 0 id: 12);
+                check that: other y = k and other x = 0;
             }
-            return failures;
+            return 0;
         }
     }
 }

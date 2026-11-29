@@ -281,7 +281,7 @@ llvm::Value* Generator::emitContractCheck(const KeywordSend* send)
     llvm::BasicBlock* passed = llvm::BasicBlock::Create(context_, "check.ok", function_);
     builder_.CreateCondBr(holds, passed, failed);
     builder_.SetInsertPoint(failed);
-    int32_t part = static_cast<int32_t>(check.isPost ? abi::ContractPart::post : abi::ContractPart::pre);
+    int32_t part = static_cast<int32_t>(check.inBody ? abi::ContractPart::body : check.isPost ? abi::ContractPart::post : abi::ContractPart::pre);
     if (check.guard != nullptr) {
         if (check.bound != nullptr) {
             const sema::RecordInfo* record = model_.contractFailureRecord.get();

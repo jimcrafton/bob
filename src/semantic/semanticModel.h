@@ -564,9 +564,11 @@ enum class SendKind : uint8_t {
     contractCheck,
 };
 
-// One `check that:` (design §5.6 item 3).
+// One `check that:` (design §5.6 item 3): in a `pre`/`post`, or (inBody) an assertion in
+// ordinary code, which traps when false.
 struct ContractCheck {
     bool isPost = false;
+    bool inBody = false;
     // The condition's source text (or the `because:` text), the message ("Robot move:"),
     // and where the check is, for the report and for `ContractFailure`.
     std::string text;

@@ -702,7 +702,11 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
    1. **A failed plain contract is a trap.** A false `pre` condition is the caller's bug, and a false `post` the message's own, so they're fatal like the other runtime checks (item 4, decision 5). They never reach `error` sections. That keeps it safe to compile plain contracts out, since no code can depend on catching them.
       - The report names the part (precondition or postcondition), the message, the condition's text and its location: `bob: precondition failed in 'Robot move:': steps <= self remaining (robot.bob:12:9)`.
       - Ada (`Assertion_Error`), D (`in`/`out`), C++26 (terminate by default) and Swift's `precondition` do the same. Eiffel raises an exception that `rescue` can catch, which assumes unwinding.
-   2. **Conditions are `check that: cond;`,** optionally `check that: cond because: "…"` (the user's idea). `check` is a built-in receiver that exists only inside `pre` and `post` blocks.
+   2. **Conditions are `check that: cond;`,** optionally `check that: cond because: "…"` (the user's idea). `check` is a built-in receiver.
+      - It was first only allowed inside `pre` and `post` blocks.
+      - **[Decided and built 2026-11-29, P12-13]** It's also the language's assertion, anywhere in ordinary code. There's no separate `assert:`: a bare `assert: x` isn't a valid send, and `self assert:` would collide with user messages.
+      - A false body check traps (`bob: check failed in '…'`), and `ifFailed:` doesn't catch it. It follows the same `@[contracts:]` / `--contracts=off` switches as plain contract checks.
+      - The test programs in `tests/programs/run` use it instead of numbered `failures := failures + (self check: … id: N)` lines.
       - The block is otherwise ordinary code (locals, `if`, loops), so conditions can be checked per element: `for v in values { check that: v >= 0; }`.
       - The first false `check that:` stops the block.
       - A bare `bool` statement in the block is a compile error pointing to `check that:`, so a forgotten `check` can't silently do nothing.

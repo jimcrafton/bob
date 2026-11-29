@@ -19,10 +19,6 @@ program asyncMessages, 0.1.0
     }
 
     extends asyncMessages {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static, async] msg sumTo: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
@@ -60,26 +56,24 @@ program asyncMessages, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             # A send answers a Task at once; wait gets the result.
             t := self sumTo: 100000;
-            failures := failures + (self check: t wait = 5000050000 % 1000000007 id: 1);
+            check that: t wait = 5000050000 % 1000000007;
 
             # Arguments are copied when the send starts the task.
             word := "ab";
             r := self repeat: word times: 3;
             word := "zz";
-            failures := failures + (self check: r wait = "ababab" and word = "zz" id: 2);
+            check that: r wait = "ababab" and word = "zz";
 
             # Containers come back intact.
             list := (self words: 4) wait;
-            failures := failures + (self check: list count = 4 and (list at: 3) = "w4" id: 3);
+            check that: list count = 4 and (list at: 3) = "w4";
 
             # Class-side messages and extension messages on values.
-            failures := failures + (self check: (Worker square: 12) wait = 144 id: 4);
+            check that: (Worker square: 12) wait = 144;
             span := Span low: 1 high: 100;
-            failures := failures + (self check: span sum wait = 5050 id: 5);
+            check that: span sum wait = 5050;
 
             # Many at once, and a message with no result.
             jobs: array of: [Task of: int64];
@@ -90,12 +84,12 @@ program asyncMessages, 0.1.0
             for job in jobs {
                 total := total + job wait;
             }
-            failures := failures + (self check: total = 4040120 id: 6);
+            check that: total = 4040120;
             quiet := self tally: list;
             quiet wait;
-            failures := failures + (self check: quiet isDone id: 7);
+            check that: quiet isDone;
 
-            failures := failures + (self check: (self fib: 10) wait = 55 id: 8);
+            check that: (self fib: 10) wait = 55;
 
             # Async sends inside a group.
             sum := Tasks run: { [group]
@@ -103,8 +97,8 @@ program asyncMessages, 0.1.0
                 b := self sumTo: 20;
                 a wait + b wait
             };
-            failures := failures + (self check: sum = 55 + 210 id: 9);
-            return failures;
+            check that: sum = 55 + 210;
+            return 0;
         }
     }
 }

@@ -1137,7 +1137,8 @@ msg pop -> int32 {
 }
 ```
 **Sections.** `pre { … }` runs at entry. `post { [result] … }` runs at every normal return (failures skip it), with `result` the value being returned. Both are ordinary code (locals, `if`, loops) around `check that: cond` or `check that: cond because: "text"`.
-- `check` is a built-in receiver that exists only there (`sema.checkOutsideContract`). `cond` is a `bool` (`sema.conditionNotBool`). `because:` takes a string literal (`sema.invalidCheck`). The first false check stops the section.
+- `check` is a built-in receiver (a local named `check` hides it). `cond` is a `bool` (`sema.conditionNotBool`). `because:` takes a string literal (`sema.invalidCheck`). The first false check stops the section.
+- Inside a guard's `error` block it's `sema.checkOutsideContract`: the block runs once a check is already false.
 - A bare `bool` statement is `sema.bareCondition`, so a forgotten `check` can't silently do nothing.
 - **Plain sections must not change anything**, since they can be compiled out:
   - assigning a field (bare or `x.f :=`) is `sema.contractChanges`;
@@ -1155,6 +1156,23 @@ bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
 ```
 - The text is the condition's source, or the `because:` text. The location is the `check`.
 - The runtime function is `bobContractFailed(part, message, text, file, line, column)`, and the trap reason is `contractFailed`.
+
+**Checks in ordinary code** (assertions, P12-13, 2026-11-29): `check that: cond [because: "text"]` works in any message body, block or `error` section, not only in `pre`/`post`.
+```
+msg pop -> int32 {
+    check that: items count > 0 because: "pop needs an item";
+    return items removeLast;
+}
+```
+- True carries on. False traps like a plain contract check, with the part named `check`, and exits 101:
+  ```
+  bob: check failed in 'Stack pop': pop needs an item (stack.bob:3:5)
+  ```
+  The part is `abi::ContractPart::body` (2). The built-in `ContractPart` enum keeps only `pre` and `post`, since a body check has no guard.
+- **It's a trap, not a failure:** `ifFailed:` doesn't catch it, and the message doesn't fail. A false check is a bug.
+- **The same switches as plain contracts:** `@[contracts: off]` on the message, its class or the unit, and `--contracts=off`, remove it, and a removed check isn't evaluated. So **a condition must not have side effects**: `check that: s pop = 2` would skip the `pop` when checks are off.
+- In compile-time code a false check is a compile error (`compiletime.failed`, with the same report).
+- `ContractCheck::inBody` marks these in the model.
 
 **A guard:** an `error { [e] … }` block inside a `pre` or `post`. A false check runs the block instead of trapping. The block must `fail` or `return` on every path (`sema.guardMustLeave`).
 - Its `fail` leaves the message directly, not through the body's `error` section. It makes the message fail (inferred, as for any `fail`).

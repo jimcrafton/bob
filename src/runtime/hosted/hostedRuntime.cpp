@@ -65,6 +65,17 @@ void bobCompileTimeUnavailable(const char* name)
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::linkedLater));
 }
 
+// A false `check that:` in compile-time code: the same report as at run time, then a trap.
+void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column)
+{
+    std::string report = part == static_cast<int32_t>(bob::abi::ContractPart::pre)    ? "bob: precondition failed in '"
+                         : part == static_cast<int32_t>(bob::abi::ContractPart::post) ? "bob: postcondition failed in '"
+                                                                                       : "bob: check failed in '";
+    report += std::string(message) + "': " + text + " (" + file + ":" + std::to_string(line) + ":" + std::to_string(column) + ")\n";
+    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(report.data()), report.size());
+    bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::contractFailed));
+}
+
 // `compiler error: text` and friends; `node` is the AST node of the send.
 void bobCompilerDiagnostic(int32_t kind, const BobStr* text, int64_t node)
 {
@@ -118,6 +129,7 @@ std::vector<Symbol> runtimeSymbols()
 {
     return {
         {"bobRuntimeTrap", reinterpret_cast<void*>(&bobRuntimeTrap)},
+        {"bobContractFailed", reinterpret_cast<void*>(&bobContractFailed)},
         {"bobRuntimeWrite", reinterpret_cast<void*>(&bobRuntimeWrite)},
         {"bobCompilerDiagnostic", reinterpret_cast<void*>(&bobCompilerDiagnostic)},
         {"bobAllocObject", reinterpret_cast<void*>(&bobAllocObject)},

@@ -93,7 +93,9 @@ extern "C" void bobContractFailed(int32_t part, const char* message, const char*
         out[count] = '\0';
         writeError(out);
     };
-    writeError(part == static_cast<int32_t>(bob::abi::ContractPart::pre) ? "bob: precondition failed in '" : "bob: postcondition failed in '");
+    writeError(part == static_cast<int32_t>(bob::abi::ContractPart::pre)    ? "bob: precondition failed in '"
+               : part == static_cast<int32_t>(bob::abi::ContractPart::post) ? "bob: postcondition failed in '"
+                                                                            : "bob: check failed in '");
     writeError(message);
     writeError("': ");
     writeError(text);

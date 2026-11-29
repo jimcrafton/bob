@@ -2,10 +2,6 @@
 program taskGroups, 0.1.0
 {
     extends taskGroups {
-        @[static] msg check: ok:bool id:int32 -> int32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
-
         @[static] msg sumTo: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
@@ -33,15 +29,13 @@ program taskGroups, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            failures := 0;
-
             # The block's value is the value of 'Tasks run:'.
             total := Tasks run: { [group]
                 a := group start: { self sumTo: 1000 };
                 b := group start: { self sumTo: 2000 };
                 a wait + b wait
             };
-            failures := failures + (self check: total = 500500 + 2001000 id: 1);
+            check that: total = 500500 + 2001000;
 
             # Fan out; when the block ends every task is done, without waiting on each.
             jobs: array of: [Task of: int64];
@@ -56,7 +50,7 @@ program taskGroups, 0.1.0
                     done := done + 1;
                 }
             }
-            failures := failures + (self check: done = 8 id: 2);
+            check that: done = 8;
 
             # Tasks that run groups of their own.
             nested := Tasks run: { [group]
@@ -64,11 +58,11 @@ program taskGroups, 0.1.0
                 y := group start: { self sumHalves: 10 };
                 x wait + y wait
             };
-            failures := failures + (self check: nested = 1275 + 5050 + 15 + 55 id: 3);
+            check that: nested = 1275 + 5050 + 15 + 55;
 
             # return, break and continue leave the block only after its tasks finish.
             early := self startAndReturn;
-            failures := failures + (self check: early isDone id: 4);
+            check that: early isDone;
 
             kept: array of: [Task of: int64];
             for i in 1 to: 3 {
@@ -86,14 +80,14 @@ program taskGroups, 0.1.0
                     finished := finished + 1;
                 }
             }
-            failures := failures + (self check: kept count = 2 and finished = 2 id: 5);
+            check that: kept count = 2 and finished = 2;
 
             # Tasks without results, and an empty group.
             Tasks run: { [group]
                 group start: { unused := self sumTo: 1000; };
             };
             Tasks run: { [group] };
-            return failures;
+            return 0;
         }
     }
 }
