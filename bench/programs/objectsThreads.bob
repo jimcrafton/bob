@@ -1,0 +1,36 @@
+# bench: objectsThreads: 8 tasks at once, each 4 rounds of 250,000 one-field objects in an array, summed, then dropped
+program objectsThreads, 1.0.0
+{
+    class Node {
+        public { value: int64; }
+    }
+
+    extends objectsThreads {
+        @[static] msg work: seed:int64 [int64] {
+            total: int64 := 0;
+            for round in 1 to: 4 {
+                nodes: array of: Node;
+                for i in 0 to: 249999 {
+                    nodes add: (Node value: i + seed + round);
+                }
+                for node in nodes {
+                    total := total + node value;
+                }
+            }
+            return total;
+        }
+
+        @[static] msg main: args:array [int32] {
+            t1 := { objectsThreads work: 1 } start;
+            t2 := { objectsThreads work: 2 } start;
+            t3 := { objectsThreads work: 3 } start;
+            t4 := { objectsThreads work: 4 } start;
+            t5 := { objectsThreads work: 5 } start;
+            t6 := { objectsThreads work: 6 } start;
+            t7 := { objectsThreads work: 7 } start;
+            t8 := { objectsThreads work: 8 } start;
+            total := t1 wait + t2 wait + t3 wait + t4 wait + t5 wait + t6 wait + t7 wait + t8 wait;
+            return (total % 1000003) asInt32;
+        }
+    }
+}

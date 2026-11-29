@@ -1,0 +1,26 @@
+# bench: objectsLarge: 5 rounds of 10,000 objects of about 5 KB kept in an array, summed, then dropped
+program objectsLarge, 1.0.0
+{
+    class Blob {
+        public {
+            id: int64;
+            data: array of: uint8 by: [0 to: 4999];
+        }
+    }
+
+    extends objectsLarge {
+        @[static] msg main: args:array [int32] {
+            total: int64 := 0;
+            for round in 1 to: 5 {
+                blobs: array of: Blob;
+                for i in 0 to: 9999 {
+                    blobs add: (Blob id: i + round);
+                }
+                for blob in blobs {
+                    total := total + blob id + 5000;
+                }
+            }
+            return (total % 1000003) asInt32;
+        }
+    }
+}

@@ -1,0 +1,79 @@
+# expect-exit: 0
+# Strings are 16-byte values (design §7.1): up to 15 bytes inline, longer ones in a
+# shared heap buffer. Either form must behave the same everywhere.
+program smallStrings, 0.1.0
+{
+    class Labelled {
+        public { label: string; weight: int32; }
+    }
+
+    @[reflect: introspect] class Tag {
+        public { name: string; }
+    }
+
+    extends smallStrings {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            empty := "";
+            seven := "seven77";
+            fifteen := "fifteen-bytes!!";
+            sixteen := "sixteen-bytes!!!";
+            failures := failures + (self check: empty bytes count = 0 and empty isEmpty id: 1);
+            failures := failures + (self check: seven bytes count = 7 and fifteen bytes count = 15 and sixteen bytes count = 16 id: 2);
+            failures := failures + (self check: (fifteen bytes at: 14) = 33 and (sixteen bytes at: 15) = 33 id: 3);
+
+            # Concatenation and appends across the 15-byte boundary, both ways round.
+            joined := seven + seven;
+            failures := failures + (self check: joined = "seven77seven77" and joined bytes count = 14 id: 4);
+            grown := "";
+            for i in 1 to: 40 {
+                grown := grown + "a";
+            }
+            failures := failures + (self check: grown bytes count = 40 and (grown startsWith: "aaaaaaaaaaaaaaaa") id: 5);
+            short := "ab";
+            short := short + "cd";
+            short := short + "efghijklmnopq";
+            failures := failures + (self check: short = "abcdefghijklmnopq" and short bytes count = 17 id: 6);
+
+            # Equal text is equal whatever form holds it, and hashes the same.
+            built := "fift" + "een-bytes!!";
+            failures := failures + (self check: built = fifteen and (built < sixteen or built > sixteen) id: 7);
+            table: dictionary of: int32;
+            table at: "key-short" put: 1;
+            table at: "a-key-much-longer-than-fifteen" put: 2;
+            failures := failures + (self check: (table at: "key-" + "short" ifAbsent: { 0 }) = 1 id: 8);
+            failures := failures + (self check: (table at: "a-key-much-longer-" + "than-fifteen" ifAbsent: { 0 }) = 2 id: 9);
+
+            # Inside containers, records, optionals and reflection.
+            words := "one two three four-and-a-long-word" split: " ";
+            failures := failures + (self check: words count = 4 and (words at: 3) = "four-and-a-long-word" id: 10);
+            failures := failures + (self check: (", " join: words) = "one, two, three, four-and-a-long-word" id: 11);
+            item := Labelled label: "tiny" weight: 3;
+            other := Labelled label: "a label longer than fifteen" weight: 4;
+            labels: array of: string by: [0 to: 1];
+            labels at: 0 put: item label;
+            labels at: 1 put: other label;
+            failures := failures + (self check: item label = "tiny" and other label bytes count = 27 and (labels at: 1) = other label id: 12);
+            maybe: string? := "optional";
+            text := maybe ifNil: { "" } ifNotNil: { [s] s + "!" };
+            failures := failures + (self check: text = "optional!" id: 13);
+            tag := Tag name: "x";
+            failures := failures + (self check: tag class name = "Tag" and tag name = "x" id: 14);
+            count := 0;
+            for b in seven bytes {
+                count := count + 1;
+            }
+            graphemes := 0;
+            for g in "e\u{301}xyz" graphemes {
+                graphemes := graphemes + 1;
+            }
+            failures := failures + (self check: count = 7 and graphemes = 4 id: 15);
+            failures := failures + (self check: 12345 printString = "12345" and true printString = "true" id: 16);
+            return failures;
+        }
+    }
+}
