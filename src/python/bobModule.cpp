@@ -1,0 +1,421 @@
+// The `bob` Python module (docs/python.md): read-only views over an analyzed unit.
+// Every view holds the Session it came from, so it stays valid for as long as
+// Python keeps it. Names are snake_case, as Python expects.
+
+#include "ast/ast.h"
+#include "explainDispatch.h"
+#include "query.h"
+
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace py = pybind11;
+
+namespace {
+
+using bob::query::Session;
+using SessionPtr = std::shared_ptr<Session>;
+namespace sema = bob::sema;
+
+struct Location {
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+Location locate(const SessionPtr& session, uint32_t offset)
+{
+    bob::LineColumn at = session->position(offset);
+    return Location{at.line, at.column};
+}
+
+struct Type {
+    SessionPtr session;
+    const sema::Type* type = nullptr;
+
+    std::string name() const { return sema::typeName(type); }
+    std::string kind() const { return bob::query::typeKindName(sema::canonical(type)->kind); }
+};
+
+std::optional<Type> typeOf(const SessionPtr& session, const sema::Type* type)
+{
+    if (type == nullptr || sema::canonical(type)->kind == sema::TypeKind::voidType) {
+        return std::nullopt;
+    }
+    return Type{session, type};
+}
+
+struct Class;
+
+struct Message {
+    SessionPtr session;
+    const sema::MessageInfo* info = nullptr;
+};
+
+struct Parameter {
+    std::string name;
+    Type type;
+};
+
+struct Field {
+    SessionPtr session;
+    const sema::FieldInfo* info = nullptr;
+};
+
+struct Class {
+    SessionPtr session;
+    const sema::ClassInfo* info = nullptr;
+};
+
+struct Send {
+    SessionPtr session;
+    bob::query::SendSite site;
+};
+
+struct Record {
+    SessionPtr session;
+    const sema::RecordInfo* info = nullptr;
+};
+
+struct Enum {
+    SessionPtr session;
+    const sema::EnumInfo* info = nullptr;
+};
+
+struct Diagnostic {
+    std::string severity;
+    std::string code;
+    std::string message;
+    std::string path;
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+struct Unit {
+    SessionPtr session;
+};
+
+std::vector<Send> sendsOf(const SessionPtr& session, const std::vector<bob::query::SendSite>& sites)
+{
+    std::vector<Send> result;
+    for (const bob::query::SendSite& site : sites) {
+        result.push_back(Send{session, site});
+    }
+    return result;
+}
+
+std::vector<Message> messagesOf(const SessionPtr& session, const std::vector<sema::MessageInfo*>& list, bool instance)
+{
+    std::vector<Message> result;
+    for (const sema::MessageInfo* message : list) {
+        if (message->decl != nullptr && message->isInstance == instance) {
+            result.push_back(Message{session, message});
+        }
+    }
+    return result;
+}
+
+std::optional<Class> classOf(const SessionPtr& session, const sema::ClassInfo* info)
+{
+    if (info == nullptr) {
+        return std::nullopt;
+    }
+    return Class{session, info};
+}
+
+const char* lockOf(const sema::FieldInfo* field)
+{
+    return field->isAtomic ? "atomic" : field->isMutex ? "mutex" : field->isSpinLock ? "spinLock" : nullptr;
+}
+
+const char* ownershipName(sema::Ownership ownership)
+{
+    return ownership == sema::Ownership::weak ? "weak" : ownership == sema::Ownership::unowned ? "unowned" : "strong";
+}
+
+const char* unitKindName(bob::ast::UnitKind kind)
+{
+    switch (kind) {
+    case bob::ast::UnitKind::program:
+        return "program";
+    case bob::ast::UnitKind::module:
+        return "module";
+    case bob::ast::UnitKind::library:
+        return "lib";
+    case bob::ast::UnitKind::fragment:
+        return "fragment";
+    }
+    return "fragment";
+}
+
+sema::AnalyzeOptions optionsFrom(std::vector<std::string> modulePaths, bool freestanding, std::string entry)
+{
+    sema::AnalyzeOptions options;
+    options.modulePaths = std::move(modulePaths);
+    options.freestanding = freestanding;
+    options.entrySymbol = std::move(entry);
+    return options;
+}
+
+}
+
+PYBIND11_MODULE(bob, m)
+{
+    m.doc() = "Read-only access to bob's semantic model: analyze a unit, then walk its classes, messages, fields, types and send sites.";
+    m.attr("__version__") = BOB_PYTHON_VERSION;
+
+    py::class_<Type>(m, "Type", "A bob type")
+        .def_property_readonly("name", &Type::name, "How bob spells it: 'int64', 'array of: string', 'Counter?'")
+        .def_property_readonly("kind", &Type::kind, "Its kind: 'integer', 'classType', 'optional', 'array', …")
+        .def("__str__", &Type::name)
+        .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
+        .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })
+        .def("__hash__", [](const Type& t) { return std::hash<const void*>()(sema::canonical(t.type)); });
+
+    py::class_<Parameter>(m, "Parameter", "A message parameter")
+        .def_readonly("name", &Parameter::name)
+        .def_readonly("type", &Parameter::type)
+        .def("__repr__", [](const Parameter& p) { return "<bob.Parameter " + p.name + ": " + p.type.name() + ">"; });
+
+    py::class_<Diagnostic>(m, "Diagnostic", "An error, warning or note")
+        .def_readonly("severity", &Diagnostic::severity, "'error', 'warning' or 'note'")
+        .def_readonly("code", &Diagnostic::code, "A stable id, such as 'sema.typeMismatch' (docs/tooling.md)")
+        .def_readonly("message", &Diagnostic::message)
+        .def_readonly("path", &Diagnostic::path)
+        .def_readonly("line", &Diagnostic::line)
+        .def_readonly("column", &Diagnostic::column)
+        .def("__str__", [](const Diagnostic& d) {
+            return d.path + ":" + std::to_string(d.line) + ":" + std::to_string(d.column) + ": " + d.severity + ": " + d.message + " [" + d.code + "]";
+        })
+        .def("__repr__", [](const Diagnostic& d) { return "<bob.Diagnostic " + d.severity + " " + d.code + ">"; });
+
+    py::class_<Field>(m, "Field", "A field of a class")
+        .def_property_readonly("name", [](const Field& f) { return f.info->name; })
+        .def_property_readonly("type", [](const Field& f) { return Type{f.session, f.info->type}; })
+        .def_property_readonly("owner", [](const Field& f) { return classOf(f.session, f.info->owner); }, "The class that declares it")
+        .def_property_readonly("is_public", [](const Field& f) { return f.info->isPublic; })
+        .def_property_readonly("lock", [](const Field& f) -> std::optional<std::string> {
+            const char* lock = lockOf(f.info);
+            return lock != nullptr ? std::optional<std::string>(lock) : std::nullopt;
+        }, "'atomic', 'mutex', 'spinLock' or None")
+        .def_property_readonly("ownership", [](const Field& f) { return ownershipName(f.info->ownership); }, "'strong', 'weak' or 'unowned'")
+        .def_property_readonly("line", [](const Field& f) { return f.info->decl != nullptr ? locate(f.session, f.info->decl->nameRange.begin).line : 0; })
+        .def_property_readonly("column", [](const Field& f) { return f.info->decl != nullptr ? locate(f.session, f.info->decl->nameRange.begin).column : 0; })
+        .def("__repr__", [](const Field& f) { return "<bob.Field " + f.info->name + ": " + sema::typeName(f.info->type) + ">"; });
+
+    py::class_<Send>(m, "Send", "A send site: a message sent somewhere in the unit")
+        .def_property_readonly("selector", [](const Send& s) { return s.site.selector; })
+        .def_property_readonly("kind", [](const Send& s) { return bob::query::sendKindName(s.site.info->kind); },
+                               "How the compiler implements it: 'directMethodCall', 'vtableCall', 'arithmetic', …")
+        .def_property_readonly("dispatch", [](const Send& s) { return sema::describeDispatch(*s.site.info, s.session->model()); },
+                               "The line bobc --explain-dispatch writes for it (empty for the ones it leaves out)")
+        .def_property_readonly("target", [](const Send& s) -> std::optional<Message> {
+            if (s.site.info->target == nullptr) {
+                return std::nullopt;
+            }
+            return Message{s.session, s.site.info->target};
+        }, "The message it calls, when it calls one")
+        .def_property_readonly("result", [](const Send& s) { return typeOf(s.session, s.site.info->resultType); }, "Its type, or None")
+        .def_property_readonly("operand", [](const Send& s) { return typeOf(s.session, s.site.info->operandType); },
+                               "The type its operands are converted to (often the receiver's), or None")
+        .def_property_readonly("line", [](const Send& s) { return locate(s.session, s.site.offset).line; })
+        .def_property_readonly("column", [](const Send& s) { return locate(s.session, s.site.offset).column; })
+        .def("__repr__", [](const Send& s) {
+            return "<bob.Send '" + s.site.selector + "' " + bob::query::sendKindName(s.site.info->kind) + " at line " +
+                   std::to_string(locate(s.session, s.site.offset).line) + ">";
+        });
+
+    py::class_<Message>(m, "Message", "A message (method): of a class, or of the program")
+        .def_property_readonly("selector", [](const Message& x) { return x.info->selector; })
+        .def_property_readonly("owner", [](const Message& x) { return classOf(x.session, x.info->owner); }, "Its class, or None for the program's")
+        .def_property_readonly("is_instance", [](const Message& x) { return x.info->isInstance; }, "False for @[static] (class-side) messages")
+        .def_property_readonly("is_private", [](const Message& x) { return x.info->isPrivate; })
+        .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
+        .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
+        .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
+        .def_property_readonly("is_extern", [](const Message& x) { return x.info->externC; }, "A C import or export (@[extern: \"C\"])")
+        .def_property_readonly("parameters", [](const Message& x) {
+            std::vector<Parameter> result;
+            for (const sema::LocalInfo* param : x.info->params) {
+                result.push_back(Parameter{param->name, Type{x.session, param->type}});
+            }
+            return result;
+        })
+        .def_property_readonly("result", [](const Message& x) { return typeOf(x.session, x.info->returnType); }, "Its result type, or None")
+        .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
+        .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
+        .def_property_readonly("column",
+                               [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).column : 0; })
+        .def("__repr__", [](const Message& x) {
+            return "<bob.Message " + (x.info->owner != nullptr ? x.info->owner->name + (x.info->isInstance ? " " : " class ") : std::string()) +
+                   x.info->selector + ">";
+        })
+        .def("__eq__", [](const Message& a, const Message& b) { return a.info == b.info; })
+        .def("__hash__", [](const Message& x) { return std::hash<const void*>()(x.info); });
+
+    py::class_<Class>(m, "Class", "A class or protocol the unit declares")
+        .def_property_readonly("name", [](const Class& c) { return c.info->name; })
+        .def_property_readonly("is_protocol", [](const Class& c) { return c.info->isProtocol; })
+        .def_property_readonly("is_shareable", [](const Class& c) { return c.info->isShareable; }, "@[shareable], written or inherited")
+        .def_property_readonly("is_synchronized", [](const Class& c) { return c.info->isSynchronized; },
+                               "Shareable because every field is @[atomic], @[mutex] or @[spinLock]")
+        .def_property_readonly("superclass", [](const Class& c) { return classOf(c.session, c.info->superclass); })
+        .def_property_readonly("protocols", [](const Class& c) {
+            std::vector<Class> result;
+            for (const sema::ClassInfo* protocol : c.info->protocols) {
+                result.push_back(Class{c.session, protocol});
+            }
+            return result;
+        })
+        .def_property_readonly("subclasses", [](const Class& c) {
+            std::vector<Class> result;
+            for (const sema::ClassInfo* subclass : c.info->subclasses) {
+                result.push_back(Class{c.session, subclass});
+            }
+            return result;
+        })
+        .def_property_readonly("fields", [](const Class& c) {
+            std::vector<Field> result;
+            for (const sema::FieldInfo& field : c.info->fields) {
+                if (!field.isHidden) {
+                    result.push_back(Field{c.session, &field});
+                }
+            }
+            return result;
+        }, "Every field, inherited ones first (see Field.owner)")
+        .def_property_readonly("messages", [](const Class& c) { return messagesOf(c.session, c.info->methodList, true); },
+                               "Its own instance messages, in order")
+        .def_property_readonly("class_messages", [](const Class& c) {
+            std::vector<sema::MessageInfo*> list;
+            for (const auto& message : c.session->model().messages) {
+                if (message->owner == c.info && !message->isInstance) {
+                    list.push_back(message.get());
+                }
+            }
+            return messagesOf(c.session, list, false);
+        }, "Its own @[static] messages, in order")
+        .def("message", [](const Class& c, const std::string& selector) -> std::optional<Message> {
+            sema::MessageInfo* found = c.info->lookup(selector);
+            if (found == nullptr) {
+                auto side = c.info->classMethods.find(selector);
+                found = side != c.info->classMethods.end() ? side->second : nullptr;
+            }
+            if (found == nullptr) {
+                return std::nullopt;
+            }
+            return Message{c.session, found};
+        }, py::arg("selector"), "The message it understands with this selector (inherited too), or None")
+        .def_property_readonly("line", [](const Class& c) { return c.info->decl != nullptr ? locate(c.session, c.info->decl->nameRange.begin).line : 0; })
+        .def_property_readonly("column", [](const Class& c) { return c.info->decl != nullptr ? locate(c.session, c.info->decl->nameRange.begin).column : 0; })
+        .def("__repr__", [](const Class& c) { return "<bob.Class " + c.info->name + ">"; })
+        .def("__eq__", [](const Class& a, const Class& b) { return a.info == b.info; })
+        .def("__hash__", [](const Class& c) { return std::hash<const void*>()(c.info); });
+
+    py::class_<Record>(m, "Record", "A record the unit declares")
+        .def_property_readonly("name", [](const Record& r) { return r.info->name; })
+        .def_property_readonly("fields", [](const Record& r) {
+            std::vector<Parameter> result;
+            for (const sema::FieldInfo& field : r.info->fields) {
+                result.push_back(Parameter{field.name, Type{r.session, field.type}});
+            }
+            return result;
+        }, "Its fields as (name, type) pairs, in layout order")
+        .def_property_readonly("line", [](const Record& r) { return r.info->decl != nullptr ? locate(r.session, r.info->decl->nameRange.begin).line : 0; })
+        .def("__repr__", [](const Record& r) { return "<bob.Record " + r.info->name + ">"; });
+
+    py::class_<Enum>(m, "Enum", "An enum the unit declares")
+        .def_property_readonly("name", [](const Enum& e) { return e.info->name; })
+        .def_property_readonly("members", [](const Enum& e) {
+            std::vector<std::string> result;
+            for (const sema::EnumMemberInfo& member : e.info->members) {
+                result.push_back(member.name);
+            }
+            return result;
+        })
+        .def_property_readonly("line", [](const Enum& e) { return e.info->decl != nullptr ? locate(e.session, e.info->decl->nameRange.begin).line : 0; })
+        .def("__repr__", [](const Enum& e) { return "<bob.Enum " + e.info->name + ">"; });
+
+    py::class_<Unit>(m, "Unit", "An analyzed program, module or lib")
+        .def_property_readonly("path", [](const Unit& u) { return u.session->file().path(); })
+        .def_property_readonly("name", [](const Unit& u) { return u.session->unit() != nullptr ? u.session->unit()->name : std::string(); })
+        .def_property_readonly("kind", [](const Unit& u) { return u.session->unit() != nullptr ? unitKindName(u.session->unit()->unitKind) : "fragment"; },
+                               "'program', 'module', 'lib' or 'fragment'")
+        .def_property_readonly("ok", [](const Unit& u) { return u.session->diagnostics().errorCount() == 0; }, "True when it has no errors")
+        .def_property_readonly("diagnostics", [](const Unit& u) {
+            std::vector<Diagnostic> result;
+            for (const bob::Diagnostic& d : u.session->diagnostics().diagnostics()) {
+                Location at = locate(u.session, d.range.begin);
+                result.push_back(Diagnostic{bob::severityName(d.severity), d.code, d.message, u.session->file().path(), at.line, at.column});
+            }
+            return result;
+        })
+        .def_property_readonly("imports", [](const Unit& u) {
+            std::vector<std::string> result;
+            if (u.session->unit() != nullptr) {
+                for (const bob::ast::Import* import : u.session->unit()->imports) {
+                    result.push_back(import->name);
+                }
+            }
+            return result;
+        }, "The names of the modules it imports")
+        .def_property_readonly("classes", [](const Unit& u) {
+            std::vector<Class> result;
+            for (const sema::ClassInfo* info : u.session->classes()) {
+                result.push_back(Class{u.session, info});
+            }
+            return result;
+        }, "Its own classes and protocols, in declaration order")
+        .def_property_readonly("records", [](const Unit& u) {
+            std::vector<Record> result;
+            for (const sema::RecordInfo* info : u.session->records()) {
+                result.push_back(Record{u.session, info});
+            }
+            return result;
+        })
+        .def_property_readonly("enums", [](const Unit& u) {
+            std::vector<Enum> result;
+            for (const sema::EnumInfo* info : u.session->enums()) {
+                result.push_back(Enum{u.session, info});
+            }
+            return result;
+        })
+        .def_property_readonly("messages", [](const Unit& u) {
+            std::vector<Message> result;
+            for (const sema::MessageInfo* info : u.session->programMessages()) {
+                result.push_back(Message{u.session, info});
+            }
+            return result;
+        }, "The program's own messages (extends <unit> { … })")
+        .def_property_readonly("sends", [](const Unit& u) { return sendsOf(u.session, u.session->sends()); }, "Every send site, in source order")
+        .def("class_named", [](const Unit& u, const std::string& name) -> std::optional<Class> {
+            for (const sema::ClassInfo* info : u.session->classes()) {
+                if (info->name == name) {
+                    return Class{u.session, info};
+                }
+            }
+            return std::nullopt;
+        }, py::arg("name"), "One of its classes by name, or None")
+        .def("__repr__", [](const Unit& u) {
+            return std::string("<bob.Unit ") + (u.session->unit() != nullptr ? u.session->unit()->name : std::string("?")) + ">";
+        });
+
+    m.def("analyze", [](const std::string& path, std::vector<std::string> module_paths, bool freestanding, std::string entry) {
+        std::string error;
+        SessionPtr session = Session::analyzeFile(path, optionsFrom(std::move(module_paths), freestanding, std::move(entry)), error);
+        if (session == nullptr) {
+            throw py::value_error(error);
+        }
+        return Unit{session};
+    }, py::arg("path"), py::arg("module_paths") = std::vector<std::string>{}, py::arg("freestanding") = false, py::arg("entry") = "",
+          "Parse and analyze a .bob file. Imports are looked up next to it, then in module_paths. "
+          "freestanding=True is --profile=freestanding (entry: the --entry symbol).");
+
+    m.def("analyze_source", [](std::string text, std::string path, std::vector<std::string> module_paths, bool freestanding, std::string entry) {
+        return Unit{Session::analyzeSource(std::move(text), std::move(path), optionsFrom(std::move(module_paths), freestanding, std::move(entry)))};
+    }, py::arg("text"), py::arg("path") = "<source>", py::arg("module_paths") = std::vector<std::string>{}, py::arg("freestanding") = false,
+          py::arg("entry") = "", "Parse and analyze bob source text.");
+}

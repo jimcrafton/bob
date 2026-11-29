@@ -1,0 +1,73 @@
+# The `bob` Python module
+
+`import bob` gives read-only access to the compiler's semantic model: analyze a `.bob` file, then walk its classes, messages, fields, types and send sites, with the types the compiler inferred and how it implements each send. It's phase 10 of the plan (design §11.4).
+
+```python
+import bob
+
+unit = bob.analyze("tests/programs/run/locks.bob")
+for cls in unit.classes:
+    print(cls.name, "synchronized" if cls.is_synchronized else "")
+    for message in cls.messages:
+        print("  ", message.selector, [str(p.type) for p in message.parameters], message.result)
+        for send in message.sends:
+            print("     ", send.line, send.selector, send.kind, send.dispatch)
+```
+`tools/python/listUnit.py <file.bob> [--sends]` is a complete example: it lists a unit's classes, fields (with their locks), messages and send sites.
+
+## Building
+- The module is built from `src/python` with **pybind11** (vendored in `3rdparty/pybind11`, 3.1.0), against a **bundled Python** in `3rdparty/python`: python-build-standalone 3.13 x64, with `include/` and `libs/`. This is the same layout as curvy.
+- The Python folder is about 120 MB and isn't tracked (`.gitignore`). Copy it into `3rdparty/python` on each machine.
+- When it's missing, `BOB_BUILD_PYTHON` defaults to off. The module isn't built, and `Python.ModuleScriptPasses` is skipped.
+- CMake is told to use exactly that Python (`PYBIND11_FINDPYTHON`, `Python_ROOT_DIR`, `Python_FIND_STRATEGY LOCATION`), not whatever is installed.
+- The output is `out/build/<preset>/bin/bob.cp313-win_amd64.pyd`. Put that folder on `sys.path` (or `PYTHONPATH`) and use the bundled interpreter, `3rdparty/python/python.exe`:
+  ```powershell
+  $env:PYTHONPATH = "out\build\x64-release\bin"
+  3rdparty\python\python.exe tools\python\listUnit.py tests\programs\run\locks.bob
+  ```
+- The module links only `bobSyntax` and `bobSemantic`, not LLVM, so it's small and quick to load.
+
+## What it does and doesn't do
+- **Parse and analyze, nothing more.** No code is generated and no compile-time code runs, so constants' values aren't available, though their uses are typed.
+- Imports are found next to the source file, then in `module_paths`, as with `bobc --module-path=`. They need their `.bobi` interfaces to exist, so build modules with `bobc` first.
+- **Analysis always completes.** A unit with errors still has a (partial) model. Check `unit.ok` and `unit.diagnostics`.
+- **Read-only.** Nothing in the model can be changed from Python.
+- Every object keeps the analysis it came from alive, so values stay valid for as long as Python holds them.
+
+## API
+Names are snake_case. A type, class or message that doesn't exist is `None`. Lines and columns are 1-based.
+
+**Functions**
+- `bob.analyze(path, module_paths=[], freestanding=False, entry="")` → `Unit`. Raises `ValueError` if the file can't be read. `freestanding=True` is `--profile=freestanding`, with `entry` as the `--entry` symbol.
+- `bob.analyze_source(text, path="<source>", module_paths=[], freestanding=False, entry="")` → `Unit`.
+- `bob.__version__`.
+
+**`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `class_named(name)`.
+- Only what the unit itself declares is listed: not imported declarations, and not built-ins like `File`, `IoError` or the reflection meta classes.
+
+**`Class`:** `name`, `line`, `column`, `is_protocol`, `is_shareable`, `is_synchronized` (shareable because every field is `@[atomic]`/`@[mutex]`/`@[spinLock]`), `superclass`, `protocols`, `subclasses`, `fields` (inherited ones first), `messages` (its own instance messages), `class_messages` (its own `@[static]` ones), `message(selector)` (inherited too, either side).
+- Classes and messages compare equal when they're the same declaration and can be dictionary keys.
+
+**`Field`:** `name`, `type`, `owner`, `is_public`, `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
+
+**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_extern`, `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `sends` (the send sites in its body, blocks included), `line`, `column`.
+
+**`Send`:** a message sent somewhere in the unit.
+- `selector`, `line`, `column`.
+- `kind`: how the compiler implements it, for example `directMethodCall`, `vtableCall`, `dynamicSend`, `staticCall`, `arithmetic`, `containerAt`, `lockOperation` or `taskOperation`. The names are `SendKind`'s in `src/semantic/semanticModel.h`.
+- `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call of 'hit'`.
+- `target`: the `Message` it calls, when it calls one.
+- `result`, `operand`: types, or `None`.
+
+**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names). `str(t)` is the name, and two types compare equal when they're the same type.
+
+**`Record`:** `name`, `fields` (name and type pairs, in layout order), `line`. **`Enum`:** `name`, `members` (names), `line`.
+
+**`Diagnostic`:** `severity`, `code` (stable, see `docs/tooling.md`), `message`, `path`, `line`, `column`. `str(d)` is the compiler's own format.
+
+## Under the hood
+- `src/semantic/query.h` is the query API the bindings wrap, usable from C++ tools too.
+  - A `Session` owns the source, syntax tree, semantic model and diagnostics of one unit.
+  - It lists what the unit declares and its send sites (`sends()`, `sendsIn(message)`), and gives stable kind names (`sendKindName`, `typeKindName`).
+- `src/python/bobModule.cpp` is a thin pybind11 layer. Each Python object is the session plus a pointer into its model.
+- Tests: `Query.*` (C++), and `Python.ModuleScriptPasses`, which runs `tests/python/moduleTests.py` with the bundled interpreter against the built module.
