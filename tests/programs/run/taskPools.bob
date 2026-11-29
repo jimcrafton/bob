@@ -1,0 +1,130 @@
+# expect-exit: 0
+program taskPools, 0.1.0
+{
+    # Records the order tasks ran in, and how many ran at once.
+    @[shareable] class Log {
+        private {
+            order: array of: int64;
+            running: int64 := 0;
+            most: int64 := 0;
+        }
+        msg add: n:int64 { order add: n; }
+        msg enter {
+            running := running + 1;
+            if (running > most) {
+                most := running;
+            }
+        }
+        msg leave { running := running - 1; }
+        msg mostAtOnce [int64] { return most; }
+        msg count [int64] { return order count; }
+        msg inOrder [bool] {
+            for i in 0 to: order count - 1 {
+                if ((order at: i) <> i + 1) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    class Service {
+        public { workers: TaskPool := TaskPool threads: 2; }
+        msg square: n:int64 [Task of: int64] { return workers start: { n * n }; }
+    }
+
+    extends taskPools {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg sumTo: n:int64 [int64] {
+            total: int64 := 0;
+            for i in 1 to: n {
+                total := (total + i) % 1000000007;
+            }
+            return total;
+        }
+
+        @[static] msg busy: log:Log {
+            log enter;
+            unused := self sumTo: 200000;
+            log leave;
+        }
+
+        # The pool is gone when this returns; its queued task still runs.
+        @[static] msg detached [Task of: int64] {
+            pool := TaskPool threads: 1;
+            return pool start: { self sumTo: 1000 };
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            # A pool's tasks answer like any other.
+            io := TaskPool threads: 3;
+            t := io start: { self sumTo: 100000 };
+            failures := failures + (self check: t wait = 5000050000 % 1000000007 id: 1);
+
+            # One thread: tasks run one at a time, in the order they were started.
+            serial := TaskPool threads: 1;
+            log: Log;
+            last: Task;
+            for i in 1 to: 200 {
+                last := serial start: { log add: i; };
+            }
+            last wait;
+            failures := failures + (self check: log count = 200 and log inOrder id: 2);
+
+            # The pool caps how many run at once.
+            capped: Log;
+            two := TaskPool threads: 2;
+            jobs: array of: Task;
+            for i in 1 to: 12 {
+                jobs add: (two start: { self busy: capped; });
+            }
+            for job in jobs {
+                job wait;
+            }
+            failures := failures + (self check: capped mostAtOnce >= 1 and capped mostAtOnce <= 2 id: 3);
+
+            # A group on a pool, with one task overriding it.
+            total := Tasks run: { [group]
+                a := group start: { self sumTo: 10 };
+                b := group start: { self sumTo: 100 } on: serial;
+                c := group start: { 7 };
+                a wait + b wait + c wait
+            } on: io;
+            failures := failures + (self check: total = 55 + 5050 + 7 id: 4);
+
+            # Per-task pools in a group on the default pool.
+            mixed := Tasks run: { [group]
+                x := group start: { 1 } on: two;
+                y := group start: { 2 };
+                x wait + y wait
+            };
+            failures := failures + (self check: mixed = 3 id: 5);
+
+            # Released before its task ran.
+            failures := failures + (self check: self detached wait = 500500 id: 6);
+
+            # A pool is shareable: a started block can use one, and a class can hold one.
+            nested := { (io start: { 40 }) wait + 2 } start;
+            failures := failures + (self check: nested wait = 42 id: 7);
+            s: Service;
+            failures := failures + (self check: (s square: 9) wait = 81 id: 8);
+
+            # Many small tasks on a small pool.
+            small: array of: [Task of: int32];
+            for i in 1 to: 500 {
+                small add: (two start: { i * 2 });
+            }
+            sum: int64 := 0;
+            for task in small {
+                sum := sum + task wait;
+            }
+            failures := failures + (self check: sum = 250500 id: 9);
+            return failures;
+        }
+    }
+}

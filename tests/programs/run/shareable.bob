@@ -1,0 +1,103 @@
+# expect-exit: 0
+program shareable, 0.1.0
+{
+    # Messages run one at a time: eight tasks bumping it lose no update.
+    @[shareable] class Counter {
+        public { total: int64 := 0; }
+        private {
+            log: array of: int64;
+            msg add: n:int64 { total := total + n; }
+        }
+        msg bump { self add: 1; }
+        msg bumpBy: n:int64 { self add: n; }
+        # Queued on the object, run in the order they were sent.
+        @[async] msg record: n:int64 { log add: n; }
+        msg inOrder [bool] {
+            for i in 1 to: log count - 1 {
+                if ((log at: i - 1) > (log at: i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        msg logged [int64] { return log count; }
+        # An @[async] send to self is queued behind this message.
+        msg later [Task of: int64] { return self doubled; }
+        @[async] msg doubled [int64] { return total * 2; }
+    }
+
+    # A subclass of a shareable class is shareable too.
+    @[shareable] class Tally inherits Counter {
+        msg bumpBy: n:int64 { super bumpBy: n * 10; }
+    }
+
+    @[protocol] class Sink { msg take: n:int64; }
+
+    @[shareable] class Box implements Sink {
+        public { sum: int64 := 0; }
+        msg take: n:int64 { sum := sum + n; }
+    }
+
+    extends shareable {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg hammer: c:Counter times:int64 {
+            for i in 1 to: times {
+                c bump;
+            }
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+
+            c: Counter;
+            Tasks run: { [group]
+                for i in 1 to: 8 {
+                    group start: { self hammer: c times: 20000; };
+                }
+            };
+            failures := failures + (self check: c total = 160000 id: 1);
+
+            # Plain and @[async] sends share one order on the object.
+            for i in 1 to: 200 {
+                c record: i;
+            }
+            failures := failures + (self check: c logged = 200 id: 2);
+            failures := failures + (self check: c inOrder id: 3);
+
+            t := c later;
+            failures := failures + (self check: t wait = 320000 id: 4);
+
+            # Overrides and inherited messages all take the turn.
+            tally := Tally total: 0;
+            Tasks run: { [group]
+                for i in 1 to: 4 {
+                    group start: { for j in 1 to: 1000 { tally bumpBy: 1; tally bump; } };
+                }
+            };
+            failures := failures + (self check: tally total = 44000 id: 5);
+
+            # Through a protocol the object still takes its turn.
+            box := Box sum: 0;
+            sink: Sink := box;
+            Tasks run: { [group]
+                for i in 1 to: 4 {
+                    group start: { for j in 1 to: 5000 { box take: 1; } };
+                }
+                for j in 1 to: 5000 {
+                    sink take: 1;
+                }
+            };
+            failures := failures + (self check: box sum = 25000 id: 6);
+
+            # A copy is a new object, with a turn of its own.
+            other := c copy;
+            other bump;
+            failures := failures + (self check: other total = 160001 id: 7);
+            failures := failures + (self check: c total = 160000 id: 8);
+            return failures;
+        }
+    }
+}

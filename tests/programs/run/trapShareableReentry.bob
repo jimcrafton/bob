@@ -1,0 +1,24 @@
+# expect-exit: 101
+# expect-stderr: 'Ledger add:' was sent back into the object on the thread that's running its 'Ledger refresh:'
+program trapShareableReentry, 0.1.0
+{
+    @[shareable] class Ledger {
+        public { count: int64 := 0; }
+        msg refresh: feed:Feed { feed push: self; }
+        msg add: n:int64 { count := count + n; }
+    }
+
+    # Calls back into the ledger while the ledger's 'refresh' is still running.
+    @[shareable] class Feed {
+        msg push: ledger:Ledger { ledger add: 1; }
+    }
+
+    extends trapShareableReentry {
+        @[static] msg main: args:array [int32] {
+            ledger: Ledger;
+            feed: Feed;
+            ledger refresh: feed;
+            return 0;
+        }
+    }
+}

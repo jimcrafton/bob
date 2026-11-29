@@ -1,0 +1,12 @@
+# expect-exit: 101
+# expect-stderr: a task on a 'TaskPool threads: 1' is waiting for a task queued behind it on the same pool
+program trapWaitOnOwnPool, 0.1.0
+{
+    extends trapWaitOnOwnPool {
+        @[static] msg main: args:array [int32] {
+            serial := TaskPool threads: 1;
+            outer := serial start: { (serial start: { 1 }) wait + 1 };
+            return outer wait;
+        }
+    }
+}

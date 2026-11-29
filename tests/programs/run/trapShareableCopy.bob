@@ -1,0 +1,32 @@
+# expect-exit: 101
+# expect-stderr: @[shareable] 'Logged' can't be copied: its field 'helper' isn't shareable, and a copy would share it with the original
+program trapShareableCopy, 0.1.0
+{
+    class Helper {
+        public { hits: int64 := 0; }
+    }
+
+    # Every field is shareable, so `copy` on a Counter compiles…
+    @[shareable] class Counter {
+        public { total: int64 := 0; }
+    }
+
+    # …but this subclass adds one that isn't, and is copied through a Counter.
+    @[shareable] class Logged inherits Counter {
+        private { helper: Helper; }
+    }
+
+    extends trapShareableCopy {
+        @[static] msg copyOf: c:Counter [Counter] {
+            return c copy;
+        }
+
+        @[static] msg main: args:array [int32] {
+            plain: Counter;
+            fine := self copyOf: plain;
+            logged: Logged;
+            other := self copyOf: logged;
+            return 0;
+        }
+    }
+}
