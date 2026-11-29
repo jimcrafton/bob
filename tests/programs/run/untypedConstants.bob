@@ -1,0 +1,37 @@
+# expect-exit: 0
+program untypedConstants, 1.0.0
+{
+    # Written as bare literals: each use takes the type its context wants, as the literal would.
+    @[constant] PAINT := 15;
+    @[constant] STYLE_A := 256;
+    @[constant] STYLE_B := 1024;
+    @[constant] LOWEST := -2147483648;
+    @[constant] ALL_BITS := 4294967295;
+    @[constant] WIDE := 18446744073709551615;
+    @[constant] RATIO := 1.5;
+    # Written with a type: always that type.
+    @[constant] TYPED: int32 := 15;
+    extends untypedConstants {
+        @[static] msg word: v:uint32 [uint32] { return v; }
+        @[static] msg byte: v:uint8 [uint8] { return v; }
+        @[static] msg short: v:int16 [int16] { return v; }
+        @[static] msg float: v:real32 [real32] { return v; }
+        @[static] msg main: args:array [int32] {
+            message: uint32 := 15;
+            ok := message = PAINT;
+            ok := ok and (untypedConstants word: STYLE_A or STYLE_B) = 1280;
+            ok := ok and (untypedConstants byte: PAINT) = 15;
+            ok := ok and (untypedConstants short: PAINT) = 15;
+            ok := ok and (untypedConstants word: ALL_BITS) = 4294967295;
+            ok := ok and (untypedConstants float: RATIO) = 1.5;
+            ok := ok and (untypedConstants float: PAINT) = 15.0;
+            # No context: the smallest of int32, int64 and uint64 that holds the value.
+            small := PAINT;
+            low := LOWEST;
+            big := ALL_BITS;
+            wide := WIDE;
+            ok := ok and small = TYPED and low < 0 and big = 4294967295i64 and wide = 18446744073709551615u64;
+            return ok ifTrue: { 0 } ifFalse: { 1 };
+        }
+    }
+}

@@ -1,0 +1,33 @@
+# What hello.bob needs from Windows: a window class, a window, a message loop and
+# some GDI text. `bobimport win32.bobimport` writes win32.bob and one .def per DLL
+# (docs/bobimport.md).
+module win32, 1.0.0
+header windows.h
+define UNICODE
+define _UNICODE
+define WIN32_LEAN_AND_MEAN
+
+library user32
+    function RegisterClassExW
+    function CreateWindowExW
+    function DefWindowProcW
+    function DestroyWindow
+    function GetMessageW
+    function TranslateMessage
+    function DispatchMessageW
+    function PostQuitMessage
+    function BeginPaint
+    function EndPaint
+library gdi32
+    function TextOutW
+    function SetBkMode
+library kernel32
+    function GetModuleHandleW
+
+constant WS_OVERLAPPEDWINDOW
+constant WS_VISIBLE
+constant CW_USEDEFAULT
+constant WM_*
+constant CS_HREDRAW
+constant CS_VREDRAW
+constant TRANSPARENT

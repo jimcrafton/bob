@@ -1,0 +1,31 @@
+# expect-exit: 0
+program opaqueHandles, 1.0.0
+{
+    # Handles from C: one word each, their own types, never null unless optional.
+    type Window := opaque;
+    type Device := opaque;
+    @[alias] type Frame := Window;
+    record Slot { owner: Window?; count: int32; }
+    @[constant] BROADCAST := 65535;
+
+    extends opaqueHandles {
+        @[unsafe] @[static] msg windowAt: n:uint64 [Window?] { return Window fromValue: n; }
+        @[static] msg same: a:Window as: b:Frame [bool] { return a = b; }
+        @[static] msg main: args:array [int32] {
+            none := @[unsafe] (opaqueHandles windowAt: 0);
+            ok := none = nil;
+            some := @[unsafe] (opaqueHandles windowAt: BROADCAST);
+            ok := ok and some <> nil;
+            some ifNotNil: { [w]
+                ok := ok and w value = 65535 and (opaqueHandles same: w as: w);
+            };
+            slot: Slot;
+            ok := ok and slot.owner = nil;
+            slot.owner := some;
+            ok := ok and slot.owner = some;
+            device := @[unsafe] (Device fromValue: 7);
+            ok := ok and device <> nil;
+            return ok ifTrue: { 0 } ifFalse: { 1 };
+        }
+    }
+}

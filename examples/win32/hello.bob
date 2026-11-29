@@ -1,0 +1,74 @@
+# A Win32 window from bob, through bindings bobimport generated (docs/bobimport.md).
+# It paints a line of text, then closes itself, so it also runs unattended.
+#
+#   bobimport win32.bobimport
+#   bobc win32.bob
+#   llvm-dlltool -m i386:x86-64 -d user32.def -l user32.lib     (and gdi32, kernel32)
+#   bobc hello.bob user32.lib gdi32.lib kernel32.lib
+program hello, 1.0.0
+import win32;
+{
+    extends hello {
+        # ASCII text into a NUL-terminated UTF-16 buffer. Passing bob strings to C
+        # directly comes with design §6.9 step 2 (tracker P12-03).
+        @[unsafe] @[static] msg wide: text:string into: target:[pointer to: uint16] {
+            i := 0;
+            for b in text bytes {
+                (target advancedBy: i) contents: b asUInt16;
+                i := i + 1;
+            }
+            (target advancedBy: i) contents: 0u16;
+        }
+
+        @[unsafe] @[static] msg paint: window:HWND? [int64] {
+            paint: PAINTSTRUCT;
+            buffer: array of: uint16 by: [0 to: 63];
+            text: pointer to: uint16 := (buffer address) asPointer;
+            hello wide: "Hello, Win32, from bob!" into: text;
+            dc := User32 BeginPaint: window paint: paint address;
+            Gdi32 SetBkMode: dc mode: TRANSPARENT;
+            Gdi32 TextOutW: dc x: 20 y: 20 string: text c: 23;
+            User32 EndPaint: window paint: paint address;
+            User32 DestroyWindow: window;
+            return 0;
+        }
+
+        @[static] msg main: args:array [int32] {
+            nameBuffer: array of: uint16 by: [0 to: 63];
+            titleBuffer: array of: uint16 by: [0 to: 63];
+            messages := 0;
+            @[unsafe] {
+                className: pointer to: uint16 := (nameBuffer address) asPointer;
+                title: pointer to: uint16 := (titleBuffer address) asPointer;
+                hello wide: "BobHello" into: className;
+                hello wide: "Hello from bob" into: title;
+                instance := Kernel32 GetModuleHandleW: nil;
+                windowClass: WNDCLASSEXW;
+                windowClass.cbSize := 80;
+                windowClass.style := CS_HREDRAW or CS_VREDRAW;
+                # The window procedure is a bob block that captures nothing (a C function pointer).
+                windowClass.lpfnWndProc := { [window, message, wParam, lParam]
+                    (message = WM_PAINT) ifTrue: { @[unsafe] (hello paint: window) } ifFalse: {
+                        (message = WM_DESTROY) ifTrue: {
+                            @[unsafe] (User32 PostQuitMessage: 0);
+                            0i64
+                        } ifFalse: { @[unsafe] (User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam) }
+                    }
+                };
+                windowClass.hInstance := instance;
+                windowClass.lpszClassName := className;
+                User32 RegisterClassExW: windowClass address;
+                User32 CreateWindowExW: 0 className: className windowName: title
+                    style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 480 height: 200
+                    wndParent: nil menu: nil instance: instance param: 0;
+                message: MSG;
+                while (User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0) > 0 {
+                    User32 TranslateMessage: message address;
+                    User32 DispatchMessageW: message address;
+                    messages := messages + 1;
+                }
+            }
+            return (messages > 0) ifTrue: { 0 } ifFalse: { 1 };
+        }
+    }
+}
