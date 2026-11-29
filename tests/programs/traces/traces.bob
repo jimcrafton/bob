@@ -1,0 +1,42 @@
+# Error-return traces (design §5.6 item 4). Exits with the number of steps the
+# first trace has (0 when traces are off), or 99 if a step reads wrong.
+program traces, 0.1.0
+{
+    enum ParseError { empty; }
+
+    class Lexer {
+        msg next: n:int32 [int32] {
+            if n = 0 { fail ParseError empty; }
+            return n;
+        }
+    }
+
+    class Parser {
+        msg term: n:int32 [int32] {
+            l: Lexer;
+            return l next: n;
+            error { [e] fail e; }
+        }
+    }
+
+    extends traces {
+        @[static] msg main: args:array [int32] {
+            p: Parser;
+            v := p term: 0 ifFailed: { [e]
+                Console writeTrace;
+                -1
+            };
+            steps := Console trace;
+            text := File readText: "no/such/file.txt" ifFailed: { "" };
+            Console writeTrace;
+            if steps count = 0 {
+                return 0;
+            }
+            first := steps at: 0;
+            last := steps at: steps count - 1;
+            ok := v = -1 and text = "" and first.kind = TraceKind fails and first.message = "Lexer next:" and first.line = 9;
+            ok := ok and last.kind = TraceKind caught and last.message = "traces main:" and last.file = "traces.bob";
+            return ok ifTrue: { steps count asInt32 } ifFalse: { 99 };
+        }
+    }
+}

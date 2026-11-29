@@ -1,0 +1,92 @@
+# expect-exit: 0
+# Contracts on protocol messages and overridden messages are checked inside every
+# implementation (design §5.6 item 3, decision 6).
+program protocolContracts, 0.1.0
+{
+    enum MeterError { badAmount; }
+
+    @[protocol] class Meter {
+        # Requirements with a contract, not defaults.
+        msg level [int32] {
+            post { [r] check that: r >= 0 because: "a level is never negative"; }
+        }
+        # pre's locals are visible in post; self is the implementation.
+        msg bump [int32] {
+            pre { before := self level; }
+            post { [r] check that: r = before + 1; }
+        }
+        # A guard fails with the declared failure.
+        @[fails: MeterError] msg take: n:int32 [int32] {
+            pre {
+                check that: n > 0;
+                error { fail MeterError badAmount; }
+            }
+        }
+        # A guard that answers a stand-in result.
+        msg half: n:int32 [int32] {
+            pre {
+                check that: n % 2 = 0;
+                error { return -1; }
+            }
+        }
+    }
+
+    class Gauge implements Meter {
+        private { value: int32; }
+        msg level [int32] { return value; }
+        msg bump [int32] {
+            value := value + 1;
+            return value;
+        }
+        msg take: n:int32 [int32] {
+            value := value - n;
+            return value;
+            # An implementation may promise more.
+            post { [r] check that: r < 1000; }
+        }
+        msg half: n:int32 [int32] { return n / 2; }
+    }
+
+    # Overrides run the contract of the message they override.
+    class Account {
+        private { balance: int32 := 10; }
+        msg withdraw: n:int32 [int32] {
+            pre {
+                check that: n <= balance;
+                error { return -1; }
+            }
+            balance := balance - n;
+            return balance;
+        }
+        msg balance [int32] { return balance; }
+    }
+
+    class Savings inherits Account {
+        msg withdraw: n:int32 [int32] { return 0; }
+    }
+
+    extends protocolContracts {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg viaProtocol: m:Meter [int32] {
+            return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            g: Gauge;
+            failures := failures + (self check: g bump = 1 and g bump = 2 and g level = 2 id: 1);
+            failures := failures + (self check: (g take: 1 ifFailed: { -5 }) = 1 id: 2);
+            failures := failures + (self check: (g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } }) = -7 id: 3);
+            failures := failures + (self check: (self viaProtocol: g) = 42 id: 4);
+            failures := failures + (self check: (g half: 4) = 2 and (g half: 3) = -1 id: 5);
+            s: Savings;
+            failures := failures + (self check: (s withdraw: 5) = 0 and (s withdraw: 50) = -1 id: 6);
+            a: Account;
+            failures := failures + (self check: (a withdraw: 4) = 6 and (a withdraw: 7) = -1 id: 7);
+            return failures;
+        }
+    }
+}

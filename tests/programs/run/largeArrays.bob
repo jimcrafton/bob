@@ -1,0 +1,44 @@
+# expect-exit: 0
+# Large fixed arrays are zeroed and copied through memory, not as whole values
+# (LLVM's instruction selector crashes on 64 KB values at -O0).
+program largeArrays, 0.1.0
+{
+    record Frame { tag: int32; data: array of: uint8 by: [0 to: 4095]; }
+
+    class Holder {
+        private { data: array of: uint8 by: [0 to: 65535]; }
+        msg poke { data at: 65535 put: 5; }
+        msg peek [int32] { return (data at: 65535) asInt32; }
+    }
+
+    extends largeArrays {
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            a: array of: uint8 by: [0 to: 65535];
+            if (a at: 0) <> 0 or (a at: 65535) <> 0 {
+                failures := failures + 1;
+            }
+            a at: 7 put: 3;
+            b := a;
+            b at: 7 put: 4;
+            if (a at: 7) <> 3 or (b at: 7) <> 4 {
+                failures := failures + 2;
+            }
+            a := b;
+            if (a at: 7) <> 4 {
+                failures := failures + 4;
+            }
+            h: Holder;
+            h poke;
+            if h peek <> 5 {
+                failures := failures + 8;
+            }
+            f: Frame;
+            g := f;
+            if g.tag <> 0 or (g.data at: 4095) <> 0 {
+                failures := failures + 16;
+            }
+            return failures;
+        }
+    }
+}
