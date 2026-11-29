@@ -1,0 +1,142 @@
+# expect-exit: 0
+program narrowing, 0.1.0
+{
+    # Flow narrowing: after `x <> nil`, or an exit on `x = nil`, a read of the optional
+    # local `x` is its value. Covers class references, pointers, and optionals of values
+    # (numbers, records, strings), whose payload codegen unwraps.
+    class Link {
+        public {
+            value: int32;
+            next: Link?;
+        }
+    }
+
+    record Point { x: int32; y: int32; }
+    record Node { value: int32; next: [pointer to: Node]?; }
+
+    extends narrowing {
+        @[static] msg check: ok:bool id:int32 -> int32 {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        # The walk the syntax review asked for: no ifNotNil: inside the loop.
+        @[static] msg sum: list:Link? -> int32 {
+            total := 0;
+            cursor := list;
+            while cursor <> nil {
+                total := total + cursor value;
+                cursor := cursor next;
+            }
+            return total;
+        }
+
+        # An early exit narrows the rest of the message.
+        @[static] msg first: list:Link? -> int32 {
+            if list = nil {
+                return -1;
+            }
+            return list value;
+        }
+
+        @[static] @[unsafe] msg length: list:[pointer to: Node]? -> int32 {
+            n := 0;
+            cursor := list;
+            while cursor <> nil {
+                n := n + cursor.value;
+                cursor := cursor.next;
+            }
+            return n;
+        }
+
+        @[static] msg plusOne: n:int32? -> int32 {
+            if n = nil {
+                return 0;
+            }
+            return n + 1;
+        }
+
+        @[static] msg describe: s:string? -> int32 {
+            if (s <> nil) and (s bytes count > 2) {
+                return s bytes count asInt32;
+            }
+            return 0;
+        }
+
+        # A narrowed parameter stays narrowed inside a block that runs later: it's read-only.
+        @[static] msg later: list:Link? -> int32 {
+            if list = nil {
+                return 0;
+            }
+            b := { list value * 2 };
+            return b value;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            failures := 0;
+
+            c := Link value: 3 next: nil;
+            b := Link value: 2 next: c;
+            a := Link value: 1 next: b;
+            failures := failures + (self check: (self sum: a) = 6 id: 1);
+            failures := failures + (self check: (self sum: nil) = 0 id: 2);
+            failures := failures + (self check: (self first: a) = 1 id: 3);
+            failures := failures + (self check: (self first: nil) = -1 id: 4);
+
+            n3: Node;
+            n3.value := 30;
+            n2: Node;
+            n2.value := 20;
+            n1: Node;
+            n1.value := 10;
+            @[unsafe] {
+                n2.next := n3 address;
+                n1.next := n2 address;
+                failures := failures + (self check: (self length: n1 address) = 60 id: 5);
+            }
+
+            failures := failures + (self check: (self plusOne: 41) = 42 id: 6);
+            failures := failures + (self check: (self plusOne: nil) = 0 id: 7);
+            failures := failures + (self check: (self describe: "hello") = 5 id: 8);
+            failures := failures + (self check: (self describe: nil) = 0 id: 9);
+            failures := failures + (self check: (self later: a) = 2 id: 10);
+
+            # A record optional: field reads and writes go to the payload.
+            p: Point? := nil;
+            if p = nil {
+                p := Point x: 1 y: 2;
+            }
+            p.x := p.x + 10;
+            failures := failures + (self check: (p.x = 11) and (p.y = 2) id: 11);
+
+            # `else`, `not`, `or`, and re-narrowing by assignment.
+            maybe: Link? := nil;
+            got := 0;
+            if maybe = nil {
+                got := 1;
+            }
+            else {
+                got := maybe value;
+            }
+            failures := failures + (self check: got = 1 id: 12);
+            maybe := b;
+            if (maybe = nil) not {
+                got := maybe value;
+            }
+            failures := failures + (self check: got = 2 id: 13);
+            failures := failures + (self check: (maybe = nil) or (maybe value = 2) id: 14);
+
+            # A copy of a narrowed variable keeps the optional type and starts narrowed.
+            copy := maybe;
+            failures := failures + (self check: copy value = 2 id: 15);
+            copy := nil;
+            failures := failures + (self check: copy = nil id: 16);
+
+            # A string optional narrowed, then used as a string.
+            name: string? := "bob";
+            if name <> nil {
+                failures := failures + (self check: name + "!" = "bob!" id: 17);
+            }
+            return failures;
+        }
+    }
+}
