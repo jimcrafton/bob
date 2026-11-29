@@ -1490,7 +1490,14 @@ llvm::Value* Generator::emitAddress(const Node* expression)
             return fieldAddress(selfValue(), field->second);
         }
         const sema::LocalInfo* local = model_.localOf(expression);
-        return local != nullptr ? addressOf(local) : nullptr;
+        if (local == nullptr) {
+            return nullptr;
+        }
+        // A narrowed optional of a value: its value is the payload, after the flag.
+        if (model_.narrowedReads.count(expression->id) != 0 && !sema::isWordOptional(local->type)) {
+            return builder_.CreateStructGEP(llvmType(local->type), addressOf(local), 1, local->name);
+        }
+        return addressOf(local);
     }
     if (auto access = nodeCast<FieldAccess>(expression)) {
         if (sema::isClass(model_.typeOf(access->receiver))) {
@@ -1593,6 +1600,9 @@ llvm::Value* Generator::emit(const Node* expression)
                 return loadHeld(addressOf(local), local->type, local->ownership, local->name);
             }
             value = builder_.CreateLoad(llvmType(local->type), addressOf(local), local->name);
+            if (model_.narrowedReads.count(expression->id) != 0) {
+                value = optionalValue(value, local->type);
+            }
         }
         // Loads that something else could overwrite mid-statement (fields, captured
         // variables) are retained so the value stays alive while it's used.

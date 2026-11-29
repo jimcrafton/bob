@@ -299,6 +299,44 @@ There's no `new` (design §4.3a).
 - `T` converts to `T?` implicitly, and `nil` converts to any optional. `x = nil` and `x <> nil` test it. Two optionals that aren't class references can't be compared with each other; unwrap first.
 - `ifNotNil:`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap any optional. The two-block forms produce a value when both blocks end in expressions of a common type: `n := (d at: "k") ifNil: { 0 } ifNotNil: { [v] v };`.
 
+### Flow narrowing (P12-12, 2026-11-29)
+Where the flow proves an optional **local or parameter** holds a value, reading it gives the value's type. Its declared type doesn't change, so it can still be assigned nil.
+```
+while cursor <> nil {
+    total := total + cursor value;     # cursor: Link here
+    cursor := cursor next;             # assigning a Link? ends it until the next check
+}
+if list = nil { return 0; }
+return list value;                     # narrowed for the rest of the message
+```
+- **What proves it:**
+  - `x <> nil` (when true), `x = nil` (when false), either way round;
+  - `a and b` (both sides' facts when it's true), `a or b` (both sides' when it's false), `c not` (swapped);
+  - parentheses are transparent.
+- **Where it applies:**
+  - an `if`'s branches;
+  - after an `if` whose branch always leaves (`return`, `fail`, `break`, `continue`): `if x = nil { return 0; }` narrows `x` after it;
+  - a `while` body, and after `while x = nil { … }` when the body has no `break`;
+  - the right operand of `and` / `or`.
+  - After an `if` with two branches that both carry on, a local is narrowed only if it is in both.
+- **Assignment:**
+  - Assigning a non-optional value narrows the local. Assigning an optional (or nil) ends it.
+  - `y := x` with a narrowed `x` declares `y` with `x`'s declared (optional) type, narrowed.
+  - `y: T? := value` starts narrowed.
+- **What ends it, so a narrowed read is always sound:**
+  - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifTrue:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
+  - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifTrue:ifFalse:`, `ifNil:ifNotNil:`, case entries) or the code after the send.
+  - **Blocks that run as their own function** may run at any later time. Inside one, only narrowed parameters (read-only) stay narrowed. A local such a block assigns is never narrowed again in that message, since any later send could run the block.
+- **Never narrowed:**
+  - fields, since a send could change them;
+  - `@[weak]` locals, which can become nil at any moment;
+  - locals whose `address` is taken anywhere in the message, since unsafe code could store nil through the pointer.
+- **What a narrowed read is:** the operand of `x = nil` / `x <> nil` and the receiver of `x ifNil:` … stay optional, so existing checks keep working. Nothing carries across `post` or the `error` section.
+- **The model and code:**
+  - `SemanticModel::narrowedReads` holds the narrowed identifier reads (typed as the value);
+  - codegen loads the optional and takes its payload. A narrowed record optional's fields are reached in the payload, so `p.x := 1` works.
+  - The analysis is in `analyzerNarrowing.cpp`.
+
 ## Strings (phase 5)
 - `string` is a value that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. Strings aren't NUL-terminated and may contain zero bytes.
 - **Layout: 16 bytes, two words** (`BobStr` in `objectModel.h`; the user's choice, 2026-11-29):

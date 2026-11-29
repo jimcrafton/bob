@@ -837,6 +837,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
             if (!body->params.empty()) {
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
+            beginBranch();
             pushScope();
             checkStatements(body->statements);
             popScope();
@@ -866,6 +867,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
         model_.exhaustiveCases.insert(statement->id);
     }
     if (statement->elseBody != nullptr) {
+        beginBranch();
         checkGroup(statement->elseBody);
     }
     else if (!complete) {

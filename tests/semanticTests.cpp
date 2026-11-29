@@ -508,6 +508,63 @@ TEST(Semantic, ReferencesAreNeverNilUnlessOptional)
     EXPECT_TRUE(a->hasCode("sema.optionalReceiver")) << a->text();
 }
 
+TEST(Semantic, OptionalLocalsNarrowAfterANilCheck)
+{
+    const std::string items = "class C { public { next: C?; } msg f -> int32 { return 1; } }";
+    const char* accepted[] = {
+        "z: C? := nil;\nif z <> nil { z f; }\nif z = nil { return 1; }\nz f;\nreturn 0;",
+        "head: C;\ncursor: C? := head;\nn := 0;\nwhile cursor <> nil { n := n + cursor f; cursor := cursor next; }\nreturn n;",
+        "z: C? := nil;\nif (z <> nil) and (z f > 0) { }\nif (z = nil) or (z f > 0) { }\nif (z = nil) not { z f; }\nreturn 0;",
+        "z: C? := nil;\nif z = nil { } else { z f; }\nreturn 0;",
+        "z: C? := nil;\nif z = nil { head: C; z := head; }\nz f;\nreturn 0;",
+        "z: C? := nil;\nif z = nil { return 0; }\nw := z;\nw f;\nw := nil;\nreturn 0;",
+        "z: C? := nil;\nif z <> nil { if z <> nil { z f; } z ifNotNil: { [v] v f; }; }\nreturn 0;",
+        "n: int32? := 5;\nif n <> nil { m := n + 1; }\nreturn 0;",
+        "z: C? := nil;\nwhile z = nil { head: C; z := head; }\nz f;\nreturn 0;",
+        "z: C? := nil;\nfor i in 1 to: 3 { if z = nil { continue; } z f; }\nreturn 0;",
+    };
+    for (const char* body : accepted) {
+        auto a = analyzeMain(body, "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+    }
+    auto parameter = analyzeMain("return 0;", "@[static] msg run: p:C? -> int32 { if p = nil { return 0; } b := { p f }; return b value; }", items);
+    EXPECT_EQ(parameter->diagnostics.errorCount(), 0u) << parameter->text();
+}
+
+TEST(Semantic, NarrowingStopsWhereTheValueCouldChange)
+{
+    const std::string items = "class C { public { next: C?; } msg f -> int32 { return 1; } }";
+    const char* rejected[] = {
+        // the if may not have run
+        "z: C? := nil;\nif z <> nil { }\nz f;\nreturn 0;",
+        // assigned an optional
+        "z: C? := nil;\nif z <> nil { z := nil; z f; }\nreturn 0;",
+        // a loop runs its body again after the assignment
+        "z: C? := nil;\nif z <> nil { for i in 1 to: 3 { z f; z := nil; } }\nreturn 0;",
+        "z: C? := nil;\nif z <> nil { 3 timesRepeat: { z f; z := nil; }; }\nreturn 0;",
+        // a block that runs as its own function and assigns it, before or after the check
+        "z: C? := nil;\nif z <> nil { b := { z := nil; }; b value; z f; }\nreturn 0;",
+        "z: C? := nil;\nb := { z := nil; };\nif z <> nil { b value; z f; }\nreturn 0;",
+        // a block may run after the local changes
+        "z: C? := nil;\nif z <> nil { b := { z f }; }\nreturn 0;",
+        // what one branch learns doesn't reach its sibling
+        "z: C? := nil;\nflag := true;\nflag ifTrue: { if z = nil { return 1; } } ifFalse: { z f; };\nreturn 0;",
+        // weak references can become nil at any time
+        "head: C;\n@[weak] w := head;\nif w <> nil { w f; }\nreturn 0;",
+    };
+    for (const char* body : rejected) {
+        auto a = analyzeMain(body, "", items);
+        EXPECT_TRUE(a->hasCode("sema.optionalReceiver")) << body << "\n" << a->text();
+    }
+    // A local whose address is taken is never narrowed: unsafe code could store nil through it.
+    auto addressed = analyzeMain("n: int32? := 5;\n@[unsafe] { where := n address; }\nif n <> nil { m := n + 1; }\nreturn 0;");
+    EXPECT_EQ(addressed->diagnostics.errorCount(), 2u) << addressed->text();
+    EXPECT_TRUE(addressed->hasCode("sema.optionalReceiver")) << addressed->text();
+    // Fields aren't narrowed: a send could change them.
+    auto field = analyzeMain("return 0;", "", "class C { public { next: C?; } msg f -> int32 { if next <> nil { return next f; } return 0; } }");
+    EXPECT_TRUE(field->hasCode("sema.optionalReceiver")) << field->text();
+}
+
 TEST(Semantic, ClassRulesMisc)
 {
     auto a = analyzeMain("p: P;\nreturn 0;", "",

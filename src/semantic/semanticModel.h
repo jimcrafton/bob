@@ -691,6 +691,9 @@ public:
     std::unordered_map<ast::NodeId, const Type*> expressionTypes;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
     std::unordered_map<ast::NodeId, const LocalInfo*> localRefs;
+    // Reads of an optional local that the flow proves holds a value (docs/semantics.md
+    // "Optionals"): typed as the value, unwrapped by codegen.
+    std::unordered_set<ast::NodeId> narrowedReads;
     std::unordered_map<ast::NodeId, SendInfo> sends;
     std::unordered_map<ast::NodeId, const FieldInfo*> fieldRefs;
     // Bare identifiers inside instance messages that name a field of self.

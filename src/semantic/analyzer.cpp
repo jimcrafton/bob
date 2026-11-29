@@ -1764,6 +1764,9 @@ void Analyzer::checkMessage(MessageInfo* message)
     if (body != nullptr && !message->imported) {
         collectInheritedContracts(message);
     }
+    if (message->decl != nullptr) {
+        beginNarrowingMessage(message->decl->body);
+    }
     if (body != nullptr) {
         message->errorSection = errorSectionOf(message->decl);
         message->pre = contractSectionOf(message->decl, false);
@@ -1779,6 +1782,7 @@ void Analyzer::checkMessage(MessageInfo* message)
             preScope = std::move(scopes_.back());
             popScope();
             layOutContractFrame(message, first);
+            context_.narrowed.clear();
         }
         checkStatements(body->statements);
         if (message->returnType != types_.voidType() && message->returnType != types_.error() && !message->contractOnly &&
@@ -1786,6 +1790,9 @@ void Analyzer::checkMessage(MessageInfo* message)
             error(message->decl->selectorRange, "sema.missingReturn",
                   "'" + message->selector + "' doesn't return a value on every path");
         }
+        // post runs at every return and the error section after any failure, so neither
+        // knows what the body proved.
+        context_.narrowed.clear();
         if (message->post != nullptr) {
             auto bodyScope = std::move(scopes_.back());
             scopes_.back().clear();
@@ -1974,6 +1981,9 @@ void Analyzer::checkStatement(const Node* statement)
         LocalInfo* local = declareLocal(decl->name, type, decl, decl->nameRange);
         local->ownership = ownership;
         model_.localRefs[decl->id] = local;
+        if (decl->initializer != nullptr) {
+            noteAssignment(local, model_.typeOf(decl->initializer));
+        }
         for (const Attribute* attribute : statement->attributes) {
             if (attribute->name == "align" && alignAttribute(attribute, local->align) && !isPointee(type)) {
                 error(attribute, "sema.invalidAttribute",
@@ -2007,33 +2017,13 @@ void Analyzer::checkStatement(const Node* statement)
     case NodeKind::errorSection:
         // Checked after the body (checkErrorSection); one elsewhere is a parse error.
         break;
-    case NodeKind::ifStmt: {
-        auto ifStmt = static_cast<const IfStmt*>(statement);
-        checkCondition(ifStmt->condition, "if");
-        checkGroup(ifStmt->thenBody);
-        if (ifStmt->elseBody != nullptr && ifStmt->elseBody->kind == NodeKind::ifStmt) {
-            checkStatement(ifStmt->elseBody);
-        }
-        else {
-            checkGroup(ifStmt->elseBody);
-        }
+    case NodeKind::ifStmt:
+        checkIfStatement(static_cast<const IfStmt*>(statement));
         break;
-    }
-    case NodeKind::whileStmt: {
-        auto whileStmt = static_cast<const WhileStmt*>(statement);
-        checkCondition(whileStmt->condition, "while");
-        ++context_.loopDepth;
-        checkGroup(whileStmt->body);
-        --context_.loopDepth;
-        break;
-    }
+    case NodeKind::whileStmt:
     case NodeKind::forStmt:
-        checkFor(static_cast<const ForStmt*>(statement));
-        break;
     case NodeKind::loopStmt:
-        ++context_.loopDepth;
-        checkGroup(static_cast<const LoopStmt*>(statement)->body);
-        --context_.loopDepth;
+        checkLoopStatement(statement);
         break;
     case NodeKind::breakStmt:
     case NodeKind::continueStmt:
@@ -2042,9 +2032,15 @@ void Analyzer::checkStatement(const Node* statement)
                   std::string("'") + (statement->kind == NodeKind::breakStmt ? "break" : "continue") + "' is only valid inside a loop");
         }
         break;
-    case NodeKind::caseStmt:
+    case NodeKind::caseStmt: {
+        killAssignedIn(statement);
+        auto entry = context_.narrowed;
+        context_.branchStarts.push_back(entry);
         checkCase(static_cast<const CaseStmt*>(statement));
+        context_.branchStarts.pop_back();
+        context_.narrowed = entry;
         break;
+    }
     case NodeKind::statementGroup:
         if (hasAttribute(statement, "compiletime")) {
             checkCompileTimeBlock(static_cast<const StatementGroup*>(statement));
@@ -2087,6 +2083,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             }
             const Type* valueType = check(assignment->value, local->type);
             requireAssignable(assignment->value, valueType, local->type, "assign");
+            noteAssignment(local, valueType);
             return;
         }
         if (const FieldInfo* field = selfField(identifier->name)) {
@@ -2127,9 +2124,19 @@ void Analyzer::checkAssignment(const Assignment* assignment)
                   "can't infer the type of '" + identifier->name + "' from a value of type '" + typeName(valueType) + "'");
             valueType = types_.error();
         }
+        // `cursor := list` where `list` is narrowed: the new variable takes the declared
+        // (optional) type, so it can be set to nil later, and starts narrowed.
+        const Type* narrowedValue = nullptr;
+        if (model_.narrowedReads.count(assignment->value->id) != 0) {
+            narrowedValue = valueType;
+            valueType = model_.localOf(assignment->value)->type;
+        }
         Ownership ownership = ownershipOf(assignment, valueType, true);
         LocalInfo* local = declareLocal(identifier->name, valueType, assignment, identifier->range);
         local->ownership = ownership;
+        if (narrowedValue != nullptr) {
+            noteAssignment(local, narrowedValue);
+        }
         if (isOwnQueueTask(assignment->value)) {
             ownQueueTasks_.insert(local);
         }
@@ -2352,6 +2359,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
             if (!body->params.empty()) {
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
+            beginBranch();
             pushScope();
             checkStatements(body->statements);
             popScope();
@@ -2363,6 +2371,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
         }
     }
     else {
+        beginBranch();
         checkGroup(statement->elseBody);
     }
 }
@@ -2699,6 +2708,11 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
             unsupported(identifier, "using a value of type '" + local->type->name + "'", "phase 5");
             return types_.error();
         }
+        if (identifier != unnarrowedRead_ && context_.narrowed.count(local) != 0 && isOptional(local->type)) {
+            model_.narrowedReads.insert(identifier->id);
+            return canonical(local->type)->inner;
+        }
+        model_.narrowedReads.erase(identifier->id);
         return local->type;
     }
     if (const FieldInfo* field = selfField(identifier->name)) {
@@ -3016,7 +3030,7 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
         const Type* left = check(send->receiver, expected == types_.boolType() ? expected : nullptr);
         integerOperands = isInteger(canonical(left));
         if (!integerOperands) {
-            const Type* right = check(send->argument, types_.boolType());
+            const Type* right = checkLogical(send, op);
             if ((left != types_.boolType() && left != types_.error()) || (right != types_.boolType() && right != types_.error())) {
                 error(send->selectorRange, "sema.typeMismatch",
                       "'" + op + "' needs two bools, or two integers for the bitwise operation; parenthesise a comparison: '(a " + op + " b) = 0'");
@@ -3046,13 +3060,26 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
         return checkInstanceSend(send, send->receiver, nullptr, op, {send->argument}, send->selectorRange);
     }
     if (!isUntypedLiteral(send->receiver)) {
+        // `x <> nil` on a narrowed `x` still compares the optional.
+        const Node* savedRead = unnarrowedRead_;
+        if (op == "=" || op == "<>") {
+            if (send->argument->kind == NodeKind::nilLiteral) {
+                unnarrowedRead_ = send->receiver;
+            }
+            else if (send->receiver->kind == NodeKind::nilLiteral) {
+                unnarrowedRead_ = send->argument;
+            }
+        }
         const Type* left = check(send->receiver, nullptr);
+        if ((op == "=" || op == "<>") && (isReference(left) || isNonNullWord(left) || isOptional(left) || left->kind == TypeKind::nilType)) {
+            const Type* result = checkReferenceComparison(send, left);
+            unnarrowedRead_ = savedRead;
+            return result;
+        }
+        unnarrowedRead_ = savedRead;
         if (left == types_.error()) {
             check(send->argument, nullptr);
             return types_.error();
-        }
-        if ((op == "=" || op == "<>") && (isReference(left) || isNonNullWord(left) || isOptional(left) || left->kind == TypeKind::nilType)) {
-            return checkReferenceComparison(send, left);
         }
         if (canonical(left)->kind == TypeKind::classObject) {
             return checkClassObjectBinary(send);
@@ -3121,7 +3148,7 @@ void Analyzer::checkArgument(const Node* argument, const Type* parameterType)
     requireAssignable(argument, type, parameterType, "pass");
 }
 
-const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected)
+const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expected)
 {
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
@@ -3372,6 +3399,9 @@ BlockInfo* Analyzer::newBlockInfo(const BlockLiteral* literal, bool inlined)
     info->node = literal;
     info->inlined = inlined;
     info->parent = context_.block;
+    if (inlined) {
+        beginBranch();
+    }
     BlockInfo* raw = info.get();
     model_.blocks[literal->id] = raw;
     model_.blockInfos.push_back(std::move(info));
@@ -3429,6 +3459,10 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.locals = &info->locals;
     context_.allowReturn = false;
     context_.loopDepth = 0;
+    context_.branchStarts.clear();
+    for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
+        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+    }
     pushScope();
 
     std::vector<const Type*> params;
@@ -3461,6 +3495,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     popScope();
     scopes_.resize(savedScopes);
     context_ = savedContext;
+    closeClosure(block);
 
     if (!paramsOk || result == types_.error()) {
         info->type = types_.error();

@@ -327,6 +327,16 @@ import core.io;
   - A private class-side message can be sent only from the class's own code, including subclasses.
   - `msg` outside a section stays public. **Built.**
 - Non-optional class references are never `nil`. Optional: `Foo?`. `nil` is only assignable to optionals. Unwrap with messages: `x ifNotNil: { [v] ... }`, `x ifNil: { ... }`, `x ifNil: default`.
+- **Flow narrowing [Decided and built 2026-11-29, P12-12, from the syntax review].**
+  - After `x <> nil`, or an exit on `x = nil`, a read of an optional local or parameter is its value: `while cursor <> nil { … cursor := cursor next; }` without an `ifNotNil:` inside.
+  - There's no new syntax. Kotlin's smart casts and TypeScript's narrowing are the precedents.
+  - The rules keep it sound rather than clever:
+    - fields and `@[weak]` locals are never narrowed;
+    - a loop, or a send with block arguments, drops whatever it assigns;
+    - a block that runs as its own function sees only narrowed parameters, and a local it assigns is never narrowed again;
+    - a local whose address is taken is never narrowed.
+  - Rejected: an `if let`-style binding form (`if node := cursor { … }`), which is new syntax for what inference can do.
+  - Rules in `docs/semantics.md` "Flow narrowing".
 
 ### 4.3a Creating objects **[Decided and built 2026-11-27, replaces `Name new`]**
 There is no `new` message. Objects are created by declaring them or by naming fields:

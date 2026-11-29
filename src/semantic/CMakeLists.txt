@@ -20,6 +20,7 @@ add_library(bobSemantic STATIC
     analyzerContracts.cpp
     analyzerCompileTime.cpp
     analyzerModules.cpp
+    analyzerNarrowing.cpp
     interfaceWriter.cpp
     layout.cpp
     explainDispatch.cpp

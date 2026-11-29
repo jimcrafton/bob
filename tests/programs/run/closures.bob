@@ -69,10 +69,8 @@ program closures, 0.1.0
             total := 0;
             current := list;
             while current <> nil {
-                current ifNotNil: { [h]
-                    total := total + (h run value);
-                    current := h next;
-                };
+                total := total + (current run value);
+                current := current next;
             }
             return total;
         }

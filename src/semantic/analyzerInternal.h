@@ -52,6 +52,19 @@ struct FunctionContext {
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
     const LocalInfo* guardLocal = nullptr;
+    // Flow narrowing (docs/semantics.md "Optionals"): the optional locals known to hold a
+    // value here; the names never narrowed in this message (assigned by a block that runs
+    // as its own function, or whose address is taken); and, per enclosing send with block
+    // arguments, the state each of its inlined blocks starts from.
+    std::unordered_set<const LocalInfo*> narrowed;
+    std::unordered_set<std::string> neverNarrow;
+    std::vector<std::unordered_set<const LocalInfo*>> branchStarts;
+};
+
+// What a condition proves when it's true and when it's false.
+struct NarrowFacts {
+    std::vector<const LocalInfo*> whenTrue;
+    std::vector<const LocalInfo*> whenFalse;
 };
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
@@ -170,6 +183,7 @@ private:
     const Type* checkUnary(const UnarySend* send, const Type* expected);
     const Type* checkBinary(const BinarySend* send, const Type* expected);
     const Type* checkKeyword(const KeywordSend* send, const Type* expected);
+    const Type* checkKeywordSend(const KeywordSend* send, const Type* expected);
     const Type* checkOperandPair(const Node* lhs, const Node* rhs, const Type* expected, const char* what, const Node* site);
     void checkArgument(const Node* argument, const Type* parameterType);
     bool requireAssignable(const Node* node, const Type* from, const Type* to, const char* verb);
@@ -195,6 +209,21 @@ private:
     const Type* checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver);
     // An inlined block literal with one parameter bound to `elementType` (do:, ifNotNil:, ...).
     bool checkInlinedEach(const Node* argument, const char* selector, const Type* elementType, int loopDepthChange);
+
+    // flow narrowing of optional locals (analyzerNarrowing.cpp)
+    bool narrowable(const LocalInfo* local) const;
+    NarrowFacts narrowFacts(const Node* condition) const;
+    void addFacts(const std::vector<const LocalInfo*>& facts);
+    void killAssignedIn(const Node* node);
+    void beginNarrowingMessage(const Node* body);
+    void beginBranch();
+    void noteAssignment(const LocalInfo* local, const Type* valueType);
+    void checkIfStatement(const IfStmt* statement);
+    void checkLoopStatement(const Node* statement);
+    const Type* checkLogical(const BinarySend* send, const std::string& op);
+    void closeClosure(const BlockLiteral* block);
+    bool leavesPath(const Node* statement) const;
+    bool leavesPath(const std::vector<Node*>& statements) const;
 
     // enums, subranges, named types, optionals of values (analyzerTypes.cpp)
     void declareEnum(const EnumDecl* decl);
@@ -443,6 +472,9 @@ private:
     // sends that ran before their recursive target's failure was known.
     void checkFailingMessages();
     const Node* handledSend_ = nullptr;
+    // The operand of `x = nil` / `x <> nil` or the receiver of `x ifNil:` …: read with its
+    // declared type even where it's narrowed.
+    const Node* unnarrowedRead_ = nullptr;
     const Type* handledFailure_ = nullptr;
     struct RecursiveSend {
         const Node* send;
