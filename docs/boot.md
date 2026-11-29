@@ -86,6 +86,10 @@ The kernel runs on the loader's stack, in the firmware's GDT and identity-mapped
 - **The local APIC** is found through MSR 0x1B. The timer runs periodic on vector 32, divided by 16, from a count of 100000. Each handler writes the APIC's EOI register. The legacy 8259 PIC is masked.
 - **Faults** (#DF, #GP, #PF) are `@[static]` handlers that exit QEMU with their vector.
 
+### Bob lives...
+<img width="1117" height="839" alt="image" src="https://github.com/user-attachments/assets/9e9dfe46-93b7-4f11-a2f9-328eafdc99ee" />
+
+
 ## Left out
 - The kernel keeps the firmware's GDT and page tables, and runs on the loader's stack. A real kernel would set its own GDT and TSS (with IST stacks for #DF), its own page tables, and a stack it owns.
 - One processor. The other cores stay parked, and there's no SMP start-up.
