@@ -1,0 +1,32 @@
+# Builds about 70 MB of small objects and strings, drops them, says "freed" on
+# standard output, then waits two seconds so memoryTests.cpp can read how much
+# memory the process still has committed (the heap gives freed chunks back).
+program returnMemory, 0.1.0
+{
+    class Node {
+        public { value: int64; label: string; }
+    }
+
+    extends returnMemory {
+        @[static] msg build: count:int64 [int64] {
+            nodes: array of: Node;
+            for i in 1 to: count {
+                nodes add: (Node value: i label: "a label long enough to need its own buffer " + i printString);
+            }
+            total: int64 := 0;
+            for node in nodes {
+                total := total + node value;
+            }
+            return total;
+        }
+
+        @[static] msg main: args:array [int32] {
+            total := returnMemory build: 600000;
+            Console printLine: "freed";
+            start := Clock nanoseconds;
+            while Clock nanoseconds - start < 2000000000 {
+            }
+            return (total > 0) ifTrue: { 0 } ifFalse: { 1 };
+        }
+    }
+}
