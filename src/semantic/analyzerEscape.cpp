@@ -690,6 +690,7 @@ private:
         case SendKind::portAdvance:
         case SendKind::portToInteger:
         case SendKind::cpuInstruction:
+        case SendKind::stringFromC: // the string is a copy of what the pointer reaches
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;

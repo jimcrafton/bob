@@ -138,6 +138,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::stringFromUtf8:
     case SendKind::stringFromUtf8Lossy:
     case SendKind::stringToUtf8:
+    case SendKind::stringUtf16Count:
+    case SendKind::stringFromC:
     case SendKind::stringFromChar:
     case SendKind::stringViewCount:
     case SendKind::enumName:

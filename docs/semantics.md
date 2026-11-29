@@ -547,6 +547,18 @@ The model is Object Pascal's units (design §11.5).
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
 
+**Strings into C (design §6.9 step 2)**
+- An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.
+  - **Encoding:** UTF-8 by default; `@[extern: "C", strings: utf16]` makes it UTF-16 (the Win32 `W` functions). Other values are `sema.invalidAttribute`, and so is `@[strings:]` without `@[extern:]`.
+  - **Where the copy lives:** a 512-byte buffer in the caller's frame when the string fits (255 UTF-16 units or 511 bytes, plus the NUL), the heap for a longer one. It's freed after the call either way.
+  - A string holding a NUL (`"admin\0.txt"`) traps (`a string passed to C contains a NUL`), since C would see only part of it.
+  - An export can't take a string (`sema.notCType`): it takes `[pointer to: uint8]?` or `uint16` and reads it with the messages below. No C function returns a `string`: C's result is a pointer, and who frees it is the C API's business.
+- **Back from C** (all need an unsafe region, all answer a new `string`, with invalid UTF-8 and unpaired surrogates as U+FFFD):
+  - `string fromCString: p` (`p: pointer to: uint8`, up to the NUL) and `string fromCString: p count: n`;
+  - `string fromUtf16: p` (`p: pointer to: uint16`) and `string fromUtf16: p count: n`.
+  - The pointer isn't kept, so a pointer to a local buffer may be passed.
+- `s utf16Count` is the string's length in UTF-16 units (`int64`), as C APIs that take a count want (`TextOutW`).
+
 **Calling**
 - A call to an import needs an unsafe region (`sema.unsafeRequired`). Compile-time code can't call one (`sema.invalidExtern`). Exports are called like any message.
 - The escape analysis treats C parameters as not keeping what they're given, so `x address` can be passed.
@@ -568,7 +580,8 @@ The model is Object Pascal's units (design §11.5).
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
 - A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
 - An import is an internal always-inline wrapper with the message's bob symbol that converts and calls the C symbol, so every unit that sees the import (also through a module interface) has its own. An export is a C-named thunk that converts and calls the bob function. An import and an export of the same symbol in one unit are the same function.
-- Interfaces: imports are written `@[static, extern: "C", symbol: "…"]` without a body. Exports are written as ordinary class-side messages.
+- A `string` parameter crosses as a pointer to the converted copy (above).
+- Interfaces: imports are written `@[static, extern: "C", symbol: "…"]` (plus `strings: utf16`) without a body. Exports are written as ordinary class-side messages.
 
 ## I/O ports and processor instructions (phase 9d, design §6.7)
 **`port of: T`**

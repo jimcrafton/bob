@@ -20,6 +20,10 @@ CPassing Generator::cPassing(const Type* type)
         }
         return {CPassing::Kind::indirect, builder_.getPtrTy()};
     }
+    // An import's string parameter reaches C as a pointer to a NUL-terminated copy.
+    if (sema::isString(type) || (sema::isOptional(type) && sema::isString(type->inner))) {
+        return {CPassing::Kind::direct, builder_.getPtrTy()};
+    }
     return {CPassing::Kind::direct, llvmType(type)};
 }
 
@@ -213,16 +217,60 @@ void Generator::emitExternImport(const sema::MessageInfo* message)
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", wrapper));
     CSignature signature = cSignature(paramTypesOf(message), message->returnType);
     std::vector<llvm::Value*> args;
-    for (llvm::Argument& argument : wrapper->args()) {
-        args.push_back(&argument);
+    std::vector<std::pair<llvm::Value*, llvm::Value*>> temporaries;
+    for (size_t i = 0; i < message->params.size(); ++i) {
+        llvm::Value* argument = wrapper->getArg(static_cast<unsigned>(i));
+        const Type* type = sema::canonical(message->params[i]->type);
+        if (sema::isString(type) || (sema::isOptional(type) && sema::isString(type->inner))) {
+            argument = cStringArgument(argument, type, message->cStringsUtf16, temporaries);
+        }
+        args.push_back(argument);
     }
     llvm::Value* result = emitCCall(cDeclaration(message->cSymbol, signature), signature, args);
+    for (const auto& [converted, buffer] : temporaries) {
+        builder_.CreateCall(runtimeFunction("bobCStringFree", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy()}), {converted, buffer});
+    }
     if (result != nullptr) {
         builder_.CreateRet(result);
     }
     else {
         builder_.CreateRetVoid();
     }
+}
+
+// A string for C (design §6.9 step 2): converted into a buffer in this frame when it fits
+// (the runtime takes the heap for a longer one), freed after the call; nil is null.
+llvm::Value* Generator::cStringArgument(llvm::Value* value, const Type* type, bool utf16, std::vector<std::pair<llvm::Value*, llvm::Value*>>& temporaries)
+{
+    constexpr uint64_t bufferBytes = 512;
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    llvm::AllocaInst* buffer = entryAlloca(llvm::ArrayType::get(builder_.getInt8Ty(), bufferBytes), "c.string");
+    buffer->setAlignment(llvm::Align(8));
+    uint64_t capacity = utf16 ? bufferBytes / 2 : bufferBytes;
+    llvm::Function* convert = runtimeFunction(utf16 ? "bobStringToCUtf16" : "bobStringToCUtf8", ptr, {ptr, ptr, i64});
+    llvm::Value* converted = nullptr;
+    if (sema::isOptional(type)) {
+        llvm::BasicBlock* present = llvm::BasicBlock::Create(context_, "c.string.present", function_);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "c.string.done", function_);
+        llvm::BasicBlock* before = builder_.GetInsertBlock();
+        builder_.CreateCondBr(optionalPresent(value, type), present, done);
+        builder_.SetInsertPoint(present);
+        llvm::Value* string = optionalValue(value, type);
+        llvm::Value* made = builder_.CreateCall(convert, {stringRef(string), buffer, builder_.getInt64(capacity)});
+        llvm::BasicBlock* after = builder_.GetInsertBlock();
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        llvm::PHINode* phi = builder_.CreatePHI(ptr, 2, "c.string.ptr");
+        phi->addIncoming(llvm::ConstantPointerNull::get(llvm::PointerType::get(context_, 0)), before);
+        phi->addIncoming(made, after);
+        converted = phi;
+    }
+    else {
+        converted = builder_.CreateCall(convert, {stringRef(value), buffer, builder_.getInt64(capacity)});
+    }
+    temporaries.push_back({converted, buffer});
+    return converted;
 }
 
 void Generator::emitExport(const sema::MessageInfo* message)

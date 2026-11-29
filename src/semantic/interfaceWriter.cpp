@@ -289,6 +289,9 @@ private:
         if (message.externImport) {
             attributes.push_back("extern: \"C\"");
             attributes.push_back("symbol: " + quote(message.cSymbol));
+            if (message.cStringsUtf16) {
+                attributes.push_back("strings: utf16");
+            }
         }
         std::string keeps;
         if (message.selfEscapes) {

@@ -90,6 +90,8 @@ enum class TrapReason : int32_t {
     // error handling (design §5.6 item 4)
     unhandledFailure = 24, // a message reached through `perform:` failed, and reflection has no caller to hand the failure to
     contractFailed = 25,   // a plain `pre`/`post` check was false (design §5.6 item 3); reported by bobContractFailed
+    // design §6.9 step 2
+    nulInCString = 26,     // a string passed to C holds a NUL, which would cut it short there
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

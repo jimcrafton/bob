@@ -75,5 +75,7 @@ long long SampleStore(VALUE value);
 int SamplePrint(const char* format, ...);
 void SampleFill(WINDOW_INFO* info, PACKED* packed);
 HMODULE SampleModule(HINSTANCE hInstance, HANDLE hFile);
+int SampleLog(const char* text, const unsigned char* data, const unsigned short* words);
+HANDLE SampleLoad(HINSTANCE hInstance, LPCWSTR lpName);
 
 #endif

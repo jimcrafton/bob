@@ -291,6 +291,8 @@ private:
     llvm::Function* cDefinition(const std::string& name, llvm::FunctionType* type, llvm::GlobalValue::LinkageTypes linkage);
     llvm::Function* cDeclaration(const std::string& name, const CSignature& signature);
     void emitExternImport(const sema::MessageInfo* message);
+    // An import's string argument as a NUL-terminated C string; records (pointer, buffer) to free.
+    llvm::Value* cStringArgument(llvm::Value* value, const Type* type, bool utf16, std::vector<std::pair<llvm::Value*, llvm::Value*>>& temporaries);
     void emitExport(const sema::MessageInfo* message);
     llvm::Value* emitCFunctionBlock(const sema::BlockInfo* info);
     llvm::Value* emitCFunctionInvoke(const Node* node, const sema::SendInfo& send);

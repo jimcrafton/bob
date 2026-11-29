@@ -174,6 +174,9 @@ struct MessageInfo {
     bool externC = false;
     bool externImport = false;
     std::string cSymbol;
+    // An import's `string`/`string?` parameters reach C as NUL-terminated temporaries in
+    // this encoding (`@[strings: utf16]`; UTF-8 otherwise), nil as null (design §6.9 step 2).
+    bool cStringsUtf16 = false;
     // `@[interrupt]` / `@[interrupt: n]` (design §6.8): class-side, entered only through
     // its compiler-generated stub; params are `frame:` and, when vector n pushes one, `errorCode:`.
     bool isInterrupt = false;
@@ -462,6 +465,8 @@ enum class SendKind : uint8_t {
     stringFromUtf8,    // string fromUtf8: bytes -> string?
     stringFromUtf8Lossy,
     stringToUtf8,      // s toUtf8 -> array of: uint8
+    stringUtf16Count,  // s utf16Count -> int64: its length in UTF-16 units
+    stringFromC,       // string fromCString: p / fromUtf16: p [count: n]; operandType: the unit (uint8 or uint16)
     printString,       // operandType: the receiver's type
     charValue,         // c value -> uint32
     charFromValue,     // char fromValue: n -> char?

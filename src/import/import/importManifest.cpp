@@ -71,6 +71,9 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
         else if (keyword == "type") {
             manifest.types.push_back(value);
         }
+        else if (keyword == "rawStrings") {
+            manifest.rawStrings.push_back(value);
+        }
         else {
             problem("unknown directive '" + keyword + "'; one of module, header, define, argument, library, function, constant, type");
         }

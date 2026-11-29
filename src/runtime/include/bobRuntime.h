@@ -167,6 +167,16 @@ void bobStringFromInteger(int64_t value, int32_t isUnsigned, BobStr* out);
 void bobStringFromReal(double value, BobStr* out);
 void bobStringFromBool(bool value, BobStr* out);
 void bobStringFromChar(uint32_t codepoint, BobStr* out);
+// Strings for C (design §6.9 step 2, cStrings.cpp): a NUL-terminated copy in `buffer` when it
+// fits in `capacity` units, else on the heap; free it with bobCStringFree(result, buffer).
+// A NUL inside traps (nulInCString).
+uint8_t* bobStringToCUtf8(const BobStr* s, uint8_t* buffer, uint64_t capacity);
+uint16_t* bobStringToCUtf16(const BobStr* s, uint16_t* buffer, uint64_t capacity);
+void bobCStringFree(void* converted, void* buffer);
+int64_t bobStringUtf16Count(const BobStr* s);
+// From C: `count` units, or up to the NUL when negative; ill-formed input becomes U+FFFD.
+void bobStringFromCString(const uint8_t* bytes, int64_t count, BobStr* out);
+void bobStringFromUtf16(const uint16_t* units, int64_t count, BobStr* out);
 // Element callbacks for a container of strings (a descriptor's retain/release).
 void bobStringRetainElement(void* element);
 void bobStringReleaseElement(void* element);

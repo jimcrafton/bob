@@ -243,6 +243,16 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::stringToUtf8:
         return builder_.CreateCall(runtimeFunction("bobStringToUtf8", ptr, {ptr}), {stringRef(emitAs(receiver, string))});
+    case SendKind::stringUtf16Count:
+        return builder_.CreateCall(runtimeFunction("bobStringUtf16Count", i64, {ptr}), {stringRef(emitAs(receiver, string))});
+    case SendKind::stringFromC: {
+        // A count of -1 reads up to the NUL.
+        const Type* pointer = model_.typeOf(keyword->arguments[0]);
+        llvm::Value* units = emitAs(keyword->arguments[0], pointer);
+        llvm::Value* count = keyword->arguments.size() > 1 ? emitAs(keyword->arguments[1], model_.types.int64()) : builder_.getInt64(static_cast<uint64_t>(-1));
+        const char* name = sema::canonical(send.operandType)->bits == 16 ? "bobStringFromUtf16" : "bobStringFromCString";
+        return callStringResult(name, {ptr, i64}, {units, count});
+    }
     case SendKind::printString:
         return printString(emitAs(receiver, send.operandType), send.operandType);
     case SendKind::charValue:

@@ -67,6 +67,8 @@ const char* reasonText(int32_t reason)
         return "a message sent through perform: failed";
     case bob::abi::TrapReason::contractFailed:
         return "a contract failed";
+    case bob::abi::TrapReason::nulInCString:
+        return "a string passed to C contains a NUL";
     }
     return "unknown trap";
 }

@@ -9,8 +9,8 @@ program hello, 1.0.0
 import win32;
 {
     extends hello {
-        # ASCII text into a NUL-terminated UTF-16 buffer. Passing bob strings to C
-        # directly comes with design §6.9 step 2 (tracker P12-03).
+        # ASCII text into a NUL-terminated UTF-16 buffer, for the one string a record holds
+        # (WNDCLASSEXW's class name must outlive the call). Arguments are plain strings.
         @[unsafe] @[static] msg wide: text:string into: target:[pointer to: uint16] {
             i := 0;
             for b in text bytes {
@@ -22,12 +22,10 @@ import win32;
 
         @[unsafe] @[static] msg paint: window:HWND? [int64] {
             paint: PAINTSTRUCT;
-            buffer: array of: uint16 by: [0 to: 63];
-            text: pointer to: uint16 := (buffer address) asPointer;
-            hello wide: "Hello, Win32, from bob!" into: text;
+            text := "Hello, Win32, from bob! \u{1F642}";
             dc := User32 BeginPaint: window paint: paint address;
             Gdi32 SetBkMode: dc mode: TRANSPARENT;
-            Gdi32 TextOutW: dc x: 20 y: 20 string: text c: 23;
+            Gdi32 TextOutW: dc x: 20 y: 20 string: text c: text utf16Count asInt32;
             User32 EndPaint: window paint: paint address;
             User32 DestroyWindow: window;
             return 0;
@@ -35,13 +33,10 @@ import win32;
 
         @[static] msg main: args:array [int32] {
             nameBuffer: array of: uint16 by: [0 to: 63];
-            titleBuffer: array of: uint16 by: [0 to: 63];
             messages := 0;
             @[unsafe] {
                 className: pointer to: uint16 := (nameBuffer address) asPointer;
-                title: pointer to: uint16 := (titleBuffer address) asPointer;
                 hello wide: "BobHello" into: className;
-                hello wide: "Hello from bob" into: title;
                 instance := Kernel32 GetModuleHandleW: nil;
                 windowClass: WNDCLASSEXW;
                 windowClass.cbSize := 80;
@@ -58,7 +53,7 @@ import win32;
                 windowClass.hInstance := instance;
                 windowClass.lpszClassName := className;
                 User32 RegisterClassExW: windowClass address;
-                User32 CreateWindowExW: 0 className: className windowName: title
+                User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello from bob"
                     style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 480 height: 200
                     wndParent: nil menu: nil instance: instance param: 0;
                 message: MSG;

@@ -717,7 +717,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "strings", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1305,7 +1305,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "strings", "async", "fails", "abiFails",
                                                                           "contracts"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
@@ -1537,6 +1537,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
 {
     const Attribute* externAttribute = nullptr;
     const Attribute* symbolAttribute = nullptr;
+    const Attribute* stringsAttribute = nullptr;
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "extern") {
             externAttribute = attribute;
@@ -1544,12 +1545,26 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         else if (attribute->name == "symbol") {
             symbolAttribute = attribute;
         }
+        else if (attribute->name == "strings") {
+            stringsAttribute = attribute;
+        }
     }
     if (externAttribute == nullptr) {
         if (symbolAttribute != nullptr) {
             error(symbolAttribute, "sema.invalidAttribute", "'@[symbol: …]' names a C function, so it goes with '@[extern: \"C\"]'");
         }
+        if (stringsAttribute != nullptr) {
+            error(stringsAttribute, "sema.invalidAttribute", "'@[strings: …]' says how strings reach a C function, so it goes with '@[extern: \"C\"]'");
+        }
         return true;
+    }
+    if (stringsAttribute != nullptr) {
+        auto encoding = nodeCast<Identifier>(stringsAttribute->value);
+        if (encoding == nullptr || (encoding->name != "utf8" && encoding->name != "utf16")) {
+            error(stringsAttribute, "sema.invalidAttribute", "'@[strings: …]' takes the encoding C expects: 'utf8' or 'utf16'");
+            return false;
+        }
+        message->cStringsUtf16 = encoding->name == "utf16";
     }
     auto convention = nodeCast<StringLiteral>(externAttribute->value);
     if (convention == nullptr || convention->value != "C") {
@@ -1580,7 +1595,16 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
     bool valid = true;
     for (size_t i = 0; i < message->params.size(); ++i) {
         const Type* type = message->params[i]->type;
-        if (type != types_.error() && !isCType(type)) {
+        // An import converts a string at the call; an export would have to make one from C's.
+        bool cString = isString(type) || (isOptional(type) && isString(type->inner));
+        if (cString && decl->body != nullptr) {
+            error(static_cast<const MessageParam*>(decl->params[i])->type, "sema.notCType",
+                  "'" + message->params[i]->name + "' is a string, and only a C function bob calls takes strings; an exported one takes " +
+                      "'[pointer to: uint8]?' (or uint16) and makes a string with 'string fromUtf8:' ('fromUtf16:')");
+            valid = false;
+            continue;
+        }
+        if (type != types_.error() && !cString && !isCType(type)) {
             error(static_cast<const MessageParam*>(decl->params[i])->type, "sema.notCType",
                   "'" + message->params[i]->name + "' crosses to C, so it needs a C type, not '" + typeName(type) + "'" + cTypeHint(type));
             valid = false;
@@ -3373,7 +3397,11 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
         return types_.voidType();
     }
     bool wantsValue = hasExpectation && expected != nullptr && expected != types_.voidType();
+    // `{ [q] @[unsafe] (…) }`: the attribute is on the statement, which isn't checked as one.
+    bool unsafe = hasAttribute(last, "unsafe");
+    unsafeDepth_ += unsafe ? 1 : 0;
     const Type* type = check(last->expression, wantsValue || isValueType(expected) ? expected : nullptr);
+    unsafeDepth_ -= unsafe ? 1 : 0;
     if (wantsValue) {
         requireAssignable(last->expression, type, expected, "produce");
         return expected;

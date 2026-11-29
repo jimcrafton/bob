@@ -22,6 +22,7 @@ struct ImportManifest {
     std::vector<ImportLibrary> libraries;
     std::vector<std::string> constants;  // macro and enum constant names or patterns
     std::vector<std::string> types;      // records and typedefs to bind even if no function needs them
+    std::vector<std::string> rawStrings; // functions whose C string parameters stay pointers (MAKEINTRESOURCE ones)
 };
 
 // `line: message` for each problem; the manifest is usable when there are none.

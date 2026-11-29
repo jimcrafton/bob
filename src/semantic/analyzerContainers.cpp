@@ -377,6 +377,10 @@ const Type* Analyzer::checkStringUnary(const UnarySend* send, const Type* receiv
             addSend(send, SendKind::stringIsEmpty, selector, receiver, types_.boolType());
             return types_.boolType();
         }
+        if (selector == "utf16Count") {
+            addSend(send, SendKind::stringUtf16Count, selector, receiver, types_.int64());
+            return types_.int64();
+        }
         if (selector == "toUtf8") {
             const Type* type = types_.arrayOf(types_.uint8());
             addSend(send, SendKind::stringToUtf8, selector, receiver, type);
@@ -419,6 +423,20 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             const Type* result = lossy ? types_.string() : types_.optionalOf(types_.string());
             addSend(send, lossy ? SendKind::stringFromUtf8Lossy : SendKind::stringFromUtf8, selector, instance, result);
             return result;
+        }
+        // C's strings (design §6.9 step 2): read through a pointer up to the NUL (or `count:`
+        // units), invalid UTF-8 and unpaired surrogates becoming U+FFFD.
+        bool utf16 = selector == "fromUtf16:" || selector == "fromUtf16:count:";
+        if (isString(instance) && (utf16 || selector == "fromCString:" || selector == "fromCString:count:")) {
+            const Type* unit = types_.integer(utf16 ? 16 : 8, false);
+            const Type* pointer = types_.pointerTo(unit, false);
+            requireUnsafe(send, "'string " + selector + "'", "reads memory through a pointer");
+            checkArgument(argument, pointer);
+            if (send->arguments.size() > 1) {
+                checkArgument(send->arguments[1], types_.int64());
+            }
+            addSend(send, SendKind::stringFromC, selector, unit, types_.string());
+            return types_.string();
         }
         if (instance->kind == TypeKind::character && selector == "fromValue:") {
             checkArgument(argument, types_.integer(32, false));

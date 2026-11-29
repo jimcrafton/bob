@@ -137,6 +137,25 @@ TEST(Semantic, OpaqueHandlesAreTheirOwnNeverNullTypes)
     EXPECT_GE(a->diagnostics.errorCount(), 6u) << text;
 }
 
+TEST(Semantic, StringsCrossToCOnlyIntoImports)
+{
+    auto a = analyzeMain("units: [pointer to: uint16]? := nil;\n"
+                         "units ifNotNil: { [q] s := string fromUtf16: q; };\n"
+                         "return 0;",
+                         "@[extern: \"C\", strings: utf16] msg takes: s:string? [int32];\n"
+                         "@[extern: \"C\", strings: utf32] msg odd: s:string [int32];\n"
+                         "@[strings: utf8] @[static] msg plain: s:string [int32] { return 0; }\n"
+                         "@[extern: \"C\"] msg gives: s:string [int32] { return 0; }\n"
+                         "@[extern: \"C\"] msg answers [string];");
+    std::string text = a->text();
+    EXPECT_NE(text.find("'@[strings: …]' takes the encoding C expects: 'utf8' or 'utf16'"), std::string::npos) << text;
+    EXPECT_NE(text.find("'@[strings: …]' says how strings reach a C function, so it goes with '@[extern: \"C\"]'"), std::string::npos) << text;
+    EXPECT_NE(text.find("only a C function bob calls takes strings"), std::string::npos) << text;
+    EXPECT_NE(text.find("a C function returns a C type, not 'string'"), std::string::npos) << text;
+    EXPECT_NE(text.find("'string fromUtf16:' reads memory through a pointer"), std::string::npos) << text;
+    EXPECT_EQ(a->diagnostics.errorCount(), 5u) << text;
+}
+
 TEST(Semantic, MismatchedSignedness)
 {
     auto a = analyzeMain("a: int64 := 1;\nb: uint64 := 2;\nc := a + b;\nreturn 0;");
@@ -962,7 +981,7 @@ TEST(Semantic, ExternCRules)
     auto a = analyzeMain("n := 3;\nt := self tick;\nf: Op := { [x] x + n };\ng: Op := { [x] x * 2 };\nr := g value: 1;\nmissing: Op;\n"
                          "@[unsafe] { ok := (self tick) asInt32 + (g value: 2); }\nreturn 0;",
                          "@[extern: \"C\", symbol: \"GetTickCount\"] msg tick [uint32];\n"
-                         "@[extern: \"C\"] msg takesString: s:string;\n"
+                         "@[extern: \"C\"] msg takesString: s:string { }\n"
                          "@[extern: \"C\"] msg takesSlice: s:[slice of: uint8];\n"
                          "@[extern: \"C\"] msg exported: x:int32 [int32] { return x; }\n"
                          "@[extern: \"Pascal\"] msg wrong;\n"
@@ -975,7 +994,7 @@ TEST(Semantic, ExternCRules)
     EXPECT_TRUE(has("a C function pointer may point anywhere, so calling it needs an unsafe region")) << a->text();
     EXPECT_TRUE(has("'missing' is a C function, which is never null")) << a->text();
     EXPECT_TRUE(has("a record's C function field must be optional")) << a->text();
-    EXPECT_TRUE(has("'s' crosses to C, so it needs a C type, not 'string'; reference-counted values can't cross to C")) << a->text();
+    EXPECT_TRUE(has("'s' is a string, and only a C function bob calls takes strings")) << a->text();
     EXPECT_TRUE(has("pass the slice's pointer and count separately")) << a->text();
     EXPECT_TRUE(has("a C function takes C types, not 'string'")) << a->text();
     EXPECT_TRUE(has("takes the calling convention \"C\"")) << a->text();

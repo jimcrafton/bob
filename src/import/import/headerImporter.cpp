@@ -186,6 +186,7 @@ private:
     bool mapRecord(CXCursor decl, const std::string& preferred, std::string& out, std::string& why);
     bool mapFunctionType(CXType function, std::string& out, std::string& why);
     bool isHandle(const std::string& name, CXType canonical) const;
+    int cStringKind(CXType type) const;
     void declare(const std::string& name, const std::string& text, bool isRecord = false);
 
     const ImportManifest& manifest_;
@@ -431,6 +432,49 @@ bool Importer::isHandle(const std::string& name, CXType canonical) const
     }
     // HANDLE, HGDIOBJ, HMODULE …: void pointers named as handles.
     return pointee.kind == CXType_Void && name.size() > 1 && name[0] == 'H' && std::isupper(static_cast<unsigned char>(name[1])) != 0;
+}
+
+// 16 for `const wchar_t*` (LPCWSTR), 8 for `const char*` (LPCSTR), else 0. Byte and
+// WORD pointers (`const unsigned char*`, `const WORD*`) are data, not text. In C,
+// wchar_t is a typedef of unsigned short, so text is told apart by the typedef names.
+int Importer::cStringKind(CXType type) const
+{
+    CXType canonical = clang_getCanonicalType(type);
+    if (canonical.kind != CXType_Pointer || clang_isConstQualifiedType(clang_getPointeeType(canonical)) == 0) {
+        return 0;
+    }
+    CXType pointer = type;
+    while (pointer.kind != CXType_Pointer) {
+        if (pointer.kind == CXType_Elaborated) {
+            pointer = clang_Type_getNamedType(pointer);
+        }
+        else if (pointer.kind == CXType_Typedef) {
+            pointer = clang_getTypedefDeclUnderlyingType(clang_getTypeDeclaration(pointer));
+        }
+        else {
+            return 0;
+        }
+    }
+    CXType pointee = clang_getPointeeType(pointer);
+    CXTypeKind base = clang_getCanonicalType(pointee).kind;
+    if (base == CXType_Char_S || base == CXType_Char_U) {
+        return 8;
+    }
+    if (base == CXType_WChar) {
+        return 16;
+    }
+    for (CXType step = pointee; step.kind == CXType_Typedef || step.kind == CXType_Elaborated;) {
+        if (step.kind == CXType_Elaborated) {
+            step = clang_Type_getNamedType(step);
+            continue;
+        }
+        std::string name = spelling(clang_getTypeDeclaration(step));
+        if (name == "wchar_t" || name == "WCHAR") {
+            return 16;
+        }
+        step = clang_getTypedefDeclUnderlyingType(clang_getTypeDeclaration(step));
+    }
+    return 0;
 }
 
 bool Importer::mapFunctionType(CXType function, std::string& out, std::string& why)
@@ -735,9 +779,24 @@ void Importer::bindFunctions()
                 std::vector<std::string> types;
                 std::string why;
                 bool ok = true;
+                // `const wchar_t*` parameters take strings, converted at the call; `const char*`
+                // ones too when there are no wide ones (a message has one encoding).
+                bool keepPointers = std::any_of(manifest_.rawStrings.begin(), manifest_.rawStrings.end(),
+                                                [&](const std::string& rawPattern) { return matchesPattern(rawPattern, name); });
+                std::vector<int> kinds;
+                for (int i = 0; i < count; ++i) {
+                    kinds.push_back(keepPointers ? 0 : cStringKind(clang_getCursorType(clang_Cursor_getArgument(cursor, static_cast<unsigned>(i)))));
+                }
+                bool wide = std::find(kinds.begin(), kinds.end(), 16) != kinds.end();
+                int stringKind = wide ? 16 : 8;
                 for (int i = 0; i < count && ok; ++i) {
                     std::string param;
-                    ok = mapType(clang_getCursorType(clang_Cursor_getArgument(cursor, static_cast<unsigned>(i))), param, why);
+                    if (kinds[static_cast<size_t>(i)] == stringKind) {
+                        param = "string?";
+                    }
+                    else {
+                        ok = mapType(clang_getCursorType(clang_Cursor_getArgument(cursor, static_cast<unsigned>(i))), param, why);
+                    }
                     types.push_back(param);
                 }
                 std::string resultType;
@@ -771,7 +830,7 @@ void Importer::bindFunctions()
                         break;
                     }
                 }
-                std::string message = "@[extern: \"C\", symbol: \"" + name + "\"] msg " + name;
+                std::string message = "@[extern: \"C\", symbol: \"" + name + "\"" + (wide ? ", strings: utf16" : "") + "] msg " + name;
                 for (size_t i = 0; i < types.size(); ++i) {
                     message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
                 }

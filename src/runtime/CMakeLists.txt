@@ -4,6 +4,7 @@ string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 # declared in platform/platform.h and implemented once per platform below.
 set(BOB_RUNTIME_CORE_SOURCES
     core/arrays.cpp
+    core/cStrings.cpp
     core/io.cpp
     core/objects.cpp
     core/strings.cpp

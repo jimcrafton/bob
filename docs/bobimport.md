@@ -24,6 +24,7 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 | `function CreateWindowExW` | A function to bind from the current library. |
 | `constant WM_*` | Object-like macros and enum constants to bind. |
 | `type RECT` | A record or typedef to bind even if no bound function uses it. |
+| `rawStrings LoadCursorW` | Functions whose `const wchar_t*`/`const char*` parameters stay pointers, for APIs that pass numbers through them (`MAKEINTRESOURCE`). |
 
 Only what's named is bound, plus every type it needs, so a binding is the closure of what you asked for, not all of `windows.h`.
 
@@ -53,6 +54,10 @@ module win32, 1.0.0
   - `HWND fromValue: 0xFFFF` (unsafe) makes one from a number, for values like `HWND_BROADCAST` and `INVALID_HANDLE_VALUE`, which are bound as numbers.
 - **Integer, real and enum typedefs** are `@[alias]` types (`DWORD` is `uint32`), so they mix freely with their base type. C's `long` is 32 bits on Windows; `wchar_t` is `uint16`.
 - **Function pointer typedefs** are `@[alias]` `cFunction` types, used as `[WNDPROC]?` (nullable). A capture-free bob block is one (design §6.6).
+- **Strings:** a function's `const wchar_t*` parameters (`LPCWSTR`, `PCWSTR`) are `string?`, and the message gets `strings: utf16`. So `User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello" …` converts at the call, and `nil` passes NULL.
+  - `const char*` parameters are `string?` (UTF-8) when the function has no wide ones.
+  - Text is told apart from data by the typedef names: in C, `wchar_t` is `unsigned short`, so `const WORD*` and `const BYTE*` stay pointers.
+  - Record fields and results stay pointers: a record can't own a temporary, and C owns what it returns. Read them with `string fromUtf16: p` (unsafe).
 - **Pointers** are nullable, `[pointer to: T]?`. A `void*` is a `uint64`, and so is a pointer to a struct that's only declared.
 - **Records** take the typedef that names the struct itself (`MSG`, not `tagMSG`). Fixed arrays become `array of: T by: [0 to: n-1]`. Field names start lower case.
   - **Layout:** each record is checked against clang's layout. Packed structs (`#pragma pack`) become `@[packed]`, over-aligned ones `@[align: n]`, and anything else that doesn't match is left out with a note.
@@ -72,7 +77,7 @@ module win32, 1.0.0
 A function or record that needs something left out is left out too, and the note says why.
 
 ## Not yet (tracker phase 12)
-- Strings into C (P12-03): today a `LPCWSTR` parameter is `[pointer to: WCHAR]?`, so the caller builds the UTF-16 buffer (as `examples/win32/hello.bob` does).
+- `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
 - `void*` (`LPVOID`) and pointers to structs that are only declared are `uint64` addresses.
 - Import libraries made by bobc, and modules that record which libraries they need (P12-05).
 - COM interfaces (P12-09).

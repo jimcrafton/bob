@@ -75,7 +75,7 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     std::vector<bob::import::ManifestProblem> problems;
     ImportManifest manifest = bob::import::parseManifest("# bindings\nmodule win32, 2.1.0\nheader windows.h\ndefine UNICODE\n"
                                                          "argument -IC:/include\nlibrary user32\n    function CreateWindowExW\n"
-                                                         "    function Get*\nconstant WM_*\ntype RECT\n",
+                                                         "    function Get*\nconstant WM_*\ntype RECT\nrawStrings Load*\n",
                                                          problems);
     EXPECT_TRUE(problems.empty());
     EXPECT_EQ(manifest.module, "win32");
@@ -87,6 +87,7 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     EXPECT_EQ(manifest.arguments, std::vector<std::string>{"-IC:/include"});
     EXPECT_EQ(manifest.constants, std::vector<std::string>{"WM_*"});
     EXPECT_EQ(manifest.types, std::vector<std::string>{"RECT"});
+    EXPECT_EQ(manifest.rawStrings, std::vector<std::string>{"Load*"});
 
     bob::import::parseManifest("function Early\nfrobnicate x\nheader\n", problems);
     ASSERT_EQ(problems.size(), 5u);
@@ -119,6 +120,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     manifest.libraries = {{"sample", {"Sample*"}}};
     manifest.constants = {"SAMPLE_*", "COLOR_*"};
     manifest.types = {"PACKED", "FLAGS"};
+    manifest.rawStrings = {"SampleLoad"};
     ImportResult result = bob::import::importHeaders(manifest, "sample.bobimport");
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
     const std::string& bob = result.moduleSource;
@@ -152,7 +154,16 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "class Sample {")) << bob;
     EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: wnd:[HWND?] point: point:[[pointer to: POINT]?] flags: flags:DWORD [BOOL];"))
         << bob;
-    EXPECT_TRUE(has(bob, "msg SampleCreate: className:[[pointer to: WCHAR]?] wndProc: wndProc:[[WNDPROC]?] param: param:uint64 [HWND?];")) << bob;
+    // Strings: const wchar_t* parameters take strings converted to UTF-16 at the call, const
+    // char* ones UTF-8; byte and WORD pointers are data; rawStrings keeps the pointers.
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg SampleCreate: className:[string?] wndProc: "
+                         "wndProc:[[WNDPROC]?] param: param:uint64 [HWND?];"))
+        << bob;
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg SampleLog: text:[string?] data: data:[[pointer to: uint8]?] "
+                         "words: words:[[pointer to: uint16]?] [int32];"))
+        << bob;
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: instance:[HINSTANCE?] name: name:[[pointer to: WCHAR]?] [HANDLE?];"))
+        << bob;
     EXPECT_TRUE(has(bob, "msg SampleCount [DWORD];")) << bob;
     EXPECT_TRUE(has(bob, "msg SampleColor: color:COLOR [COLOR];")) << bob;
     // What's left out, and why.
@@ -166,7 +177,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_EQ(result.libraries[0].className, "Sample");
     EXPECT_TRUE(has(result.libraries[0].defText, "LIBRARY sample.dll\nEXPORTS\n")) << result.libraries[0].defText;
     EXPECT_TRUE(has(result.libraries[0].defText, "    SampleMove\n")) << result.libraries[0].defText;
-    EXPECT_EQ(result.functionCount, 6);
+    EXPECT_EQ(result.functionCount, 8);
 
     write("sample.bob", bob);
     std::string output;
@@ -201,7 +212,8 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     manifest.module = "win32";
     manifest.headers = {"windows.h"};
     manifest.defines = {"UNICODE", "WIN32_LEAN_AND_MEAN"};
-    manifest.libraries = {{"kernel32", {"GetCurrentProcessId", "GetTickCount64", "GetModuleHandleW"}}, {"user32", {"GetSystemMetrics"}}};
+    manifest.libraries = {{"kernel32", {"GetCurrentProcessId", "GetTickCount64", "GetModuleHandleW", "SetEnvironmentVariableW", "GetEnvironmentVariableW"}},
+                          {"user32", {"GetSystemMetrics"}}};
     manifest.constants = {"SM_CXSCREEN", "SM_CYSCREEN"};
     ImportResult result = bob::import::importHeaders(manifest, "win32.bobimport");
     if (!result.errors.empty() && has(joined(result.errors), "'windows.h' file not found")) {
@@ -210,6 +222,8 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
     EXPECT_TRUE(has(result.moduleSource, "@[alias] type HMODULE := HINSTANCE;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[constant] SM_CXSCREEN := 0;")) << result.moduleSource;
+    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: name:[string?] value: value:[string?] [BOOL];"))
+        << result.moduleSource;
 
     write("win32.bob", result.moduleSource);
     std::string output;
@@ -230,7 +244,14 @@ TEST_F(Import, WindowsHeadersEndToEnd)
                         "                process := Kernel32 GetCurrentProcessId;\n"
                         "                ticks := Kernel32 GetTickCount64;\n"
                         "                module := Kernel32 GetModuleHandleW: nil;\n"
-                        "                return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "                text := \"h\\u{E9}llo \\u{1F642}\";\n"
+                        "                stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
+                        "                buffer: array of: uint16 by: [0 to: 63];\n"
+                        "                units: pointer to: uint16 := (buffer address) asPointer;\n"
+                        "                n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
+                        "                back := string fromUtf16: units count: n;\n"
+                        "                same := stored <> 0 and n = text utf16Count and back = text;\n"
+                        "                return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "            }\n        }\n    }\n}\n");
     ASSERT_EQ(build("caller.bob", output, libraries), 0) << output;
     std::string exe = path("caller.exe");
