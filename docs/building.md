@@ -77,6 +77,8 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 
 `Freestanding.BootLoaderStartsTheKernel` builds `tests/programs/boot/kernel.bob` (`--profile=freestanding --entry=kernelStart`) and `bootLoader.bob` (`--profile=uefi`). It boots them together under QEMU: the bob loader loads the bob kernel, which takes real timer interrupts. `docs/boot.md` walks through both and shows how to run them by hand.
 
+The `bob` Python module (`bob.cp313-win_amd64.pyd`) is built when `3rdparty/python` holds a Python 3.13 x64 with `include/` and `libs/` (python-build-standalone, not tracked; copy it in, as for curvy). Without it, the module is skipped and so is `Python.ModuleScriptPasses`. See `docs/python.md`.
+
 Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 `tests/programs/unicode/GraphemeBreakTest.txt` is Unicode's conformance data for grapheme clusters. `Unicode.GraphemeBreakConformance` runs every case against the runtime's segmenter (`src/runtime/core/unicode.cpp`, compiled into `bobTests` too).

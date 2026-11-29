@@ -21,6 +21,7 @@ add_library(bobSemantic STATIC
     interfaceWriter.cpp
     layout.cpp
     explainDispatch.cpp
+    query.cpp
 )
 
 target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -1,3 +1,5 @@
 out/
 .vs/
 CMakeUserPresets.json
+# The bundled Python (python-build-standalone 3.13 x64, as in curvy): 120 MB, copied in, not tracked.
+3rdparty/python/

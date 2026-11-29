@@ -18,6 +18,7 @@ add_executable(bobTests
     layoutTests.cpp
     lexerTests.cpp
     parserTests.cpp
+    queryTests.cpp
     reflectionTests.cpp
     runProgramTests.cpp
     semanticTests.cpp
@@ -40,3 +41,11 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
 )
 add_dependencies(bobTests bobrt bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
+# Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.
+if(BOB_BUILD_PYTHON)
+    target_compile_definitions(bobTests PRIVATE
+        BOB_TEST_PYTHON="${BOB_PYTHON_EXECUTABLE}"
+        BOB_TEST_PYTHON_MODULE_DIR="$<TARGET_FILE_DIR:bobPython>"
+    )
+    add_dependencies(bobTests bobPython)
+endif()

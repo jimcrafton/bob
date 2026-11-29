@@ -35,6 +35,20 @@ add_subdirectory(src/semantic)
 add_subdirectory(src/compiler)
 add_subdirectory(src/tools/bobc)
 
+# The Python bindings (docs/python.md): built against the bundled Python in
+# 3rdparty/python (python-build-standalone 3.13 x64, not tracked; as in curvy), and
+# skipped when it isn't there.
+set(BOB_PYTHON_DIR "${PROJECT_SOURCE_DIR}/3rdparty/python" CACHE PATH "Python 3.13 x64 with include/ and libs/ (python-build-standalone)")
+if(EXISTS "${BOB_PYTHON_DIR}/include/Python.h")
+    set(bobPythonDefault ON)
+else()
+    set(bobPythonDefault OFF)
+endif()
+option(BOB_BUILD_PYTHON "Build the 'bob' Python module (bob.pyd)" ${bobPythonDefault})
+if(BOB_BUILD_PYTHON)
+    add_subdirectory(src/python)
+endif()
+
 option(BOB_BUILD_BENCHMARKS "Build bobBench and the C++ counterparts in bench/" ON)
 if(BOB_BUILD_BENCHMARKS)
     add_subdirectory(bench)

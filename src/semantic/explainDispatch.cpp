@@ -196,6 +196,11 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
 
 }
 
+std::string describeDispatch(const SendInfo& send, const SemanticModel& model)
+{
+    return describe(send, model);
+}
+
 std::string explainDispatch(const SemanticModel& model, const ast::AstArena& arena, const SourceFile& file)
 {
     struct Line {
