@@ -2,7 +2,7 @@ program hardwareInstructions, 0.1.0
 {
     # Privileged: compiled (and checked as IR), never run in user mode.
     extends hardwareInstructions {
-        @[unsafe] @[static] msg serialPut: c:uint8 {
+        @[static, unsafe] msg serialPut: c:uint8 {
             data: port of: uint8 := 0x3F8 asPort;
             status := data advancedBy: 5;
             while ((status contents) and 0x20) = 0 {
@@ -11,7 +11,7 @@ program hardwareInstructions, 0.1.0
             data contents: c;
         }
 
-        @[unsafe] @[static] msg kernelBits {
+        @[static, unsafe] msg kernelBits {
             wordPort: port of: uint16 := 0x1F0 asPort;
             longPort: port of: uint32 := 0xCF8 asPort;
             longPort contents: 0x80000000;

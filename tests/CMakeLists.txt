@@ -18,6 +18,7 @@ add_executable(bobTests
     importTests.cpp
     layoutTests.cpp
     lexerTests.cpp
+    lintTests.cpp
     memoryTests.cpp
     parserTests.cpp
     queryTests.cpp

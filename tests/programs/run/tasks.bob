@@ -30,7 +30,7 @@ program tasks, 0.1.0
         # Each level waits for the next from a pool worker: deeper than the pool is
         # wide, so it only finishes because blocked workers are replaced.
         @[static] msg chain: n:int64 -> int64 {
-            if (n = 0) {
+            if n = 0 {
                 return 0;
             }
             t := { self chain: n - 1 } start;
@@ -57,7 +57,7 @@ program tasks, 0.1.0
             same := 0;
             for job in jobs {
                 answer := job wait;
-                if (answer startsWith: "2021:") {
+                if answer startsWith: "2021:" {
                     same := same + 1;
                 }
             }

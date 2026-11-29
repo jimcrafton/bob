@@ -14,6 +14,12 @@ enum class AstDumpFormat {
     json,
 };
 
+enum class LintMode {
+    off,
+    warn,
+    fix,
+};
+
 // `--profile=` (design §6.4): hosted is a Windows console program; freestanding
 // has no OS layer (the program supplies `extends Platform` hooks and its own
 // entry); uefi is freestanding linked as an EFI application entered at efi_main.
@@ -36,6 +42,9 @@ struct DriverOptions {
     bool dumpLlvm = false;
     bool explainDispatch = false;
     bool syntaxOnly = false;
+    // `--lint` reports style findings as warnings and compiles on; `--lint=fix` rewrites
+    // the source with their fixes and stops (docs/tooling.md "Lint").
+    LintMode lint = LintMode::off;
     int optLevel = 0;
     std::string outputPath;
     std::string linkerPath;

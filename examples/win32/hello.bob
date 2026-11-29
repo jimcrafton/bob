@@ -11,7 +11,7 @@ import win32;
     extends hello {
         # ASCII text into a NUL-terminated UTF-16 buffer, for the one string a record holds
         # (WNDCLASSEXW's class name must outlive the call). Arguments are plain strings.
-        @[unsafe] @[static] msg wide: text:string into: target:[pointer to: uint16] {
+        @[static, unsafe] msg wide: text:string into: target:[pointer to: uint16] {
             i := 0;
             for b in text bytes {
                 (target advancedBy: i) contents: b asUInt16;
@@ -20,7 +20,7 @@ import win32;
             (target advancedBy: i) contents: 0u16;
         }
 
-        @[unsafe] @[static] msg paint: window:HWND? -> int64 {
+        @[static, unsafe] msg paint: window:HWND? -> int64 {
             paint: PAINTSTRUCT;
             text := "Hello, Win32, from bob! \u{1F642}";
             dc := User32 BeginPaint: window paint: paint address;

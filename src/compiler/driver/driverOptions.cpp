@@ -79,6 +79,12 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--syntax-only") {
             options.syntaxOnly = true;
         }
+        else if (arg == "--lint") {
+            options.lint = LintMode::warn;
+        }
+        else if (arg == "--lint=fix") {
+            options.lint = LintMode::fix;
+        }
         else if (arg == "-o") {
             if (i + 1 >= args.size()) {
                 return std::string("-o requires a path");
@@ -210,6 +216,8 @@ const char* driverUsage()
            "  --error-traces=on|off   record where each failure starts and passes on, for 'Console writeTrace'\n"
            "                          and 'Console trace' (default: on at -O0, off at -O1 and above)\n"
            "  --syntax-only           parse a .bob file and report errors, nothing else\n"
+           "  --lint                  also warn about style: attribute groups and order, parentheses around conditions\n"
+           "  --lint=fix              rewrite the .bob file with those fixes, then stop\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"
            "  --dump-llvm             print the generated LLVM IR of a .bob file instead of compiling it\n"

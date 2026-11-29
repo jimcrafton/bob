@@ -298,6 +298,47 @@ TEST_F(EndToEnd, PortsAndCpuMessagesAreFixedInlineAsm)
     EXPECT_EQ(compile("hardwareInstructions.bob", workPath("hardware.exe"), diagnostics), 0) << diagnostics;
 }
 
+TEST_F(EndToEnd, LintWarnsAndFixesInPlace)
+{
+    const std::string source = "program tidy\r\n{\r\n    extends tidy {\r\n        @[unsafe] @[static] msg go -> int32 {\r\n"
+                               "            if (1 > 0) { return 1; }\r\n            return 0;\r\n        }\r\n"
+                               "        @[static] msg main: args:array -> int32 { return 0; }\r\n    }\r\n}\r\n";
+    std::string path = workPath("tidy.bob");
+    {
+        std::error_code error;
+        llvm::raw_fd_ostream file(path, error);
+        file << source;
+    }
+    auto runDriver = [&](bob::driver::LintMode mode, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = path;
+        options.syntaxOnly = true;
+        options.lint = mode;
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(output);
+        bob::driver::Driver driver(out, err);
+        return driver.run(options);
+    };
+    std::string warned;
+    EXPECT_EQ(runDriver(bob::driver::LintMode::warn, warned), 0) << warned;
+    EXPECT_NE(warned.find("warning: write a declaration's attributes as one group, in the canonical order: '@[static, unsafe]' [lint.attributeGroups]"),
+              std::string::npos)
+        << warned;
+    EXPECT_NE(warned.find("[lint.conditionParentheses]"), std::string::npos) << warned;
+
+    std::string fixed;
+    EXPECT_EQ(runDriver(bob::driver::LintMode::fix, fixed), 0) << fixed;
+    EXPECT_NE(fixed.find("2 fixed"), std::string::npos) << fixed;
+    auto rewritten = llvm::MemoryBuffer::getFile(path, false);
+    ASSERT_TRUE(rewritten);
+    std::string text((*rewritten)->getBuffer());
+    EXPECT_NE(text.find("        @[static, unsafe] msg go -> int32 {\r\n            if 1 > 0 { return 1; }\r\n"), std::string::npos) << text;
+
+    std::string again;
+    EXPECT_EQ(runDriver(bob::driver::LintMode::warn, again), 0);
+    EXPECT_EQ(again.find("[lint."), std::string::npos) << again;
+}
+
 TEST_F(EndToEnd, StackObjectsHaveNoRefcountCalls)
 {
     bob::driver::DriverOptions options;

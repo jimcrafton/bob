@@ -242,6 +242,12 @@ extends Point {
 `@[flag, flag: value]` before a declaration, as in scratch-lang. Initial set: `static`, `compiletime`, `constant`, `inline`, `final`, `protocol`, `alias`, `escaping`, `volatile`, `packed`, `align: n`, `reflect: level`, `overflow: mode`, `extern: "C"`, `symbol: "name"` (§6.6), `unsafe`.
 Attributes can attach to declarations (module, class, record, message, field, variable), to a `{ }` statement block, or to a parenthesised expression `@[...] ( expr )`. Where several apply, the innermost wins.
 
+**[Decided and built 2026-11-29, P12-14, from the syntax review] One spelling.** The grammar still accepts stacked groups in any order. The canonical form is:
+- one group per declaration, in a fixed order: role, C interop, storage, layout, then checking switches (`@[static, unsafe]`);
+- `if` / `while` conditions without wrapping parentheses.
+
+The order is the one interfaces are written in. `bobc --lint` reports departures and `--lint=fix` rewrites them; the order and codes are in `docs/tooling.md` "Lint". It's a lint, not a grammar rule, so existing code keeps compiling.
+
 ### 3.8 Example program
 ```
 program hello, 0.1.0

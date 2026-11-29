@@ -46,7 +46,7 @@ program taskGroups, 0.1.0
             };
             done := 0;
             for job in jobs {
-                if (job isDone) {
+                if job isDone {
                     done := done + 1;
                 }
             }
@@ -68,7 +68,7 @@ program taskGroups, 0.1.0
             for i in 1 to: 3 {
                 Tasks run: { [group]
                     kept add: (group start: { self sumTo: 10000000 });
-                    if (i = 2) {
+                    if i = 2 {
                         break;
                     }
                     continue;
@@ -76,7 +76,7 @@ program taskGroups, 0.1.0
             }
             finished := 0;
             for k in kept {
-                if (k isDone) {
+                if k isDone {
                     finished := finished + 1;
                 }
             }

@@ -27,6 +27,19 @@ TEST(DriverOptions, ParsesInputAndOutput)
     EXPECT_FALSE(options.compileOnly);
 }
 
+TEST(DriverOptions, Lint)
+{
+    DriverOptions off;
+    EXPECT_FALSE(parse({"a.bob"}, off));
+    EXPECT_EQ(off.lint, bob::driver::LintMode::off);
+    DriverOptions warn;
+    EXPECT_FALSE(parse({"--lint", "a.bob"}, warn));
+    EXPECT_EQ(warn.lint, bob::driver::LintMode::warn);
+    DriverOptions fix;
+    EXPECT_FALSE(parse({"--lint=fix", "a.bob"}, fix));
+    EXPECT_EQ(fix.lint, bob::driver::LintMode::fix);
+}
+
 TEST(DriverOptions, ObjectsAndLibrariesAreLinkInputs)
 {
     DriverOptions options;

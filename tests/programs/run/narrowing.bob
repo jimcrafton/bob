@@ -34,7 +34,7 @@ program narrowing, 0.1.0
             return list value;
         }
 
-        @[static] @[unsafe] msg length: list:[pointer to: Node]? -> int32 {
+        @[static, unsafe] msg length: list:[pointer to: Node]? -> int32 {
             n := 0;
             cursor := list;
             while cursor <> nil {

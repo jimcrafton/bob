@@ -10,6 +10,7 @@ add_library(bobSyntax STATIC
     ast/ast.cpp
     ast/astDump.cpp
     parser/parser.cpp
+    lint/lint.cpp
 )
 
 target_include_directories(bobSyntax PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

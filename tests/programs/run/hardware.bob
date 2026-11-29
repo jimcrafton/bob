@@ -5,7 +5,7 @@ program hardware, 0.1.0
     record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
     extends hardware {
-        @[unsafe] @[static] msg uartAt: base:uint16 -> Uart {
+        @[static, unsafe] msg uartAt: base:uint16 -> Uart {
             data: port of: uint8 := base asPort;
             return Uart data: data lineStatus: (data advancedBy: 5);
         }

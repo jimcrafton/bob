@@ -27,7 +27,7 @@ program compileTime, 0.1.0
 
     extends compileTime {
         # The standard CRC-32 table (polynomial 0xEDB88320), built at compile time.
-        @[static] @[compiletime] msg crc32Table -> array of: uint32 {
+        @[static, compiletime] msg crc32Table -> array of: uint32 {
             table: array of: uint32;
             for n in 0 to: 255 {
                 c := n asUInt32;
@@ -92,7 +92,7 @@ program compileTime, 0.1.0
             return 0;
         }
 
-        @[static] @[compiletime] msg fieldSummary -> string {
+        @[static, compiletime] msg fieldSummary -> string {
             parts: array of: string;
             for f in Packet meta fields {
                 parts add: f name + "@" + f offset printString + ":" + f size printString;

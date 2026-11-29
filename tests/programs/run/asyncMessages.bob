@@ -47,7 +47,7 @@ program asyncMessages, 0.1.0
 
         # Async sends from async code: each level starts the next on its own thread.
         @[static, async] msg fib: n:int32 -> int64 {
-            if (n < 2) {
+            if n < 2 {
                 return n asInt64;
             }
             a := self fib: n - 1;

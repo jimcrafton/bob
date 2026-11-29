@@ -50,7 +50,7 @@ program locks, 0.1.0
             n := now add: 1;
             seen := most;
             while n > seen {
-                if (most compare: seen swap: n) {
+                if most compare: seen swap: n {
                     seen := n;
                 }
                 else {

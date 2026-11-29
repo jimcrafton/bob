@@ -15,7 +15,7 @@ program boundInterrupts, 0.1.0
         private { @[atomic] sawFrame: bool := false; }
 
         # The stub passes the bound Device as self.
-        @[unsafe] @[interrupt] msg irq: frame:[pointer to: InterruptFrame] {
+        @[interrupt, unsafe] msg irq: frame:[pointer to: InterruptFrame] {
             ticks add: 1;
             self note: frame.rip;
         }

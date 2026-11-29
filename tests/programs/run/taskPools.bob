@@ -11,7 +11,7 @@ program taskPools, 0.1.0
         msg add: n:int64 { order add: n; }
         msg enter {
             running := running + 1;
-            if (running > most) {
+            if running > most {
                 most := running;
             }
         }
@@ -20,7 +20,7 @@ program taskPools, 0.1.0
         msg count -> int64 { return order count; }
         msg inOrder -> bool {
             for i in 0 to: order count - 1 {
-                if ((order at: i) <> i + 1) {
+                if (order at: i) <> i + 1 {
                     return false;
                 }
             }

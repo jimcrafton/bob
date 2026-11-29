@@ -58,6 +58,8 @@ bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on 
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native
 bobc --syntax-only prog.bob        # report syntax errors only (exit 1 if any)
+bobc --lint --syntax-only prog.bob # also warn about style (docs/tooling.md "Lint")
+bobc --lint=fix prog.bob           # rewrite prog.bob with the style fixes
 bobc --dump-tokens prog.bob        # token stream
 bobc --dump-ast prog.bob           # syntax tree, text
 bobc --dump-ast=json prog.bob      # syntax tree, JSON (see docs/tooling.md)

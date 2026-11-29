@@ -14,7 +14,7 @@ program shareable, 0.1.0
         @[async] msg record: n:int64 { log add: n; }
         msg inOrder -> bool {
             for i in 1 to: log count - 1 {
-                if ((log at: i - 1) > (log at: i)) {
+                if (log at: i - 1) > (log at: i) {
                     return false;
                 }
             }

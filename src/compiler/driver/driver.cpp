@@ -5,6 +5,7 @@
 #include "codegen/codeGenerator.h"
 #include "compiletime/evaluator.h"
 #include "explainDispatch.h"
+#include "lint/lint.h"
 #include "driver/linker.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
@@ -78,6 +79,8 @@ int Driver::runBobSource(const DriverOptions& options)
         return fail("cannot read '" + options.inputPath + "': " + buffer.getError().message());
     }
     SourceFile file(options.inputPath, std::string((*buffer)->getBuffer()));
+    // The text is copied: let go of the file, which may be mapped, so --lint=fix can rewrite it.
+    buffer->reset();
     DiagnosticEngine diagnostics;
     parser::ParsedUnit parsed = parser::parseSource(file.text(), diagnostics);
 
@@ -89,6 +92,36 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     else if (options.dumpAst == AstDumpFormat::json) {
         out_ << ast::dumpAstJson(parsed.unit, &file);
+    }
+    if (options.lint != LintMode::off && diagnostics.errorCount() == 0) {
+        std::vector<lint::Finding> findings = lint::lintUnit(parsed, file.text());
+        if (options.lint == LintMode::fix) {
+            std::vector<lint::Edit> edits;
+            size_t unfixable = 0;
+            for (const lint::Finding& finding : findings) {
+                edits.insert(edits.end(), finding.edits.begin(), finding.edits.end());
+                if (finding.edits.empty()) {
+                    diagnostics.warning(finding.range, finding.code, finding.message + " (not fixed: a comment is in the way)");
+                    ++unfixable;
+                }
+            }
+            if (!edits.empty()) {
+                // The text holds the file's bytes as read (CRLF stays CRLF), so this keeps line endings.
+                std::string fixed = lint::applyEdits(file.text(), std::move(edits));
+                std::error_code error;
+                llvm::raw_fd_ostream rewritten(options.inputPath, error);
+                if (error) {
+                    return fail("cannot write '" + options.inputPath + "': " + error.message());
+                }
+                rewritten << fixed;
+            }
+            out_ << options.inputPath << ": " << (findings.size() - unfixable) << " fixed\n";
+            reportDiagnostics(diagnostics, file);
+            return 0;
+        }
+        for (const lint::Finding& finding : findings) {
+            diagnostics.warning(finding.range, finding.code, finding.message);
+        }
     }
     if (diagnostics.errorCount() > 0 || options.syntaxOnly || options.dumpTokens || options.dumpAst != AstDumpFormat::none) {
         return reportDiagnostics(diagnostics, file);

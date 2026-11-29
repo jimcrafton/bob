@@ -26,7 +26,7 @@ program uefiHello, 0.1.0
     }
 
     class Serial {
-        @[unsafe] @[static] msg put: b:uint8 {
+        @[static, unsafe] msg put: b:uint8 {
             data: port of: uint8 := 0x3F8 asPort;
             lineStatus := data advancedBy: 5;
             while (lineStatus contents and 0x20) = 0 {
