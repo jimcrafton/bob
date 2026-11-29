@@ -1,0 +1,233 @@
+// Contracts (design §5.6 item 3): `pre { }` and `post { [result] }` sections with
+// `check that:`, guards (an `error { }` inside them), `@[contracts: off]`.
+
+#include "analyzerInternal.h"
+
+#include "types.h"
+
+namespace bob::sema::detail {
+
+namespace {
+
+std::string contractMessageName(const MessageInfo* message)
+{
+    if (message->owner != nullptr) {
+        return message->owner->name + " " + message->selector;
+    }
+    if (message->extension != nullptr) {
+        return typeName(message->extension->type) + " " + message->selector;
+    }
+    return message->selector;
+}
+
+std::string baseName(const std::string& path)
+{
+    size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+}
+
+bool Analyzer::contractsSetting(const Node* node, bool& on)
+{
+    if (node == nullptr) {
+        return false;
+    }
+    for (const Attribute* attribute : node->attributes) {
+        if (attribute->name != "contracts") {
+            continue;
+        }
+        auto value = nodeCast<Identifier>(attribute->value);
+        if (value != nullptr && (value->name == "on" || value->name == "off")) {
+            on = value->name == "on";
+            return true;
+        }
+        if (reportedContracts_.insert(attribute).second) {
+            error(attribute, "sema.invalidAttribute", "'@[contracts:]' is 'on' or 'off'");
+        }
+    }
+    return false;
+}
+
+bool Analyzer::contractsOn(const MessageInfo* message)
+{
+    // The innermost setting wins; the build flag only removes, never turning on what the source turned off.
+    bool on = true;
+    if (!contractsSetting(message->decl, on) && !(message->owner != nullptr && contractsSetting(message->owner->decl, on))) {
+        contractsSetting(unit_, on);
+    }
+    return on && !options_.contractsOff;
+}
+
+const Type* Analyzer::contractFailureType()
+{
+    if (model_.contractFailureRecord == nullptr) {
+        static const char* const parts[] = {"pre", "post"};
+        model_.contractPartEnum = builtinEnum("ContractPart", parts, 2);
+        auto record = std::make_unique<RecordInfo>();
+        record->name = "ContractFailure";
+        record->type = types_.addRecord(record.get());
+        const std::pair<const char*, const Type*> fields[] = {
+            {"part", model_.contractPartEnum->type}, {"text", types_.string()}, {"line", types_.int32()}, {"column", types_.int32()}};
+        for (const auto& [name, type] : fields) {
+            FieldInfo field;
+            field.name = name;
+            field.type = type;
+            field.index = static_cast<uint32_t>(record->fields.size());
+            record->fields.push_back(field);
+        }
+        record->resolved = true;
+        model_.contractFailureRecord = std::move(record);
+    }
+    return model_.contractFailureRecord->type;
+}
+
+void Analyzer::checkContractSection(MessageInfo* message, const ContractSection* section)
+{
+    auto block = nodeCast<BlockLiteral>(section->block);
+    if (block == nullptr) {
+        return;
+    }
+    const char* part = section->isPost ? "post" : "pre";
+    const ClassInfo* owner = message->owner;
+    if (owner != nullptr && owner->isProtocol) {
+        unsupported(section, "a contract on a protocol message (checked in every implementation)", "a later stage");
+    }
+    else if (!section->isPost && owner != nullptr && message->isInstance) {
+        const MessageInfo* base = owner->superclass != nullptr ? owner->superclass->lookup(message->selector) : nullptr;
+        for (const ClassInfo* protocol : owner->conformedProtocols()) {
+            base = base != nullptr ? base : protocol->lookup(message->selector);
+        }
+        if (base != nullptr) {
+            error(section, "sema.preOnOverride",
+                  "'" + contractMessageName(message) + "' stands in for '" + contractMessageName(base) +
+                      "', so it can't demand more of its callers with a 'pre'; check in the body and fail instead");
+        }
+    }
+    const ErrorSection* guard = guardOf(section);
+    bool active = guard != nullptr || contractsOn(message);
+    if (section->isPost) {
+        message->postActive = active;
+    }
+    else {
+        message->preActive = active;
+    }
+    BlockInfo* info = newBlockInfo(block, true);
+    FunctionContext saved = context_;
+    context_.contractPart = section->isPost ? 2 : 1;
+    context_.inGuard = false;
+    context_.checksEnabled = active;
+    context_.guardBlock = nullptr;
+    context_.guardLocal = nullptr;
+
+    if (section->isPost && !block->params.empty()) {
+        auto param = static_cast<const BlockParam*>(block->params[0]);
+        if (message->returnType == types_.voidType()) {
+            error(param, "sema.postResult", "'" + message->selector + "' has no result, so its 'post' has no '[" + param->name + "]'");
+        }
+        else {
+            if (param->type != nullptr) {
+                const Type* declared = resolveType(param->type);
+                if (declared != types_.error() && canonical(declared) != canonical(message->returnType)) {
+                    error(param, "sema.typeMismatch", "the 'post' parameter is the result, a '" + typeName(message->returnType) + "'");
+                }
+            }
+            LocalInfo* result = declareLocal(param->name, message->returnType, param, param->range);
+            result->isParameter = true;
+            result->readOnly = true;
+            info->params.push_back(result);
+            model_.localRefs[param->id] = result;
+            message->resultLocal = result;
+        }
+    }
+
+    auto guardLiteral = guard != nullptr ? nodeCast<BlockLiteral>(guard->block) : nullptr;
+    LocalInfo* bound = nullptr;
+    if (guardLiteral != nullptr) {
+        BlockInfo* guardInfo = newBlockInfo(guardLiteral, true);
+        if (!guardLiteral->params.empty()) {
+            auto param = static_cast<const BlockParam*>(guardLiteral->params[0]);
+            const Type* type = contractFailureType();
+            if (param->type != nullptr) {
+                const Type* declared = resolveType(param->type);
+                if (declared != types_.error() && canonical(declared) != type) {
+                    error(param, "sema.typeMismatch", "a guard's parameter is the 'ContractFailure'");
+                }
+            }
+            pushScope();
+            bound = declareLocal(param->name, type, param, param->range);
+            popScope();
+            bound->readOnly = true;
+            guardInfo->params.push_back(bound);
+            model_.localRefs[param->id] = bound;
+        }
+        context_.guardBlock = guardLiteral;
+        context_.guardLocal = bound;
+    }
+
+    for (const Node* statement : block->statements) {
+        if (statement->kind != NodeKind::errorSection) {
+            checkStatement(statement);
+        }
+    }
+    if (guardLiteral != nullptr) {
+        context_.inGuard = true;
+        pushScope();
+        if (bound != nullptr) {
+            scopes_.back()[bound->name] = bound;
+        }
+        checkStatements(guardLiteral->statements);
+        popScope();
+        if (!alwaysReturns(guardLiteral->statements)) {
+            error(guard->range, "sema.guardMustLeave",
+                  std::string("a guard's 'error' block runs when a check of the '") + part +
+                      "' is false, so it must 'fail' or 'return' on every path");
+        }
+    }
+    context_ = saved;
+}
+
+const Type* Analyzer::checkContractCheck(const KeywordSend* send)
+{
+    if (context_.contractPart == 0 || context_.inGuard) {
+        for (const Node* argument : send->arguments) {
+            check(argument, nullptr);
+        }
+        error(send->receiver, "sema.checkOutsideContract",
+              context_.inGuard ? "a guard's 'error' block runs once a check is false; it can't 'check that:' itself"
+                               : "'check that:' only exists inside a message's 'pre { }' and 'post { }' sections");
+        return types_.error();
+    }
+    checkCondition(send->arguments[0], "check that:");
+    ContractCheck info;
+    info.isPost = context_.contractPart == 2;
+    if (send->arguments.size() == 2) {
+        auto because = nodeCast<StringLiteral>(send->arguments[1]);
+        if (because == nullptr) {
+            check(send->arguments[1], nullptr);
+            error(send->arguments[1], "sema.invalidCheck", "'because:' takes a string literal, the text a failed check reports");
+        }
+        else {
+            info.text = because->value;
+        }
+    }
+    else if (options_.source != nullptr) {
+        SourceRange range = send->arguments[0]->range;
+        info.text = std::string(options_.source->text().substr(range.begin, range.end - range.begin));
+    }
+    if (options_.source != nullptr) {
+        LineColumn where = options_.source->lineColumn(send->range.begin);
+        info.file = baseName(options_.source->path());
+        info.line = where.line;
+        info.column = where.column;
+    }
+    info.message = contractMessageName(context_.message);
+    info.enabled = context_.checksEnabled;
+    info.guard = context_.guardBlock;
+    info.bound = context_.guardLocal;
+    model_.contractChecks[send->id] = std::move(info);
+    addSend(send, SendKind::contractCheck, send->selector, types_.boolType(), types_.voidType());
+    return types_.voidType();
+}
+
+}

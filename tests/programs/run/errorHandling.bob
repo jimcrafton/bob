@@ -1,0 +1,273 @@
+# expect-exit: 0
+program errorHandling, 0.1.0
+{
+    enum ParseError { empty; tooBig; }
+
+    record Where { line: int32; column: int32; }
+
+    class Problem {
+        public { text: string; code: int32; }
+    }
+
+    class NetworkError {
+        public { code: int32; }
+    }
+    class TimeoutError inherits NetworkError { }
+    class RefusedError inherits NetworkError { }
+
+    class Parser {
+        private { limit: int32 := 100; }
+
+        # Fails with an enum.
+        msg digit: n:int32 [int32] {
+            if n < 0 {
+                fail ParseError empty;
+            }
+            if n > limit {
+                fail ParseError tooBig;
+            }
+            return n;
+        }
+
+        # Handles one failure at the send, with a stand-in value.
+        msg digitOrZero: n:int32 [int32] {
+            return self digit: n ifFailed: { 0 };
+        }
+
+        # The error section handles every failure of the body.
+        msg sum: a:int32 with: b:int32 [int32] {
+            x := self digit: a;
+            y := self digit: b;
+            return x + y;
+
+            error { [e]
+                case e of {
+                    ParseError empty: { return -1; }
+                    ParseError tooBig: { return -2; }
+                }
+            }
+        }
+
+        # Passes failures on, converted to an object.
+        msg strict: n:int32 [int32] {
+            return self digit: n;
+
+            error { [e] fail Problem text: "bad digit" code: ((e = ParseError tooBig) ifTrue: { 1 } ifFalse: { 2 }); }
+        }
+
+        # A record error, failing from inside an inlined block.
+        msg at: line:int32 [int32] {
+            (line = 0) ifTrue: { fail Where line: 1 column: 7; };
+            return line * 2;
+        }
+
+        msg fixedAt: line:int32 [int32] {
+            return self at: line ifFailed: { [w] w.column };
+        }
+
+        # The handler leaves the message.
+        msg early: n:int32 [int32] {
+            v := self digit: n ifFailed: { return 99; };
+            return v + 1;
+        }
+
+        # A message without a result can fail too; its handler is plain statements.
+        msg check: n:int32 {
+            if n % 2 = 1 {
+                fail n;
+            }
+        }
+
+        msg countChecks [int32] {
+            bad := 0;
+            for v in 10 to: 15 {
+                self check: v ifFailed: { bad := bad + 1; };
+            }
+            return bad;
+        }
+    }
+
+    class Connection {
+        @[static] msg open: port:int32 [Connection] {
+            if port = 1 {
+                fail TimeoutError code: 1;
+            }
+            if port = 2 {
+                fail RefusedError code: 2;
+            }
+            c: Connection;
+            return c;
+        }
+    }
+
+    # An override fails the same way; the send goes through the vtable.
+    class Shape {
+        msg area: scale:int32 [int32] {
+            if scale = 0 {
+                fail ParseError empty;
+            }
+            return scale;
+        }
+    }
+    class Square inherits Shape {
+        msg area: scale:int32 [int32] {
+            if scale < 0 {
+                fail ParseError tooBig;
+            }
+            return scale * scale;
+        }
+    }
+
+    # Stage 2: an override may fail where the base doesn't; the family shares a calling convention.
+    class Reader {
+        msg read: n:int32 [int32] { return n; }
+    }
+    class StrictReader inherits Reader {
+        msg read: n:int32 [int32] {
+            if n < 0 {
+                fail ParseError empty;
+            }
+            return n + 100;
+        }
+    }
+    class LooseReader inherits Reader {
+        msg read: n:int32 [int32] { return n * 2; }
+    }
+
+    # A protocol declares its failure; implementations fail with it or not at all.
+    @[protocol] class Source {
+        @[fails: ParseError] msg take [int32];
+        @[fails: ParseError] msg takeTwice [int32] {
+            a := self take;
+            b := self take;
+            return a + b;
+
+            error { [e] fail e; }
+        }
+    }
+    class Countdown implements Source {
+        public { left: int32; }
+        msg take [int32] {
+            if left = 0 {
+                fail ParseError empty;
+            }
+            left := left - 1;
+            return left;
+        }
+    }
+    class Forever implements Source {
+        msg take [int32] { return 1; }
+    }
+
+    record Meters { value: int32; }
+    extends Meters {
+        msg halved [int32] {
+            if value % 2 = 1 {
+                fail "odd";
+            }
+            return value / 2;
+        }
+    }
+
+    extends errorHandling {
+        # The string made before the failing send is released on the way to the section.
+        @[static] msg label: n:int32 [string] {
+            p: Parser;
+            return n printString + (p digit: n) printString;
+
+            error { [e] return "none"; }
+        }
+
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg tryOpen: port:int32 [int32] {
+            c := Connection open: port;
+            return 0;
+
+            error { [e] return e code; }
+        }
+
+        # A unary send of the program, handled with `ifFailed:` after it.
+        @[static] msg risky [int64] {
+            fail 7;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            p: Parser;
+
+            failures := failures + (self check: (p digitOrZero: 5) = 5 id: 1);
+            failures := failures + (self check: (p digitOrZero: -3) = 0 id: 2);
+            failures := failures + (self check: (p sum: 2 with: 3) = 5 id: 3);
+            failures := failures + (self check: (p sum: -1 with: 3) = -1 id: 4);
+            failures := failures + (self check: (p sum: 2 with: 300) = -2 id: 5);
+
+            code := p strict: 500 ifFailed: { [e] e code + 1000 };
+            failures := failures + (self check: code = 1001 id: 6);
+            text := "";
+            p strict: -5 ifFailed: { [e] text := e text; 0 };
+            failures := failures + (self check: text = "bad digit" id: 7);
+
+            failures := failures + (self check: (p fixedAt: 0) = 7 id: 8);
+            failures := failures + (self check: (p fixedAt: 4) = 8 id: 9);
+            failures := failures + (self check: (p early: -1) = 99 id: 10);
+            failures := failures + (self check: (p early: 4) = 5 id: 11);
+            failures := failures + (self check: p countChecks = 3 id: 12);
+
+            failures := failures + (self check: (self tryOpen: 1) = 1 id: 13);
+            failures := failures + (self check: (self tryOpen: 2) = 2 id: 14);
+            failures := failures + (self check: (self tryOpen: 3) = 0 id: 15);
+
+            r := self risky ifFailed: { [e] e * 2 };
+            failures := failures + (self check: r = 14 id: 16);
+
+            base: Shape;
+            square: Square;
+            shape: Shape := square;
+            a := base area: 0 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+            b := shape area: -1 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+            c := shape area: 3 ifFailed: { 0 };
+            failures := failures + (self check: a = 50 and b = 60 and c = 9 id: 17);
+
+            m := Meters value: 7;
+            h := m halved ifFailed: { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
+            even := (Meters value: 8) halved ifFailed: { 0 };
+            failures := failures + (self check: h = -1 and even = 4 id: 18);
+
+            # Handled inside a block that runs as its own function.
+            digitOf := { [n: int32] p digit: n ifFailed: { [e] -5 } };
+            failures := failures + (self check: (digitOf value: -1) = -5 and (digitOf value: 3) = 3 id: 19);
+
+            # An object error nobody looks at is released.
+            ignored := p strict: 500 ifFailed: { 0 };
+            failures := failures + (self check: ignored = 0 id: 20);
+            failures := failures + (self check: (self label: 4) = "44" and (self label: -1) = "none" id: 21);
+
+            # A leaf class's own message doesn't fail: no handler. Through the base class, any override may run.
+            loose: LooseReader;
+            strict: StrictReader;
+            reader: Reader := strict;
+            failures := failures + (self check: (loose read: 4) = 8 id: 22);
+            r1 := reader read: -1 ifFailed: { -7 };
+            r2 := reader read: 1 ifFailed: { -7 };
+            reader := loose;
+            r3 := reader read: 3 ifFailed: { -7 };
+            failures := failures + (self check: r1 = -7 and r2 = 101 and r3 = 6 id: 23);
+
+            countdown := Countdown left: 2;
+            source: Source := countdown;
+            t1 := source take ifFailed: { -1 };
+            t2 := source take ifFailed: { -1 };
+            t3 := source take ifFailed: { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
+            failures := failures + (self check: t1 = 1 and t2 = 0 and t3 = -2 id: 24);
+            forever: Forever;
+            source := forever;
+            failures := failures + (self check: (forever take) = 1 and (source takeTwice ifFailed: { 0 }) = 2 id: 25);
+            source := Countdown left: 1;
+            failures := failures + (self check: (source takeTwice ifFailed: { -9 }) = -9 id: 26);
+            return failures;
+        }
+    }
+}

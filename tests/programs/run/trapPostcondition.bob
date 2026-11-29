@@ -1,0 +1,19 @@
+# expect-exit: 101
+# expect-stderr: bob: postcondition failed in 'Halver half:': the result is half of n (trapPostcondition.bob:7:29)
+program trapPostcondition, 0.1.0
+{
+    class Halver {
+        msg half: n:int32 [int32] {
+            post { [result] check that: result * 2 = n because: "the result is half of n"; }
+            return n / 2;
+        }
+    }
+
+    extends trapPostcondition {
+        @[static] msg main: args:array [int32] {
+            h: Halver;
+            ok := h half: 8;
+            return h half: 7;
+        }
+    }
+}
