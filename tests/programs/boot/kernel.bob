@@ -1,0 +1,232 @@
+# A freestanding bob kernel (docs/boot.md), started by bootLoader.bob with no
+# firmware underneath. It checks the BootInfo, counts usable memory, installs its
+# own IDT and takes real timer interrupts from the local APIC through a bound
+# handler, which fills a @[spinLock] record and queues @[deferred] work that the
+# main loop runs. It reports over COM1 and leaves QEMU through isa-debug-exit
+# with its failure count, so success is exit status 1.
+program kernel, 0.1.0
+{
+    # The heap the loader reserved; its first page holds the address of the next free one.
+    @[constant] heapBase: uint64 := 0x8000000;
+    @[constant] heapPages: uint64 := 1024;
+    @[constant] bootMagic: uint64 := 0xB0B0B007;
+    @[constant] timerVector: uint64 := 32;
+    @[constant] ticksWanted: uint64 := 5;
+
+    record BootInfo {
+        magic: uint64;
+        heapBase: uint64;
+        heapPages: uint64;
+        scratch: uint64;
+        memoryMap: uint64;
+        mapSize: uint64;
+        descriptorSize: uint64;
+        kernelBase: uint64;
+        kernelSize: uint64;
+    }
+
+    # EFI_MEMORY_DESCRIPTOR; the loader passes their real size, which may be larger.
+    record MemoryDescriptor { kind: uint32; padding: uint32; physicalStart: uint64; virtualStart: uint64; pages: uint64; attribute: uint64; }
+
+    record Ticks { count: uint64; lastStamp: uint64; }
+
+    class Serial {
+        @[unsafe] @[static] msg put: b:uint8 {
+            data: port of: uint8 := 0x3F8 asPort;
+            lineStatus := data advancedBy: 5;
+            while (lineStatus contents and 0x20) = 0 {
+                Cpu pause;
+            }
+            data contents: b;
+        }
+
+        @[static] msg send: text:string {
+            for b in text bytes {
+                @[unsafe] (Serial put: b);
+            }
+        }
+    }
+
+    # The local APIC, at the address its MSR reports (the firmware left memory identity-mapped).
+    class Apic {
+        @[unsafe] @[static] msg base [uint64] {
+            return (Cpu readMsr: 0x1B) and 0xFFFFF000;
+        }
+
+        @[unsafe] @[static] msg at: offset:uint64 put: value:uint32 {
+            register: volatilePointer to: uint32 := (Apic base + offset) asPointer;
+            register contents: value;
+        }
+
+        # One-shot or periodic: the timer counts down from `count` (divided by 16).
+        @[unsafe] @[static] msg startTimer: count:uint32 {
+            Apic at: 0xF0 put: 0x1FF;                              # enable, spurious vector 0xFF
+            Apic at: 0x3E0 put: 3;                                 # divide by 16
+            Apic at: 0x320 put: timerVector asUInt32 or 0x20000;   # periodic, on our vector
+            Apic at: 0x380 put: count;
+        }
+
+        @[unsafe] @[static] msg stopTimer {
+            Apic at: 0x320 put: 0x10000;                           # masked
+        }
+
+        @[unsafe] @[static] msg endOfInterrupt {
+            Apic at: 0xB0 put: 0;
+        }
+    }
+
+    # The timer device: its handler belongs to the object (design §6.8 decision 8).
+    class Timer {
+        public { reported: uint64 := 0; }
+        private {
+            @[atomic] ticks: uint64 := 0;
+            @[spinLock] last: Ticks;
+        }
+
+        @[unsafe] @[interrupt] msg fire: frame:[pointer to: InterruptFrame] {
+            ticks add: 1;
+            last use: { [t]
+                t.count := t.count + 1;
+                t.lastStamp := Cpu timestamp;
+            };
+            self report;
+            Apic endOfInterrupt;
+        }
+
+        # Runs from the main loop, with interrupts on: it may allocate and print.
+        @[deferred] msg report {
+            seen := last use: { [t] t.count };
+            reported := reported + 1;
+            Serial send: "kernel: tick " + seen printString + "\n";
+        }
+
+        msg count [uint64] { return ticks; }
+        msg recorded [uint64] { return last use: { [t] t.count }; }
+    }
+
+    # Faults stop QEMU with the vector, so a crash shows up as a distinct exit status.
+    class Faults {
+        @[unsafe] @[interrupt: 8, static] msg double: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x108; }
+        @[unsafe] @[interrupt: 13, static] msg protection: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x10D; }
+        @[unsafe] @[interrupt: 14, static] msg page: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x10E; }
+
+        @[unsafe] @[static] msg stop: code:uint32 {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: code;
+            while true {
+                Cpu halt;
+            }
+        }
+    }
+
+    # A 64-bit interrupt gate: present, ring 0, the handler's address split across the 16 bytes.
+    class Idt {
+        @[unsafe] @[static] msg at: idt:uint64 vector:uint64 handler:uint64 {
+            selector := Cpu codeSegment;
+            low := (handler and 0xFFFF) or (selector shl 16) or (0x8Eu64 shl 40) or (((handler shr 16) and 0xFFFF) shl 48);
+            high := handler shr 32;
+            gate: pointer to: uint64 := (idt + vector * 16) asPointer;
+            gate contents: low;
+            (gate advancedBy: 1) contents: high;
+        }
+    }
+
+    extends Platform {
+        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+            next: pointer to: uint64 := heapBase asPointer;
+            start := next contents;
+            if start + count * 4096 > heapBase + heapPages * 4096 {
+                return nil;
+            }
+            next contents: start + count * 4096;
+            return start asPointer;
+        }
+
+        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+            for b in bytes {
+                Serial put: b;
+            }
+        }
+
+        @[unsafe] msg halt: reason:int32 {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: reason asUInt32;
+        }
+    }
+
+    extends kernel {
+        @[static] msg check: ok:bool id:uint32 [uint32] {
+            return ok ifTrue: { 0u32 } ifFalse: { id };
+        }
+
+        @[unsafe] @[extern: "C"] msg kernelStart: infoAddress:uint64 [uint64] {
+            # The heap first: everything below may allocate.
+            next: pointer to: uint64 := heapBase asPointer;
+            next contents: heapBase + 4096;
+            failures: uint32 := 0;
+
+            info: pointer to: BootInfo := infoAddress asPointer;
+            failures := failures + (self check: info.magic = bootMagic and info.heapBase = heapBase id: 1);
+            Serial send: "kernel: started at " + info.kernelBase printString + ", no firmware underneath\n";
+
+            # Usable memory (EfiConventionalMemory) from the loader's map.
+            usable: uint64 := 0;
+            count := info.mapSize / info.descriptorSize;
+            for i in 0 to: count asInt64 - 1 {
+                descriptor: pointer to: MemoryDescriptor := (info.memoryMap + i asUInt64 * info.descriptorSize) asPointer;
+                if descriptor.kind = 7 {
+                    usable := usable + descriptor.pages;
+                }
+            }
+            Serial send: "kernel: " + (usable * 4096 / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
+            failures := failures + (self check: usable > 1024 id: 2);
+
+            # Our own IDT, in the scratch page the loader set aside.
+            Cpu disableInterrupts;
+            idt := info.scratch;
+            for i in 0 to: 511 {
+                entry: pointer to: uint64 := (idt + i asUInt64 * 8) asPointer;
+                entry contents: 0;
+            }
+            timer: Timer;
+            Idt at: idt vector: timerVector handler: (timer interruptEntry: "fire");
+            Idt at: idt vector: 8 handler: (Faults interruptEntry: "double");
+            Idt at: idt vector: 13 handler: (Faults interruptEntry: "protection");
+            Idt at: idt vector: 14 handler: (Faults interruptEntry: "page");
+            Cpu loadIdt: idt limit: 4095;
+
+            # No legacy PIC: mask every line, and use the local APIC's timer.
+            pic1: port of: uint8 := 0x21 asPort;
+            pic2: port of: uint8 := 0xA1 asPort;
+            pic1 contents: 0xFF;
+            pic2 contents: 0xFF;
+            Apic startTimer: 100000;
+            Cpu enableInterrupts;
+            Serial send: "kernel: timer on, interrupts enabled\n";
+
+            # Sleep until an interrupt, then run what the handler deferred.
+            ran: int64 := 0;
+            while timer count < ticksWanted {
+                Cpu halt;
+                ran := ran + Interrupts runDeferred;
+            }
+            Cpu disableInterrupts;
+            Apic stopTimer;
+            ran := ran + Interrupts runDeferred;
+
+            failures := failures + (self check: timer count >= ticksWanted id: 3);
+            failures := failures + (self check: timer recorded = timer count id: 4);
+            failures := failures + (self check: ran >= 1 and timer reported = ran asUInt64 id: 5);
+            Serial send: "kernel: " + timer count printString + " timer interrupts, deferred work ran " + ran printString + " times\n";
+            if failures = 0 {
+                Serial send: "kernel: boot ok\n";
+            }
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: failures;
+            while true {
+                Cpu halt;
+            }
+            return 0;
+        }
+    }
+}

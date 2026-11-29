@@ -1,0 +1,94 @@
+# Booting a bob kernel with a bob bootloader
+
+`tests/programs/boot/` holds a UEFI bootloader and a kernel, both written in bob, that boot together under QEMU. The test `Freestanding.BootLoaderStartsTheKernel` builds and boots them at `-O0` and `-O2`. It's a sketch: the smallest real path from firmware to a kernel taking hardware interrupts, not a finished OS.
+
+## What happens
+```
+firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI)
+                      1. reserve its own heap
+                      2. find its device, open the file system, read \kernel.efi
+                      3. lay the PE sections out in fresh pages, apply base relocations
+                      4. reserve the kernel's heap and a scratch page, fill in BootInfo
+                      5. take the memory map, ExitBootServices
+                      6. call the kernel's entry with the BootInfo's address
+                 ──► kernel.bob (--profile=freestanding --entry=kernelStart)
+                      1. start its heap, check BootInfo, count usable memory
+                      2. build its own IDT (timer vector 32, faults 8, 13, 14), lidt
+                      3. mask the legacy PIC, start the local APIC timer, sti
+                      4. hlt; Interrupts runDeferred; … until 5 ticks
+                      5. report over COM1, exit QEMU through isa-debug-exit
+```
+Expected serial output:
+```
+loader: bob bootloader
+loader: read kernel.efi, 75776 bytes
+loader: kernel at 232857600, 98304 bytes
+loader: leaving boot services
+kernel: started at 232857600, no firmware underneath
+kernel: 201 MB of usable memory in 105 regions
+kernel: timer on, interrupts enabled
+kernel: tick 1
+…
+kernel: tick 5
+kernel: 5 timer interrupts, deferred work ran 5 times
+kernel: boot ok
+```
+The kernel writes its failure count to port `0xF4`, so a good boot ends QEMU with exit status 1 (isa-debug-exit reports `(value << 1) | 1`). A fault ends it with the vector in the low byte: 0x10D (#GP) gives 539, 0x10E (#PF) gives 541, 0x108 (#DF) gives 529.
+
+## Running it yourself
+From a PowerShell prompt in the repository:
+```powershell
+$bobc = "out\build\x64-release\bin\bobc.exe"
+New-Item -ItemType Directory -Force esp\EFI\BOOT | Out-Null
+& $bobc --profile=freestanding --entry=kernelStart tests\programs\boot\kernel.bob -o esp\kernel.efi
+& $bobc --profile=uefi tests\programs\boot\bootLoader.bob -o esp\EFI\BOOT\BOOTX64.EFI
+
+& "C:\Program Files\qemu\qemu-system-x86_64.exe" -nodefaults -machine q35 -m 256 `
+  -drive "if=pflash,format=raw,readonly=on,file=C:\Program Files\qemu\share\edk2-x86_64-code.fd" `
+  -drive "format=raw,file=fat:rw:esp" `
+  -serial stdio -display none `
+  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+$LASTEXITCODE
+```
+`esp` is scratch; delete it afterwards.
+
+## The loader (bootLoader.bob)
+- **UEFI tables as records.** `SystemTable`, `BootServices` (up to `ExitBootServices`), `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `[cFunction { … }]?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry value: … value: …` inside `@[unsafe]`.
+- **Protocols** come from `HandleProtocol` with the GUID as a two-word record (`Guid low: … high: …`, the GUID's bytes little-endian).
+- **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
+- **PE loading** reads header fields a byte at a time, because not all PE fields are aligned and `asPointer` traps on a misaligned address:
+  - `e_lfanew`, then `NumberOfSections`, `SizeOfOptionalHeader`, `AddressOfEntryPoint`, `ImageBase`, `SizeOfImage`, `SizeOfHeaders` and the base-relocation directory.
+  - The image is zeroed (for `.bss`), the headers and each section's raw data are copied to `base + VirtualAddress`, and every `IMAGE_REL_BASED_DIR64` entry gets `base - ImageBase` added.
+  - That arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
+- **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The map goes into 8 pages reserved before the final `GetMemoryMap`.
+- **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries once more.
+- **The jump:** the entry address is written into a record with an optional `cFunction { uint64 [uint64] }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.
+
+## The handoff (BootInfo)
+Both programs declare the same record:
+
+| Field | Meaning |
+|---|---|
+| `magic` | `0xB0B0B007` |
+| `heapBase`, `heapPages` | the kernel's heap (0x8000000, 1024 pages); its first page holds the next free address |
+| `scratch` | one zeroed page, used for the IDT |
+| `memoryMap`, `mapSize`, `descriptorSize` | the final UEFI memory map (descriptors are `descriptorSize` apart, which may exceed the record) |
+| `kernelBase`, `kernelSize` | where the kernel was loaded |
+
+The kernel runs on the loader's stack, in the firmware's GDT and identity-mapped page tables, with interrupts off.
+
+## The kernel (kernel.bob)
+- **The timer is a device object** (design §6.8 decision 8). `Timer`'s `@[interrupt] msg fire:` belongs to the object, and `timer interruptEntry: "fire"` binds it.
+  - The handler touches only an `@[atomic]` counter and a `@[spinLock]` record.
+  - It queues the `@[deferred] msg report`, which prints. Printing allocates a string, which a handler can't do.
+  - The main loop's `Interrupts runDeferred` runs it after each `hlt`.
+- **IDT gates** are built with the selector from `Cpu codeSegment`, which was added for this. A gate must name the code segment the kernel runs in, and the firmware's isn't known in advance.
+- **The local APIC** is found through MSR 0x1B. The timer runs periodic on vector 32, divided by 16, from a count of 100000. Each handler writes the APIC's EOI register. The legacy 8259 PIC is masked.
+- **Faults** (#DF, #GP, #PF) are `@[static]` handlers that exit QEMU with their vector.
+
+## Left out
+- The kernel keeps the firmware's GDT and page tables, and runs on the loader's stack. A real kernel would set its own GDT and TSS (with IST stacks for #DF), its own page tables, and a stack it owns.
+- One processor. The other cores stay parked, and there's no SMP start-up.
+- No reclaiming of boot-services memory, no ACPI (the APIC address comes from the MSR, not the MADT), and no framebuffer (output is COM1 only).
+- The loader handles PE images with `DIR64` relocations only, and reads the whole file at once.
+- Each interrupt handler message serves one object (§6.8 decision 8), so two devices of one class need two handler messages for now.

@@ -1,0 +1,19 @@
+# expect-exit: 101
+# expect-stderr: interrupt handler 'irq:' is already bound to another object; each handler message serves one object
+program trapInterruptBound, 0.1.0
+{
+    class Device {
+        private { @[atomic] ticks: uint64 := 0; }
+        @[interrupt] msg irq: frame:[pointer to: InterruptFrame] { ticks add: 1; }
+    }
+
+    extends trapInterruptBound {
+        @[static] msg main: args:array [int32] {
+            first: Device;
+            second: Device;
+            a := first interruptEntry: "irq";
+            b := second interruptEntry: "irq";
+            return 0;
+        }
+    }
+}

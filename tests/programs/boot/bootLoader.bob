@@ -1,0 +1,412 @@
+# A UEFI bootloader in bob (docs/boot.md): reads \kernel.efi from the boot disk,
+# loads its PE sections and applies its base relocations, reserves the kernel's
+# heap, takes the memory map, leaves boot services and jumps to the kernel with a
+# BootInfo. Booted under QEMU by freestandingTests.cpp (BootLoaderStartsTheKernel).
+program bootLoader, 0.1.0
+{
+    # The loader's own heap (for its strings), and the kernel's, both at fixed addresses.
+    @[constant] loaderHeap: uint64 := 0x4000000;
+    @[constant] loaderHeapPages: uint64 := 256;
+    @[constant] kernelHeap: uint64 := 0x8000000;
+    @[constant] kernelHeapPages: uint64 := 1024;
+    @[constant] bootMagic: uint64 := 0xB0B0B007;
+
+    # UEFI: EfiLoaderData memory, AllocateAnyPages / AllocateAddress, EFI_FILE_MODE_READ.
+    @[constant] loaderData: uint32 := 2;
+    @[constant] anyPages: uint32 := 0;
+    @[constant] atAddress: uint32 := 2;
+
+    record Guid { low: uint64; high: uint64; }
+    record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
+
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
+    type GetMemoryMap := cFunction { pointer to: uint64, uint64, [pointer to: uint64], [pointer to: uint64], [pointer to: uint32] [uint64] };
+    type HandleProtocol := cFunction { uint64, [pointer to: Guid], [pointer to: uint64] [uint64] };
+    type ExitBootServices := cFunction { uint64, uint64 [uint64] };
+
+    # EFI_BOOT_SERVICES up to ExitBootServices (UEFI 2.10, §4.4); unused entries are words.
+    record BootServices {
+        header: TableHeader;
+        raiseTpl: uint64;
+        restoreTpl: uint64;
+        allocatePages: [AllocatePages]?;
+        freePages: uint64;
+        getMemoryMap: [GetMemoryMap]?;
+        allocatePool: uint64;
+        freePool: uint64;
+        createEvent: uint64;
+        setTimer: uint64;
+        waitForEvent: uint64;
+        signalEvent: uint64;
+        closeEvent: uint64;
+        checkEvent: uint64;
+        installProtocolInterface: uint64;
+        reinstallProtocolInterface: uint64;
+        uninstallProtocolInterface: uint64;
+        handleProtocol: [HandleProtocol]?;
+        reserved: uint64;
+        registerProtocolNotify: uint64;
+        locateHandle: uint64;
+        locateDevicePath: uint64;
+        installConfigurationTable: uint64;
+        loadImage: uint64;
+        startImage: uint64;
+        exit: uint64;
+        unloadImage: uint64;
+        exitBootServices: [ExitBootServices]?;
+    }
+
+    record SystemTable {
+        header: TableHeader;
+        vendor: uint64;
+        firmwareRevision: uint32;
+        consoleInHandle: uint64;
+        consoleIn: uint64;
+        consoleOutHandle: uint64;
+        consoleOut: uint64;
+        standardErrorHandle: uint64;
+        standardError: uint64;
+        runtimeServices: uint64;
+        bootServices: [pointer to: BootServices]?;
+    }
+
+    # EFI_LOADED_IMAGE_PROTOCOL: which device this loader came from.
+    record LoadedImage { revision: uint32; parent: uint64; systemTable: uint64; device: uint64; }
+
+    type OpenVolume := cFunction { uint64, [pointer to: uint64] [uint64] };
+    record SimpleFileSystem { revision: uint64; openVolume: [OpenVolume]?; }
+
+    type FileOpen := cFunction { uint64, [pointer to: uint64], [pointer to: uint16], uint64, uint64 [uint64] };
+    type FileClose := cFunction { uint64 [uint64] };
+    type FileRead := cFunction { uint64, [pointer to: uint64], uint64 [uint64] };
+    type FileGetPosition := cFunction { uint64, [pointer to: uint64] [uint64] };
+    type FileSetPosition := cFunction { uint64, uint64 [uint64] };
+    record FileProtocol {
+        revision: uint64;
+        open: [FileOpen]?;
+        close: [FileClose]?;
+        delete: uint64;
+        read: [FileRead]?;
+        write: uint64;
+        getPosition: [FileGetPosition]?;
+        setPosition: [FileSetPosition]?;
+    }
+
+    # What the kernel gets (kernel.bob declares the same record).
+    record BootInfo {
+        magic: uint64;
+        heapBase: uint64;
+        heapPages: uint64;
+        scratch: uint64;
+        memoryMap: uint64;
+        mapSize: uint64;
+        descriptorSize: uint64;
+        kernelBase: uint64;
+        kernelSize: uint64;
+    }
+
+    type KernelEntry := cFunction { uint64 [uint64] };
+    record EntrySlot { entry: [KernelEntry]?; }
+
+    class Serial {
+        @[unsafe] @[static] msg put: b:uint8 {
+            data: port of: uint8 := 0x3F8 asPort;
+            lineStatus := data advancedBy: 5;
+            while (lineStatus contents and 0x20) = 0 {
+                Cpu pause;
+            }
+            data contents: b;
+        }
+
+        @[static] msg send: text:string {
+            for b in text bytes {
+                @[unsafe] (Serial put: b);
+            }
+        }
+    }
+
+    # Little-endian fields of the kernel file, read a byte at a time (PE fields aren't all aligned).
+    class Bytes {
+        @[unsafe] @[static] msg at: address:uint64 width:int64 [uint64] {
+            value: uint64 := 0;
+            for i in 0 to: width - 1 {
+                p: pointer to: uint8 := (address + i asUInt64) asPointer;
+                value := value or (p contents asUInt64 shl (i asUInt64 * 8));
+            }
+            return value;
+        }
+
+        @[unsafe] @[static] msg at: address:uint64 put: value:uint64 width:int64 {
+            for i in 0 to: width - 1 {
+                p: pointer to: uint8 := (address + i asUInt64) asPointer;
+                p contents: ((value shr (i asUInt64 * 8)) and 0xFF) asUInt8;
+            }
+        }
+
+        @[unsafe] @[static] msg copy: count:uint64 from: source:uint64 to: target:uint64 {
+            for i in 0 to: count asInt64 - 1 {
+                s: pointer to: uint8 := (source + i asUInt64) asPointer;
+                t: pointer to: uint8 := (target + i asUInt64) asPointer;
+                t contents: s contents;
+            }
+        }
+
+        @[unsafe] @[static] msg zero: count:uint64 at: target:uint64 {
+            for i in 0 to: count asInt64 - 1 {
+                t: pointer to: uint8 := (target + i asUInt64) asPointer;
+                t contents: 0;
+            }
+        }
+    }
+
+    extends Platform {
+        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+            next: pointer to: uint64 := loaderHeap asPointer;
+            start := next contents;
+            if start + count * 4096 > loaderHeap + loaderHeapPages * 4096 {
+                return nil;
+            }
+            next contents: start + count * 4096;
+            return start asPointer;
+        }
+
+        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+            for b in bytes {
+                Serial put: b;
+            }
+        }
+
+        @[unsafe] msg halt: reason:int32 {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: reason asUInt32;
+        }
+    }
+
+    extends bootLoader {
+        # Stops QEMU (isa-debug-exit) with `code`, after saying why.
+        @[unsafe] @[static] msg fail: why:string code:uint32 [uintptr] {
+            Serial send: "loader: " + why + "\n";
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: code;
+            return 1;
+        }
+
+        @[unsafe] @[static] msg pages: count:uint64 at:uint64 using:[pointer to: BootServices] [uint64] {
+            found: uint64 := at;
+            status: uint64 := 1;
+            using.allocatePages ifNotNil: { [allocate]
+                status := allocate value: (at = 0 ifTrue: { anyPages } ifFalse: { atAddress }) value: loaderData value: count value: found address;
+            };
+            return status = 0 ifTrue: { found } ifFalse: { 0u64 };
+        }
+
+        @[unsafe] @[static] msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] [uint64] {
+            id := guid;
+            found: uint64 := 0;
+            status: uint64 := 1;
+            using.handleProtocol ifNotNil: { [handle]
+                status := handle value: on value: id address value: found address;
+            };
+            return status = 0 ifTrue: { found } ifFalse: { 0u64 };
+        }
+
+        # Reads the whole file `name` from the root of the device the loader came from
+        # into fresh pages: answers their address, and the size in `size`.
+        @[unsafe] @[static] msg read: name:string from:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] [uint64] {
+            fsAddress := self protocol: (Guid low: 0x11D26459964E5B22 high: 0x3B7269C9A000398E) on: from using: using;
+            if fsAddress = 0 {
+                return 0;
+            }
+            fs: pointer to: SimpleFileSystem := fsAddress asPointer;
+            root: uint64 := 0;
+            fs.openVolume ifNotNil: { [open] status := open value: fsAddress value: root address; };
+            if root = 0 {
+                return 0;
+            }
+            directory: pointer to: FileProtocol := root asPointer;
+
+            # The name as UCS-2, nul-terminated.
+            text := self pages: 1 at: 0 using: using;
+            index: uint64 := 0;
+            for b in name bytes {
+                Bytes at: text + index * 2 put: b asUInt64 width: 2;
+                index := index + 1;
+            }
+            Bytes at: text + index * 2 put: 0 width: 2;
+            textPointer: pointer to: uint16 := text asPointer;
+
+            file: uint64 := 0;
+            directory.open ifNotNil: { [open] status := open value: root value: file address value: textPointer value: 1 value: 0; };
+            if file = 0 {
+                return 0;
+            }
+            handle: pointer to: FileProtocol := file asPointer;
+            length: uint64 := 0;
+            handle.setPosition ifNotNil: { [seek] status := seek value: file value: 0xFFFFFFFFFFFFFFFF; };
+            handle.getPosition ifNotNil: { [tell] status := tell value: file value: length address; };
+            handle.setPosition ifNotNil: { [seek] status := seek value: file value: 0; };
+            buffer := self pages: (length + 4095) / 4096 at: 0 using: using;
+            if buffer = 0 {
+                return 0;
+            }
+            got := length;
+            handle.read ifNotNil: { [read] status := read value: file value: got address value: buffer; };
+            handle.close ifNotNil: { [close] status := close value: file; };
+            size contents: got;
+            return got = length ifTrue: { buffer } ifFalse: { 0u64 };
+        }
+
+        # Lays the PE image in `file` out in fresh pages and relocates it there: answers
+        # its base (0 on failure) and the entry point and size in `entry` and `size`.
+        @[unsafe] @[static] msg load: file:uint64 using:[pointer to: BootServices] entry:[pointer to: uint64] size:[pointer to: uint64] [uint64] {
+            if (Bytes at: file width: 2) <> 0x5A4D {
+                return 0;
+            }
+            pe := file + (Bytes at: file + 0x3C width: 4);
+            if (Bytes at: pe width: 4) <> 0x4550 {
+                return 0;
+            }
+            sections := Bytes at: pe + 6 width: 2;
+            optionalSize := Bytes at: pe + 20 width: 2;
+            optional := pe + 24;
+            entryRva := Bytes at: optional + 16 width: 4;
+            preferred := Bytes at: optional + 24 width: 8;
+            imageSize := Bytes at: optional + 56 width: 4;
+            headerSize := Bytes at: optional + 60 width: 4;
+            relocRva := Bytes at: optional + 152 width: 4;
+            relocSize := Bytes at: optional + 156 width: 4;
+
+            base := self pages: (imageSize + 4095) / 4096 at: 0 using: using;
+            if base = 0 {
+                return 0;
+            }
+            Bytes zero: imageSize at: base;
+            Bytes copy: headerSize from: file to: base;
+            table := optional + optionalSize;
+            for i in 0 to: sections asInt64 - 1 {
+                header := table + i asUInt64 * 40;
+                virtualAddress := Bytes at: header + 12 width: 4;
+                rawSize := Bytes at: header + 16 width: 4;
+                rawOffset := Bytes at: header + 20 width: 4;
+                Bytes copy: rawSize from: file + rawOffset to: base + virtualAddress;
+            }
+
+            # Base relocations: blocks of { page RVA, block size, 16-bit entries }.
+            # Relocation is arithmetic modulo 2^64: the image may land below its preferred base.
+            delta := @[overflow: wrap] (base - preferred);
+            offset: uint64 := 0;
+            while offset < relocSize {
+                chunk := base + relocRva + offset;
+                page := Bytes at: chunk width: 4;
+                blockSize := Bytes at: chunk + 4 width: 4;
+                if blockSize < 8 {
+                    return 0;
+                }
+                count := (blockSize - 8) / 2;
+                for e in 0 to: count asInt64 - 1 {
+                    item := Bytes at: chunk + 8 + e asUInt64 * 2 width: 2;
+                    kind := item shr 12;
+                    if kind = 10 {
+                        target := base + page + (item and 0xFFF);
+                        Bytes at: target put: @[overflow: wrap] ((Bytes at: target width: 8) + delta) width: 8;
+                    }
+                    if kind <> 0 and kind <> 10 {
+                        return 0;
+                    }
+                }
+                offset := offset + blockSize;
+            }
+            entry contents: base + entryRva;
+            size contents: imageSize;
+            return base;
+        }
+
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+            result: uintptr := 1;
+            @[unsafe] {
+                table.bootServices ifNotNil: { [boot] result := self start: image using: boot; };
+            }
+            return result;
+        }
+
+        @[unsafe] @[static] msg start: image:uintptr using:[pointer to: BootServices] [uintptr] {
+            boot := using;
+            @[unsafe] {
+                # The loader's heap, so its strings have somewhere to live.
+                if (self pages: loaderHeapPages at: loaderHeap using: boot) <> loaderHeap {
+                    return 1;
+                }
+                next: pointer to: uint64 := loaderHeap asPointer;
+                next contents: loaderHeap + 4096;
+                Serial send: "loader: bob bootloader\n";
+
+                loaded := self protocol: (Guid low: 0x11D295625B1B31A1 high: 0x3B7269C9A0003F8E) on: image using: boot;
+                if loaded = 0 {
+                    return self fail: "no loaded-image protocol" code: 2;
+                }
+                me: pointer to: LoadedImage := loaded asPointer;
+                fileSize: uint64 := 0;
+                file := self read: "kernel.efi" from: me.device using: boot size: fileSize address;
+                if file = 0 {
+                    return self fail: "can't read kernel.efi" code: 3;
+                }
+                Serial send: "loader: read kernel.efi, " + fileSize printString + " bytes\n";
+
+                entry: uint64 := 0;
+                kernelSize: uint64 := 0;
+                base := self load: file using: boot entry: entry address size: kernelSize address;
+                if base = 0 {
+                    return self fail: "kernel.efi isn't a PE image this loader can relocate" code: 4;
+                }
+                Serial send: "loader: kernel at " + base printString + ", " + kernelSize printString + " bytes\n";
+
+                if (self pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
+                    return self fail: "can't reserve the kernel's heap" code: 5;
+                }
+                infoPage := self pages: 2 at: 0 using: boot;
+                mapPages: uint64 := 8;
+                map := self pages: mapPages at: 0 using: boot;
+                if infoPage = 0 or map = 0 {
+                    return self fail: "out of memory" code: 6;
+                }
+                info: pointer to: BootInfo := infoPage asPointer;
+                info contents: (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
+                                         memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize);
+                Serial send: "loader: leaving boot services\n";
+
+                # The map's key must be current, so nothing may allocate in between.
+                left := false;
+                for attempt in 1 to: 2 {
+                    if left not {
+                        mapSize: uint64 := mapPages * 4096;
+                        key: uint64 := 0;
+                        descriptorSize: uint64 := 0;
+                        version: uint32 := 0;
+                        status: uint64 := 1;
+                        boot.getMemoryMap ifNotNil: { [get]
+                            status := get value: mapSize address value: map value: key address value: descriptorSize address value: version address;
+                        };
+                        info.mapSize := mapSize;
+                        info.descriptorSize := descriptorSize;
+                        boot.exitBootServices ifNotNil: { [leave]
+                            if status = 0 {
+                                left := (leave value: image value: key) = 0;
+                            }
+                        };
+                    }
+                }
+                if left not {
+                    return self fail: "ExitBootServices failed" code: 7;
+                }
+
+                # The firmware is gone: only our code and the serial port from here.
+                slot := EntrySlot entry: nil;
+                address: uint64 := entry;
+                place: pointer to: uint64 := slot address asPointer;
+                place contents: address;
+                slot.entry ifNotNil: { [start] result := start value: infoPage; };
+                return self fail: "the kernel returned" code: 8;
+            }
+        }
+    }
+}

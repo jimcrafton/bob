@@ -1,0 +1,164 @@
+# Built with --profile=uefi and tests/programs/asm/raiseInterrupt.asm, booted under
+# QEMU (freestandingTests.cpp, BoundInterruptHandlersUnderQemu). The asm enters the
+# handler's stub the way the CPU would, with a real iretq, in ring 0. The failure
+# count goes to isa-debug-exit, so QEMU's exit status is (failures << 1) | 1.
+program uefiInterrupts, 0.1.0
+{
+    # Constants alongside a C function imported from a linked object: computing them
+    # JIT-compiles the unit, which must not need that object.
+    @[constant] heapBase: uint64 := 0x4000000;
+    @[constant] heapPages: uint64 := 1024;
+
+    record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
+    record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: [AllocatePages]?; }
+    record SystemTable {
+        header: TableHeader;
+        vendor: uint64;
+        firmwareRevision: uint32;
+        consoleInHandle: uint64;
+        consoleIn: uint64;
+        consoleOutHandle: uint64;
+        consoleOut: uint64;
+        standardErrorHandle: uint64;
+        standardError: uint64;
+        runtimeServices: uint64;
+        bootServices: [pointer to: BootServices]?;
+    }
+
+    class Asm {
+        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 [int64];
+    }
+
+    class Serial {
+        @[unsafe] @[static] msg put: b:uint8 {
+            data: port of: uint8 := 0x3F8 asPort;
+            lineStatus := data advancedBy: 5;
+            while (lineStatus contents and 0x20) = 0 {
+                Cpu pause;
+            }
+            data contents: b;
+        }
+
+        @[static] msg send: text:string {
+            for b in text bytes {
+                @[unsafe] (Serial put: b);
+            }
+        }
+    }
+
+    record Keys { count: uint64; sum: uint64; }
+
+    # A driver object that owns its interrupt: the handler reaches only the
+    # @[atomic] and @[spinLock] fields; the deferred message runs in normal code.
+    class Keyboard {
+        public { handled: uint64 := 0; runs: uint64 := 0; }
+        private { @[spinLock] keys: Keys; @[atomic] interrupts: uint64 := 0; }
+
+        # Vector 13 pushes an error code, which stands in for the scan code here.
+        @[interrupt: 13] msg key: frame:[pointer to: InterruptFrame] errorCode:uint64 {
+            interrupts add: 1;
+            keys use: { [k]
+                k.count := k.count + 1;
+                k.sum := k.sum + errorCode;
+            };
+            self keysReady;
+        }
+
+        @[deferred] msg keysReady {
+            runs := runs + 1;
+            keys use: { [k]
+                handled := handled + k.sum;
+                k.count := 0;
+                k.sum := 0;
+            };
+        }
+
+        msg pending [uint64] { return keys use: { [k] k.count }; }
+        msg seen [uint64] { return interrupts; }
+    }
+
+    extends Platform {
+        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+            next: pointer to: uint64 := heapBase asPointer;
+            start := next contents;
+            if start + count * 4096 > heapBase + heapPages * 4096 {
+                return nil;
+            }
+            next contents: start + count * 4096;
+            return start asPointer;
+        }
+
+        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+            for b in bytes {
+                Serial put: b;
+            }
+        }
+
+        @[unsafe] msg halt: reason:int32 {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents: reason asUInt32;
+        }
+    }
+
+    extends uefiInterrupts {
+        @[static] msg check: ok:bool id:uint32 [uint32] {
+            return ok ifTrue: { 0u32 } ifFalse: { id };
+        }
+
+        @[unsafe] @[static] msg raise: entry:uint64 code:uint64 [bool] {
+            return (Asm bobTestRaiseInterrupt: entry errorCode: code withErrorCode: 1) = 0;
+        }
+
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+            reserved := false;
+            @[unsafe] {
+                base: uint64 := heapBase;
+                table.bootServices ifNotNil: { [boot]
+                    boot.allocatePages ifNotNil: { [allocate]
+                        reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
+                    };
+                };
+                if reserved {
+                    next: pointer to: uint64 := heapBase asPointer;
+                    next contents: heapBase + 4096;
+                }
+            }
+            if reserved not {
+                Serial send: "no heap\n";
+                return 1;
+            }
+
+            kb: Keyboard;
+            failures: uint32 := 0;
+            entry: uint64 := 0;
+            # Three interrupts before normal code catches up: the work is queued once.
+            @[unsafe] {
+                entry := kb interruptEntry: "key";
+                again := kb interruptEntry: "key";
+                ok := (self raise: entry code: 10) and (self raise: entry code: 20) and (self raise: entry code: 30);
+                failures := failures + (self check: ok and again = entry id: 1);
+            }
+            failures := failures + (self check: kb seen = 3 and kb pending = 3 and kb runs = 0 id: 2);
+            ran := Interrupts runDeferred;
+            failures := failures + (self check: ran = 1 and kb runs = 1 and kb handled = 60 and kb pending = 0 id: 3);
+
+            # Once it has run, the next interrupt queues it again.
+            @[unsafe] {
+                failures := failures + (self check: (self raise: entry code: 5) id: 4);
+            }
+            again := Interrupts runDeferred;
+            failures := failures + (self check: again = 1 and kb runs = 2 and kb handled = 65 id: 5);
+            failures := failures + (self check: Interrupts runDeferred = 0 id: 6);
+
+            if failures = 0 {
+                Serial send: "interrupts ok\n";
+            }
+            @[unsafe] {
+                exit: port of: uint32 := 0xF4 asPort;
+                exit contents: failures;
+            }
+            return 0;
+        }
+    }
+}

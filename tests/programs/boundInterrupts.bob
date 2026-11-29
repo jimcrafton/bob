@@ -1,0 +1,55 @@
+program boundInterrupts, 0.1.0
+{
+    # A constant in a unit that imports a C function from a linked object.
+    @[constant] RAISES: uint64 := 3;
+
+    # Built with tests/programs/asm/raiseInterrupt.asm, which enters the stubs in
+    # user mode with a fake CPU frame (design §6.8 decision 8: handlers that belong
+    # to an object; @[spinLock] needs ring 0, so it's tested under QEMU instead).
+    class Asm {
+        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 [int64];
+    }
+
+    class Device {
+        public { @[atomic] ticks: uint64 := 0; @[atomic] lastCode: uint64 := 0; name: string := "dev"; }
+        private { @[atomic] sawFrame: bool := false; }
+
+        # The stub passes the bound Device as self.
+        @[unsafe] @[interrupt] msg irq: frame:[pointer to: InterruptFrame] {
+            ticks add: 1;
+            self note: frame.rip;
+        }
+
+        @[interrupt: 13] msg fault: frame:[pointer to: InterruptFrame] errorCode:uint64 {
+            lastCode := errorCode;
+        }
+
+        msg note: rip:uint64 { sawFrame := rip <> 0; }
+        msg saw [bool] { return sawFrame; }
+    }
+
+    extends boundInterrupts {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            device: Device;
+            @[unsafe] {
+                entry := device interruptEntry: "irq";
+                again := device interruptEntry: "irq";
+                kept := 0i64;
+                for i in 1 to: RAISES {
+                    kept := kept + (Asm bobTestRaiseInterrupt: entry errorCode: 0 withErrorCode: 0);
+                }
+                kept := kept + (Asm bobTestRaiseInterrupt: (device interruptEntry: "fault") errorCode: 77 withErrorCode: 1);
+                failures := failures + (self check: kept = 0 and entry = again id: 1);
+            }
+            failures := failures + (self check: device ticks = RAISES and device lastCode = 77 and device saw id: 2);
+            # Normal code still uses the plain field; the handler can't.
+            failures := failures + (self check: device name = "dev" id: 3);
+            return failures;
+        }
+    }
+}
