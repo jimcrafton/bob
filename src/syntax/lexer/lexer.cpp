@@ -51,6 +51,11 @@ TokenKind reservedWordKind(std::string_view word)
 
 }
 
+bool isReservedWord(std::string_view word)
+{
+    return reservedWordKind(word) != TokenKind::identifier;
+}
+
 Lexer::Lexer(std::string_view text, DiagnosticEngine& diagnostics) : text_(text), diagnostics_(diagnostics)
 {
 }

@@ -11,19 +11,25 @@
 // "The object heap"). Shared by every platform that has a page source.
 //
 // - Small and medium blocks (up to 256 KB) have no header. They're carved from
-//   chunks of whole 64 KB slots inside 64 KB-aligned regions, and a slot map with
-//   one entry per slot says which size class, and which heap, a block belongs to.
+//   chunks of whole 64 KB slots inside 64 KB-aligned regions. A slot map with one
+//   entry per slot gives a block's size class and how far back its chunk starts.
 // - Classes are 16-byte steps up to 128, then four per power of two, so a block
 //   wastes under a fifth of itself.
-// - Each thread has a heap of its own (in its ThreadState): its free lists and
-//   chunks need no lock. A block freed by another thread goes on its owner's
-//   remote list for that class (a lock-free push), which the owner takes whole when
-//   its own list runs out. A heap whose thread ends passes to the next thread.
-// - Regions, chunks and heaps themselves come from shared state under one lock,
-//   taken once per 64 KB chunk at most; interrupt handlers can't allocate (§6.8).
-// - Large blocks are page runs of their own with a 16-byte header; their slots
-//   aren't in the map.
-// - Every block is zeroed before it's handed out (fresh pages arrive zeroed).
+// - A chunk starts with a small header: its owner, class, how many of its blocks
+//   are live, its own free list, and a lock-free list of blocks other threads freed.
+// - Each thread has a heap of its own (in its ThreadState): per class, the chunk it
+//   allocates from, all its chunks, and those with free blocks. Its own frees need
+//   no lock. Another thread's free goes on the chunk's remote list and flags the
+//   class, and the owner collects those lists when it runs out.
+// - A chunk whose blocks are all free goes to a shared pool, where any class or
+//   thread can reuse it. Past `poolKeep` bytes of pooled chunks (adaptive, below), a
+//   chunk's pages (all but the first, which holds its header) are decommitted, so
+//   the memory goes back to the OS. A heap whose thread ends passes to the next thread.
+// - Regions, the slot map, the pool and the heaps themselves are shared, under
+//   one lock taken once per chunk at most; interrupt handlers can't allocate (§6.8).
+// - Large blocks are page runs of their own with a 16-byte header, freed to the
+//   page source at once; their slots aren't in the map.
+// - Every block is zeroed before it's handed out.
 // - A block's size (platformBlockSize) is what it can hold: its class, or its pages.
 
 namespace {
@@ -37,7 +43,9 @@ constexpr uint64_t slotSize = uint64_t(1) << slotShift;
 constexpr uint32_t classCount = 52;
 constexpr uint64_t largestClass = uint64_t(256) * 1024;
 constexpr uint32_t largeMagic = 0xB0B0B10Cu;
-constexpr uint32_t maxHeaps = 4096;
+constexpr uint64_t chunkHeaderSize = 128;
+constexpr uint32_t maxChunkSlots = 17;
+constexpr uint64_t poolKeepMax = uint64_t(256) << 20;
 
 struct LargeHeader {
     uint64_t pages;
@@ -88,34 +96,62 @@ uint32_t classFor(uint64_t size)
     return 8 + (static_cast<uint32_t>(exponent) - 7) * 4 + static_cast<uint32_t>((n >> (exponent - 2)) & 3);
 }
 
-// A chunk holds a class's blocks: one 64 KB slot, or enough slots for four blocks.
+// A chunk holds its header and a class's blocks: one 64 KB slot, or enough slots for four blocks.
 uint64_t chunkBytes(uint32_t sizeClass)
 {
-    uint64_t four = classSize(sizeClass) * 4;
-    return four <= slotSize ? slotSize : (four + slotSize - 1) / slotSize * slotSize;
+    uint64_t needed = chunkHeaderSize + classSize(sizeClass) * 4;
+    return needed <= slotSize ? slotSize : (needed + slotSize - 1) / slotSize * slotSize;
 }
 
-// One thread's allocator. The remote lists are written by other threads, so they
-// sit on cache lines of their own.
+struct ThreadHeap;
+
+struct Chunk {
+    ThreadHeap* heap;
+    uint32_t sizeClass;
+    uint32_t slots;
+    uint64_t live;
+    FreeBlock* freeList;
+    uint8_t* next;
+    uint8_t* end;
+    // In the heap's list of all its chunks of this class, and in its list of those with free blocks.
+    Chunk* previous;
+    Chunk* following;
+    Chunk* availablePrevious;
+    Chunk* availableNext;
+    Chunk* nextPooled;
+    bool available;
+    // Blocks not yet handed out are zero (a fresh chunk from a region).
+    bool zeroed;
+    bool decommitted;
+    void* volatile remote;
+};
+static_assert(sizeof(Chunk) <= chunkHeaderSize);
+
+// One thread's allocator, per class.
 struct ThreadHeap {
-    uint32_t id;
     ThreadHeap* nextIdle;
-    FreeBlock* freeLists[classCount];
-    uint8_t* chunkNext[classCount];
-    uint8_t* chunkEnd[classCount];
-    uint8_t separator[64];
-    void* volatile remote[classCount];
+    Chunk* current[classCount];
+    Chunk* chunks[classCount];
+    Chunk* available[classCount];
+    // Set by another thread's free: some chunk of the class has a remote list to collect.
+    volatile uint32_t remotePending[classCount];
 };
 
 // Shared state, under `heapLock`.
 SpinLock heapLock;
-ThreadHeap* heapsById[maxHeaps];
-uint32_t heapCount = 0;
 ThreadHeap* idleHeaps = nullptr;
+Chunk* pooled[maxChunkSlots + 1];
+uint64_t pooledCommitted = 0;
+// How many bytes of pooled chunks stay committed. It starts at 4 MB and grows by
+// each chunk the program needs again after it was decommitted (up to poolKeepMax),
+// so a program whose memory falls and rises in cycles pays the page faults once,
+// while one that frees and moves on gives the memory back (glibc's adaptive trim
+// threshold works the same way).
+uint64_t poolKeep = uint64_t(4) << 20;
 
 // The slot map: per 4 GB window of addresses, a table of one entry per 64 KB slot,
-// `heap id << 8 | class + 1` (0: not a chunk). Programs touch few windows. A window,
-// once published, never changes, so lookups of a block's own slot need no lock.
+// `slots back to the chunk's start << 8 | class + 1` (0: not a chunk). Programs touch
+// few windows. A window, once published, never changes, so lookups need no lock.
 struct Window {
     uint64_t key;
     uint32_t* entries;
@@ -160,6 +196,12 @@ uint32_t slotEntry(const void* block)
     return entries != nullptr ? entries[(address >> slotShift) & 0xFFFF] : 0;
 }
 
+Chunk* chunkOf(const void* block, uint32_t entry)
+{
+    uint64_t slot = reinterpret_cast<uint64_t>(block) & ~(slotSize - 1);
+    return reinterpret_cast<Chunk*>(slot - uint64_t(entry >> 8) * slotSize);
+}
+
 // Regions: 64 KB-aligned runs that chunks are cut from, growing as the program does.
 uint8_t* regionNext = nullptr;
 uint8_t* regionEnd = nullptr;
@@ -186,25 +228,199 @@ bool newRegion(uint64_t needed)
     return false;
 }
 
-bool newChunk(ThreadHeap* heap, uint32_t sizeClass)
+// Called with heapLock held: a pooled chunk of `slots` slots, recommitted if need be.
+Chunk* takePooled(uint32_t slots)
 {
-    LockScope scope(heapLock);
-    uint64_t bytes = chunkBytes(sizeClass);
-    if (static_cast<uint64_t>(regionEnd - regionNext) < bytes && !newRegion(bytes)) {
-        return false;
+    Chunk* chunk = pooled[slots];
+    if (chunk == nullptr) {
+        return nullptr;
     }
-    uint8_t* chunk = regionNext;
-    for (uint64_t offset = 0; offset < bytes; offset += slotSize) {
-        uint64_t address = reinterpret_cast<uint64_t>(chunk + offset);
+    uint64_t bytes = uint64_t(slots) * slotSize;
+    if (chunk->decommitted && !platformRecommitPages(reinterpret_cast<uint8_t*>(chunk) + pageSize, (bytes - pageSize) / pageSize)) {
+        return nullptr;
+    }
+    pooled[slots] = chunk->nextPooled;
+    if (chunk->decommitted) {
+        poolKeep = poolKeep + bytes < poolKeepMax ? poolKeep + bytes : poolKeepMax;
+    }
+    else {
+        pooledCommitted -= bytes;
+    }
+    return chunk;
+}
+
+Chunk* newChunk(ThreadHeap* heap, uint32_t sizeClass)
+{
+    uint64_t bytes = chunkBytes(sizeClass);
+    auto slots = static_cast<uint32_t>(bytes / slotSize);
+    LockScope scope(heapLock);
+    Chunk* chunk = takePooled(slots);
+    bool fresh = chunk == nullptr;
+    // Recommitted pages arrive zeroed; only the first page (the header's, never decommitted) is stale.
+    bool clean = fresh || chunk->decommitted;
+    if (!fresh && chunk->decommitted) {
+        std::memset(chunk, 0, static_cast<size_t>(pageSize));
+    }
+    if (fresh) {
+        if (static_cast<uint64_t>(regionEnd - regionNext) < bytes && !newRegion(bytes)) {
+            return nullptr;
+        }
+        chunk = reinterpret_cast<Chunk*>(regionNext);
+    }
+    for (uint32_t i = 0; i < slots; ++i) {
+        uint64_t address = reinterpret_cast<uint64_t>(chunk) + uint64_t(i) * slotSize;
         uint32_t* entries = windowFor(address, true);
         if (entries == nullptr) {
-            return false;
+            return nullptr;
         }
-        entries[(address >> slotShift) & 0xFFFF] = heap->id << 8 | (sizeClass + 1);
+        entries[(address >> slotShift) & 0xFFFF] = i << 8 | (sizeClass + 1);
     }
-    regionNext += bytes;
-    heap->chunkNext[sizeClass] = chunk;
-    heap->chunkEnd[sizeClass] = chunk + bytes;
+    if (fresh) {
+        regionNext += bytes;
+    }
+    auto* base = reinterpret_cast<uint8_t*>(chunk);
+    std::memset(chunk, 0, sizeof(Chunk));
+    chunk->heap = heap;
+    chunk->sizeClass = sizeClass;
+    chunk->slots = slots;
+    chunk->next = base + chunkHeaderSize;
+    chunk->end = base + bytes;
+    chunk->zeroed = clean;
+    chunk->following = heap->chunks[sizeClass];
+    if (chunk->following != nullptr) {
+        chunk->following->previous = chunk;
+    }
+    heap->chunks[sizeClass] = chunk;
+    return chunk;
+}
+
+void removeAvailable(ThreadHeap* heap, Chunk* chunk)
+{
+    if (!chunk->available) {
+        return;
+    }
+    if (chunk->availablePrevious != nullptr) {
+        chunk->availablePrevious->availableNext = chunk->availableNext;
+    }
+    else {
+        heap->available[chunk->sizeClass] = chunk->availableNext;
+    }
+    if (chunk->availableNext != nullptr) {
+        chunk->availableNext->availablePrevious = chunk->availablePrevious;
+    }
+    chunk->available = false;
+    chunk->availablePrevious = nullptr;
+    chunk->availableNext = nullptr;
+}
+
+void addAvailable(ThreadHeap* heap, Chunk* chunk)
+{
+    if (chunk->available) {
+        return;
+    }
+    chunk->available = true;
+    chunk->availablePrevious = nullptr;
+    chunk->availableNext = heap->available[chunk->sizeClass];
+    if (chunk->availableNext != nullptr) {
+        chunk->availableNext->availablePrevious = chunk;
+    }
+    heap->available[chunk->sizeClass] = chunk;
+}
+
+// Every block is free: the chunk leaves its heap for the pool.
+void releaseChunk(ThreadHeap* heap, Chunk* chunk)
+{
+    uint32_t sizeClass = chunk->sizeClass;
+    removeAvailable(heap, chunk);
+    if (chunk->previous != nullptr) {
+        chunk->previous->following = chunk->following;
+    }
+    else {
+        heap->chunks[sizeClass] = chunk->following;
+    }
+    if (chunk->following != nullptr) {
+        chunk->following->previous = chunk->previous;
+    }
+    if (heap->current[sizeClass] == chunk) {
+        heap->current[sizeClass] = nullptr;
+    }
+    uint64_t bytes = uint64_t(chunk->slots) * slotSize;
+    LockScope scope(heapLock);
+    chunk->heap = nullptr;
+    chunk->decommitted = false;
+    if (pooledCommitted + bytes > poolKeep) {
+        chunk->decommitted = platformDecommitPages(reinterpret_cast<uint8_t*>(chunk) + pageSize, (bytes - pageSize) / pageSize);
+    }
+    if (!chunk->decommitted) {
+        pooledCommitted += bytes;
+    }
+    chunk->nextPooled = pooled[chunk->slots];
+    pooled[chunk->slots] = chunk;
+}
+
+// Moves the blocks other threads freed onto the chunk's own list.
+void collectRemote(Chunk* chunk)
+{
+    auto* list = static_cast<FreeBlock*>(atomic::exchangePointer(&chunk->remote, nullptr));
+    if (list == nullptr) {
+        return;
+    }
+    uint64_t count = 1;
+    FreeBlock* tail = list;
+    while (tail->next != nullptr) {
+        tail = tail->next;
+        ++count;
+    }
+    tail->next = chunk->freeList;
+    chunk->freeList = list;
+    chunk->live -= count;
+}
+
+// Collects every chunk of the class that other threads freed blocks into.
+void collectClass(ThreadHeap* heap, uint32_t sizeClass)
+{
+    heap->remotePending[sizeClass] = 0;
+    _ReadWriteBarrier();
+    for (Chunk* chunk = heap->chunks[sizeClass]; chunk != nullptr;) {
+        Chunk* following = chunk->following;
+        if (chunk->remote != nullptr) {
+            collectRemote(chunk);
+            if (chunk != heap->current[sizeClass]) {
+                if (chunk->live == 0) {
+                    releaseChunk(heap, chunk);
+                }
+                else {
+                    addAvailable(heap, chunk);
+                }
+            }
+        }
+        chunk = following;
+    }
+}
+
+bool hasRoom(const Chunk* chunk)
+{
+    return chunk->freeList != nullptr || static_cast<uint64_t>(chunk->end - chunk->next) >= classSize(chunk->sizeClass);
+}
+
+// A chunk to allocate from: one with free blocks, else a new one.
+bool refill(ThreadHeap* heap, uint32_t sizeClass)
+{
+    if (heap->remotePending[sizeClass] != 0) {
+        collectClass(heap, sizeClass);
+    }
+    while (Chunk* chunk = heap->available[sizeClass]) {
+        removeAvailable(heap, chunk);
+        if (hasRoom(chunk)) {
+            heap->current[sizeClass] = chunk;
+            return true;
+        }
+    }
+    Chunk* chunk = newChunk(heap, sizeClass);
+    if (chunk == nullptr) {
+        return false;
+    }
+    heap->current[sizeClass] = chunk;
     return true;
 }
 
@@ -216,16 +432,7 @@ ThreadHeap* acquireHeap()
         idle->nextIdle = nullptr;
         return idle;
     }
-    if (heapCount + 1 == maxHeaps) {
-        return nullptr;
-    }
-    auto* heap = static_cast<ThreadHeap*>(platformAllocatePages((sizeof(ThreadHeap) + pageSize - 1) / pageSize));
-    if (heap == nullptr) {
-        return nullptr;
-    }
-    heap->id = ++heapCount;
-    heapsById[heap->id] = heap;
-    return heap;
+    return static_cast<ThreadHeap*>(platformAllocatePages((sizeof(ThreadHeap) + pageSize - 1) / pageSize));
 }
 
 // The calling thread's heap, made (or taken over from an ended thread) on first use.
@@ -247,22 +454,33 @@ void* allocateSmall(uint32_t sizeClass)
         return nullptr;
     }
     uint64_t size = classSize(sizeClass);
-    FreeBlock* block = heap->freeLists[sizeClass];
-    if (block == nullptr && heap->remote[sizeClass] != nullptr) {
-        block = static_cast<FreeBlock*>(atomic::exchangePointer(&heap->remote[sizeClass], nullptr));
+    for (;;) {
+        Chunk* chunk = heap->current[sizeClass];
+        if (chunk != nullptr) {
+            if (FreeBlock* block = chunk->freeList) {
+                chunk->freeList = block->next;
+                ++chunk->live;
+                std::memset(block, 0, static_cast<size_t>(size));
+                return block;
+            }
+            if (static_cast<uint64_t>(chunk->end - chunk->next) >= size) {
+                void* block = chunk->next;
+                chunk->next += size;
+                ++chunk->live;
+                if (!chunk->zeroed) {
+                    std::memset(block, 0, static_cast<size_t>(size));
+                }
+                return block;
+            }
+            if (chunk->remote != nullptr) {
+                collectRemote(chunk);
+                continue;
+            }
+        }
+        if (!refill(heap, sizeClass)) {
+            return nullptr;
+        }
     }
-    if (block != nullptr) {
-        heap->freeLists[sizeClass] = block->next;
-        std::memset(block, 0, static_cast<size_t>(size));
-        return block;
-    }
-    if (static_cast<uint64_t>(heap->chunkEnd[sizeClass] - heap->chunkNext[sizeClass]) < size && !newChunk(heap, sizeClass)) {
-        return nullptr;
-    }
-    // Never handed out before: still zero from the page source.
-    void* fresh = heap->chunkNext[sizeClass];
-    heap->chunkNext[sizeClass] += size;
-    return fresh;
 }
 
 uint64_t largePages(uint64_t size)
@@ -314,23 +532,35 @@ void freeBlock(void* block)
         platformFreePages(header, header->pages);
         return;
     }
-    uint32_t sizeClass = (entry & 0xFF) - 1u;
-    ThreadHeap* owner = heapsById[entry >> 8];
+    Chunk* chunk = chunkOf(block, entry);
+    ThreadHeap* owner = chunk->heap;
     auto* free = static_cast<FreeBlock*>(block);
     if (owner == currentThreadState()->heap) {
-        free->next = owner->freeLists[sizeClass];
-        owner->freeLists[sizeClass] = free;
+        free->next = chunk->freeList;
+        chunk->freeList = free;
+        --chunk->live;
+        if (chunk != owner->current[chunk->sizeClass]) {
+            if (chunk->live == 0) {
+                releaseChunk(owner, chunk);
+            }
+            else {
+                addAvailable(owner, chunk);
+            }
+        }
         return;
     }
-    void* head = owner->remote[sizeClass];
+    // Read first: once the block is pushed the owner may collect it and pool the chunk.
+    uint32_t sizeClass = chunk->sizeClass;
+    void* head = chunk->remote;
     for (;;) {
         free->next = static_cast<FreeBlock*>(head);
-        void* seen = atomic::compareExchangePointer(&owner->remote[sizeClass], head, free);
+        void* seen = atomic::compareExchangePointer(&chunk->remote, head, free);
         if (seen == head) {
-            return;
+            break;
         }
         head = seen;
     }
+    owner->remotePending[sizeClass] = 1;
 }
 
 void* reallocateBlock(void* block, uint64_t size)
@@ -384,13 +614,30 @@ void* platformReallocate(void* block, uint64_t size)
     return reallocateBlock(block, size);
 }
 
+// The ending thread still owns its heap here: what other threads freed into it is
+// collected, chunks left empty go to the pool, and the heap waits for the next thread.
 void platformReleaseThreadHeap(void* heap)
 {
     if (heap == nullptr) {
         return;
     }
-    LockScope scope(heapLock);
     auto* ended = static_cast<ThreadHeap*>(heap);
+    for (uint32_t sizeClass = 0; sizeClass < classCount; ++sizeClass) {
+        ended->current[sizeClass] = nullptr;
+        ended->remotePending[sizeClass] = 0;
+        for (Chunk* chunk = ended->chunks[sizeClass]; chunk != nullptr;) {
+            Chunk* following = chunk->following;
+            collectRemote(chunk);
+            if (chunk->live == 0) {
+                releaseChunk(ended, chunk);
+            }
+            else if (hasRoom(chunk)) {
+                addAvailable(ended, chunk);
+            }
+            chunk = following;
+        }
+    }
+    LockScope scope(heapLock);
     ended->nextIdle = idleHeaps;
     idleHeaps = ended;
 }

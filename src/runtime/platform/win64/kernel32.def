@@ -30,6 +30,9 @@ EXPORTS
     TlsAlloc
     TlsGetValue
     TlsSetValue
+    VirtualAlloc
+    VirtualFree
+    VirtualQuery
     WaitForSingleObject
     WideCharToMultiByte
     WriteConsoleW

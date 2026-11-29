@@ -35,4 +35,8 @@ private:
 
 TokenStream tokenize(std::string_view text, DiagnosticEngine& diagnostics);
 
+// Whether `word` is reserved (`return`, `if`, `fail` …): tools that write bob
+// source can't use it as a name.
+bool isReservedWord(std::string_view word);
+
 }

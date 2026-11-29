@@ -52,6 +52,18 @@ void* platformReallocatePages(void* pages, uint64_t oldCount, uint64_t newCount)
     return grown;
 }
 
+// The hooks hand out whole runs only, so a free chunk's pages stay with the program
+// (pageHeap still reuses the chunk for any size class).
+bool platformDecommitPages(void*, uint64_t)
+{
+    return false;
+}
+
+bool platformRecommitPages(void*, uint64_t)
+{
+    return true;
+}
+
 // No file system: `File` is rejected at compile time (sema.platformHosted), so
 // these only answer for completeness.
 int64_t platformFileOpen(const uint8_t*, uint64_t, int32_t, int32_t* error)

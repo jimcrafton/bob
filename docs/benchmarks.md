@@ -68,13 +68,30 @@ Why the numbers look like this:
 - **Small objects:** a one-field `Node` is 16 (object header) + 8 = 24 bytes, so it takes a 32-byte slot. With the old heap's 16-byte block header and power-of-two classes it took 64. The remaining gap to `unique_ptr` (26.5 MB) is the object header: C++'s `new Node` is an 8-byte request in a 16-byte slot. `shared_ptr`, which also counts references, uses more than bob.
 - **Large objects:** a 5 KB object is now a 5,120-byte block in a medium class, recycled through its free list. It used to be two whole pages and a `HeapAlloc`/`HeapFree` each time.
 
-Not done yet (tracker P11-13):
-- **Giving memory back:** large blocks (over 256 KB) go back to the OS when freed. Freed small and medium blocks are reused by their class, but a class's free blocks can't serve another class, and their pages stay with the process. What others do:
+**Giving memory back** (2026-11-29, P11-13). This matters for long-running programs (servers, GUI apps) whose memory peaks and then falls: without it, their working set would stay at the peak.
+- **What others do:**
   - **Windows heap (MSVC `new`/`malloc`):** frees big blocks (about 512 KB and up, which it gets from `VirtualAlloc` directly) at once, and decommits free pages within its segments past a threshold.
-  - **glibc:** returns blocks over 128 KB (its `mmap` threshold) at once, and trims the top of the heap.
-  - **mimalloc and jemalloc:** purge pages of empty spans after a short delay (decay), so a burst doesn't pay for freeing and refaulting.
+  - **glibc:** returns blocks over 128 KB (its `mmap` threshold) at once, and trims the top of the heap, with a trim threshold that rises when freed memory is needed again.
+  - **mimalloc and jemalloc:** purge the pages of empty spans after a short delay (decay), so a burst doesn't pay for freeing and refaulting.
+- **What bob does:**
+  - **Per-chunk bookkeeping:** each chunk keeps its own free list, its remote list and a count of live blocks.
+  - **Empty chunks:** a chunk whose last block is freed leaves its heap for a shared pool, where any size class or thread can reuse it.
+  - **The pool limit:** up to `poolKeep` bytes of pooled chunks stay committed. Past that, a chunk's pages, all but the first (which holds its header), are decommitted: the memory goes back to Windows, the addresses stay, and the pages come back zeroed when the chunk is reused.
+  - **An adaptive limit**, like glibc's: `poolKeep` starts at 4 MB and grows by every chunk that has to be recommitted (up to 256 MB). A program that frees and moves on gives its memory back. One whose memory falls and rises in cycles pays the page faults once, then keeps what it keeps reusing.
+  - **Large blocks** (over 256 KB) go back to the OS as soon as they're freed.
+  - **Ending threads:** a thread that ends collects what other threads freed into its heap, and pools its empty chunks.
+- **The page source is now `VirtualAlloc`** (it was the process heap), so pages can be decommitted. Each run reserves twice its size uncommitted, so a large block (an array's or a table's buffer) usually grows in place with no copy, as it did with `HeapReAlloc`. That made `arrayPush` faster: 120 → 102 ms, against 99 ms for C++.
+- **Measured** by `Memory.FreedChunksGoBackToTheOS` (`tests/memoryTests.cpp`). `returnMemory.bob` peaks at 93 MB committed; after its frees, 15 MB stays committed (the pool, the chunks' header pages and the program's own), and the working set falls from 82 MB to 12 MB. With the previous heap, 81 MB stayed committed.
+- **The cost** is in programs that free everything and allocate it all again at once. The first cycle refaults its pages:
 
-  It matters for long-running programs (servers, GUI apps) whose memory peaks and then falls: their working set would stay at the peak. Planned: an all-free chunk goes back to a shared pool (any class or thread can reuse it), and after a delay its pages are decommitted.
+  | benchmark | before | now | C++ `unique_ptr` |
+  |---|---:|---:|---:|
+  | objectsSmall | 123.8 | 149.5 (118.7 min) | 199.0 |
+  | objectsLarge | 29.4 | 37.7 | 94.0 |
+  | objectsThreads | 55.4 | 70.3 | 81.8 |
+
+  Measured side by side with the previous heap in the same session, `objectsSmall`'s minimum went from 108.7 to 118.7 ms. Every row is still faster than C++.
+- **Not done:** freestanding programs keep their pages, because the `Platform` hooks have no decommit, though they still reuse empty chunks across classes. A decommitted chunk's first page stays committed for its header, about 6% of a 64 KB chunk.
 
 ## What changed
 - **Runtime build:** the release preset is `RelWithDebInfo`, whose `/Ob1` only inlines functions marked `inline`, so `bobrt` got four calls per `add:`. The runtime (and, for fairness, the C++ benchmarks) now build with `/Ob2`.

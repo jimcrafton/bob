@@ -80,7 +80,12 @@ int64_t platformWallNanoseconds();
 void* platformAllocatePages(uint64_t count);
 void platformFreePages(void* pages, uint64_t count);
 // Resize a run, keeping its contents and zeroing any new pages (in place when the
-// OS can: HeapReAlloc, mremap); nullptr on failure, with the old run kept.
+// OS can: mremap); nullptr on failure, with the old run kept.
 void* platformReallocatePages(void* pages, uint64_t oldCount, uint64_t newCount);
+// Give the memory behind whole pages inside a run back to the OS while keeping the
+// addresses (VirtualFree MEM_DECOMMIT, madvise DONTNEED); false if the platform can't,
+// in which case the pages stay as they are. Recommit makes them usable again, zeroed.
+bool platformDecommitPages(void* pages, uint64_t count);
+bool platformRecommitPages(void* pages, uint64_t count);
 
 }
