@@ -137,6 +137,7 @@ There's no `new` (design §4.3a).
   - It makes a new object of the receiver's dynamic class with the same field values. References and strings are shared and retained, not deep-copied.
   - It then runs `init` again.
   - It has a vtable slot, so `(a: Animal) copy` copies a `Bird`.
+  - On a `@[shareable]` class it needs every field to be shareable (see Concurrency).
 - Construction that can fail, or that returns an existing object, is an ordinary `@[static]` message.
 
 **Where objects live** (`bobc --explain-dispatch` reports each allocation)
@@ -692,7 +693,7 @@ spent := Clock nanosecondsToRun: { self work };
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code comes back in a stack slot, and the result branches on it. The OS work is `platform.h`'s (`docs/porting.md`).
 
-## Tasks and durations (design §10.4, stages 1–3)
+## Tasks and durations (design §10.4, stages 1–4)
 ```
 t := { self sumTo: n } start;                  # Task of: int64, running on another thread
 total := t wait;                               # blocks until done
@@ -704,8 +705,9 @@ jobs: array of: [Task of: string];
 - The receiver must be a block literal without parameters (`sema.startNeedsBlock`), so the compiler can see what it uses.
 - **It copies what it captures** when it starts: the environment of a started block holds values, never shared variables. Assigning or changing (`add:`, `at:put:`, `remove…`) a captured variable inside it is `sema.startedBlockAssigns`. Changes made by the starting code after `start` aren't seen.
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
-  - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, and `Task`s;
-  - not shareable: objects (including `self` in an instance message), blocks, pointers and slices.
+  - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s and `TaskPool`s;
+  - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
+- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `@[unsafe]` code is outside the check.
 - `{ … } value` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
@@ -722,7 +724,22 @@ total := Tasks run: { [group]
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
 - **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
-- Runtime: `bobTaskGroupCreate`, `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it, frees the group). The group is used only by the code running the block, so it takes no lock.
+- **Pools:** `Tasks run: { … } on: pool` starts the group's tasks on `pool`, and `group start: { … } on: pool` starts one task there, overriding the group's pool. Without either they use the default pool. The pool argument must be a `TaskPool` (`sema.typeMismatch`). It is evaluated before the block runs, and the group holds it until it has waited.
+- Runtime: `bobTaskGroupCreate` (with the group's pool, or null), `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it and the pool, frees the group). The group is used only by the code running the block, so it takes no lock.
+
+**`TaskPool`** (design §10.4 decision 9): workers that tasks can be started on, to cap how many run at once or keep blocking work off the default pool.
+```
+io := TaskPool threads: 4;
+t := io start: { file read };     # Task of: string
+```
+- **`TaskPool threads: n`** makes a pool with exactly `n` workers (`n` is an `int64`). Outside 1 to 65535 it traps (`valueOutOfRange`). Its other class-side messages and any message but `start:` on a pool are `sema.unknownMessage`.
+- **`pool start: { … }`** follows the rules of `{ … } start` and answers its `Task`.
+- **First in, first out:** `TaskPool threads: 1` runs its tasks one at a time, in the order they were started.
+- **Not replaced while blocked:** unlike the default pool's, a worker that blocks in `wait` isn't replaced, so the cap holds. On a one-thread pool, an untimed `wait` for a task queued on the same pool can never finish and traps (`waitOnOwnPool`). On a larger pool, enough tasks waiting for tasks queued behind them can deadlock.
+- **A value:** reference counted, held in variables, fields, containers and optionals (one word), and shareable, so started blocks can capture it.
+- **Lifetime:** when the last reference goes, the pool runs every task already queued, then its workers leave.
+- **`@[async]` sends always use the default pool.** To run one elsewhere, leave the message plain and write `io start: { self fetch: url }`.
+- Runtime: `bobTaskPoolCreate` and `bobTaskStartIn`. Freestanding programs have no threads, so a pool has no workers and `start:` runs the block in place.
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
@@ -735,7 +752,7 @@ sum := t wait;
   - `@[static]` class-side messages;
   - extension messages, both class-side and instance ones on a value type, where `self` is a copy.
 - **`sema.invalidAsync` on:**
-  - instance messages of a class: `self` would be shared;
+  - instance messages of a class that isn't `@[shareable]`: `self` would be shared;
   - `main` and Platform hooks;
   - `@[compiletime]`, `@[extern]` and `@[interrupt]` messages;
   - a send from compile-time code.
@@ -746,6 +763,56 @@ sum := t wait;
   - calls `bobTaskStart` with a `<symbol>.run` thunk that calls the body and stores its result in the task.
   
   The interface writes `@[async]`, and importers call the module's `.start`.
+
+**`@[shareable]` classes** (stage 4, design §10.4 decision 6): an object other tasks may use, whose messages run one at a time.
+```
+@[shareable] class Counter {
+    public { total: int64 := 0; }
+    private { msg add: n:int64 { total := total + n; } }
+    msg bump { self add: 1; }                  # c bump: waits its turn, then runs here
+    @[async] msg record: n:int64 { … }         # c record: 5: queued on c, answers a Task
+}
+```
+- **Sharing:** a shareable class's objects are shareable values. They can be captured by started blocks and passed to `@[async]` sends.
+- **Plain sends from outside** (any receiver but `self`/`super` in the class's own code) **take the object's turn.** The caller waits for whoever is inside to finish, then runs the message on its own thread.
+  - The arguments are evaluated before the turn is taken.
+  - Public field reads (`c total`) take the turn too, and answer a copy.
+- **`@[async]` instance messages** are allowed only on shareable classes. A send queues the message on the object and answers `Task of: R`; it runs on the default pool inside the turn.
+  - **One order:** plain and async sends share a single first-come-first-served order.
+  - **Queued:** sends to `self` are queued, never run directly. The vtable slot holds the `.start`.
+  - **Overrides** must keep `@[async]` (`sema.overrideMismatch`), and an async message can't meet a protocol requirement (`sema.invalidAsync`).
+- **Inside,** sends to `self` and `super`, and bare field names, are direct (no turn). A started block isn't inside: there, sends to `self` take the turn, and bare fields of `self` are `sema.shareableField`.
+- **The whole chain:**
+  - a shareable class's base must be shareable (`sema.shareableBase`);
+  - subclasses are shareable automatically;
+  - protocols can't be shareable;
+  - a shareable class must define each protocol message itself rather than adopt a default (`sema.shareableDefault`), because a default's sends to `self` go through the protocol.
+- **What crosses must be shareable** (`sema.notShareable`): the parameters and result of every public message, and every public field's type. Private messages (§ Classes) are unrestricted.
+- **From outside, fields:**
+  - `c total: 5` is `sema.readOnlyField`;
+  - `.` on another instance of the class is `sema.shareableField`.
+- **Extensions** of an imported shareable class are outside code:
+  - each send and public-field read in them takes its turn;
+  - bare field names are `sema.shareableField`;
+  - field writes are `sema.readOnlyField`.
+  
+  `@[shareable, extensionsInside]` makes them inside: the call takes the turn and the body uses the fields directly. Without `@[shareable]` it's `sema.invalidAttribute`.
+- **Waiting on its own queue:** `self later wait`, or a local initialized from `self later` and then waited on, in the same message is `sema.waitOnOwnQueue`. Other cases trap at runtime (`waitOnOwnQueue`), naming both messages.
+- **Re-entry:** a send that comes back into an object on the thread already inside it (A → B → A) traps (`shareableReentry`). The message names the message sent and the one running.
+- **Interrupt handlers** can't send to shareable objects (`sema.interruptCannotWait`). They can't reach objects at all anyway (`sema.interruptUnsafe`).
+- **Reflection:** a shareable class lists no fields, `perform:` takes the turn, and `@[async]` messages aren't listed.
+- **`copy`** (stage 5): the generated `copy` shares reference fields, so it's allowed only when every field, inherited ones included, is shareable.
+  - `x copy` (also `self copy`) on a class with a field that isn't is `sema.shareableCopy`, naming the field.
+  - When only a subclass adds such a field, a `copy` sent through the base class reaches the subclass's generated `copy`, which traps (`shareableCopy`), naming the class and the field.
+  - A `copy` the class declares itself is an ordinary public message.
+- **Layout:** a 40-byte `BobTurn` sits between the header and the first field: guard, owning thread, running message, and a FIFO of waiters. `copy` gives the new object a fresh one.
+- **Runtime:**
+  - `bobTurnEnter`/`bobTurnLeave` wrap each outside call.
+  - `bobTaskStartOn` queues an async message.
+  - Leaving hands the turn straight to the first waiter: a thread's event is set, or a queued task goes to the pool.
+  - Waiting threads on pool workers are replaced, as in `wait`.
+  - `platformCurrentThread` identifies the owner.
+- **Interfaces** write `@[…, shareable]` / `extensionsInside` on the class.
 
 **`Task of: T`** is a reference-counted value: it can be held in variables, fields, containers and optionals (`[Task of: T]?` is one word).
 - `t wait`: blocks until the task is done and answers its result (a copy, so every `wait` gets its own reference; waiting again is fine).
@@ -765,7 +832,7 @@ sum := t wait;
 - **The default pool** (`bobTaskStart`): one worker per processor, started on the first `start`.
   - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
   - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
-  - `group start:` and `@[async]` sends use the pool too.
+  - `group start:` and `@[async]` sends use the pool too, unless the group or the task names a `TaskPool`.
 - **`startOnNewThread`** (`bobTaskStartThread`) creates one thread for the task, which ends with it.
 - Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.

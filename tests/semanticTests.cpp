@@ -1262,6 +1262,49 @@ TEST(Semantic, TaskGroups)
     }
 }
 
+TEST(Semantic, TaskPools)
+{
+    auto clean = analyzeMain("io := TaskPool threads: 2;\n"
+                             "t := io start: { 2 };\n"
+                             "r := Tasks run: { [g]\n"
+                             "    a := g start: { 3 };\n"
+                             "    b := g start: { 4 } on: io;\n"
+                             "    a wait + b wait\n"
+                             "} on: io;\n"
+                             "s := Tasks run: { [g] (g start: { 5 } on: (TaskPool threads: 1)) wait };\n"
+                             "u := { (io start: { 1 }) wait } start;\n"
+                             "return t wait + r + s + u wait;");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "io")->type, clean->model.types.taskPool());
+    EXPECT_EQ(localNamed(*clean, "t")->type, clean->model.types.taskOf(clean->model.types.int32()));
+    EXPECT_EQ(localNamed(*clean, "b")->type, clean->model.types.taskOf(clean->model.types.int32()));
+    EXPECT_EQ(localNamed(*clean, "r")->type, clean->model.types.int32());
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"io := TaskPool new; return 0;", "sema.unknownMessage", "'TaskPool' doesn't understand"},
+        {"io := TaskPool threads: \"two\"; return 0;", "sema.typeMismatch", "int64"},
+        {"io := TaskPool threads: 2; io stop: 1; return 0;", "sema.unknownMessage", "a TaskPool doesn't understand 'stop:'; it understands 'start: { … }'"},
+        {"io := TaskPool threads: 2; b := { 1 }; t := io start: b; return 0;", "sema.startNeedsBlock", "'start:' needs a block literal"},
+        {"c: C; io := TaskPool threads: 2; t := io start: { c n }; return 0;", "sema.notShareable", "it's an object"},
+        {"n := 1; io := TaskPool threads: 2; t := io start: { n := 2; }; return 0;", "sema.startedBlockAssigns", "own copy of 'n'"},
+        {"Tasks run: { [g] g start: { 1 }; } on: 3; return 0;", "sema.typeMismatch", "'TaskPool'"},
+        {"Tasks run: { [g] g start: { 1 } on: 3; }; return 0;", "sema.typeMismatch", "'TaskPool'"},
+        {"io := TaskPool threads: 2; Tasks run: { [g] b := { g start: { 1 } on: io; }; b value; }; return 0;", "sema.groupOutsideRun",
+         "'start:on:' must be sent to the group directly"},
+        {"Tasks run: { [g] g start: { 1 } after: 2; }; return 0;", "sema.unknownMessage", "it understands 'start: { … }' and 'start: { … } on: pool'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", "class C { public { n: int32; } }");
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, AsyncMessages)
 {
     auto clean = analyzeMain("t := self work: 3;\n"
@@ -1296,6 +1339,77 @@ TEST(Semantic, AsyncMessages)
     auto instance = analyzeMain("return 0;", "", "class C { public { n: int32; } @[async] msg grow [int32] { return n; } }");
     EXPECT_TRUE(instance->hasCode("sema.invalidAsync")) << instance->text();
     EXPECT_NE(instance->text().find("would let another task use 'self' (a 'C')"), std::string::npos) << instance->text();
+}
+
+TEST(Semantic, ShareableClasses)
+{
+    const char* counter = "@[shareable] class Counter {\n"
+                          "    public { count: int64 := 0; }\n"
+                          "    private { index: Index; msg fill: ix:Index { } }\n"
+                          "    msg bump [int64] { count := count + 1; self fill: index; self count: count; return self count; }\n"
+                          "    @[async] msg later [int64] { return count; }\n"
+                          "    msg schedule [Task of: int64] { return self later; }\n"
+                          "}\n"
+                          "class Index { }\n"
+                          "class Faster inherits Counter { }\n";
+    auto clean = analyzeMain("c: Counter;\n"
+                             "n := c bump;\n"
+                             "k := c count;\n"
+                             "t := c later;\n"
+                             "s := { c bump } start;\n"
+                             "return (n + k + t wait + s wait) asInt32;",
+                             "", counter);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_TRUE(clean->model.classNamed("Faster")->isShareable);
+    auto& types = clean->model.types;
+    EXPECT_EQ(localNamed(*clean, "n")->type, types.int64());
+    EXPECT_EQ(localNamed(*clean, "t")->type, types.taskOf(types.int64()));
+    int outside = 0;
+    int inside = 0;
+    for (const auto& [id, send] : clean->model.sends) {
+        if (send.classInfo != nullptr && send.classInfo->isShareable) {
+            (send.takesTurn ? outside : inside) += 1;
+        }
+    }
+    EXPECT_EQ(outside, 4) << "c bump (twice), c count, c later";
+    EXPECT_EQ(inside, 4) << "self fill:, self count:, self count, self later";
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"c: Counter;\nc count: 5;\nreturn 0;", "", "sema.readOnlyField", "read-only from outside"},
+        {"return 0;", "@[shareable] class Pair { public { n: int64; } msg same: o:Pair [int64] { return o.n; } }", "sema.shareableField",
+         "'Pair' is @[shareable]"},
+        {"return 0;", "@[shareable] class Bad { msg take: ix:Index { } }", "sema.notShareable", "the parameter 'ix' can't be a 'Index'"},
+        {"return 0;", "@[shareable] class Bad { public { ix: Index; } }", "sema.notShareable", "public field of @[shareable] 'Bad'"},
+        {"return 0;", "@[shareable] class Bad inherits Index { }", "sema.shareableBase", "which isn't shareable"},
+        {"return 0;", "@[extensionsInside] class Bad { }", "sema.invalidAttribute", "needs @[shareable]"},
+        {"return 0;", "@[protocol, shareable] class P { msg go; }", "sema.invalidAttribute", "a protocol has no objects"},
+        {"return 0;", "@[protocol] class P { msg go { } }\n@[shareable] class Bad implements P { }", "sema.shareableDefault",
+         "must define 'go' itself"},
+        {"return 0;", "@[shareable] class Bad { @[async] msg later [int64] { return 1; } msg now [int64] { return self later wait; } }",
+         "sema.waitOnOwnQueue", "queued behind the message"},
+        {"return 0;", "@[shareable] class Bad { @[async] msg later [int64] { return 1; } msg now [int64] { t := self later; return t wait; } }",
+         "sema.waitOnOwnQueue", "queued behind the message"},
+        {"return 0;", "@[shareable] class Bad { public { n: int64; } msg go [Task of: int64] { return { n } start; } }", "sema.shareableField",
+         "can't use the field 'n' directly"},
+        {"return 0;", "class Plain { @[async] msg later [int64] { return 1; } }", "sema.invalidAsync", "make the class @[shareable]"},
+        {"c: Counter;\nd := c copy;\nreturn 0;", "", "sema.shareableCopy", "its field 'index' (a 'Index') isn't shareable"},
+        {"return 0;", "@[shareable] class Bad { private { ix: Index; } msg twin [Bad] { return self copy; } }", "sema.shareableCopy",
+         "'Bad' can't be copied"},
+        {"return 0;", "@[shareable] class Bad { private { all: array of: Index; } msg twin [Bad] { return self copy; } }", "sema.shareableCopy",
+         "its field 'all' (a 'array of: Index')"},
+        {"ix: Index; xs := [ix]; t := { xs count } start; return 0;", "", "sema.notShareable", "its elements can't be shared: it's an object"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", std::string(counter) + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
 }
 
 TEST(Semantic, PrivateMessages)

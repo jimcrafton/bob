@@ -45,17 +45,24 @@ llvm::Function* Generator::emitTaskThunk(const Type* blockType)
     return thunk;
 }
 
-// bobTaskStart for a block value (borrowed): answers the task (+1).
-llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread)
+// Starts a task for a block value (borrowed) on `pool` (a TaskPool, borrowed), or
+// the default pool when null: answers the task (+1).
+llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool)
 {
     llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
     const Type* resultType = sema::canonical(blockType->result);
     bool none = resultType->kind == TypeKind::voidType;
     uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
     llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
-    llvm::Function* start = runtimeFunction(onNewThread ? "bobTaskStartThread" : "bobTaskStart", ptr, {ptr, ptr, ptr, builder_.getInt64Ty(), ptr});
-    return builder_.CreateCall(start, {emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
-                                       builder_.getInt64(size), descriptor});
+    std::vector<llvm::Value*> args{emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
+                                   builder_.getInt64(size), descriptor};
+    if (pool != nullptr) {
+        args.insert(args.begin(), pool);
+        return builder_.CreateCall(runtimeFunction("bobTaskStartIn", ptr, {ptr, ptr, ptr, ptr, i64, ptr}), args);
+    }
+    llvm::Function* start = runtimeFunction(onNewThread ? "bobTaskStartThread" : "bobTaskStart", ptr, {ptr, ptr, ptr, i64, ptr});
+    return builder_.CreateCall(start, args);
 }
 
 // The environment is an object { header, arguments… } holding its own reference
@@ -125,8 +132,22 @@ void Generator::emitAsyncStart(const sema::MessageInfo* message)
     }
     uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
     llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
-    llvm::Function* startTask = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, i64, ptr});
-    llvm::Value* started = builder_.CreateCall(startTask, {thunk, body, created, builder_.getInt64(size), descriptor});
+    llvm::Value* started = nullptr;
+    const sema::ClassInfo* shareable = message->owner;
+    if (message->extension != nullptr && message->self != nullptr && sema::isClass(message->self->type)) {
+        const sema::ClassInfo* extended = sema::canonical(message->self->type)->classInfo;
+        shareable = extended->extensionsInside ? extended : nullptr;
+    }
+    if (message->isInstance && shareable != nullptr && shareable->isShareable) {
+        // Queued on the object: it runs in the object's turn, after what was sent before it.
+        llvm::Function* startOn = runtimeFunction("bobTaskStartOn", ptr, {ptr, ptr, ptr, ptr, ptr, i64, ptr});
+        started = builder_.CreateCall(startOn, {turnOf(start->getArg(0)), turnName(shareable, message->selector), thunk, body, created,
+                                                builder_.getInt64(size), descriptor});
+    }
+    else {
+        llvm::Function* startTask = runtimeFunction("bobTaskStart", ptr, {ptr, ptr, ptr, i64, ptr});
+        started = builder_.CreateCall(startTask, {thunk, body, created, builder_.getInt64(size), descriptor});
+    }
     // The task holds the environment now.
     builder_.CreateCall(releaseFunction_, {created});
     builder_.CreateRet(started);
@@ -150,11 +171,15 @@ void Generator::waitForGroups(size_t loopsKept, bool all)
 
 llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& send)
 {
-    if (send.op == "run:") {
+    llvm::Type* ptr = builder_.getPtrTy();
+    if (send.op == "run:" || send.op == "run:on:") {
         auto keyword = static_cast<const KeywordSend*>(node);
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[0]);
-        llvm::Value* group = builder_.CreateCall(runtimeFunction("bobTaskGroupCreate", builder_.getPtrTy(), {}), {}, "group");
-        groups_.push_back({model_.blockOf(literal)->params[0], group, loops_.size()});
+        // The group holds the pool until it has waited.
+        llvm::Value* pool = send.op == "run:on:" ? emitAs(keyword->arguments[1], model_.types.taskPool()) : nullptr;
+        llvm::Value* poolArgument = pool != nullptr ? pool : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr));
+        llvm::Value* group = builder_.CreateCall(runtimeFunction("bobTaskGroupCreate", ptr, {ptr}), {poolArgument}, "group");
+        groups_.push_back({model_.blockOf(literal)->params[0], group, pool, loops_.size()});
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
         llvm::Value* value = nullptr;
@@ -171,20 +196,36 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         }
         return value;
     }
-    if (send.op == "start:") {
+    if (send.op == "start:" || send.op == "start:on:") {
         auto keyword = static_cast<const KeywordSend*>(node);
         const sema::LocalInfo* local = model_.localOf(keyword->receiver);
         llvm::Value* group = nullptr;
+        llvm::Value* pool = nullptr;
         for (const OpenGroup& open : groups_) {
             if (open.local == local) {
                 group = open.group;
+                pool = open.pool;
             }
         }
-        llvm::Value* task = emitStartTask(emitAs(keyword->arguments[0], send.operandType), sema::canonical(send.operandType), false);
-        builder_.CreateCall(runtimeFunction("bobTaskGroupAdd", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy()}), {group, task});
+        llvm::Value* block = emitAs(keyword->arguments[0], send.operandType);
+        if (send.op == "start:on:") {
+            pool = emitAs(keyword->arguments[1], model_.types.taskPool());
+        }
+        llvm::Value* task = emitStartTask(block, sema::canonical(send.operandType), false, pool);
+        builder_.CreateCall(runtimeFunction("bobTaskGroupAdd", builder_.getVoidTy(), {ptr, ptr}), {group, task});
         return task;
     }
-    llvm::Type* ptr = builder_.getPtrTy();
+    if (send.op == "pool start:") {
+        auto keyword = static_cast<const KeywordSend*>(node);
+        llvm::Value* pool = emitAs(keyword->receiver, model_.types.taskPool());
+        llvm::Value* block = emitAs(keyword->arguments[0], send.operandType);
+        return emitStartTask(block, sema::canonical(send.operandType), false, pool);
+    }
+    if (send.op == "threads:") {
+        auto keyword = static_cast<const KeywordSend*>(node);
+        llvm::Value* threads = emitAs(keyword->arguments[0], model_.types.int64());
+        return builder_.CreateCall(runtimeFunction("bobTaskPoolCreate", ptr, {builder_.getInt64Ty()}), {threads});
+    }
     llvm::Type* i64 = builder_.getInt64Ty();
     const std::string& op = send.op;
     auto keyword = nodeCast<KeywordSend>(node);

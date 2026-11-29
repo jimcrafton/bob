@@ -1206,7 +1206,7 @@ Sources: [Rust std::fs](https://doc.rust-lang.org/std/fs/index.html), [Rust Inst
 
 The general error-handling design (§5.6 item 4: errors as values through ordinary returns, error-trapping blocks, propagation) is still open. `IoError` and `ifFailed:` are meant to become a case of it.
 
-### 10.4 Concurrency **[Decided 2026-11-28; stages 1–3 built, stages 4–6 to come]**
+### 10.4 Concurrency **[Decided 2026-11-28; stages 1–4 built, stages 5–6 to come]**
 ```
 t := { self crunch: chunk } start;                 # runs on another thread; a Task, returned at once
 r := t wait;                                       # waits for the result
@@ -1280,15 +1280,32 @@ slots := Semaphore count: 4;                       # slots use: { … }
 9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
    - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
    - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.**
-   - **Still to settle, one at a time** (after stage 4, sharing its queue): `TaskPool threads: n` with `pool start: { … }`, where `threads: 1` runs tasks one at a time, in order; `group start: { … } on: pool`; and which pool `@[async]` uses.
+   - **`TaskPool threads: n` [decided 2026-11-28].** A program can make its own pools, to cap how many tasks run at once or to keep blocking I/O off the default pool. `pool start: { … }` follows the same capture rules as `start` and answers a `Task`. Each pool is first in, first out, so `threads: 1` runs its tasks one at a time, in the order they were started. A `TaskPool` is shareable, so it can be passed to tasks. **Built.** Two calls made while building it:
+     - Unlike the default pool's, its workers aren't replaced while they block in `wait`, since that would break the cap and the one-at-a-time order. So a task waiting for one queued behind it on a full pool can deadlock. The certain case, a one-thread pool, traps (`waitOnOwnPool`).
+     - Dropping the last reference runs the tasks already queued, then the workers leave.
+   - **Groups and pools [decided 2026-11-28]: both forms.** `Tasks run: { … } on: io` sets the pool for every task the group starts, with less typing. `group start: { … } on: pool` picks the pool for one task, overriding the group's, so one group can read on `io` and parse on the default pool. Without either, tasks go to the default pool. Leaving the block waits for all the group's tasks, whatever pools they ran on. **Built.**
+   - **`@[async]` always uses the default pool [decided 2026-11-28].** To run the work elsewhere, leave the message plain and start it yourself: `io start: { self fetch: url }`. Not chosen: `@[async: io]`, which would need pools to be globals that exist before the program runs, or a per-object `runOn:`. Both are a second way to say what `pool start:` already says.
    - Measured: 20,000 tiny tasks take 42 ms on the pool and 570 ms with a thread each.
 
 **Stages:**
 1. Threads, `Task`, `start`/`wait`/timeouts, `Duration`, and the capture check for started blocks (**built**).
 2. `Tasks run:` (**built**). The block is inlined, and its value is the send's value. The group parameter can only start tasks (`group start: { … }`, same rules as `start`) directly in that block. It can't be stored, passed or captured. Every way out of the block waits for the group's tasks: the end, `return`, `break` and `continue`.
 3. `@[async]` (**built**). It applies to messages on the program, class-side messages, and extension messages on values. A send answers `Task of: R` at once and runs the body on its own thread with copies of the arguments. Receivers, arguments and the result must be shareable. On an instance message of a class it is `sema.invalidAsync` until `@[shareable]` (stage 4) gives objects a safe way to be used from another task.
-4. `@[shareable]`.
-5. The full sharing check, including message arguments and results.
+4. `@[shareable]` (**built**, as decision 6 describes; details in `docs/semantics.md`).
+   - **Implementation choice:** a send through a class type is checked at the call site, because the whole-chain rule means the static type always says whether the object is shareable. Protocol witness entries and `perform:` reach turn-taking thunks.
+   - **Also decided while building:**
+     - a shareable class defines each protocol message itself rather than adopting a default;
+     - `@[async]` must match across overrides and can't meet a protocol requirement;
+     - reflection lists no fields of a shareable class.
+5. The full sharing check, including message arguments and results. An audit found every crossing already checked by stages 1 to 4 except one:
+   - **`copy` of a shareable object [decided 2026-11-28].** The generated `copy` shares reference fields, so a copy and its original, each with its own turn, could change the same ordinary object in a private field at once.
+     - `copy` stays when every field (inherited ones too) is shareable.
+     - When the receiver's class has a field that isn't, `x copy` is a compile error naming the field.
+     - When only a subclass adds one, the compiler can't see it from the call, so that subclass's `copy` traps at runtime.
+     - Not chosen: no `copy` for shareable classes at all (Swift actors), or re-creating such fields with their defaults in the copy, which would silently drop state.
+     - **Built**, with `sema.shareableCopy` and the `shareableCopy` trap. The container wording was improved too ("its elements can't be shared: …").
+   - **Checked and found sound:** started blocks (bare fields and `self` count as capturing `self`), optionals and containers of objects, construction (only public fields can be passed, and they must be shareable), and `copy` from outside, which takes the object's turn. There are no mutable globals.
+   - **Still open, as features rather than holes:** shareable protocols (a protocol whose implementers must all be shareable, so its values could cross) and immutable objects (decision 5's "later").
 6. `@[atomic]`, `@[mutex]`, `@[spinLock]` and `Semaphore`.
 
 | | Model | Colouring | Data races | Async message | Mutex owns data |

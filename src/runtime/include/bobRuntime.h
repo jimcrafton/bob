@@ -85,13 +85,28 @@ void* bobTaskStart(void (*run)(void* task), void* function, void* environment, u
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
 bool bobTaskIsDone(void* task);
-// `Tasks run: { [group] … }`: a group holds a reference to each task added to it;
-// wait waits for all of them, lets go of them and frees the group.
-void* bobTaskGroupCreate();
+// `TaskPool threads: n` (owned; traps unless 1 ≤ n ≤ 65535) and `pool start: { … }`
+// (a null pool is the default pool).
+void* bobTaskPoolCreate(int64_t threads);
+void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
+                     const BobElementType* resultType);
+// `Tasks run: { [group] … }` (`on: pool` passes the pool, borrowed, else null): a
+// group holds a reference to each task added to it; wait waits for all of them,
+// lets go of them and frees the group.
+void* bobTaskGroupCreate(void* taskPool);
 void bobTaskGroupAdd(void* group, void* task);
 void bobTaskGroupWait(void* group);
 // For the exit path: waits for finished tasks to let go; false while any still runs.
 bool bobTasksQuiesce();
+// @[shareable] objects (design §10.4 decision 6); `turn` is the object's BobTurn and
+// `what` names the message ("Cache at:") for the re-entry trap. A plain send from
+// outside enters and leaves around the call; an @[async] one queues a task.
+void bobTurnEnter(void* turn, const char* what);
+void bobTurnLeave(void* turn);
+void* bobTaskStartOn(void* turn, const char* what, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
+                     const BobElementType* resultType);
+// The generated `copy` of a shareable class that would share a field that isn't shareable.
+[[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName);
 
 // Strings. A null string is the empty string. Results are owned (+1).
 void* bobStringFromBytes(const uint8_t* bytes, uint64_t count);

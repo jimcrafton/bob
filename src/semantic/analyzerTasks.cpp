@@ -50,7 +50,10 @@ std::string Analyzer::notShareable(const Type* type)
     }
     switch (type->kind) {
     case TypeKind::classType:
-        return "it's an object, and another task could change it at the same time";
+        if (type->classInfo != nullptr && type->classInfo->isShareable) {
+            return "";
+        }
+        return "it's an object, and another task could change it at the same time (unless its class is @[shareable])";
     case TypeKind::block:
     case TypeKind::blockToInfer:
         return "a block can reach variables another task could change";
@@ -59,15 +62,22 @@ std::string Analyzer::notShareable(const Type* type)
         return "it points at memory another task could change";
     case TypeKind::taskGroup:
         return "a group belongs to its 'Tasks run:' block; give the task its own 'Tasks run:' for nested work";
+    case TypeKind::optional:
+        return type->inner != nullptr ? notShareable(type->inner) : "";
     case TypeKind::array:
     case TypeKind::set:
     case TypeKind::dictionary:
-    case TypeKind::fixedArray:
-    case TypeKind::optional:
-        return type->inner != nullptr ? notShareable(type->inner) : "";
+    case TypeKind::fixedArray: {
+        std::string why = type->inner != nullptr ? notShareable(type->inner) : "";
+        return why.empty() ? "" : "its elements can't be shared: " + why;
+    }
     case TypeKind::hashtable: {
         std::string key = type->key != nullptr ? notShareable(type->key) : "";
-        return !key.empty() ? key : notShareable(type->inner);
+        if (!key.empty()) {
+            return "its keys can't be shared: " + key;
+        }
+        std::string value = notShareable(type->inner);
+        return value.empty() ? "" : "its values can't be shared: " + value;
     }
     case TypeKind::record:
         for (const FieldInfo& field : type->record->fields) {
@@ -116,7 +126,27 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                           "', so it can't change it; answer the new value from the block and read it with 'wait'");
             }
         }
+        // The block runs on another thread, outside the turn of a shareable `self`.
+        auto selfField = model_.selfFieldRefs.find(node->id);
+        auto access = nodeCast<FieldAccess>(node);
+        const FieldInfo* directField = selfField != model_.selfFieldRefs.end() ? selfField->second
+                                       : access != nullptr && access->receiver->kind == NodeKind::selfExpr ? model_.fieldOf(node)
+                                                                                                           : nullptr;
+        if (directField != nullptr && directField->owner != nullptr && directField->owner->isShareable) {
+            error(node, "sema.shareableField",
+                  "a started block runs outside the turn of @[shareable] '" + directField->owner->name + "', so it can't use the field '" +
+                      directField->name + "' directly; send 'self' a message instead");
+        }
         auto send = model_.sends.find(node->id);
+        if (send != model_.sends.end() && send->second.classInfo != nullptr && send->second.classInfo->isShareable && !send->second.takesTurn) {
+            send->second.takesTurn = true;
+        }
+        if (send != model_.sends.end() && send->second.kind == SendKind::fieldSet && send->second.field != nullptr &&
+            send->second.field->owner != nullptr && send->second.field->owner->isShareable) {
+            error(node, "sema.readOnlyField",
+                  "a started block runs outside the turn of @[shareable] '" + send->second.field->owner->name +
+                      "', so it can't change '" + send->second.field->name + "'; send 'self' a message that does");
+        }
         if (send != model_.sends.end() && mutatesReceiver(send->second.kind)) {
             const Node* receiver = nullptr;
             if (auto keyword = nodeCast<KeywordSend>(node)) {
@@ -173,10 +203,19 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
               type->kind == TypeKind::meta ? "'Tasks' understands 'run: { [group] … }'" : "a task group understands 'start: { … }'");
         return types_.error();
     }
+    if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
+        error(send->selectorRange, "sema.unknownMessage", "'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+        return types_.error();
+    }
+    if (isTaskPool(type)) {
+        error(send->selectorRange, "sema.unknownMessage", "a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+        return types_.error();
+    }
     if (!isTask(type)) {
         return nullptr;
     }
     if (selector == "wait") {
+        checkWaitOnOwnQueue(send->receiver);
         addSend(send, SendKind::taskOperation, selector, type, type->inner);
         return type->inner;
     }
@@ -235,13 +274,12 @@ void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
         error(decl->selectorRange, "sema.invalidAsync", std::string("'") + message->selector + "' can't be @[async]: " + problem);
         return;
     }
-    if (message->isInstance && message->owner != nullptr) {
+    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable) {
         error(decl->selectorRange, "sema.invalidAsync",
               "an @[async] instance message would let another task use 'self' (a '" + message->owner->name +
-                  "') while this one does; make it @[static] and pass the values it needs");
+                  "') while this one does; make the class @[shareable], or make the message @[static] and pass the values it needs");
         return;
-    }
-    bool shareable = true;
+    }    bool shareable = true;
     auto require = [&](const Type* type, const std::string& what) {
         std::string why = notShareable(type);
         if (!why.empty()) {
@@ -258,6 +296,125 @@ void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
     }
     require(message->returnType, "its result");
     message->isAsync = shareable;
+}
+
+void Analyzer::checkShareableClass(ClassInfo* info)
+{
+    auto require = [&](SourceRange where, const MessageInfo* message, const Type* type, const std::string& what) {
+        std::string why = notShareable(type);
+        if (!why.empty()) {
+            error(where, "sema.notShareable",
+                  "'" + message->selector + "' is a public message of @[shareable] '" + info->name + "', so other tasks send it; " + what +
+                      " can't be a '" + typeName(type) + "': " + why + ". Make the message private if only 'self' sends it");
+        }
+    };
+    for (const MessageInfo* message : info->methodList) {
+        if (message->isCopy || message->isInit || message->isPrivate || message->decl == nullptr) {
+            continue;
+        }
+        // A protocol default's sends to self go through the protocol, from outside the turn.
+        if (message->owner != info) {
+            error(info->decl->nameRange, "sema.shareableDefault",
+                  "@[shareable] '" + info->name + "' must define '" + message->selector + "' itself instead of adopting '" + message->owner->name +
+                      "''s default, which sends to self through the protocol");
+            continue;
+        }
+        for (const LocalInfo* param : message->params) {
+            require(message->decl->selectorRange, message, param->type, "the parameter '" + param->name + "'");
+        }
+        require(message->decl->selectorRange, message, message->returnType, "its result");
+    }
+    for (const FieldInfo& field : info->fields) {
+        if (field.owner != info || !field.isPublic || field.decl == nullptr) {
+            continue;
+        }
+        std::string why = notShareable(field.type);
+        if (!why.empty()) {
+            error(field.decl->nameRange, "sema.notShareable",
+                  "'" + field.name + "' is a public field of @[shareable] '" + info->name + "', so other tasks read it; it can't be a '" +
+                      typeName(field.type) + "': " + why + ". Make it private");
+        }
+    }
+}
+
+const FieldInfo* Analyzer::unshareableField(const ClassInfo* info)
+{
+    for (const FieldInfo& field : info->fields) {
+        if (!notShareable(field.type).empty()) {
+            return &field;
+        }
+    }
+    return nullptr;
+}
+
+void Analyzer::checkShareableCopy(SourceRange where, const ClassInfo* info)
+{
+    const FieldInfo* field = unshareableField(info);
+    if (field == nullptr) {
+        return;
+    }
+    error(where, "sema.shareableCopy",
+          "@[shareable] '" + info->name + "' can't be copied: its field '" + field->name + "' (a '" + typeName(field->type) +
+              "') isn't shareable, and a copy would share it with the original, so tasks inside each could change it at once; "
+              "give the field a shareable type, or build the new object and send it what it needs");
+}
+
+bool Analyzer::insideShareable(const Node* receiverNode, const ClassInfo* info) const
+{
+    if (receiverNode == nullptr || (receiverNode->kind != NodeKind::selfExpr && receiverNode->kind != NodeKind::superExpr)) {
+        return false;
+    }
+    const MessageInfo* message = context_.message;
+    if (message == nullptr || !message->isInstance) {
+        return false;
+    }
+    if (message->owner != nullptr) {
+        return message->owner->isKindOf(info);
+    }
+    return message->extension != nullptr && info->extensionsInside;
+}
+
+// A bare field name in an extension of an imported @[shareable] class that isn't
+// `extensionsInside`: the extension runs outside the object's turn.
+void Analyzer::checkOutsideFieldName(const Node* name, const FieldInfo* field)
+{
+    const MessageInfo* message = context_.message;
+    if (field->owner == nullptr || !field->owner->isShareable || message == nullptr || message->extension == nullptr ||
+        field->owner->extensionsInside) {
+        return;
+    }
+    error(name, "sema.shareableField",
+          "an extension of @[shareable] '" + field->owner->name + "' runs outside its turn, so it reaches '" + field->name + "' only as 'self " +
+              field->name + "', which takes the turn (and can't change it)");
+}
+
+bool Analyzer::isOwnQueueTask(const Node* taskNode) const
+{
+    if (const LocalInfo* local = model_.localOf(taskNode)) {
+        return ownQueueTasks_.count(local) != 0;
+    }
+    const SendInfo* send = model_.sendOf(taskNode);
+    if (send == nullptr) {
+        return false;
+    }
+    const Node* receiver = nullptr;
+    if (auto unary = nodeCast<UnarySend>(taskNode)) {
+        receiver = unary->receiver;
+    }
+    else if (auto keyword = nodeCast<KeywordSend>(taskNode)) {
+        receiver = keyword->receiver;
+    }
+    return send->target != nullptr && send->target->isAsync && send->target->isInstance && send->classInfo != nullptr &&
+           send->classInfo->isShareable && insideShareable(receiver, send->classInfo);
+}
+
+void Analyzer::checkWaitOnOwnQueue(const Node* taskNode)
+{
+    if (isOwnQueueTask(taskNode)) {
+        error(taskNode, "sema.waitOnOwnQueue",
+              "this task is queued behind the message that's waiting for it, on the same object, so it could never start; "
+              "answer the Task instead of waiting, or send a plain (not @[async]) message");
+    }
 }
 
 const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
@@ -297,55 +454,83 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
     const Type* value = checkBlockValue(literal->statements, expected, false);
     popScope();
     remember(literal, value);
+    if (send->arguments.size() == 2) {
+        checkArgument(send->arguments[1], types_.taskPool());
+    }
     addSend(send, SendKind::taskOperation, send->selector, types_.taskGroup(), value);
     return value;
+}
+
+// `pool start: { … }` and `group start: { … } on: pool`: the same rules as `start`.
+const Type* Analyzer::checkStartIn(const KeywordSend* send, const std::string& op, const char* example)
+{
+    const Type* block = check(send->arguments[0], nullptr);
+    if (send->arguments.size() == 2) {
+        checkArgument(send->arguments[1], types_.taskPool());
+    }
+    if (block == types_.error()) {
+        return types_.error();
+    }
+    if (!isBlock(block)) {
+        error(send->arguments[0], "sema.startNeedsBlock", std::string("'") + send->selector + "' needs a block literal without parameters, such as '" +
+                                                              example + "'");
+        return types_.error();
+    }
+    const Type* task = checkStartedLiteral(send->arguments[0], canonical(block), send->selector.c_str(), example);
+    if (task != types_.error()) {
+        addSend(send, SendKind::taskOperation, op, canonical(block), task);
+    }
+    return task;
 }
 
 const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* type = canonical(receiver);
     const std::string& selector = send->selector;
-    if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
-        if (selector == "run:") {
-            return checkTasksRun(send, expected);
-        }
+    SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
+    auto unknown = [&](const std::string& message) {
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
         }
-        error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
-              "'Tasks' doesn't understand '" + selector + "'; it understands 'run: { [group] … }'");
+        error(selectorRange, "sema.unknownMessage", message);
         return types_.error();
+    };
+    if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
+        if (selector == "run:" || selector == "run:on:") {
+            return checkTasksRun(send, expected);
+        }
+        return unknown("'Tasks' doesn't understand '" + selector + "'; it understands 'run: { [group] … }' and 'run: { [group] … } on: pool'");
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
+        if (selector != "threads:") {
+            return unknown("'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+        }
+        checkArgument(send->arguments[0], types_.int64());
+        addSend(send, SendKind::taskOperation, selector, types_.int64(), types_.taskPool());
+        return types_.taskPool();
+    }
+    if (isTaskPool(type)) {
+        if (selector != "start:") {
+            return unknown("a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+        }
+        return checkStartIn(send, "pool start:", "pool start: { self crunch: chunk }");
     }
     if (type->kind == TypeKind::taskGroup) {
-        const Type* block = check(send->arguments[0], nullptr);
-        if (selector != "start:") {
-            for (size_t i = 1; i < send->arguments.size(); ++i) {
-                check(send->arguments[i], nullptr);
-            }
-            error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
-                  "a task group doesn't understand '" + selector + "'; it understands 'start: { … }'");
-            return types_.error();
+        if (selector != "start:" && selector != "start:on:") {
+            return unknown("a task group doesn't understand '" + selector + "'; it understands 'start: { … }' and 'start: { … } on: pool'");
         }
         const LocalInfo* group = model_.localOf(send->receiver);
         auto home = group != nullptr ? taskGroupHomes_.find(group) : taskGroupHomes_.end();
         if (home == taskGroupHomes_.end() || home->second != context_.block) {
+            for (const Node* argument : send->arguments) {
+                check(argument, nullptr);
+            }
             error(send->receiver, "sema.groupOutsideRun",
-                  "'start:' must be sent to the group directly inside its 'Tasks run:' block (inlined blocks such as 'do:' and 'ifTrue:' count), "
+                  "'" + selector + "' must be sent to the group directly inside its 'Tasks run:' block (inlined blocks such as 'do:' and 'ifTrue:' count), "
                   "not from another block, which could outlive the group");
             return types_.error();
         }
-        if (block == types_.error()) {
-            return types_.error();
-        }
-        if (!isBlock(block)) {
-            error(send->arguments[0], "sema.startNeedsBlock", "'start:' needs a block literal without parameters, such as 'group start: { self crunch: chunk }'");
-            return types_.error();
-        }
-        const Type* task = checkStartedLiteral(send->arguments[0], canonical(block), "start:", "group start: { self crunch: chunk }");
-        if (task != types_.error()) {
-            addSend(send, SendKind::taskOperation, selector, canonical(block), task);
-        }
-        return task;
+        return checkStartIn(send, selector, "group start: { self crunch: chunk }");
     }
     if (!isTask(type)) {
         return nullptr;
@@ -361,6 +546,9 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         }
         checkArgument(argument, types_.duration());
     };
+    if (selector == "wait:" || selector == "wait:ifTimedOut:") {
+        checkWaitOnOwnQueue(send->receiver);
+    }
     if (selector == "wait:") {
         checkDuration(send->arguments[0]);
         const Type* answer = none ? types_.boolType() : types_.optionalOf(result);

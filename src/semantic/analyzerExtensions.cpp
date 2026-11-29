@@ -317,6 +317,19 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
         addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     }
     model_.sends[send->id].target = target;
+    // An extension that runs inside a @[shareable] object's turn: the call takes it.
+    const ClassInfo* owner = isClass(type) ? type->classInfo : nullptr;
+    if (target->isInstance && owner != nullptr && owner->isShareable && owner->extensionsInside) {
+        const Node* receiverNode = nullptr;
+        if (auto unary = nodeCast<UnarySend>(send)) {
+            receiverNode = unary->receiver;
+        }
+        else if (auto keyword = nodeCast<KeywordSend>(send)) {
+            receiverNode = keyword->receiver;
+        }
+        model_.sends[send->id].classInfo = owner;
+        model_.sends[send->id].takesTurn = !insideShareable(receiverNode, owner);
+    }
     return result;
 }
 

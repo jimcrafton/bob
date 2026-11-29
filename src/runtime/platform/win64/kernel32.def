@@ -8,6 +8,7 @@ EXPORTS
     ExitProcess
     GetCommandLineW
     GetConsoleMode
+    GetCurrentThreadId
     GetFileSizeEx
     GetLastError
     GetProcessHeap

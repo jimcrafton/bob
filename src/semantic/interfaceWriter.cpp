@@ -374,8 +374,9 @@ private:
 
     void writeClass(const ClassInfo& info)
     {
-        out_ << "    " << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + "] ") << "class "
-             << info.name;
+        std::string shareable = info.extensionsInside ? ", shareable, extensionsInside" : info.isShareable ? ", shareable" : "";
+        out_ << "    " << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + "] ")
+             << "class " << info.name;
         if (info.superclass != nullptr) {
             out_ << " inherits " << spell(info.superclass->type, false);
         }

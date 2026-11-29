@@ -47,6 +47,16 @@ void SpinLock::unlock()
 
 using namespace bob::runtime;
 
+// One thread or queued task waiting for a @[shareable] object's turn. A thread's
+// lives on its stack; a task's is allocated.
+struct BobTurnWaiter {
+    BobTurnWaiter* next;
+    BobTask* task;
+    int64_t event;
+    uint64_t thread;
+    const char* what;
+};
+
 namespace {
 
 void destroyTask(void* object)
@@ -65,11 +75,22 @@ void destroyTask(void* object)
 volatile uint32_t tasksRunning = 0;
 volatile uint32_t tasksFinishing = 0;
 
-// On the task's own thread: run the block, publish the result, let go.
+void turnClaim(BobTurn* turn, const char* what);
+void turnLeave(BobTurn* turn);
+
+// On the task's own thread: run the block, publish the result, let go. A task
+// queued on a @[shareable] object was handed its turn; it runs inside it.
 void taskMain(void* argument)
 {
     auto* task = static_cast<BobTask*>(argument);
-    task->run(task);
+    if (task->turn != nullptr) {
+        turnClaim(task->turn, task->what);
+        task->run(task);
+        turnLeave(task->turn);
+    }
+    else {
+        task->run(task);
+    }
     atomic::fetchAdd(&tasksFinishing, 1);
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);
@@ -78,107 +99,162 @@ void taskMain(void* argument)
     atomic::fetchAdd(&tasksFinishing, static_cast<uint32_t>(-1));
 }
 
-// The default pool (design §10.4): one worker per processor, started on first use,
-// sleeping on a semaphore that counts queued tasks. A worker that blocks in
-// `wait` is replaced while it waits, so the runnable workers stay at `target`
-// and a task waiting for another queued task can't starve the pool; surplus
-// workers leave after their next task.
-SpinLock poolLock;
-volatile bool poolReady = false;
-bool poolFailed = false;
-int64_t poolSemaphore = 0;
-uint32_t poolTarget = 0;
-uint32_t poolWorkers = 0;
-uint32_t poolBlocked = 0;
-void** poolQueue = nullptr;
-uint32_t poolHead = 0;
-uint32_t poolCount = 0;
-uint32_t poolCapacity = 0;
-const char workerMark = 0;
+// A pool of workers sleeping on a semaphore that counts queued tasks (design §10.4
+// decision 9), first in, first out.
+// - The default pool has one worker per processor, started on first use. One of
+//   its workers that blocks in `wait` is replaced while it waits, so a task waiting
+//   for another queued task can't starve it; surplus workers leave after their
+//   next task.
+// - A `TaskPool threads: n` keeps exactly n, since capping them is its point. Its
+//   memory is shared by the TaskPool object and each worker (`references`); once
+//   the object is gone, each worker is woken once more and leaves when it finds the
+//   queue empty, after every task queued before.
+// A worker's thread value is its pool.
+struct Pool {
+    SpinLock lock;
+    int64_t semaphore;
+    uint32_t target;
+    uint32_t workers;
+    uint32_t blocked;
+    bool replacesBlocked;
+    volatile uint32_t references;
+    void** queue;
+    uint32_t head;
+    uint32_t count;
+    uint32_t capacity;
+};
 
-void* popTask()
+Pool defaultPool;
+volatile bool defaultReady = false;
+bool defaultFailed = false;
+bool threadsBegun = false;
+
+// The first task or pool is made on the main thread, before any other exists.
+void beginThreads()
 {
-    void* task = poolQueue[poolHead];
-    poolHead = (poolHead + 1) % poolCapacity;
-    --poolCount;
+    if (!threadsBegun) {
+        threadsBegun = true;
+        multithreaded = true;
+        platformSetThreadValue(nullptr);
+    }
+}
+
+Pool* currentPool()
+{
+    return static_cast<Pool*>(platformThreadValue());
+}
+
+void* popTask(Pool* pool)
+{
+    void* task = pool->queue[pool->head];
+    pool->head = (pool->head + 1) % pool->capacity;
+    --pool->count;
     return task;
 }
 
-void pushTask(void* task)
+void pushTask(Pool* pool, void* task)
 {
-    if (poolCount == poolCapacity) {
-        uint32_t capacity = poolCapacity == 0 ? 64 : poolCapacity * 2;
+    if (pool->count == pool->capacity) {
+        uint32_t capacity = pool->capacity == 0 ? 64 : pool->capacity * 2;
         auto* grown = static_cast<void**>(platformAllocate(uint64_t(capacity) * sizeof(void*)));
-        for (uint32_t i = 0; i < poolCount; ++i) {
-            grown[i] = poolQueue[(poolHead + i) % poolCapacity];
+        for (uint32_t i = 0; i < pool->count; ++i) {
+            grown[i] = pool->queue[(pool->head + i) % pool->capacity];
         }
-        if (poolQueue != nullptr) {
-            platformFree(poolQueue);
+        if (pool->queue != nullptr) {
+            platformFree(pool->queue);
         }
-        poolQueue = grown;
-        poolHead = 0;
-        poolCapacity = capacity;
+        pool->queue = grown;
+        pool->head = 0;
+        pool->capacity = capacity;
     }
-    poolQueue[(poolHead + poolCount) % poolCapacity] = task;
-    ++poolCount;
+    pool->queue[(pool->head + pool->count) % pool->capacity] = task;
+    ++pool->count;
 }
 
-void poolWorker(void*)
+void releasePool(Pool* pool)
 {
-    platformSetThreadValue(const_cast<char*>(&workerMark));
-    for (;;) {
-        platformSemaphoreWait(poolSemaphore);
-        poolLock.lock();
-        void* task = popTask();
-        poolLock.unlock();
-        taskMain(task);
-        poolLock.lock();
-        bool surplus = poolWorkers - poolBlocked > poolTarget;
-        if (surplus) {
-            --poolWorkers;
+    if (atomic::fetchAdd(&pool->references, static_cast<uint32_t>(-1)) == 1) {
+        platformSemaphoreClose(pool->semaphore);
+        if (pool->queue != nullptr) {
+            platformFree(pool->queue);
         }
-        poolLock.unlock();
-        if (surplus) {
+        platformFree(pool);
+    }
+}
+
+void poolWorker(void* argument)
+{
+    auto* pool = static_cast<Pool*>(argument);
+    platformSetThreadValue(pool);
+    for (;;) {
+        platformSemaphoreWait(pool->semaphore);
+        pool->lock.lock();
+        void* task = pool->count != 0 ? popTask(pool) : nullptr;
+        pool->lock.unlock();
+        if (task == nullptr) {
+            releasePool(pool);
             return;
         }
+        taskMain(task);
+        if (pool->replacesBlocked) {
+            pool->lock.lock();
+            bool surplus = pool->workers - pool->blocked > pool->target;
+            if (surplus) {
+                --pool->workers;
+            }
+            pool->lock.unlock();
+            if (surplus) {
+                return;
+            }
+        }
     }
 }
 
-// Called with poolLock held.
-void addWorker()
+// Called with the pool's lock held.
+void addWorker(Pool* pool)
 {
-    if (platformThreadStart(poolWorker, nullptr)) {
-        ++poolWorkers;
+    if (!pool->replacesBlocked) {
+        atomic::fetchAdd(&pool->references, 1);
+    }
+    if (platformThreadStart(poolWorker, pool)) {
+        ++pool->workers;
+    }
+    else if (!pool->replacesBlocked) {
+        atomic::fetchAdd(&pool->references, static_cast<uint32_t>(-1));
     }
 }
 
-bool ensurePool()
+bool ensureDefaultPool()
 {
-    if (poolReady) {
+    if (defaultReady) {
         return true;
     }
-    multithreaded = true;
-    LockScope scope(poolLock);
-    if (!poolReady && !poolFailed) {
-        platformSetThreadValue(nullptr);
-        poolSemaphore = platformSemaphoreCreate();
-        poolTarget = platformProcessorCount();
-        for (uint32_t i = 0; i < poolTarget; ++i) {
-            addWorker();
+    beginThreads();
+    LockScope scope(defaultPool.lock);
+    if (!defaultReady && !defaultFailed) {
+        defaultPool.replacesBlocked = true;
+        defaultPool.semaphore = platformSemaphoreCreate();
+        defaultPool.target = platformProcessorCount();
+        for (uint32_t i = 0; i < defaultPool.target; ++i) {
+            addWorker(&defaultPool);
         }
-        poolFailed = poolWorkers == 0;
-        poolReady = !poolFailed;
+        defaultFailed = defaultPool.workers == 0;
+        defaultReady = !defaultFailed;
     }
-    return poolReady;
+    return defaultReady;
 }
 
-bool onPoolWorker()
+void enqueue(Pool* pool, BobTask* task)
 {
-    return platformThreadValue() == &workerMark;
+    pool->lock.lock();
+    pushTask(pool, task);
+    pool->lock.unlock();
+    platformSemaphoreRelease(pool->semaphore);
 }
 
 BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
+    beginThreads();
     uint64_t room = resultSize < 8 ? 8 : resultSize;
     auto* task = static_cast<BobTask*>(bobAllocBuffer(&bobTaskClass, bob::abi::taskResultOffset + room));
     task->resultSize = static_cast<uint32_t>(resultSize);
@@ -186,6 +262,9 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     task->function = function;
     task->environment = environment;
     task->resultType = resultType;
+    task->turn = nullptr;
+    task->what = nullptr;
+    task->pool = nullptr;
     bobRetain(environment);
     task->event = platformEventCreate();
     multithreaded = true;
@@ -195,27 +274,196 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     return task;
 }
 
+// Waits on an event; a default-pool worker that blocks is replaced for as long as it waits.
+bool waitBlocking(int64_t event, int64_t timeoutNanoseconds)
+{
+    Pool* pool = currentPool();
+    bool compensate = timeoutNanoseconds != 0 && pool != nullptr && pool->replacesBlocked;
+    if (compensate) {
+        LockScope scope(pool->lock);
+        ++pool->blocked;
+        if (pool->workers - pool->blocked < pool->target) {
+            addWorker(pool);
+        }
+    }
+    bool set = platformEventWait(event, timeoutNanoseconds);
+    if (compensate) {
+        LockScope scope(pool->lock);
+        --pool->blocked;
+    }
+    return set;
+}
+
+// On the default pool.
+void dispatch(BobTask* task)
+{
+    if (!ensureDefaultPool()) {
+        taskMain(task);
+        return;
+    }
+    enqueue(&defaultPool, task);
+}
+
+struct BobTaskPool {
+    BobObjectHeader header;
+    // Null when the platform has no threads: its tasks then run in place.
+    Pool* pool;
+};
+
+void destroyTaskPool(void* object)
+{
+    Pool* pool = static_cast<BobTaskPool*>(object)->pool;
+    if (pool == nullptr) {
+        return;
+    }
+    pool->lock.lock();
+    uint32_t workers = pool->workers;
+    pool->lock.unlock();
+    for (uint32_t i = 0; i < workers; ++i) {
+        platformSemaphoreRelease(pool->semaphore);
+    }
+    releasePool(pool);
+}
+
+// ---------------------------------------------------------------------------
+// @[shareable] objects (design §10.4 decision 6). A plain send enters the turn on
+// the caller's thread; an @[async] send queues a task. Both wait in one FIFO
+// list, and leaving hands the turn straight to the first waiter.
+
+// The owner of a turn handed to a queued task that hasn't started yet.
+const uint64_t pendingOwner = ~uint64_t(0);
+
+void writeError(const char* text)
+{
+    uint64_t length = 0;
+    while (text[length] != '\0') {
+        ++length;
+    }
+    bobRuntimeWrite(static_cast<int32_t>(bob::abi::StreamId::error), reinterpret_cast<const uint8_t*>(text), length);
+}
+
+void lockGuard(BobTurn* turn)
+{
+    while (atomic::exchange(&turn->guard, 1) != 0) {
+        while (turn->guard != 0) {
+            atomic::spinPause();
+        }
+    }
+}
+
+void unlockGuard(BobTurn* turn)
+{
+    atomic::exchange(&turn->guard, 0);
+}
+
+void append(BobTurn* turn, BobTurnWaiter* waiter)
+{
+    waiter->next = nullptr;
+    if (turn->tail == nullptr) {
+        turn->head = waiter;
+    }
+    else {
+        turn->tail->next = waiter;
+    }
+    turn->tail = waiter;
+}
+
+void turnClaim(BobTurn* turn, const char* what)
+{
+    lockGuard(turn);
+    turn->owner = platformCurrentThread();
+    turn->running = what;
+    unlockGuard(turn);
+}
+
+void turnLeave(BobTurn* turn)
+{
+    lockGuard(turn);
+    BobTurnWaiter* next = turn->head;
+    if (next == nullptr) {
+        turn->owner = 0;
+        turn->running = nullptr;
+        unlockGuard(turn);
+        return;
+    }
+    turn->head = next->next;
+    if (turn->head == nullptr) {
+        turn->tail = nullptr;
+    }
+    turn->running = next->what;
+    if (next->task == nullptr) {
+        turn->owner = next->thread;
+        unlockGuard(turn);
+        platformEventSet(next->event);
+        return;
+    }
+    turn->owner = pendingOwner;
+    unlockGuard(turn);
+    BobTask* task = next->task;
+    platformFree(next);
+    dispatch(task);
+}
+
 }
 
 extern "C" {
 
 BobClass bobTaskClass = {nullptr, nullptr, 0, destroyTask, nullptr, 0, 0, nullptr};
+BobClass bobTaskPoolClass = {nullptr, nullptr, 0, destroyTaskPool, nullptr, 0, 0, nullptr};
 
 // `function`/`environment` are the block value (borrowed: the task retains the
 // environment). `resultType` describes the block's result (null for none).
-// Queued on the default pool.
+// Queued on the default pool; with no threads (freestanding) it runs now, so
+// wait finds it done.
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
     BobTask* task = newTask(run, function, environment, resultSize, resultType);
-    if (!ensurePool()) {
-        // No threads (freestanding): run it now, so wait finds it done.
+    dispatch(task);
+    return task;
+}
+
+void* bobTaskPoolCreate(int64_t threads)
+{
+    if (threads < 1 || threads > 0xFFFF) {
+        writeError("bob: 'TaskPool threads:' takes 1 to 65535 threads\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
+    }
+    auto* object = static_cast<BobTaskPool*>(bobAllocBuffer(&bobTaskPoolClass, sizeof(BobTaskPool)));
+    beginThreads();
+    auto* pool = static_cast<Pool*>(platformAllocate(sizeof(Pool)));
+    pool->semaphore = platformSemaphoreCreate();
+    pool->target = static_cast<uint32_t>(threads);
+    pool->references = 1;
+    {
+        LockScope scope(pool->lock);
+        for (uint32_t i = 0; i < pool->target; ++i) {
+            addWorker(pool);
+        }
+    }
+    if (pool->workers == 0) {
+        releasePool(pool);
+        pool = nullptr;
+    }
+    object->pool = pool;
+    return object;
+}
+
+// `pool start: { … }`; a null `taskPool` is the default pool.
+void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
+                     const BobElementType* resultType)
+{
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    if (taskPool == nullptr) {
+        dispatch(task);
+        return task;
+    }
+    Pool* pool = static_cast<BobTaskPool*>(taskPool)->pool;
+    if (pool == nullptr) {
         taskMain(task);
         return task;
     }
-    poolLock.lock();
-    pushTask(task);
-    poolLock.unlock();
-    platformSemaphoreRelease(poolSemaphore);
+    task->pool = pool;
+    enqueue(pool, task);
     return task;
 }
 
@@ -237,20 +485,94 @@ bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
     if (task->done != 0) {
         return true;
     }
-    bool compensate = timeoutNanoseconds != 0 && onPoolWorker();
-    if (compensate) {
-        LockScope scope(poolLock);
-        ++poolBlocked;
-        if (poolWorkers - poolBlocked < poolTarget) {
-            addWorker();
-        }
+    // Queued behind the message that's waiting: it can never start.
+    if (task->turn != nullptr && task->turn->owner == platformCurrentThread() && timeoutNanoseconds != 0) {
+        writeError("bob: '");
+        writeError(task->turn->running != nullptr ? task->turn->running : "?");
+        writeError("' is waiting for '");
+        writeError(task->what);
+        writeError("', which is queued behind it on the same object; answer the Task instead of waiting\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnQueue));
     }
-    platformEventWait(task->event, timeoutNanoseconds);
-    if (compensate) {
-        LockScope scope(poolLock);
-        --poolBlocked;
+    // The only worker of its pool, waiting for a task only that worker could run.
+    if (task->pool != nullptr && timeoutNanoseconds < 0 && task->pool == currentPool() && static_cast<Pool*>(task->pool)->target == 1) {
+        writeError("bob: a task on a 'TaskPool threads: 1' is waiting for a task queued behind it on the same pool, which can't start until "
+                   "the first one finishes; start it on another pool, or answer the Task instead of waiting\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnPool));
     }
+    waitBlocking(task->event, timeoutNanoseconds);
     return task->done != 0;
+}
+
+// A plain send from outside a @[shareable] object: wait for the turn (first come,
+// first served), then run on this thread. `what` names the message ("Cache at:").
+void bobTurnEnter(void* object, const char* what)
+{
+    auto* turn = static_cast<BobTurn*>(object);
+    uint64_t me = platformCurrentThread();
+    lockGuard(turn);
+    if (turn->owner == me) {
+        const char* running = turn->running;
+        unlockGuard(turn);
+        writeError("bob: '");
+        writeError(what);
+        writeError("' was sent back into the object on the thread that's running its '");
+        writeError(running != nullptr ? running : "?");
+        writeError("'; make the callback @[async] so it runs after that message\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::shareableReentry));
+    }
+    if (turn->owner == 0 && turn->head == nullptr) {
+        turn->owner = me;
+        turn->running = what;
+        unlockGuard(turn);
+        return;
+    }
+    BobTurnWaiter waiter{nullptr, nullptr, platformEventCreate(), me, what};
+    append(turn, &waiter);
+    unlockGuard(turn);
+    waitBlocking(waiter.event, -1);
+    platformEventClose(waiter.event);
+}
+
+void bobTurnLeave(void* object)
+{
+    turnLeave(static_cast<BobTurn*>(object));
+}
+
+// An @[async] send to a @[shareable] object: a task that runs in the object's
+// turn, after everything sent to the object before it.
+void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
+                     const BobElementType* resultType)
+{
+    auto* turn = static_cast<BobTurn*>(object);
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    task->turn = turn;
+    task->what = what;
+    lockGuard(turn);
+    if (turn->owner == 0 && turn->head == nullptr) {
+        turn->owner = pendingOwner;
+        turn->running = what;
+        unlockGuard(turn);
+        dispatch(task);
+        return task;
+    }
+    auto* waiter = static_cast<BobTurnWaiter*>(platformAllocate(sizeof(BobTurnWaiter)));
+    *waiter = BobTurnWaiter{nullptr, task, 0, 0, what};
+    append(turn, waiter);
+    unlockGuard(turn);
+    return task;
+}
+
+// The generated `copy` of a @[shareable] class with a field that isn't shareable,
+// reached through a base class the compiler allowed it on.
+[[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName)
+{
+    writeError("bob: @[shareable] '");
+    writeError(className);
+    writeError("' can't be copied: its field '");
+    writeError(fieldName);
+    writeError("' isn't shareable, and a copy would share it with the original\n");
+    bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::shareableCopy));
 }
 
 bool bobTaskIsDone(void* object)
@@ -263,14 +585,21 @@ struct BobTaskGroup {
     void** tasks;
     uint32_t count;
     uint32_t capacity;
+    void* taskPool;
 };
 
-void* bobTaskGroupCreate()
+// `taskPool` (borrowed, may be null) is the pool of `Tasks run: { … } on: pool`,
+// held until the group has waited.
+void* bobTaskGroupCreate(void* taskPool)
 {
     auto* group = static_cast<BobTaskGroup*>(platformAllocate(sizeof(BobTaskGroup)));
     group->tasks = nullptr;
     group->count = 0;
     group->capacity = 0;
+    group->taskPool = taskPool;
+    if (taskPool != nullptr) {
+        bobRetain(taskPool);
+    }
     return group;
 }
 
@@ -297,6 +626,9 @@ void bobTaskGroupWait(void* object)
     }
     if (group->tasks != nullptr) {
         platformFree(group->tasks);
+    }
+    if (group->taskPool != nullptr) {
+        bobRelease(group->taskPool);
     }
     platformFree(group);
 }

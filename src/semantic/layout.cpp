@@ -53,6 +53,9 @@ Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
     layout.add(8, 8, false);  // isa
     layout.add(4, 4, false);  // refCount
     layout.add(4, 4, false);  // flags
+    if (info->isShareable) {
+        layout.add(40, 8, false);  // BobTurn (design §10.4 decision 6)
+    }
     for (size_t i = 0; i < info->fields.size(); ++i) {
         const Type* field = info->fields[i].type;
         layout.add(sizeOf(field), alignmentOf(field), false, i == upTo ? offset : nullptr);

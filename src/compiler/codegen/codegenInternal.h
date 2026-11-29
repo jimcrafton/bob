@@ -282,19 +282,28 @@ private:
     // Tasks and durations (codegenTasks.cpp, design §10.4).
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
-    llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread);
+    llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool = nullptr);
     // `@[async]` messages: `<symbol>.start` takes the message's arguments, copies them
     // into an environment object and starts a task that calls the body with them.
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;
     void emitAsyncStart(const sema::MessageInfo* message);
     // What a direct send calls: the body, or its `.start` wrapper when @[async].
     llvm::Function* callee(const sema::MessageInfo* message) const;
+    llvm::Value* emitInstanceCall(const sema::SendInfo& send, llvm::Value* self, const std::vector<llvm::Value*>& args);
+    // @[shareable] objects (design §10.4 decision 6).
+    llvm::Value* turnOf(llvm::Value* object);
+    llvm::Constant* turnName(const sema::ClassInfo* info, const std::string& selector);
+    void enterTurn(llvm::Value* object, const sema::ClassInfo* info, const std::string& selector);
+    void leaveTurn(llvm::Value* object);
+    llvm::Function* turnTakingThunk(const sema::MessageInfo* message, const sema::ClassInfo* info);
     // Groups of the `Tasks run:` blocks being emitted in this function, innermost
     // last, with how many loops were open when each began: leaving the block by
     // `return`, `break` or `continue` waits for the groups it leaves.
     struct OpenGroup {
         const sema::LocalInfo* local;
         llvm::Value* group;
+        // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).
+        llvm::Value* pool;
         size_t loops;
     };
     std::vector<OpenGroup> groups_;
@@ -349,6 +358,8 @@ private:
     std::unordered_map<std::string, llvm::GlobalVariable*> selectors_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> protocolGlobals_;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> reflectionThunks_;
+    std::unordered_map<std::string, llvm::GlobalVariable*> turnNames_;
+    std::map<std::pair<const sema::MessageInfo*, const sema::ClassInfo*>, llvm::Function*> turnThunks_;
     llvm::Function* function_ = nullptr;
     const sema::MessageInfo* message_ = nullptr;
     const sema::BlockInfo* block_ = nullptr;

@@ -149,6 +149,9 @@ struct MessageInfo {
     bool isInit = false;
     // The generated `copy` (no declaration): a shallow copy, then `init`.
     bool isCopy = false;
+    // A @[shareable] class's generated `copy` that would share this field, which
+    // isn't shareable, between the copy and the original: it traps instead.
+    const FieldInfo* copyShares = nullptr;
     // `@[compiletime] msg`: callable only from compile-time code; not in the program.
     bool compileTimeOnly = false;
     // `@[extern: "C"]` (design §6.6): class-side, C types only, the C ABI under `cSymbol`.
@@ -180,6 +183,11 @@ struct ClassInfo {
     std::string name;
     const ast::ClassDecl* decl = nullptr;
     bool isProtocol = false;
+    // `@[shareable]` (design §10.4 decision 6), written or inherited: its messages run one
+    // at a time, and outside sends take the object's turn. `extensionsInside`: imported
+    // extensions run inside that turn too.
+    bool isShareable = false;
+    bool extensionsInside = false;
     // After the unit default and the build cap; an imported class keeps its module's.
     ReflectLevel reflectLevel = ReflectLevel::introspect;
     ClassInfo* superclass = nullptr;
@@ -499,6 +507,9 @@ struct SendInfo {
     std::vector<const Type*> argumentTypes;
     // `x address` of a local (or a field of one): the pointer must not outlive the frame.
     bool frameBound = false;
+    // A send or field read from outside a @[shareable] object: it takes the object's turn
+    // (an @[async] target is queued on the object instead).
+    bool takesTurn = false;
 };
 
 // One case label as an inclusive range of the subject's values, stored as

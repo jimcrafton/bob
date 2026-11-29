@@ -688,8 +688,11 @@ private:
             walkArguments(noEffect());
             return;
         case SendKind::taskOperation:
-            if (send->op == "run:") {
+            if (send->op == "run:" || send->op == "run:on:") {
                 // `Tasks run: { [group] … }` runs its block in place.
+                if (arguments.size() == 2) {
+                    walkExpression(arguments[1], noEffect());
+                }
                 walkInlined(arguments[0], carriesEscape(send->resultType) ? effect : noEffect(), false);
                 return;
             }

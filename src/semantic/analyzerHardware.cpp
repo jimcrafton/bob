@@ -78,6 +78,8 @@ struct InterruptViolation {
     std::string what;
     // The messages called on the way from the handler to `site`, outermost first.
     std::vector<std::string> path;
+    // Waiting for a @[shareable] object's turn rather than allocating.
+    bool waits = false;
 };
 
 const char* refCountedKind(const Type* type)
@@ -184,6 +186,9 @@ private:
 
     std::optional<InterruptViolation> sendViolation(const Node* node, const SendInfo& send)
     {
+        if (send.classInfo != nullptr && send.classInfo->isShareable && (send.takesTurn || (send.target != nullptr && send.target->isAsync))) {
+            return InterruptViolation{node, "sends to @[shareable] '" + send.classInfo->name + "', whose turn the interrupted thread may hold", {}, true};
+        }
         switch (send.kind) {
         case SendKind::newObject:
         case SendKind::constructObject:
@@ -342,6 +347,12 @@ void Analyzer::checkInterruptHandlers()
         std::string chain = message->selector;
         for (const std::string& step : violation->path) {
             chain += " → " + step;
+        }
+        if (violation->waits) {
+            error(violation->site, "sema.interruptCannotWait",
+                  "interrupt handler '" + message->selector + "' can't wait for an object: " + chain + " " + violation->what +
+                      ", and that thread can't go on until the handler returns");
+            continue;
         }
         error(violation->site, "sema.interruptUnsafe",
               "interrupt handler '" + message->selector +

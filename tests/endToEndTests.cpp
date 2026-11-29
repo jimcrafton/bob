@@ -767,6 +767,65 @@ TEST_F(Modules, AsyncMessagesAcrossModules)
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
 }
 
+// @[shareable] classes across modules (design §10.4 decision 6): the interface
+// keeps the attribute (so importers take the turn) and the private messages (for
+// the vtable layout). An importer's extension is outside code unless the class
+// is extensionsInside, when it runs in the object's turn.
+TEST_F(Modules, ShareableClassesAcrossModules)
+{
+    std::string output;
+    write("bank.bob", "module bank, 1.0.0\n{\n    interface {\n"
+                      "        @[shareable] class Account {\n"
+                      "            public { balance: int64; }\n"
+                      "            private { msg credit: n:int64 { balance := balance + n; } }\n"
+                      "            msg deposit: n:int64 { self credit: n; }\n"
+                      "            @[async] msg audit [int64] { return balance; }\n"
+                      "        }\n"
+                      "        @[shareable, extensionsInside] class Notes {\n"
+                      "            public { count: int64; }\n"
+                      "            msg add { count := count + 1; }\n"
+                      "        }\n"
+                      "    }\n"
+                      "}\n");
+    ASSERT_EQ(build("bank.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("bank.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find(", shareable] class Account"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find(", shareable, extensionsInside] class Notes"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[private] msg credit: n:int64;"), std::string::npos) << bobi;
+
+    write("teller.bob", "program teller, 1.0.0\nimport bank;\n{\n"
+                        "    extends bank.Account { msg double { self deposit: self balance; } }\n"
+                        "    extends bank.Notes { msg addTwice { self add; count := count + 1; } }\n"
+                        "    extends teller {\n        @[static] msg main: args:array [int32] {\n"
+                        "            a := bank.Account balance: 5;\n"
+                        "            notes := bank.Notes count: 0;\n"
+                        "            Tasks run: { [group]\n"
+                        "                for i in 1 to: 4 {\n"
+                        "                    group start: { for j in 1 to: 1000 { a deposit: 1; notes addTwice; } };\n"
+                        "                }\n"
+                        "            };\n"
+                        "            a double;\n"
+                        "            ok := a balance = 8010 and (a audit) wait = 8010 and notes count = 8000;\n"
+                        "            return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        }\n    }\n}\n");
+    ASSERT_EQ(build("teller.bob", output), 0) << output;
+    RunResult run = runExe(workPath("teller.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    write("bad.bob", "program bad, 1.0.0\nimport bank;\n{\n"
+                     "    extends bank.Account { msg zero { balance := 0; } }\n"
+                     "    extends bad {\n        @[static] msg main: args:array [int32] {\n"
+                     "            a := bank.Account balance: 5;\n"
+                     "            a credit: 1;\n"
+                     "            return 0;\n"
+                     "        }\n    }\n}\n");
+    EXPECT_NE(build("bad.bob", output), 0);
+    EXPECT_NE(output.find("sema.shareableField"), std::string::npos) << output;
+    EXPECT_NE(output.find("sema.privateMessage"), std::string::npos) << output;
+}
+
 // Extensions across modules (design §4.8): an interface extension reaches every
 // importer; one in the implementation stays private; a program can add messages
 // to an imported class, called directly.

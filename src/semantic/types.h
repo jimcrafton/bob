@@ -70,6 +70,9 @@ enum class TypeKind : uint8_t {
     // `Tasks`: the receiver of `Tasks run:`, and the type of its block's group
     // parameter, which exists only inside that block (not a value).
     taskGroup,
+    // `TaskPool` (design §10.4 decision 9): workers that tasks can be started on.
+    // Reference counted, like an object, and shareable.
+    taskPool,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -174,6 +177,7 @@ public:
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
     const Type* taskGroup() const { return taskGroup_; }
+    const Type* taskPool() const { return taskPool_; }
     // `Duration`: a distinct int64 of nanoseconds (design §10.4).
     const Type* duration() const { return duration_; }
     const Type* taskOf(const Type* result);
@@ -207,6 +211,7 @@ private:
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;
     const Type* taskGroup_ = nullptr;
+    const Type* taskPool_ = nullptr;
     const Type* duration_ = nullptr;
     std::unordered_map<const Type*, const Type*> metaInfos_;
     std::map<std::vector<const Type*>, const Type*> blockShapes_;
@@ -246,6 +251,7 @@ bool isPointer(const Type* type);
 bool isSlice(const Type* type);
 bool isCFunction(const Type* type);
 bool isTask(const Type* type);
+bool isTaskPool(const Type* type);
 bool isPort(const Type* type);
 // Never null and with no default (pointers, C functions): records and fixed arrays hold optional ones.
 bool isNonNullWord(const Type* type);

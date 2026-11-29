@@ -47,6 +47,14 @@ const char* reasonText(int32_t reason)
         return "reflection mismatch";
     case bob::abi::TrapReason::invalidPointer:
         return "invalid pointer (null or misaligned)";
+    case bob::abi::TrapReason::shareableReentry:
+        return "a message re-entered a @[shareable] object";
+    case bob::abi::TrapReason::waitOnOwnQueue:
+        return "waited for a task queued behind the waiting message";
+    case bob::abi::TrapReason::waitOnOwnPool:
+        return "waited for a task queued behind the waiting task on a one-thread pool";
+    case bob::abi::TrapReason::shareableCopy:
+        return "copied a @[shareable] object whose field a copy would share";
     }
     return "unknown trap";
 }

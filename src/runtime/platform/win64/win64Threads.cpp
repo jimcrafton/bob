@@ -88,6 +88,13 @@ void platformSemaphoreWait(int64_t semaphore)
     WaitForSingleObject(reinterpret_cast<HANDLE>(semaphore), INFINITE);
 }
 
+void platformSemaphoreClose(int64_t semaphore)
+{
+    if (semaphore != 0) {
+        CloseHandle(reinterpret_cast<HANDLE>(semaphore));
+    }
+}
+
 namespace {
 
 DWORD threadValueSlot = TLS_OUT_OF_INDEXES;
@@ -105,6 +112,11 @@ void platformSetThreadValue(void* value)
         threadValueSlot = TlsAlloc();
     }
     TlsSetValue(threadValueSlot, value);
+}
+
+uint64_t platformCurrentThread()
+{
+    return static_cast<uint64_t>(GetCurrentThreadId()) + 1;
 }
 
 }

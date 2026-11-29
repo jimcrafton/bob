@@ -76,6 +76,9 @@ llvm::StructType* Generator::objectType(const sema::ClassInfo* info)
     llvm::StructType* type = llvm::StructType::create(context_, "object." + info->name);
     objectTypes_[info] = type;
     std::vector<llvm::Type*> fields{builder_.getPtrTy(), builder_.getInt32Ty(), builder_.getInt32Ty()};
+    if (info->isShareable) {
+        fields.push_back(llvm::ArrayType::get(builder_.getInt64Ty(), abi::shareableTurnSize / 8));
+    }
     for (const sema::FieldInfo& field : info->fields) {
         fields.push_back(llvmType(field.type));
     }
@@ -173,7 +176,15 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
         for (const std::string& selector : protocol->witnessSelectors()) {
             const sema::MessageInfo* implementation = info->lookup(selector);
             auto function = implementation != nullptr ? functions_.find(implementation) : functions_.end();
-            slots.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(function->second) : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+            if (function == functions_.end()) {
+                slots.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+            }
+            else if (info->isShareable) {
+                slots.push_back(turnTakingThunk(implementation, info));
+            }
+            else {
+                slots.push_back(function->second);
+            }
         }
         llvm::ArrayType* tableType = llvm::ArrayType::get(ptr, slots.size());
         auto table = new llvm::GlobalVariable(*module_, tableType, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(tableType, slots),
@@ -216,6 +227,9 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
         return it->second;
     }
     llvm::Function* target = functions_.at(message);
+    if (message->owner != nullptr && message->owner->isShareable) {
+        target = turnTakingThunk(message, message->owner);
+    }
     llvm::FunctionType* targetType = target->getFunctionType();
     std::vector<llvm::Type*> params{builder_.getPtrTy(), builder_.getPtrTy()};
     params.insert(params.end(), targetType->param_begin() + 1, targetType->param_end());
@@ -278,7 +292,8 @@ void Generator::declareClass(const sema::ClassInfo* info)
 
 llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
-    return builder_.CreateStructGEP(objectType(field->owner), object, field->index + 3, field->name);
+    unsigned first = field->owner->isShareable ? 4 : 3;
+    return builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
 }
 
 llvm::Value* Generator::selfValue()
@@ -382,9 +397,10 @@ void Generator::emitClass(const sema::ClassInfo* info)
     auto table = new llvm::GlobalVariable(*module_, tableType, true, llvm::GlobalValue::PrivateLinkage,
                                           llvm::ConstantArray::get(tableType, entries), "methods." + info->unitName + "." + info->name);
     std::vector<llvm::Constant*> vtable;
+    // An @[async] message's slot holds its `.start`: every send to it is queued.
     for (const sema::MessageInfo* method : info->vtable) {
         auto function = method != nullptr ? functions_.find(method) : functions_.end();
-        vtable.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(function->second)
+        vtable.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(callee(method))
                                                       : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
     }
     llvm::StructType* type = classInfoType(info->vtable.size());
@@ -502,12 +518,25 @@ void Generator::emitCopy(const sema::MessageInfo* message)
     function_ = functions_.at(message);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* self = function_->getArg(0);
+    // Reached only through a base class whose own fields are all shareable (design §10.4 stage 5).
+    if (message->copyShares != nullptr) {
+        llvm::Type* ptr = builder_.getPtrTy();
+        builder_.CreateCall(runtimeFunction("bobShareableCopyTrap", builder_.getVoidTy(), {ptr, ptr}),
+                            {builder_.CreateGlobalString(info->name, "copy.class"), builder_.CreateGlobalString(message->copyShares->name, "copy.field")});
+        builder_.CreateUnreachable();
+        return;
+    }
     llvm::Value* copy = builder_.CreateCall(allocFunction_, {classGlobals_.at(info)}, "copy");
     uint64_t size = module_->getDataLayout().getTypeAllocSize(objectType(info));
     if (size > abi::objectHeaderSize) {
         builder_.CreateMemCpy(builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), copy, abi::objectHeaderSize), llvm::MaybeAlign(8),
                               builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), self, abi::objectHeaderSize), llvm::MaybeAlign(8),
                               size - abi::objectHeaderSize);
+    }
+    // The copy is a new object: nobody is inside it yet.
+    if (info->isShareable) {
+        builder_.CreateMemSet(builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), copy, abi::objectHeaderSize), builder_.getInt8(0),
+                              abi::shareableTurnSize, llvm::MaybeAlign(8));
     }
     for (const sema::FieldInfo& field : info->fields) {
         if (sema::needsCleanup(field.type)) {
@@ -703,6 +732,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::clock:
     case TypeKind::task:
     case TypeKind::taskGroup:
+    case TypeKind::taskPool:
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::nilType:
@@ -777,6 +807,101 @@ void Generator::declareMessage(const sema::MessageInfo* message)
 llvm::Function* Generator::callee(const sema::MessageInfo* message) const
 {
     return message->isAsync ? asyncStarts_.at(message) : functions_.at(message);
+}
+
+// A direct, vtable or protocol call of an instance message, `args` starting with self.
+llvm::Value* Generator::emitInstanceCall(const sema::SendInfo& send, llvm::Value* self, const std::vector<llvm::Value*>& args)
+{
+    if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall) {
+        return builder_.CreateCall(callee(send.target), args);
+    }
+    // A protocol's declaration has no function of its own; an @[async] slot holds a `.start`.
+    llvm::FunctionType* signature = methodType(send.target);
+    if (send.target->isAsync) {
+        signature = llvm::FunctionType::get(builder_.getPtrTy(), signature->params(), false);
+    }
+    llvm::LoadInst* isa = builder_.CreateLoad(builder_.getPtrTy(), self, "isa");
+    if (send.kind == SendKind::dynamicSend) {
+        // Itable: the receiver class's witness table for the protocol, then the slot.
+        // An object's class never changes and witness tables are constant, so
+        // the loads are invariant and a loop can look the slot up once.
+        llvm::MDNode* invariant = llvm::MDNode::get(context_, {});
+        isa->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+        llvm::Value* witness = builder_.CreateCall(witnessFunction(), {isa, protocolGlobal(send.classInfo)}, "witness");
+        llvm::Value* entry = builder_.CreateConstInBoundsGEP1_64(builder_.getPtrTy(), witness, static_cast<uint64_t>(send.slot));
+        llvm::LoadInst* imp = builder_.CreateLoad(builder_.getPtrTy(), entry, "imp");
+        imp->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+        return builder_.CreateCall(signature, imp, args);
+    }
+    uint64_t offset = abi::classVtableOffset + static_cast<uint64_t>(send.slot) * 8;
+    llvm::Value* entry = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), isa, offset);
+    llvm::Value* imp = builder_.CreateLoad(builder_.getPtrTy(), entry, "imp");
+    return builder_.CreateCall(signature, imp, args);
+}
+
+// ---------------------------------------------------------------------------
+// @[shareable] objects (design §10.4 decision 6): the BobTurn after the header.
+
+llvm::Value* Generator::turnOf(llvm::Value* object)
+{
+    return builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), object, abi::objectHeaderSize, "turn");
+}
+
+// "Cache at:", for the runtime's re-entry and waiting traps.
+llvm::Constant* Generator::turnName(const sema::ClassInfo* info, const std::string& selector)
+{
+    std::string text = info->name + " " + selector;
+    auto it = turnNames_.find(text);
+    if (it != turnNames_.end()) {
+        return it->second;
+    }
+    llvm::Constant* bytes = llvm::ConstantDataArray::getString(context_, text);
+    auto global = new llvm::GlobalVariable(*module_, bytes->getType(), true, llvm::GlobalValue::PrivateLinkage, bytes, "turn.name");
+    turnNames_[text] = global;
+    return global;
+}
+
+void Generator::enterTurn(llvm::Value* object, const sema::ClassInfo* info, const std::string& selector)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    builder_.CreateCall(runtimeFunction("bobTurnEnter", builder_.getVoidTy(), {ptr, ptr}), {turnOf(object), turnName(info, selector)});
+}
+
+void Generator::leaveTurn(llvm::Value* object)
+{
+    builder_.CreateCall(runtimeFunction("bobTurnLeave", builder_.getVoidTy(), {builder_.getPtrTy()}), {turnOf(object)});
+}
+
+// What a protocol send or `perform:` reaches on a @[shareable] class: the message
+// in the object's turn, since the sender's static type couldn't say it's shareable.
+llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, const sema::ClassInfo* info)
+{
+    auto key = std::make_pair(message, info);
+    auto it = turnThunks_.find(key);
+    if (it != turnThunks_.end()) {
+        return it->second;
+    }
+    llvm::Function* target = functions_.at(message);
+    llvm::Function* thunk = llvm::Function::Create(target->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+                                                   message->symbolName + ".turn." + info->name, module_.get());
+    turnThunks_[key] = thunk;
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
+    std::vector<llvm::Value*> args;
+    for (llvm::Argument& argument : thunk->args()) {
+        args.push_back(&argument);
+    }
+    enterTurn(thunk->getArg(0), info, message->selector);
+    llvm::Value* result = builder_.CreateCall(target, args);
+    leaveTurn(thunk->getArg(0));
+    if (target->getReturnType()->isVoidTy()) {
+        builder_.CreateRetVoid();
+    }
+    else {
+        builder_.CreateRet(result);
+    }
+    builder_.restoreIP(savedPoint);
+    return thunk;
 }
 
 void Generator::emitMessage(const sema::MessageInfo* message)
@@ -1520,7 +1645,15 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         for (size_t i = 0; i < arguments.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
-        return builder_.CreateCall(callee(send.target), args);
+        bool turn = send.takesTurn && !send.target->isAsync;
+        if (turn) {
+            enterTurn(args[0], send.classInfo, send.target->selector);
+        }
+        llvm::Value* result = builder_.CreateCall(callee(send.target), args);
+        if (turn) {
+            leaveTurn(args[0]);
+        }
+        return result;
     }
     case SendKind::directMethodCall:
     case SendKind::superCall:
@@ -1545,37 +1678,38 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         for (size_t i = 0; i < arguments.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
-        llvm::FunctionType* signature = methodType(send.target);
-        if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall) {
-            return builder_.CreateCall(callee(send.target), args);
+        // From outside a @[shareable] object: wait for its turn around the call.
+        // (An @[async] target queues on the object itself.)
+        bool turn = send.takesTurn && !send.target->isAsync;
+        if (turn) {
+            enterTurn(self, send.classInfo, send.target->selector);
         }
-        llvm::LoadInst* isa = builder_.CreateLoad(builder_.getPtrTy(), self, "isa");
-        if (send.kind == SendKind::dynamicSend) {
-            // Itable: the receiver class's witness table for the protocol, then the slot.
-            // An object's class never changes and witness tables are constant, so
-            // the loads are invariant and a loop can look the slot up once.
-            llvm::MDNode* invariant = llvm::MDNode::get(context_, {});
-            isa->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
-            llvm::Value* witness = builder_.CreateCall(witnessFunction(), {isa, protocolGlobal(send.classInfo)}, "witness");
-            llvm::Value* entry = builder_.CreateConstInBoundsGEP1_64(builder_.getPtrTy(), witness, static_cast<uint64_t>(send.slot));
-            llvm::LoadInst* imp = builder_.CreateLoad(builder_.getPtrTy(), entry, "imp");
-            imp->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
-            return builder_.CreateCall(signature, imp, args);
+        llvm::Value* result = emitInstanceCall(send, self, args);
+        if (turn) {
+            leaveTurn(self);
         }
-        uint64_t offset = abi::classVtableOffset + static_cast<uint64_t>(send.slot) * 8;
-        llvm::Value* entry = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), isa, offset);
-        llvm::Value* imp = builder_.CreateLoad(builder_.getPtrTy(), entry, "imp");
-        return builder_.CreateCall(signature, imp, args);
+        return result;
     }
     case SendKind::fieldGet: {
         auto unary = static_cast<const UnarySend*>(node);
-        llvm::Value* address = fieldAddress(emitAs(unary->receiver, nullptr), send.field);
-        if (send.field->ownership != sema::Ownership::strong) {
-            return loadHeld(address, send.field->type, send.field->ownership, send.field->name);
+        llvm::Value* object = emitAs(unary->receiver, nullptr);
+        // A read from outside a @[shareable] object takes its turn, and answers a copy.
+        if (send.takesTurn) {
+            enterTurn(object, send.classInfo, send.field->name);
         }
-        llvm::Value* value = builder_.CreateLoad(llvmType(send.field->type), address);
-        if (sema::needsCleanup(send.field->type)) {
-            retainValue(value, send.field->type);
+        llvm::Value* address = fieldAddress(object, send.field);
+        llvm::Value* value = nullptr;
+        if (send.field->ownership != sema::Ownership::strong) {
+            value = loadHeld(address, send.field->type, send.field->ownership, send.field->name);
+        }
+        else {
+            value = builder_.CreateLoad(llvmType(send.field->type), address);
+            if (sema::needsCleanup(send.field->type)) {
+                retainValue(value, send.field->type);
+            }
+        }
+        if (send.takesTurn) {
+            leaveTurn(object);
         }
         return value;
     }

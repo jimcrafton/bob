@@ -433,6 +433,12 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "reflect" && reflectAttribute(attribute, info->reflectLevel)) {
             reflect = attribute;
         }
+        else if (attribute->name == "shareable" && attribute->value == nullptr) {
+            info->isShareable = true;
+        }
+        else if (attribute->name == "extensionsInside" && attribute->value == nullptr) {
+            info->extensionsInside = true;
+        }
         else if (attribute->name != "reflect") {
             unsupported(attribute, "the class attribute '@[" + attribute->name + "]'", "a later phase");
         }
@@ -521,6 +527,7 @@ void Analyzer::resolveClass(ClassInfo* info)
         }
     }
     addProtocols(info, decl->protocols);
+    resolveShareable(info);
 
     for (const Node* member : decl->members) {
         auto group = nodeCast<FieldGroup>(member);
@@ -574,6 +581,38 @@ void Analyzer::resolveClass(ClassInfo* info)
     }
     info->resolving = false;
     info->resolved = true;
+}
+
+// A shareable class's whole chain is shareable (design §10.4 decision 6): an ordinary
+// base's messages assume nobody else is inside the object.
+void Analyzer::resolveShareable(ClassInfo* info)
+{
+    bool written = info->isShareable;
+    if (info->isProtocol) {
+        if (written || info->extensionsInside) {
+            error(info->decl->nameRange, "sema.invalidAttribute",
+                  "a protocol has no objects of its own; mark the classes that implement it @[shareable]");
+        }
+        info->isShareable = false;
+        info->extensionsInside = false;
+        return;
+    }
+    ClassInfo* parent = info->superclass;
+    if (parent != nullptr && parent->isShareable) {
+        info->isShareable = true;
+        info->extensionsInside = info->extensionsInside || parent->extensionsInside;
+    }
+    else if (parent != nullptr && written) {
+        error(info->decl->superclass, "sema.shareableBase",
+              "@[shareable] '" + info->name + "' can't inherit '" + parent->name +
+                  "', which isn't shareable: its messages assume nobody else is inside the object. Make '" + parent->name +
+                  "' @[shareable] too, or hold one in a private field");
+    }
+    if (info->extensionsInside && !info->isShareable) {
+        error(info->decl->nameRange, "sema.invalidAttribute",
+              "@[extensionsInside] needs @[shareable]: only a shareable class has an inside for extensions to run in");
+        info->extensionsInside = false;
+    }
 }
 
 void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
@@ -750,6 +789,11 @@ void Analyzer::completeClass(ClassInfo* info)
                       "'" + message->selector + "' overrides '" + inherited->owner->name + " " + message->selector +
                           "' and must have the same parameter and return types");
             }
+            else if (inherited != nullptr && !inherited->isCopy && inherited->isAsync != message->isAsync) {
+                error(message->decl->selectorRange, "sema.overrideMismatch",
+                      "'" + message->selector + "' overrides " + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" +
+                          inherited->owner->name + "', so it must " + (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
+            }
             else if (inherited != nullptr && !inherited->isCopy && inherited->isPrivate != message->isPrivate) {
                 error(message->decl->selectorRange, "sema.overrideMismatch",
                       "'" + message->selector + "' overrides " + (inherited->isPrivate ? "a private" : "a public") + " message of '" +
@@ -785,6 +829,10 @@ void Analyzer::completeClass(ClassInfo* info)
                     error(found->decl->selectorRange, "sema.overrideMismatch",
                           "'" + selector + "' must match the declaration in protocol '" + protocol->name + "'");
                 }
+                else if (found->isAsync) {
+                    error(found->decl->selectorRange, "sema.invalidAsync",
+                          "'" + selector + "' is required by protocol '" + protocol->name + "', whose senders expect its result, not a Task; it can't be @[async]");
+                }
                 else if (found->isPrivate) {
                     error(found->decl->selectorRange, "sema.privateMessage",
                           "'" + selector + "' is required by protocol '" + protocol->name + "', which anyone can send it through, so it can't be private");
@@ -793,6 +841,13 @@ void Analyzer::completeClass(ClassInfo* info)
         }
 
         addCopyMessage(info);
+        if (info->isShareable && info->origin.module == nullptr) {
+            checkShareableClass(info);
+            auto copy = info->methods.find("copy");
+            if (copy != info->methods.end() && copy->second->isCopy && copy->second->owner == info) {
+                copy->second->copyShares = unshareableField(info);
+            }
+        }
         if (info->superclass != nullptr) {
             info->slotSelectors = info->superclass->slotSelectors;
         }
@@ -947,11 +1002,20 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             field = info->field(fieldName);
         }
         if (field != nullptr && (field->isPublic || canAccessField(field))) {
+            bool outside = info->isShareable && !insideShareable(receiverNode, info);
             if (setter) {
                 checkArgument(arguments[0], field->type);
+                if (outside) {
+                    error(selectorRange, "sema.readOnlyField",
+                          "'" + info->name + "' is @[shareable], so its fields are read-only from outside; change '" + fieldName +
+                              "' in a message of '" + info->name + "', so the read and the write happen in one turn");
+                    return types_.error();
+                }
             }
             addSend(send, setter ? SendKind::fieldSet : SendKind::fieldGet, selector, receiver, setter ? types_.voidType() : field->type);
             model_.sends[send->id].field = field;
+            model_.sends[send->id].classInfo = info;
+            model_.sends[send->id].takesTurn = outside;
             return setter ? types_.voidType() : field->type;
         }
         for (const Node* argument : arguments) {
@@ -1013,11 +1077,16 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             slot = info->slotOf(selector);
         }
     }
-    addSend(send, kind, selector, receiver, target->returnType);
+    if (target->isCopy && info->isShareable) {
+        checkShareableCopy(selectorRange, info);
+    }
+    const Type* result = sentType(send, target);
+    addSend(send, kind, selector, receiver, result);
     model_.sends[send->id].target = target;
     model_.sends[send->id].classInfo = info;
     model_.sends[send->id].slot = slot;
-    return target->returnType;
+    model_.sends[send->id].takesTurn = info->isShareable && !insideShareable(receiverNode, info);
+    return result;
 }
 
 const Type* Analyzer::checkReferenceComparison(const BinarySend* send, const Type* left)
@@ -1840,6 +1909,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             lookupLocal("self");
             model_.selfFieldRefs[identifier->id] = field;
             remember(identifier, field->type);
+            checkOutsideFieldName(identifier, field);
             if (field->owner == nullptr) {
                 error(identifier, "sema.assignToReadOnly",
                       "'" + identifier->name + "' is a field of self, a copy of the record, so an extension can't change it; return a new value instead");
@@ -1869,6 +1939,9 @@ void Analyzer::checkAssignment(const Assignment* assignment)
         Ownership ownership = ownershipOf(assignment, valueType, true);
         LocalInfo* local = declareLocal(identifier->name, valueType, assignment, identifier->range);
         local->ownership = ownership;
+        if (isOwnQueueTask(assignment->value)) {
+            ownQueueTasks_.insert(local);
+        }
         model_.implicitDeclarations.insert(assignment->id);
         model_.localRefs[assignment->id] = local;
         model_.localRefs[identifier->id] = local;
@@ -2324,6 +2397,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
     if (const FieldInfo* field = selfField(identifier->name)) {
         lookupLocal("self");
         model_.selfFieldRefs[identifier->id] = field;
+        checkOutsideFieldName(identifier, field);
         return field->type;
     }
     if (!model_.program.name.empty() && identifier->name == model_.program.name) {
@@ -2417,6 +2491,12 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
             error(access->fieldRange, "sema.privateField",
                   "fields of '" + field->owner->name + "' can only be reached with '.' inside the class" +
                       std::string(field->isPublic ? "; use the accessor '" + access->field + "' instead" : ""));
+            return types_.error();
+        }
+        if (receiver->classInfo->isShareable && !insideShareable(access->receiver, receiver->classInfo)) {
+            error(access->fieldRange, "sema.shareableField",
+                  "'" + receiver->classInfo->name + "' is @[shareable], so another task may be inside it; only its own messages reach '" +
+                      access->field + "' with '.' on 'self'. Send it a message instead, which takes its turn");
             return types_.error();
         }
         model_.fieldRefs[access->id] = field;

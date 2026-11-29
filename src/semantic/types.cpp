@@ -58,6 +58,8 @@ TypeTable::TypeTable()
     builtins_["Duration"] = duration_;
     taskGroup_ = own({TypeKind::taskGroup, "Tasks"});
     builtins_["Tasks"] = taskGroup_;
+    taskPool_ = own({TypeKind::taskPool, "TaskPool"});
+    builtins_["TaskPool"] = taskPool_;
 
     const char* viewNames[] = {"string bytes", "string codepoints", "string graphemes"};
     const Type* viewElements[] = {integer(8, false), character_, string_};
@@ -496,9 +498,9 @@ bool isManaged(const Type* type)
         return false;
     }
     if (isOptional(type)) {
-        return isClass(type->inner) || isTask(type->inner);
+        return isClass(type->inner) || isTask(type->inner) || isTaskPool(type->inner);
     }
-    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type) || isTask(type);
+    return isClass(type) || isString(type) || isStringView(type) || isDynamicContainer(type) || isTask(type) || isTaskPool(type);
 }
 
 bool needsCleanup(const Type* type)
@@ -518,13 +520,20 @@ bool needsCleanup(const Type* type)
 
 bool isValueOptional(const Type* type)
 {
-    return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner) && !isTask(type->inner);
+    return isOptional(type) && !isClass(type->inner) && !isPointer(type->inner) && !isCFunction(type->inner) && !isTask(type->inner) &&
+           !isTaskPool(type->inner);
 }
 
 bool isTask(const Type* type)
 {
     type = canonical(type);
     return type != nullptr && type->kind == TypeKind::task;
+}
+
+bool isTaskPool(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::taskPool;
 }
 
 bool isCFunction(const Type* type)
@@ -584,7 +593,7 @@ bool isSlice(const Type* type)
 bool isWordOptional(const Type* type)
 {
     type = canonical(type);
-    return isOptional(type) && (isClass(type->inner) || isTask(type->inner) || isNonNullWord(type->inner));
+    return isOptional(type) && (isClass(type->inner) || isTask(type->inner) || isTaskPool(type->inner) || isNonNullWord(type->inner));
 }
 
 bool isPointee(const Type* type)
@@ -646,6 +655,7 @@ bool isValueType(const Type* type)
     case TypeKind::cFunction:
     case TypeKind::ioPort:
     case TypeKind::task:
+    case TypeKind::taskPool:
         return true;
     default:
         return false;

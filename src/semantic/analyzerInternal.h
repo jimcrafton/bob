@@ -319,6 +319,8 @@ private:
     // `{ … } start` and `group start: { … }`: the block must be a literal without
     // parameters; answers its Task type (or the error type).
     const Type* checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example);
+    // `pool start: { … }`, `group start: { … }` and `group start: { … } on: pool`, recorded as `op`.
+    const Type* checkStartIn(const KeywordSend* send, const std::string& op, const char* example);
     // `Tasks run: { [group] … }` (stage 2): inlined; waits for the group's tasks on every exit.
     const Type* checkTasksRun(const KeywordSend* send, const Type* expected);
     // `@[async]` on a declaration (stage 3): checks where it may go and that what
@@ -329,6 +331,23 @@ private:
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
+    // `@[shareable]` classes (stage 4, analyzerTasks.cpp).
+    void resolveShareable(ClassInfo* info);
+    // Public messages and public field types of a shareable class must be shareable.
+    void checkShareableClass(ClassInfo* info);
+    // The first field (inherited ones too) that a generated `copy` would share although
+    // it isn't shareable, or null; and the error for `x copy` on such a class.
+    const FieldInfo* unshareableField(const ClassInfo* info);
+    void checkShareableCopy(SourceRange where, const ClassInfo* info);
+    // Whether a send to `receiverNode` (of class `info`) runs inside the object's turn:
+    // to self or super, from the class's own code (or an extensionsInside extension).
+    bool insideShareable(const Node* receiverNode, const ClassInfo* info) const;
+    // `(self refresh) wait` in a shareable class: the task is queued behind this message.
+    void checkWaitOnOwnQueue(const Node* taskNode);
+    bool isOwnQueueTask(const Node* taskNode) const;
+    void checkOutsideFieldName(const Node* name, const FieldInfo* field);
+    // Locals holding a Task from an @[async] send to self, for checkWaitOnOwnQueue.
+    std::unordered_set<const LocalInfo*> ownQueueTasks_;
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);

@@ -292,7 +292,7 @@ const Type* Analyzer::checkPerform(const KeywordSend* send, const Type* expected
     }
     else if (info != nullptr && selector != nullptr) {
         target = info->lookup(selector->value);
-        if (target == nullptr || target->isInit || target->isPrivate || !target->isInstance) {
+        if (target == nullptr || target->isInit || target->isPrivate || target->isAsync || !target->isInstance) {
             error(send->arguments[0], "sema.unknownMessage", "'" + info->name + "' doesn't understand '" + selector->value + "'");
             target = nullptr;
             failed = true;

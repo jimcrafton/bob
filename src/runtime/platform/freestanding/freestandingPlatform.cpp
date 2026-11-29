@@ -136,6 +136,10 @@ void platformSemaphoreWait(int64_t)
 {
 }
 
+void platformSemaphoreClose(int64_t)
+{
+}
+
 namespace {
 
 void* threadValue = nullptr;
@@ -150,6 +154,11 @@ void* platformThreadValue()
 void platformSetThreadValue(void* value)
 {
     threadValue = value;
+}
+
+uint64_t platformCurrentThread()
+{
+    return 1;
 }
 
 // The program's `nanoseconds` hook, or processor timestamp ticks without one.

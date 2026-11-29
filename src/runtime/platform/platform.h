@@ -48,16 +48,21 @@ void platformEventSet(int64_t event);
 // Waits until set or `timeoutNanoseconds` pass (< 0: for ever); true when set.
 bool platformEventWait(int64_t event, int64_t timeoutNanoseconds);
 void platformEventClose(int64_t event);
-// The task pool: how many workers to keep runnable, a counting semaphore (starting
-// at 0) that idle workers sleep on, and one runtime-wide thread-local value that
-// marks pool workers. The first set happens on the main thread before any worker
-// starts; reading it before then answers null.
+// Task pools: how many workers the default pool keeps runnable, a counting semaphore
+// (starting at 0) that idle workers sleep on, and one runtime-wide thread-local
+// value that names a worker's pool. The first set happens on the main thread before
+// any worker starts; reading it before then answers null.
 uint32_t platformProcessorCount();
 int64_t platformSemaphoreCreate();
 void platformSemaphoreRelease(int64_t semaphore);
 void platformSemaphoreWait(int64_t semaphore);
+// After the last worker of a released TaskPool has left.
+void platformSemaphoreClose(int64_t semaphore);
 void* platformThreadValue();
 void platformSetThreadValue(void* value);
+// A nonzero number identifying the calling thread while it runs: which thread is
+// inside a @[shareable] object (design §10.4 decision 6).
+uint64_t platformCurrentThread();
 
 // Clocks (Clock): a monotonic count of nanoseconds from an arbitrary start, and
 // wall-clock nanoseconds since 1970-01-01 UTC.

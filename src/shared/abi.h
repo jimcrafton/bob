@@ -77,6 +77,11 @@ enum class TrapReason : int32_t {
     reflectionMismatch = 14, // `get:of:` on a missing field, the wrong type or an object of another class
     // phase 9
     invalidPointer = 15, // `asPointer` of address 0 (to a non-optional pointer) or of a misaligned address
+    // concurrency (design §10.4 decision 6)
+    shareableReentry = 16, // a send came back into a @[shareable] object on the thread already inside it
+    waitOnOwnQueue = 17,   // waiting, inside a @[shareable] object, for a task queued behind it
+    waitOnOwnPool = 18,    // the only worker of a `TaskPool threads: 1` waiting for a task queued on that pool
+    shareableCopy = 19,    // `copy` of a @[shareable] subclass with a field a copy would share
 };
 
 }

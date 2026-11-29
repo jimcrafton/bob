@@ -159,6 +159,18 @@ struct BobTable {
 // A `Task` (design §10.4). `done` goes 0 → 1 once, after `result` is written.
 // `run` is the compiler's thunk for the start site: it calls the block
 // (`function`, `environment`) and stores its result, owned, at offset 64.
+// The turn of a @[shareable] object (design §10.4 decision 6), right after its
+// header: which thread is inside (`owner`, 0 = none) running which message, and
+// the threads and queued @[async] tasks waiting, first come first served.
+struct BobTurn {
+    volatile uint32_t guard;
+    uint32_t reserved;
+    volatile uint64_t owner;
+    const char* running;
+    struct BobTurnWaiter* head;
+    struct BobTurnWaiter* tail;
+};
+
 struct BobTask {
     BobObjectHeader header;
     volatile uint32_t done;
@@ -168,6 +180,11 @@ struct BobTask {
     void* function;
     void* environment;
     const BobElementType* resultType;
+    // An @[async] message of a @[shareable] object runs in that object's turn.
+    BobTurn* turn;
+    const char* what;
+    // The pool it was queued on: null for the default pool and its own thread.
+    void* pool;
     uint8_t result[8];
 };
 
@@ -196,6 +213,8 @@ inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
 inline constexpr uint32_t taskFunctionOffset = 40;
 inline constexpr uint32_t taskEnvironmentOffset = 48;
-inline constexpr uint32_t taskResultOffset = 64;
+inline constexpr uint32_t taskResultOffset = 88;
+// A @[shareable] class's BobTurn sits between the header and the first field.
+inline constexpr uint32_t shareableTurnSize = 40;
 
 }
