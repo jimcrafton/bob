@@ -19,7 +19,7 @@ program errorHandling, 0.1.0
         private { limit: int32 := 100; }
 
         # Fails with an enum.
-        msg digit: n:int32 [int32] {
+        msg digit: n:int32 -> int32 {
             if n < 0 {
                 fail ParseError empty;
             }
@@ -30,12 +30,12 @@ program errorHandling, 0.1.0
         }
 
         # Handles one failure at the send, with a stand-in value.
-        msg digitOrZero: n:int32 [int32] {
+        msg digitOrZero: n:int32 -> int32 {
             return self digit: n ifFailed: { 0 };
         }
 
         # The error section handles every failure of the body.
-        msg sum: a:int32 with: b:int32 [int32] {
+        msg sum: a:int32 with: b:int32 -> int32 {
             x := self digit: a;
             y := self digit: b;
             return x + y;
@@ -49,24 +49,24 @@ program errorHandling, 0.1.0
         }
 
         # Passes failures on, converted to an object.
-        msg strict: n:int32 [int32] {
+        msg strict: n:int32 -> int32 {
             return self digit: n;
 
             error { [e] fail Problem text: "bad digit" code: ((e = ParseError tooBig) ifTrue: { 1 } ifFalse: { 2 }); }
         }
 
         # A record error, failing from inside an inlined block.
-        msg at: line:int32 [int32] {
+        msg at: line:int32 -> int32 {
             (line = 0) ifTrue: { fail Where line: 1 column: 7; };
             return line * 2;
         }
 
-        msg fixedAt: line:int32 [int32] {
+        msg fixedAt: line:int32 -> int32 {
             return self at: line ifFailed: { [w] w.column };
         }
 
         # The handler leaves the message.
-        msg early: n:int32 [int32] {
+        msg early: n:int32 -> int32 {
             v := self digit: n ifFailed: { return 99; };
             return v + 1;
         }
@@ -78,7 +78,7 @@ program errorHandling, 0.1.0
             }
         }
 
-        msg countChecks [int32] {
+        msg countChecks -> int32 {
             bad := 0;
             for v in 10 to: 15 {
                 self check: v ifFailed: { bad := bad + 1; };
@@ -88,7 +88,7 @@ program errorHandling, 0.1.0
     }
 
     class Connection {
-        @[static] msg open: port:int32 [Connection] {
+        @[static] msg open: port:int32 -> Connection {
             if port = 1 {
                 fail TimeoutError code: 1;
             }
@@ -102,7 +102,7 @@ program errorHandling, 0.1.0
 
     # An override fails the same way; the send goes through the vtable.
     class Shape {
-        msg area: scale:int32 [int32] {
+        msg area: scale:int32 -> int32 {
             if scale = 0 {
                 fail ParseError empty;
             }
@@ -110,7 +110,7 @@ program errorHandling, 0.1.0
         }
     }
     class Square inherits Shape {
-        msg area: scale:int32 [int32] {
+        msg area: scale:int32 -> int32 {
             if scale < 0 {
                 fail ParseError tooBig;
             }
@@ -120,10 +120,10 @@ program errorHandling, 0.1.0
 
     # Stage 2: an override may fail where the base doesn't; the family shares a calling convention.
     class Reader {
-        msg read: n:int32 [int32] { return n; }
+        msg read: n:int32 -> int32 { return n; }
     }
     class StrictReader inherits Reader {
-        msg read: n:int32 [int32] {
+        msg read: n:int32 -> int32 {
             if n < 0 {
                 fail ParseError empty;
             }
@@ -131,13 +131,13 @@ program errorHandling, 0.1.0
         }
     }
     class LooseReader inherits Reader {
-        msg read: n:int32 [int32] { return n * 2; }
+        msg read: n:int32 -> int32 { return n * 2; }
     }
 
     # A protocol declares its failure; implementations fail with it or not at all.
     @[protocol] class Source {
-        @[fails: ParseError] msg take [int32];
-        @[fails: ParseError] msg takeTwice [int32] {
+        @[fails: ParseError] msg take -> int32;
+        @[fails: ParseError] msg takeTwice -> int32 {
             a := self take;
             b := self take;
             return a + b;
@@ -147,7 +147,7 @@ program errorHandling, 0.1.0
     }
     class Countdown implements Source {
         public { left: int32; }
-        msg take [int32] {
+        msg take -> int32 {
             if left = 0 {
                 fail ParseError empty;
             }
@@ -156,12 +156,12 @@ program errorHandling, 0.1.0
         }
     }
     class Forever implements Source {
-        msg take [int32] { return 1; }
+        msg take -> int32 { return 1; }
     }
 
     record Meters { value: int32; }
     extends Meters {
-        msg halved [int32] {
+        msg halved -> int32 {
             if value % 2 = 1 {
                 fail "odd";
             }
@@ -171,18 +171,18 @@ program errorHandling, 0.1.0
 
     extends errorHandling {
         # The string made before the failing send is released on the way to the section.
-        @[static] msg label: n:int32 [string] {
+        @[static] msg label: n:int32 -> string {
             p: Parser;
             return n printString + (p digit: n) printString;
 
             error { [e] return "none"; }
         }
 
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg tryOpen: port:int32 [int32] {
+        @[static] msg tryOpen: port:int32 -> int32 {
             c := Connection open: port;
             return 0;
 
@@ -190,11 +190,11 @@ program errorHandling, 0.1.0
         }
 
         # A unary send of the program, handled with `ifFailed:` after it.
-        @[static] msg risky [int64] {
+        @[static] msg risky -> int64 {
             fail 7;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             p: Parser;
 

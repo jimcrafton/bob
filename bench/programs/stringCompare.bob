@@ -2,7 +2,7 @@
 program stringCompare, 1.0.0
 {
     extends stringCompare {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             words: array of: string;
             for i in 1 to: 2000 {
                 words add: "a-fairly-long-shared-prefix-for-testing-" + (i % 1000) printString;

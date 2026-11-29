@@ -3,19 +3,19 @@
 program io, 0.1.0
 {
     extends io {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         # Opens and drops a File: its last release closes the handle.
-        @[static] msg openAndDrop: path:string [bool] {
+        @[static] msg openAndDrop: path:string -> bool {
             f := File open: path mode: FileMode write;
             return f isOpen;
             error { return false; }
         }
 
         # File failures reach the error section like any failing send's.
-        @[static] msg lengthOf: path:string [int64] {
+        @[static] msg lengthOf: path:string -> int64 {
             text := File readText: path;
             return text codepoints count;
             error { [e] return e = IoError notFound ifTrue: { -1 } ifFalse: { -2 }; }
@@ -27,7 +27,7 @@ program io, 0.1.0
             error { [e] fail e; }
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             dir := args at: 0;
 

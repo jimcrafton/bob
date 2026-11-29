@@ -146,7 +146,7 @@ void Analyzer::checkReflector(const Unit* unit)
     if (unit->unitKind != UnitKind::program || !model_.needsReflector || main == nullptr || mainHasReflector_) {
         return;
     }
-    std::string fix = "; declare a Reflector on main: 'msg main: args:array reflector: r:Reflector [int32]'";
+    std::string fix = "; declare a Reflector on main: 'msg main: args:array reflector: r:Reflector -> int32'";
     if (firstInvokeUse_ != nullptr) {
         error(firstInvokeUse_, "sema.reflectorRequired", "this acts through reflection" + fix);
     }

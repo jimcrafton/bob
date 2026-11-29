@@ -9,15 +9,15 @@ import geometry, 1.4;
                 width: int32 := 2;
                 height: int32 := 3;
             }
-            msg area [int32] { return width * height; }
+            msg area -> int32 { return width * height; }
         }
 
         extends shapes {
-            @[static] msg unitSquare [Square] {
+            @[static] msg unitSquare -> Square {
                 s := Square side: 1;
                 return s;
             }
-            @[static] msg corner: r:Rectangle [Quadrant] {
+            @[static] msg corner: r:Rectangle -> Quadrant {
                 return geometry quadrantOf: r corner;
             }
         }

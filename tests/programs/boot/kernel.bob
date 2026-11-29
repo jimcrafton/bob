@@ -49,7 +49,7 @@ program kernel, 0.1.0
 
     # The local APIC, at the address its MSR reports (the firmware left memory identity-mapped).
     class Apic {
-        @[unsafe] @[static] msg base [uint64] {
+        @[unsafe] @[static] msg base -> uint64 {
             return (Cpu readMsr: 0x1B) and 0xFFFFF000;
         }
 
@@ -100,8 +100,8 @@ program kernel, 0.1.0
             Serial send: "kernel: tick " + seen printString + "\n";
         }
 
-        msg count [uint64] { return ticks; }
-        msg recorded [uint64] { return last use: { [t] t.count }; }
+        msg count -> uint64 { return ticks; }
+        msg recorded -> uint64 { return last use: { [t] t.count }; }
     }
 
     # Faults stop QEMU with the vector, so a crash shows up as a distinct exit status.
@@ -132,7 +132,7 @@ program kernel, 0.1.0
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * 4096 > heapBase + heapPages * 4096 {
@@ -155,11 +155,11 @@ program kernel, 0.1.0
     }
 
     extends kernel {
-        @[static] msg check: ok:bool id:uint32 [uint32] {
+        @[static] msg check: ok:bool id:uint32 -> uint32 {
             return ok ifTrue: { 0u32 } ifFalse: { id };
         }
 
-        @[unsafe] @[extern: "C"] msg kernelStart: infoAddress:uint64 [uint64] {
+        @[unsafe] @[extern: "C"] msg kernelStart: infoAddress:uint64 -> uint64 {
             # The heap first: everything below may allocate.
             next: pointer to: uint64 := heapBase asPointer;
             next contents: heapBase + 4096;

@@ -5,7 +5,7 @@ program trapSubrange, 0.1.0
     type Percent := 0 to: 100;
 
     extends trapSubrange {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             pct: Percent := 10;
             n := 200;
             pct := n;

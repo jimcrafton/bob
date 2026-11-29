@@ -8,7 +8,7 @@ program returnMemory, 0.1.0
     }
 
     extends returnMemory {
-        @[static] msg build: count:int64 [int64] {
+        @[static] msg build: count:int64 -> int64 {
             nodes: array of: Node;
             for i in 1 to: count {
                 nodes add: (Node value: i label: "a label long enough to need its own buffer " + i printString);
@@ -20,7 +20,7 @@ program returnMemory, 0.1.0
             return total;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             total := returnMemory build: 600000;
             Console printLine: "freed";
             start := Clock nanoseconds;

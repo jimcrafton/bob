@@ -7,7 +7,7 @@ program boundInterrupts, 0.1.0
     # user mode with a fake CPU frame (design §6.8 decision 8: handlers that belong
     # to an object; @[spinLock] needs ring 0, so it's tested under QEMU instead).
     class Asm {
-        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 [int64];
+        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 -> int64;
     }
 
     class Device {
@@ -25,15 +25,15 @@ program boundInterrupts, 0.1.0
         }
 
         msg note: rip:uint64 { sawFrame := rip <> 0; }
-        msg saw [bool] { return sawFrame; }
+        msg saw -> bool { return sawFrame; }
     }
 
     extends boundInterrupts {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             device: Device;
             @[unsafe] {

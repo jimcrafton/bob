@@ -7,18 +7,18 @@ program shareableContracts, 0.1.0
     enum MeterError { badAmount; }
 
     @[protocol] class Meter {
-        msg level [int32];
-        msg bump [int32] {
+        msg level -> int32;
+        msg bump -> int32 {
             pre { before := self level; }
             post { [r] check that: r = before + 1 and self level = r; }
         }
-        @[fails: MeterError] msg take: n:int32 [int32] {
+        @[fails: MeterError] msg take: n:int32 -> int32 {
             pre {
                 check that: n <= self level;
                 error { fail MeterError badAmount; }
             }
         }
-        msg half [int32] {
+        msg half -> int32 {
             pre {
                 check that: self level > 1;
                 error { return -1; }
@@ -28,24 +28,24 @@ program shareableContracts, 0.1.0
 
     @[shareable] class Gauge implements Meter {
         private { value: int32; }
-        msg level [int32] { return value; }
-        msg bump [int32] {
+        msg level -> int32 { return value; }
+        msg bump -> int32 {
             value := value + 1;
             return value;
         }
-        msg take: n:int32 [int32] {
+        msg take: n:int32 -> int32 {
             value := value - n;
             return value;
         }
-        msg half [int32] { return value / 2; }
+        msg half -> int32 { return value / 2; }
     }
 
     extends shareableContracts {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             g: Gauge;
             m: Meter := g;

@@ -5,37 +5,37 @@ program externC, 0.1.0
     # 8 bytes: crosses as an integer. 12 bytes: by reference, and returned through a hidden pointer.
     record Pair { a: int32; b: int32; }
     record Triple { a: int32; b: int32; c: int32; }
-    type Combine := cFunction { int32, int32 [int32] };
+    type Combine := cFunction { int32, int32 -> int32 };
 
     # Real C: kernel32 (through the runtime's import library) and bobrt's C runtime.
     class Kernel {
-        @[extern: "C"] msg GetStdHandle: which:uint32 [uintptr];
+        @[extern: "C"] msg GetStdHandle: which:uint32 -> uintptr;
         @[extern: "C"] msg WriteFile: handle:uintptr bytes:[pointer to: uint8] count:uint32 written:[pointer to: uint32]?
-            overlapped:[pointer to: uint8]? [int32];
+            overlapped:[pointer to: uint8]? -> int32;
     }
     class LibC {
-        @[extern: "C"] msg memset: dst:[pointer to: uint8] value:int32 count:uint64 [[pointer to: uint8]?];
-        @[extern: "C"] msg memcmp: a:[pointer to: uint8] b:[pointer to: uint8] count:uint64 [int32];
+        @[extern: "C"] msg memset: dst:[pointer to: uint8] value:int32 count:uint64 -> [pointer to: uint8]?;
+        @[extern: "C"] msg memcmp: a:[pointer to: uint8] b:[pointer to: uint8] count:uint64 -> int32;
     }
 
     extends externC {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         # Exports: bob code that C can call under these names.
-        @[extern: "C"] msg bobSwap: p:Pair [Pair] { return Pair a: p.b b: p.a; }
-        @[extern: "C"] msg bobSpread: t:Triple by:int32 [Triple] { return Triple a: t.a + by b: t.b + by c: t.c + by; }
-        @[extern: "C"] msg bobApply: f:Combine x:int32 y:int32 [int32] { return @[unsafe] (f value: x value: y); }
-        @[extern: "C"] msg bobFlip: flag:bool [bool] { return flag not; }
+        @[extern: "C"] msg bobSwap: p:Pair -> Pair { return Pair a: p.b b: p.a; }
+        @[extern: "C"] msg bobSpread: t:Triple by:int32 -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
+        @[extern: "C"] msg bobApply: f:Combine x:int32 y:int32 -> int32 { return @[unsafe] (f value: x value: y); }
+        @[extern: "C"] msg bobFlip: flag:bool -> bool { return flag not; }
 
         # The same symbols imported back, so these calls go through the C ABI both ways.
-        @[extern: "C", symbol: "bobSwap"] msg cSwap: p:Pair [Pair];
-        @[extern: "C", symbol: "bobSpread"] msg cSpread: t:Triple by:int32 [Triple];
-        @[extern: "C", symbol: "bobApply"] msg cApply: f:Combine x:int32 y:int32 [int32];
-        @[extern: "C", symbol: "bobFlip"] msg cFlip: flag:bool [bool];
+        @[extern: "C", symbol: "bobSwap"] msg cSwap: p:Pair -> Pair;
+        @[extern: "C", symbol: "bobSpread"] msg cSpread: t:Triple by:int32 -> Triple;
+        @[extern: "C", symbol: "bobApply"] msg cApply: f:Combine x:int32 y:int32 -> int32;
+        @[extern: "C", symbol: "bobFlip"] msg cFlip: flag:bool -> bool;
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             @[unsafe] {
                 swapped := self cSwap: (Pair a: 1 b: 2);
@@ -66,7 +66,7 @@ program externC, 0.1.0
             }
 
             # A C function held in an optional, compared with nil and unwrapped.
-            f: [cFunction { int32, int32 [int32] }]? := nil;
+            f: [cFunction { int32, int32 -> int32 }]? := nil;
             failures := failures + (self check: f = nil id: 8);
             f := { [a, b] a - b };
             f ifNotNil: { [g] failures := failures + (self check: @[unsafe] (g value: 9 value: 4) = 5 id: 9); };

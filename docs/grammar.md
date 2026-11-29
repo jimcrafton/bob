@@ -14,6 +14,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 | string | `"…"` | escapes `\n \t \r \0 \\ \" \' \u{1F600}`. Must be valid UTF-8, no raw newlines |
 | char | `'…'` | exactly one Unicode scalar value after escapes |
 | binaryOperator | `<=` `>=` `<>`, or one of `+ - * / % & \| ^ < > = ?` | maximal munch over that set. There are no `<< >> == ~= ??` operators: `<<` lexes as two `<`, and `~` is an invalid character. `&`, `^` and `\|` lex, but they're `parse.unexpectedOperator` ("bitwise operations are words"); none of them has any use in the language. `and`, `or`, `xor`, `shl` and `shr` are reserved words that act as binary operators |
+| arrow | `->` | introduces a result type (messages, block types). Checked before the operators, so `a - -1` and `a >- 1` are unaffected; `-` followed by `>` is never valid in an expression |
 | punctuation | `:=` `:` `;` `,` `.` `(` `)` `{` `}` `[` `]` `@[` | |
 | comments | `# …` to end of line, `#{ … }#` block (not nested) | trivia |
 
@@ -53,7 +54,7 @@ keywordPart = keywordSelector | identifier ':'
 
 ## Messages
 ```
-message     = 'msg' pattern ['[' typeList ']'] ( body | ';' )      # ';' = required (protocol) message
+message     = 'msg' pattern ['->' type] ( body | ';' )             # ';' = required (protocol) message
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator keywordPart paramType                # binary:  msg + other:Point
             | keywordPart keywordPart paramType                   # keyword: msg at: i:int64
@@ -64,6 +65,8 @@ errorSection = 'error' block [';']                                # block: '{' [
 contractSection = ('pre' | 'post') '{' ['[' blockParam ']'] { statement | errorSection } '}' [';']
                                                                   # pre: no parameter; post: at most one (the result)
 ```
+- **The result type** follows `->` and is a full `type`, spelled as for a local (`-> array of: string`), up to the body's `{` or the `;`. Brackets after the arrow only group or form a tuple: `-> [pointer to: uint8]?`, `-> [int32, string]`, `-> [count: int32, name: string]`. No arrow means no result.
+- **The old `[T]` result** (before 2026-11-29) still parses into the same tree, so tools can convert it, but it's `parse.oldResultType`, with the new spelling in the message: `msg size [int32]` → `'-> int32'`, `[[pointer to: uint8]?]` → `'-> [pointer to: uint8]?'`, a tuple keeps its brackets.
 - **`pre` and `post` sections** (design §5.6 item 3) are contextual in the same way as `error`: the word followed by `{` at the start of a statement at the body's top level. Each appears at most once (`parse.duplicateSection`). A `pre` with a parameter, or a `post` with more than one, is `parse.sectionParameters`. Nested elsewhere they're `parse.misplacedSection`. They're `ContractSection` nodes (`isPost`; `contractSectionOf(decl, post)`).
 - **A guard:** one `error { [e] … }` among a contract section's top-level statements (`guardOf(section)`). A second one is `parse.duplicateSection`.
 - `check that: c because: "…"` parses as an ordinary keyword send to `check`. The analyzer gives it its meaning.
@@ -136,16 +139,17 @@ As in Pascal, `shl` and `shr` bind like multiplication: `1 + x shl 2` is `1 + (x
 ```
 type        = typeTerm [ keywordSelector typeTerm { keywordSelector typeTerm } ]   # type message
 typeTerm    = '[' typeList ']' ['?']
-            | '{' [type {',' type}] ['[' type ']'] '}' ['?']          # block type
-            | 'cFunction' '{' [type {',' type}] ['[' type ']'] '}' ['?']   # C function pointer (contextual word)
+            | '{' [type {',' type}] ['->' type] '}' ['?']             # block type
+            | 'cFunction' '{' [type {',' type}] ['->' type] '}' ['?']   # C function pointer (contextual word)
             | qualifiedName ['?']                                   # type name
             | qualifiedName identifier {identifier}                 # constant: Day mon
             | number | char | '-' number                            # constant: 0, 'a'
 typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]
 ```
 - One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
-- A block type is written in braces: the parameter types, comma-separated, then optionally the result type in brackets: `{ int32, int32 [bool] }`, `{ int32 }`, `{ [int32] }`, `{ }`. Each part is a full `type`, so `{ array of: int32 [set of: Perm] }` works. It's a `BlockType` node.
-- `cFunction { int32 [int32] }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
+- A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
+- The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
+- `cFunction { int32 -> int32 }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.
 - A bare constant (`x: 5;`) is `parse.expectedType`.

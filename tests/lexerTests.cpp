@@ -47,6 +47,15 @@ TEST(Lexer, KeywordSelectorNeedsAdjacentColon)
     EXPECT_EQ(kinds("x:=1"), (std::vector<TokenKind>{TokenKind::identifier, TokenKind::assign, TokenKind::integerLiteral, TokenKind::endOfFile}));
 }
 
+TEST(Lexer, ArrowIsOneToken)
+{
+    EXPECT_EQ(kinds("-> int32"), (std::vector<TokenKind>{TokenKind::arrow, TokenKind::identifier, TokenKind::endOfFile}));
+    EXPECT_EQ(kinds("a - -1"), (std::vector<TokenKind>{TokenKind::identifier, TokenKind::binaryOperator, TokenKind::binaryOperator,
+                                                         TokenKind::integerLiteral, TokenKind::endOfFile}));
+    EXPECT_EQ(kinds("a >- 1"), (std::vector<TokenKind>{TokenKind::identifier, TokenKind::binaryOperator, TokenKind::binaryOperator,
+                                                         TokenKind::integerLiteral, TokenKind::endOfFile}));
+}
+
 TEST(Lexer, ReservedAndContextualWords)
 {
     EXPECT_EQ(kinds("self super nil true false return and or"),

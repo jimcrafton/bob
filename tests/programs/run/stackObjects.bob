@@ -7,7 +7,7 @@ program stackObjects, 0.1.0
             parts: array of: string;
             child: Tag;
         }
-        msg describe [string] { return text + "/" + child name; }
+        msg describe -> string { return text + "/" + child name; }
     }
 
     class Tag {
@@ -17,17 +17,17 @@ program stackObjects, 0.1.0
     class Counter {
         private { count: int64; }
         msg bump { count := count + 1; }
-        msg count [int64] { return count; }
+        msg count -> int64 { return count; }
     }
 
     extends stackObjects {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         # The stack object's fields hold heap strings and arrays: every exit path
         # must release them (the harness fails on any leak).
-        @[static] msg firstLong: limit:int32 [int32] {
+        @[static] msg firstLong: limit:int32 -> int32 {
             for i in 1 to: 50 {
                 @[stack] l := Label text: "item " + i printString parts: ["a", "b"];
                 if i = limit {
@@ -37,7 +37,7 @@ program stackObjects, 0.1.0
             return -1;
         }
 
-        @[static] msg sum: n:int32 [int64] {
+        @[static] msg sum: n:int32 -> int64 {
             @[stack] c: Counter;
             run := { [k: int32]
                 @[stack] inner: Counter;
@@ -52,7 +52,7 @@ program stackObjects, 0.1.0
             return total + c count;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             @[stack] label := Label text: "a";

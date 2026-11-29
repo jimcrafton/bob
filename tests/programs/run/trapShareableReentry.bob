@@ -14,7 +14,7 @@ program trapShareableReentry, 0.1.0
     }
 
     extends trapShareableReentry {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             ledger: Ledger;
             feed: Feed;
             ledger refresh: feed;

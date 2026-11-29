@@ -17,7 +17,7 @@ program construction, 0.1.0
             doubled := size * 2;
             log step: 1;
         }
-        msg doubled [int32] { return doubled; }
+        msg doubled -> int32 { return doubled; }
     }
 
     class Derived inherits Base {
@@ -39,15 +39,15 @@ program construction, 0.1.0
     class Wallet {
         public { account: Account; }
         private { history: array of: int64 := [1, 2]; }
-        msg historyCount [int64] { return history count; }
+        msg historyCount -> int64 { return history count; }
     }
 
     extends construction {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             log: Log;

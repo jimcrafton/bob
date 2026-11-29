@@ -724,7 +724,7 @@ std::string blockTypeName(const Type* type)
         name += (i == 0 ? " " : ", ") + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
     }
     if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
-        name += " [" + type->result->name + "]";
+        name += " -> " + type->result->name;
     }
     return name + " }";
 }

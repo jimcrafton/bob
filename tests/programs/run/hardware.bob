@@ -5,16 +5,16 @@ program hardware, 0.1.0
     record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
     extends hardware {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[unsafe] @[static] msg uartAt: base:uint16 [Uart] {
+        @[unsafe] @[static] msg uartAt: base:uint16 -> Uart {
             data: port of: uint8 := base asPort;
             return Uart data: data lineStatus: (data advancedBy: 5);
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             empty: Uart;
             failures := failures + (self check: empty.data asUInt16 = 0 id: 1);

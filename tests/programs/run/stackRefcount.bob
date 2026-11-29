@@ -5,10 +5,10 @@ program stackRefcount, 0.1.0
 {
     class Point {
         public { x: int32; y: int32; }
-        msg sum [int32] { return x + y; }
+        msg sum -> int32 { return x + y; }
     }
     extends stackRefcount {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             p := Point x: 3 y: 4;
             q := p;
             maybe: Point? := nil;

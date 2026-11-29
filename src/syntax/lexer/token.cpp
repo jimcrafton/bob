@@ -91,6 +91,8 @@ const char* tokenKindName(TokenKind kind)
         return "kwShr";
     case TokenKind::kwXor:
         return "kwXor";
+    case TokenKind::arrow:
+        return "arrow";
     }
     return "unknown";
 }

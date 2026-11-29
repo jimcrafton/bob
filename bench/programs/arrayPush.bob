@@ -2,7 +2,7 @@
 program arrayPush, 1.0.0
 {
     extends arrayPush {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             n: int64 := 20000000;
             items: array of: int64;
             for i in 1 to: n {

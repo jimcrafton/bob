@@ -4,13 +4,13 @@ program trapLockReentry, 0.1.0
 {
     class Ledger {
         private { @[mutex] totals: array of: int64; }
-        msg count [int64] { return totals use: { [t] t count }; }
+        msg count -> int64 { return totals use: { [t] t count }; }
         # Sending a message that takes the same lock, while holding it.
         msg grow { totals use: { [t] t add: self count; }; }
     }
 
     extends trapLockReentry {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             ledger: Ledger;
             ledger grow;
             return 0;

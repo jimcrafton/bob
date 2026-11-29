@@ -17,10 +17,10 @@ TEST(Query, SessionListsWhatTheUnitDeclares)
                          "    enum Size { small; large; }\n"
                          "    class Item {\n"
                          "        public { price: int64 := 0; }\n"
-                         "        msg cost [int64] { return price * 2; }\n"
+                         "        msg cost -> int64 { return price * 2; }\n"
                          "    }\n"
                          "    extends shop {\n"
-                         "        @[static] msg main: args:array [int32] { item: Item; return item cost asInt32; }\n"
+                         "        @[static] msg main: args:array -> int32 { item: Item; return item cost asInt32; }\n"
                          "    }\n"
                          "}\n";
     auto session = bob::query::Session::analyzeSource(source, "shop.bob", {});
@@ -50,7 +50,7 @@ TEST(Query, SessionListsWhatTheUnitDeclares)
 
 TEST(Query, ErrorsStillGiveAModel)
 {
-    auto session = bob::query::Session::analyzeSource("program p, 1.0.0 { class A { msg go [int32] { return \"x\"; } } }", "p.bob", {});
+    auto session = bob::query::Session::analyzeSource("program p, 1.0.0 { class A { msg go -> int32 { return \"x\"; } } }", "p.bob", {});
     EXPECT_GT(session->diagnostics().errorCount(), 0u);
     EXPECT_EQ(session->classes().size(), 1u);
 

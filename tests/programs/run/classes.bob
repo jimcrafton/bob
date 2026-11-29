@@ -4,7 +4,7 @@ program classes, 0.1.0
     class Counter {
         private { count: int64; }
         msg increment { count := count + 1; }
-        msg count [int64] { return count; }
+        msg count -> int64 { return count; }
         msg addAll: n:int32 {
             n timesRepeat: { self increment; };
         }
@@ -13,7 +13,7 @@ program classes, 0.1.0
                 f value: i;
             }
         }
-        msg sumWithBlock: n:int32 [int64] {
+        msg sumWithBlock: n:int32 -> int64 {
             self each: n do: { [i] count := count + i asInt64; };
             return count;
         }
@@ -24,23 +24,23 @@ program classes, 0.1.0
             x: int32;
             y: int32 := 7;
         }
-        @[static] msg origin [Point] {
+        @[static] msg origin -> Point {
             return Point x: 0 y: 0;
         }
-        msg plus: other:Point [Point] {
+        msg plus: other:Point -> Point {
             return Point x: x + other.x y: y + other.y;
         }
     }
 
     class Animal {
         private { legs: int32 := 4; }
-        msg legs [int32] { return legs; }
-        msg describe [int32] { return legs * 10; }
+        msg legs -> int32 { return legs; }
+        msg describe -> int32 { return legs * 10; }
     }
 
     class Bird inherits Animal {
         msg init2 { }
-        msg describe [int32] { return super describe + 1; }
+        msg describe -> int32 { return super describe + 1; }
     }
 
     class Node {
@@ -55,7 +55,7 @@ program classes, 0.1.0
             counter: Counter;
             spare: Counter?;
         }
-        msg bump [int64] {
+        msg bump -> int64 {
             counter increment;
             fresh: Counter;
             spare := fresh;
@@ -65,11 +65,11 @@ program classes, 0.1.0
     }
 
     extends classes {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg listSum: head:Node? [int32] {
+        @[static] msg listSum: head:Node? -> int32 {
             total := 0;
             current := head;
             loop {
@@ -86,7 +86,7 @@ program classes, 0.1.0
             return total;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             c: Counter;

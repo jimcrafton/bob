@@ -2,7 +2,7 @@
 program stringBytes, 1.0.0
 {
     extends stringBytes {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             pieces: array of: string;
             for i in 1 to: 200000 {
                 pieces add: i printString;

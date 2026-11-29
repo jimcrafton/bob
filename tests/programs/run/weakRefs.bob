@@ -13,7 +13,7 @@ program weakRefs, 0.1.0
             child parent: self;
             children add: child;
         }
-        msg parentName [string] {
+        msg parentName -> string {
             return parent ifNil: { "none" } ifNotNil: { [p] p name };
         }
     }
@@ -27,7 +27,7 @@ program weakRefs, 0.1.0
     class Button {
         public {
             clicks: int32;
-            onPress: { [int32] }?;
+            onPress: { -> int32 }?;
         }
         msg wire {
             @[weak] me := self;
@@ -35,7 +35,7 @@ program weakRefs, 0.1.0
                 me ifNil: { -1 } ifNotNil: { [b] b clicks: b clicks + 1; b clicks }
             };
         }
-        msg press [int32] {
+        msg press -> int32 {
             return onPress ifNil: { 0 } ifNotNil: { [f] f value };
         }
     }
@@ -53,15 +53,15 @@ program weakRefs, 0.1.0
     # A card never outlives its customer, so it holds the customer unowned.
     class Card {
         public { @[unowned] owner: Customer; }
-        msg ownerName [string] { return owner name; }
+        msg ownerName -> string { return owner name; }
     }
 
     extends weakRefs {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             root := TreeNode name: "root";

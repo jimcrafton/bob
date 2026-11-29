@@ -10,7 +10,7 @@ program uefiInterrupts, 0.1.0
     @[constant] heapPages: uint64 := 1024;
 
     record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
-    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] -> uint64 };
     record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: [AllocatePages]?; }
     record SystemTable {
         header: TableHeader;
@@ -27,7 +27,7 @@ program uefiInterrupts, 0.1.0
     }
 
     class Asm {
-        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 [int64];
+        @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 -> int64;
     }
 
     class Serial {
@@ -74,12 +74,12 @@ program uefiInterrupts, 0.1.0
             };
         }
 
-        msg pending [uint64] { return keys use: { [k] k.count }; }
-        msg seen [uint64] { return interrupts; }
+        msg pending -> uint64 { return keys use: { [k] k.count }; }
+        msg seen -> uint64 { return interrupts; }
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * 4096 > heapBase + heapPages * 4096 {
@@ -102,15 +102,15 @@ program uefiInterrupts, 0.1.0
     }
 
     extends uefiInterrupts {
-        @[static] msg check: ok:bool id:uint32 [uint32] {
+        @[static] msg check: ok:bool id:uint32 -> uint32 {
             return ok ifTrue: { 0u32 } ifFalse: { id };
         }
 
-        @[unsafe] @[static] msg raise: entry:uint64 code:uint64 [bool] {
+        @[unsafe] @[static] msg raise: entry:uint64 code:uint64 -> bool {
             return (Asm bobTestRaiseInterrupt: entry errorCode: code withErrorCode: 1) = 0;
         }
 
-        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
             reserved := false;
             @[unsafe] {
                 base: uint64 := heapBase;

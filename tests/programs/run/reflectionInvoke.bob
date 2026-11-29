@@ -2,19 +2,19 @@
 program reflectionInvoke, 0.1.0
 {
     @[protocol] class Shape {
-        msg area [int64];
+        msg area -> int64;
     }
 
     @[reflect: invoke] class Rect implements Shape {
         public { w: int64 := 2; h: int64 := 3; label: string := "r"; }
-        msg area [int64] { return w * h; }
-        msg scale: k:int64 [int64] { w := w * k; h := h * k; return self area; }
+        msg area -> int64 { return w * h; }
+        msg scale: k:int64 -> int64 { w := w * k; h := h * k; return self area; }
         msg rename: s:string { label := s; }
-        msg describe: a:int64 with: b:int32 prefix: c:string [string] { return c + a printString + b printString; }
+        msg describe: a:int64 with: b:int32 prefix: c:string -> string { return c + a printString + b printString; }
     }
 
     @[reflect: invoke] class Square inherits Rect {
-        msg area [int64] { return w * w; }
+        msg area -> int64 { return w * w; }
     }
 
     # Below invoke: introspectable, but not in the registry and not creatable.
@@ -28,11 +28,11 @@ program reflectionInvoke, 0.1.0
     }
 
     extends reflectionInvoke {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array reflector: r:Reflector [int32] {
+        @[static] msg main: args:array reflector: r:Reflector -> int32 {
             failures := 0;
             rect: Rect;
             q: Square;

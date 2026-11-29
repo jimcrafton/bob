@@ -13,11 +13,11 @@ program subranges, 0.1.0
     }
 
     extends subranges {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg grade: p:Percent [int32] {
+        @[static] msg grade: p:Percent -> int32 {
             case p of {
                 (0 to: 49):   { return 1; }
                 (50 to: 89):  { return 2; }
@@ -25,11 +25,11 @@ program subranges, 0.1.0
             }
         }
 
-        @[static] msg map: v:VirtAddr to: p:PhysAddr [uint64] {
+        @[static] msg map: v:VirtAddr to: p:PhysAddr -> uint64 {
             return v value + p value;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             pct: Percent := 40;

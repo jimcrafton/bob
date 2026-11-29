@@ -9,7 +9,7 @@ program uefiHello, 0.1.0
     @[constant] heapPages: uint64 := 1024;
 
     record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
-    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] -> uint64 };
     record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: [AllocatePages]?; }
     record SystemTable {
         header: TableHeader;
@@ -43,7 +43,7 @@ program uefiHello, 0.1.0
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * 4096 > heapBase + heapPages * 4096 {
@@ -66,7 +66,7 @@ program uefiHello, 0.1.0
     }
 
     extends uefiHello {
-        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
             reserved := false;
             @[unsafe] {
                 base: uint64 := heapBase;

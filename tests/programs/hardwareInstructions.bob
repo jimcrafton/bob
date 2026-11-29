@@ -29,7 +29,7 @@ program hardwareInstructions, 0.1.0
             Cpu halt;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             return 0;
         }
     }

@@ -6,7 +6,7 @@ Status: draft for discussion, written against the phase 7 tree (`docs/design.md`
 - escaping closures, boxed captures and `@[weak]`/`@[unowned]` were built;
 - inferred unions were removed (a mixed literal needs a common type or a shared class or protocol);
 - `case` entries no longer bind values;
-- block types are written in braces (`{ int32, int32 [bool] }`);
+- block types are written in braces (`{ int32, int32 -> bool }`);
 - `&`, `|` and `^` were replaced by `and`, `or` and `xor`.
 
 The sections below are corrected to match. **§2 is being built first**, before phase 8's reflection levels, because reflection (`perform:`, the Reflector) is what will keep `bob_msgSend` once protocol sends move to itables (§2.3).
@@ -117,8 +117,8 @@ class Uart {
 Tests: `tests/programs/run/noalloc*.bob` (positive, including a stack object and a fixed-array ring), `semanticTests.cpp` negative cases for each diagnostic code, a two-module test for the `.bobi` round trip.
 
 ### 1.9 Open
-- **[Open]** Borrowed *returns*: `@[borrowed] msg current [Part]` (result aliases `self` or a parameter) would let more code qualify. v1 allows only synthesized accessors.
-- **[Open]** Block-typed parameters: block types are now written `{ int32 [bool] }`, so the effect needs a spelling there, for example an attribute on the type (`@[noalloc] { int32 [bool] }`) or a word inside the braces. The same question applies to `throws` on block types (§3.3).
+- **[Open]** Borrowed *returns*: `@[borrowed] msg current -> Part` (result aliases `self` or a parameter) would let more code qualify. v1 allows only synthesized accessors.
+- **[Open]** Block-typed parameters: block types are now written `{ int32 -> bool }`, so the effect needs a spelling there, for example an attribute on the type (`@[noalloc] { int32 -> bool }`) or a word inside the braces. The same question applies to `throws` on block types (§3.3).
 - **[Open]** Whether non-atomic refcounts for single-core early boot belong here or as a separate per-module attribute.
 
 ---
@@ -333,7 +333,7 @@ msg readHeader: p:Port [Header] throws ParseError {
 
 **Rules.**
 - `throws` is part of a message's signature: required messages in protocols and overrides must match exactly (`sema.overrideMismatch`).
-- `try`, `fail` or a handler's `return` inside a non-inlined block is `sema.tryInBlock`, for the same reason as `sema.returnInBlock` (it would have to unwind through the block's caller). Use a `for` loop. **[Open]** `throws` on a block type, which is now written `{ T [R] }` (see §1.9 for the same spelling question).
+- `try`, `fail` or a handler's `return` inside a non-inlined block is `sema.tryInBlock`, for the same reason as `sema.returnInBlock` (it would have to unwind through the block's caller). Use a `for` loop. **[Open]** `throws` on a block type, which is now written `{ T -> R }` (see §1.9 for the same spelling question).
 - `init` can't throw. Construction that can fail stays an ordinary `@[static]` message returning `T throws E` (as `design.md` §4.3a already prescribes).
 - `main` can't throw in v1. **[Open]** whether an error enum maps to an exit code.
 

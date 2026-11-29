@@ -148,7 +148,7 @@ private:
                 text += (i == 0 ? " " : ", ") + spell(type->params[i], false);
             }
             if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
-                text += " [" + spell(type->result, false) + "]";
+                text += " -> " + spell(type->result, false);
             }
             return text + " }";
         }
@@ -362,7 +362,7 @@ private:
             }
         }
         if (message.returnType != nullptr && message.returnType->kind != TypeKind::voidType) {
-            out += " [" + spell(message.returnType, false) + "]";
+            out += " -> " + spell(message.returnType, false);
         }
         return out;
     }

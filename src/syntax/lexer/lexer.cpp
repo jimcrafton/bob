@@ -352,6 +352,10 @@ Token Lexer::lexOperator(uint32_t begin)
 {
     static constexpr std::string_view twoCharOperators[] = {"<=", ">=", "<>"};
     std::string_view rest = text_.substr(pos_);
+    if (rest.starts_with("->")) {
+        pos_ += 2;
+        return makeToken(TokenKind::arrow, begin);
+    }
     for (std::string_view op : twoCharOperators) {
         if (rest.starts_with(op)) {
             pos_ += 2;

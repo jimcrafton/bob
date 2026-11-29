@@ -2,11 +2,11 @@
 program taskGroups, 0.1.0
 {
     extends taskGroups {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg sumTo: n:int64 [int64] {
+        @[static] msg sumTo: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
                 total := (total + i) % 1000000007;
@@ -15,7 +15,7 @@ program taskGroups, 0.1.0
         }
 
         # Each task runs its own group: nested structured work.
-        @[static] msg sumHalves: n:int64 [int64] {
+        @[static] msg sumHalves: n:int64 -> int64 {
             return Tasks run: { [group]
                 low := group start: { self sumTo: n / 2 };
                 high := group start: { self sumTo: n };
@@ -24,7 +24,7 @@ program taskGroups, 0.1.0
         }
 
         # Leaving by return still waits for the group's tasks.
-        @[static] msg startAndReturn [Task of: int64] {
+        @[static] msg startAndReturn -> Task of: int64 {
             Tasks run: { [group]
                 t := group start: { self sumTo: 20000000 };
                 return t;
@@ -32,7 +32,7 @@ program taskGroups, 0.1.0
             return { 0i64 } start;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             # The block's value is the value of 'Tasks run:'.

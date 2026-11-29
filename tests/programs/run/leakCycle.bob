@@ -9,7 +9,7 @@ program leakCycle, 0.1.0
     }
 
     extends leakCycle {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             a: Node;
             b: Node;
             a other: b;

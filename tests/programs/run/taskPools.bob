@@ -16,9 +16,9 @@ program taskPools, 0.1.0
             }
         }
         msg leave { running := running - 1; }
-        msg mostAtOnce [int64] { return most; }
-        msg count [int64] { return order count; }
-        msg inOrder [bool] {
+        msg mostAtOnce -> int64 { return most; }
+        msg count -> int64 { return order count; }
+        msg inOrder -> bool {
             for i in 0 to: order count - 1 {
                 if ((order at: i) <> i + 1) {
                     return false;
@@ -30,15 +30,15 @@ program taskPools, 0.1.0
 
     class Service {
         public { workers: TaskPool := TaskPool threads: 2; }
-        msg square: n:int64 [Task of: int64] { return workers start: { n * n }; }
+        msg square: n:int64 -> Task of: int64 { return workers start: { n * n }; }
     }
 
     extends taskPools {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg sumTo: n:int64 [int64] {
+        @[static] msg sumTo: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
                 total := (total + i) % 1000000007;
@@ -53,12 +53,12 @@ program taskPools, 0.1.0
         }
 
         # The pool is gone when this returns; its queued task still runs.
-        @[static] msg detached [Task of: int64] {
+        @[static] msg detached -> Task of: int64 {
             pool := TaskPool threads: 1;
             return pool start: { self sumTo: 1000 };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             # A pool's tasks answer like any other.

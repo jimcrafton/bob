@@ -8,7 +8,7 @@ program trapInterruptBound, 0.1.0
     }
 
     extends trapInterruptBound {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             first: Device;
             second: Device;
             a := first interruptEntry: "irq";

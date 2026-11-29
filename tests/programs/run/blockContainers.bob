@@ -2,9 +2,9 @@
 program blockContainers, 0.1.0
 {
     class Counter {
-        public { handlers: array of: { int32 [int32] }; }
-        msg on: h:{ int32 [int32] } { handlers add: h; }
-        msg fire: v:int32 [int32] {
+        public { handlers: array of: { int32 -> int32 }; }
+        msg on: h:{ int32 -> int32 } { handlers add: h; }
+        msg fire: v:int32 -> int32 {
             s := 0;
             for h in handlers { s := s + (h value: v); }
             return s;
@@ -12,20 +12,20 @@ program blockContainers, 0.1.0
     }
 
     extends blockContainers {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg adder: k:int32 [{ int32 [int32] }] {
+        @[static] msg adder: k:int32 -> { int32 -> int32 } {
             return { [x] x + k };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             k := 10;
 
             # Block literals take their parameter types from the element type.
-            ops: array of: { int32 [int32] };
+            ops: array of: { int32 -> int32 };
             ops add: { [x] x + k };
             ops add: { [x] x * 2 };
             ops add: (self adder: 100);
@@ -38,19 +38,19 @@ program blockContainers, 0.1.0
             failures := failures + (self check: ((ops at: 0) value: 0) = 20 id: 2);
 
             # Dictionary and hashtable values; at: gives an optional block.
-            table: dictionary of: { int32 [int32] };
+            table: dictionary of: { int32 -> int32 };
             table at: "inc" put: { [x] x + 1 };
             n := 0;
             (table at: "inc") ifNotNil: { [f] n := f value: 1; };
             failures := failures + (self check: n = 2 and (table at: "dec") = nil id: 3);
-            byCode: hashtable keys: int32 values: { int32 [int32] };
+            byCode: hashtable keys: int32 values: { int32 -> int32 };
             byCode at: 7 put: { [x] x - 7 };
-            same: { int32 [int32] } := { [x] x };
+            same: { int32 -> int32 } := { [x] x };
             fallback := byCode at: 8 ifAbsent: { same };
             failures := failures + (self check: (fallback value: 3) = 3 id: 4);
 
             # Literals, copies (copy on write), removeLast, first.
-            lit: array of: { int32 [int32] } := [{ [x] x - 1 }, { [x] x }];
+            lit: array of: { int32 -> int32 } := [{ [x] x - 1 }, { [x] x }];
             failures := failures + (self check: ((lit at: 0) value: 5) = 4 id: 5);
             copy := ops;
             copy add: { [x] 0 };

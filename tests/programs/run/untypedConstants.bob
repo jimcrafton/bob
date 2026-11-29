@@ -12,11 +12,11 @@ program untypedConstants, 1.0.0
     # Written with a type: always that type.
     @[constant] TYPED: int32 := 15;
     extends untypedConstants {
-        @[static] msg word: v:uint32 [uint32] { return v; }
-        @[static] msg byte: v:uint8 [uint8] { return v; }
-        @[static] msg short: v:int16 [int16] { return v; }
-        @[static] msg float: v:real32 [real32] { return v; }
-        @[static] msg main: args:array [int32] {
+        @[static] msg word: v:uint32 -> uint32 { return v; }
+        @[static] msg byte: v:uint8 -> uint8 { return v; }
+        @[static] msg short: v:int16 -> int16 { return v; }
+        @[static] msg float: v:real32 -> real32 { return v; }
+        @[static] msg main: args:array -> int32 {
             message: uint32 := 15;
             ok := message = PAINT;
             ok := ok and (untypedConstants word: STYLE_A or STYLE_B) = 1280;

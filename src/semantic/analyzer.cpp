@@ -173,7 +173,7 @@ void Analyzer::run(const Unit* unit)
     else if (unit->unitKind == UnitKind::program && model_.program.main == nullptr) {
         error(unit->nameRange, "sema.noMain",
               "program '" + unit->name + "' has no entry point; add 'extends " + unit->name +
-                  " { @[static] msg main: args:array [int32] { ... } }'");
+                  " { @[static] msg main: args:array -> int32 { ... } }'");
     }
 }
 
@@ -1360,7 +1360,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     }
     if (message->isMain) {
         if (message->returnType != types_.int32()) {
-            error(decl->selectorRange, "sema.invalidMain", "'main' must return [int32], the process exit code");
+            error(decl->selectorRange, "sema.invalidMain", "'main' must return int32 ('-> int32'), the process exit code");
         }
         auto isArgs = [&](size_t i) {
             return message->params[i]->type == types_.arrayOf(types_.string()) && message->params[i]->type->kind == TypeKind::array;
@@ -1402,7 +1402,7 @@ const Type* Analyzer::resolveType(const Node* node)
             }
             if (builtin->kind == TypeKind::reflector && !allowReflector_) {
                 error(node, "sema.invalidReflector",
-                      "'Reflector' is only the type of main's parameter: 'msg main: args:array reflector: r:Reflector [int32]'");
+                      "'Reflector' is only the type of main's parameter: 'msg main: args:array reflector: r:Reflector -> int32'");
                 return types_.error();
             }
             return builtin;
@@ -1462,7 +1462,7 @@ const Type* Analyzer::resolveType(const Node* node)
         auto receiver = nodeCast<TypeName>(message->receiver);
         if (receiver != nullptr && receiver->name == "block") {
             error(message, "sema.invalidBlockType",
-                  "block types are written in braces: '{ int32, int32 [bool] }' (parameters, then the result in brackets)");
+                  "block types are written in braces: '{ int32, int32 -> bool }' (parameters, then the result after '->')");
             return types_.error();
         }
         return resolveTypeMessage(message, "");
@@ -1685,7 +1685,7 @@ bool Analyzer::rejectBareBlock(const Node* node, const Type* type, const char* w
 {
     if (type->kind == TypeKind::blockToInfer) {
         error(node, "sema.cannotInferBlock",
-              std::string("a bare 'block' can't be ") + where + "; write its type, such as '{ int32 [bool] }'");
+              std::string("a bare 'block' can't be ") + where + "; write its type, such as '{ int32 -> bool }'");
         return true;
     }
     return false;
@@ -1840,7 +1840,7 @@ void Analyzer::finalizeInferredBlocks(MessageInfo* message)
         if (!complete) {
             error(static_cast<const MessageParam*>(param->decl)->nameRange, "sema.cannotInferBlock",
                   "the type of block parameter '" + param->name +
-                      "' can't be inferred from how it's used; write it as '" + param->name + ":{ T [R] }'");
+                      "' can't be inferred from how it's used; write it as '" + param->name + ":{ T -> R }'");
             param->type = types_.error();
             continue;
         }
@@ -1939,7 +1939,7 @@ void Analyzer::checkStatement(const Node* statement)
         if (type->kind == TypeKind::blockToInfer) {
             if (decl->initializer == nullptr) {
                 error(decl->type, "sema.cannotInferBlock",
-                      "a bare 'block' variable needs an initializer to take its type from, or write its type, such as '{ T [R] }'");
+                      "a bare 'block' variable needs an initializer to take its type from, or write its type, such as '{ T -> R }'");
                 type = types_.error();
             }
             else {
@@ -2194,7 +2194,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
     }
     if (returnType == types_.voidType()) {
         error(statement->values[0], "sema.unexpectedReturnValue",
-              "'" + context_.message->selector + "' has no return type; add one such as [int32] or remove the value");
+              "'" + context_.message->selector + "' has no return type; add one such as '-> int32' or remove the value");
         check(statement->values[0], nullptr);
         return;
     }
@@ -3263,7 +3263,7 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
                 if (isBlock(parameterType) && parameterType->pending) {
                     error(arguments[i], "sema.cannotInferBlock",
                           "the block parameter '" + target->params[i]->name + "' of '" + target->selector +
-                              "' is still being inferred (the messages call each other); write its type, such as '{ T [R] }'");
+                              "' is still being inferred (the messages call each other); write its type, such as '{ T -> R }'");
                     check(arguments[i], nullptr);
                     continue;
                 }
@@ -3518,7 +3518,7 @@ bool Analyzer::unify(const Type* pendingType, const Type* concrete, const Node* 
 {
     Type* pending = const_cast<Type*>(pendingType);
     if (concrete->pending) {
-        error(site, "sema.cannotInferBlock", "two inferred blocks meet here; write the type of one, such as '{ T [R] }'");
+        error(site, "sema.cannotInferBlock", "two inferred blocks meet here; write the type of one, such as '{ T -> R }'");
         return false;
     }
     if (pending->arityKnown && pending->params.size() != concrete->params.size()) {

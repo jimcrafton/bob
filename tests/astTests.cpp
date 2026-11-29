@@ -34,7 +34,7 @@ TEST(Ast, IdsResolveThroughTheArena)
 
 TEST(Ast, ChildRangesNestInsideParents)
 {
-    auto parsed = parse("program p, 1.0.0 {\n@[protocol] class S { msg area [real64]; }\nrecord R { x: uint8; }\nv := (a + b) * c foo: [1, 2];\n}");
+    auto parsed = parse("program p, 1.0.0 {\n@[protocol] class S { msg area -> real64; }\nrecord R { x: uint8; }\nv := (a + b) * c foo: [1, 2];\n}");
     ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
     std::vector<Node*> pending{parsed->unit.unit};
     while (!pending.empty()) {

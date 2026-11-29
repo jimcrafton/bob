@@ -7,7 +7,7 @@ program trapReflection, 0.1.0
     }
 
     extends trapReflection {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             r: Rect;
             k: Class := r class;
             # w is an int64; asking for an int32 is checked against the stored type

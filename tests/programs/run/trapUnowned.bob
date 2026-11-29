@@ -11,7 +11,7 @@ program trapUnowned, 0.1.0
     }
 
     extends trapUnowned {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             owner: Owner? := Owner name: "x";
             ticket: Ticket? := nil;
             owner ifNotNil: { [o] ticket := Ticket owner: o; };

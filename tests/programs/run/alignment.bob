@@ -14,11 +14,11 @@ program alignment, 0.1.0
     }
 
     extends alignment {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             failures := failures + (self check: Line meta alignment = 64 and Line meta size = 64 id: 1);

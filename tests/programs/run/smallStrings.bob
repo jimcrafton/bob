@@ -12,11 +12,11 @@ program smallStrings, 0.1.0
     }
 
     extends smallStrings {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             empty := "";
             seven := "seven77";

@@ -2,24 +2,24 @@
 program closures, 0.1.0
 {
     # A name for a block shape: any block that takes and returns an int32.
-    type Transform := { int32 [int32] };
+    type Transform := { int32 -> int32 };
 
     # A callback stored in an object: the block outlives the frame that made it.
     class Button {
         public {
             label: string := "ok";
-            onPress: { int32 [int32] };
-            onHover: { [int32] }?;
+            onPress: { int32 -> int32 };
+            onHover: { -> int32 }?;
         }
-        msg press: n:int32 [int32] { return onPress value: n; }
-        msg hover [int32] {
+        msg press: n:int32 -> int32 { return onPress value: n; }
+        msg hover -> int32 {
             return onHover ifNil: { -1 } ifNotNil: { [f] f value };
         }
     }
 
     class Handler {
         public {
-            run: { [int32] };
+            run: { -> int32 };
             next: Handler?;
         }
     }
@@ -27,36 +27,36 @@ program closures, 0.1.0
     class Account {
         public { balance: int64; }
         # The closure captures self, so the account lives as long as the closure.
-        msg depositor [{ int64 }] {
+        msg depositor -> { int64 } {
             return { [amount: int64] balance := balance + amount; };
         }
     }
 
     extends closures {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         # `count` is captured and changed by the returned block: it lives in a box.
-        @[static] msg makeCounter [{ [int32] }] {
+        @[static] msg makeCounter -> { -> int32 } {
             count := 0;
             return { count := count + 1; count };
         }
 
         # Parameters are read-only, so the closure copies them.
-        @[static] msg adder: n:int32 [Transform] {
+        @[static] msg adder: n:int32 -> Transform {
             return { [x: int32] x + n };
         }
 
-        @[static] msg twice: f:Transform [Transform] {
+        @[static] msg twice: f:Transform -> Transform {
             return { [x: int32] f value: (f value: x) };
         }
 
-        @[static] msg curried: a:int32 [{ int32 [Transform] }] {
+        @[static] msg curried: a:int32 -> { int32 -> Transform } {
             return { [b: int32] ({ [c: int32] a + b + c }) };
         }
 
-        @[static] msg handlers [Handler?] {
+        @[static] msg handlers -> Handler? {
             list: Handler?;
             for i in 1 to: 3 {
                 x := i * 10;
@@ -65,7 +65,7 @@ program closures, 0.1.0
             return list;
         }
 
-        @[static] msg sum: list:Handler? [int32] {
+        @[static] msg sum: list:Handler? -> int32 {
             total := 0;
             current := list;
             while current <> nil {
@@ -77,7 +77,7 @@ program closures, 0.1.0
             return total;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             a := self makeCounter;

@@ -5,14 +5,14 @@ program traces, 0.1.0
     enum ParseError { empty; }
 
     class Lexer {
-        msg next: n:int32 [int32] {
+        msg next: n:int32 -> int32 {
             if n = 0 { fail ParseError empty; }
             return n;
         }
     }
 
     class Parser {
-        msg term: n:int32 [int32] {
+        msg term: n:int32 -> int32 {
             l: Lexer;
             return l next: n;
             error { [e] fail e; }
@@ -20,7 +20,7 @@ program traces, 0.1.0
     }
 
     extends traces {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             p: Parser;
             v := p term: 0 ifFailed: { [e]
                 Console writeTrace;

@@ -37,11 +37,11 @@ module win32, 1.0.0
         type HINSTANCE := opaque;
         @[alias] type HMODULE := HINSTANCE;
         @[alias] type DWORD := uint32;
-        @[alias] type WNDPROC := cFunction { HWND?, UINT, WPARAM, LPARAM [LRESULT] };
+        @[alias] type WNDPROC := cFunction { HWND?, UINT, WPARAM, LPARAM -> LRESULT };
         record MSG { hwnd: HWND?; message: UINT; wParam: WPARAM; lParam: LPARAM; time: DWORD; pt: POINT; }
         @[constant] WM_PAINT := 15;
         class User32 {
-            @[extern: "C", symbol: "GetMessageW"] msg GetMessageW: msg:[[pointer to: MSG]?] wnd: wnd:[HWND?] msgFilterMin: msgFilterMin:UINT msgFilterMax: msgFilterMax:UINT [BOOL];
+            @[extern: "C", symbol: "GetMessageW"] msg GetMessageW: msg:[[pointer to: MSG]?] wnd: wnd:[HWND?] msgFilterMin: msgFilterMin:UINT msgFilterMax: msgFilterMax:UINT -> BOOL;
         }
     }
 }

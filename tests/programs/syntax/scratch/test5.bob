@@ -23,7 +23,7 @@ class bob inherits Man {
 		name: string;
 	}
 
-	msg toString : t:int32 isFat:bool [string] {
+	msg toString : t:int32 isFat:bool -> string {
 		return "my name is " + name ;
 	}
 }

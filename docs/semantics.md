@@ -4,7 +4,7 @@ What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compi
 
 ## Programs and messages
 - An executable is a `program name, version { … }` unit with an `extends name { … }` block. Messages there are **class-side** and must be marked `@[static]`. Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call.
-- The entry point is `@[static] msg main: args:array [int32]` (or `msg main [int32]`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
+- The entry point is `@[static] msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
 - Messages are compiled to internal LLVM functions named `bob.<program>.<selector>`. The runtime calls `bobMain`, which the compiler generates.
 - **Parameters and `for` loop variables are read-only.** Assigning to them is `sema.assignToReadOnly`.
 - A message with a return type must return on every path (`sema.missingReturn`). `loop { }` without a `break` counts as returning.
@@ -65,8 +65,8 @@ An untyped literal takes its type from context: the declared type, the parameter
 
 ## Blocks (phase 3, escaping in phase 8)
 - **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`. Call it with `value`, `value:`, `value:value:` and so on.
-- **Types** are written in braces when needed, with the result in brackets: `{ int32, int32 [bool] }`, `{ int32 }` (no result), `{ [int32] }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it inside its result brackets: `msg adder: n:int32 [{ int32 [int32] }]`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
-- **Named block types.** `type Transform := { int32 [int32] };` names a shape, so `msg adder: n:int32 [Transform]` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { [int32] }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
+- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: n:int32 -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
+- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: n:int32 -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
 - **Inference.**
   - A message parameter typed plain `block` gets its type from how the body uses it. `f value: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
   - If the body doesn't pin it down (never invoked, or only in a cycle of messages), you get `sema.cannotInferBlock`, asking for the annotation.
@@ -74,18 +74,18 @@ An untyped literal takes its type from context: the declared type, the parameter
   - A local declared `b: block := …` takes its type from the initializer.
   - A bare `block` can't be a message's return type, a field type or `block?`, since nothing there can infer it (`sema.cannotInferBlock`, `sema.invalidOptional`).
 - **Capture by reference.** A block reads and writes the variables it uses from enclosing code directly, whether or not it escapes.
-- **Escaping (phase 8).** A block can be returned, stored in a class field (`onPress: { int32 [int32] };`, or optional `{ … }?`), stored in a local, and passed on. There's no `@[escaping]` annotation: escape is inferred by the same whole-program analysis that places objects on the stack (below).
+- **Escaping (phase 8).** A block can be returned, stored in a class field (`onPress: { int32 -> int32 };`, or optional `{ … }?`), stored in a local, and passed on. There's no `@[escaping]` annotation: escape is inferred by the same whole-program analysis that places objects on the stack (below).
   - A block whose value never outlives the frame that creates it keeps a **stack environment**: a record of pointers to the captured variables, with no allocation (`SemanticModel::stackBlocks`).
   - Any other block is a **heap closure**: a reference-counted object holding its captures. It escapes when it's returned (also from another block), stored in a field, passed to a message that keeps that parameter, passed to a block, captured by a heap closure, or assigned to a variable declared in another function or outside the loop that creates it. `SemanticModel::blockEscapes` records why.
   - A heap closure **copies** read-only captures (parameters, `self`, loop variables, `ifNotNil:` bindings) and retains them. A mutable variable it captures is **boxed**: it lives in a small heap object shared by the frame and every closure that captures it, so all of them see the same variable (`SemanticModel::boxedLocals`). A variable declared inside a loop gets a new box on each pass, so closures made in different passes don't share it.
   - Whatever a heap closure captures escapes with it: a captured object goes on the heap, a captured `self` or parameter counts as kept in the message's escape summary.
   - Blocks hold a reference, so a record can't have a block field (`sema.referenceInRecord`).
-  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: { int32 [int32] }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] x + 1 }`), and so does each element of a literal assigned to one.
+  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: { int32 -> int32 }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] x + 1 }`), and so does each element of a literal assigned to one.
     - A bare container can infer a block element type from the first block stored, as long as that block writes its parameter types (`later add: { [x: int32] x }`). Otherwise it's `sema.cannotInferBlock`.
     - A stored block escapes, so it's a heap closure. Its captures stay by reference.
     - The shape must be written out; bare `block` is `sema.invalidElementType`.
     - Blocks can't be keys or set elements (`sema.invalidKeyType`), can't use `includes:` (blocks have no `=`), and can't be fixed-array elements (`sema.invalidElementType`: a fixed array starts defaulted and a block has no default).
-    - Blocks match by shape, so every block of the same shape stands for one element type (`TypeTable::blockShape`): `array of: { int32 [int32] }` is one type wherever it's written, across modules too.
+    - Blocks match by shape, so every block of the same shape stands for one element type (`TypeTable::blockShape`): `array of: { int32 -> int32 }` is one type wherever it's written, across modules too.
   - A class field of block type with no initializer is **required**: the constructor message must pass it (`Button onPress: { … }`). A private one needs an initializer.
 - **Values and ARC.** A block value is `{function, environment}`, and block values are reference counted like strings: copying retains the environment, dropping it releases it. A stack environment carries the immortal flag, so those calls return at once, and a block that captures nothing has a null environment.
 - **Inlined messages.** These compile to plain branches and loops, with no closure:
@@ -169,7 +169,7 @@ There's no `new` (design §4.3a).
 - Records can't hold references (`sema.referenceInRecord`), since records are strictly data.
 
 **Protocols**
-- `@[protocol] class P { msg area [int32]; msg describe [int32] { … } }` declares required messages (no body) and defaults (body).
+- `@[protocol] class P { msg area -> int32; msg describe -> int32 { … } }` declares required messages (no body) and defaults (body).
 - No fields, no `new`, no class-side messages.
 - `@[protocol] class Q inherits P` refines P.
 - A conforming class must define every required message with exactly the declared signature (`sema.missingRequiredMessage`, `sema.overrideMismatch`). Defaults it doesn't define are adopted.
@@ -236,7 +236,7 @@ There's no `new` (design §4.3a).
   - When the class is named statically and the field name is a literal (`Rect class get: "w" of: r`), the same checks happen at compile time: `sema.unknownField` (no public field), `sema.reflectLevel` (the declaring class is below `introspect`) and `sema.typeMismatch`. The runtime lookup still runs, because `obj` might not be a `Rect`.
 - `c qualifiedName` is `"unit.Class"`: the declaring unit's dotted name, then the class name. It's `""` below `introspect`. Namespaces aren't analysed yet; when they are, they'll sit between the two.
 - **Invoke-level operations** need the class at `invoke`, and the program needs a `Reflector`:
-  - `msg main: r:Reflector [int32]` or `msg main: args:array reflector: r:Reflector [int32]`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
+  - `msg main: r:Reflector -> int32` or `msg main: args:array reflector: r:Reflector -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
   - When a program uses any of them, or imports a module whose interface says `reflector: "needed"`, and its main has no Reflector, that's `sema.reflectorRequired`. It's reported at the first such send, or at main when only a module needs it. A module or lib that uses them, or imports one that does, writes `reflector: "needed"` in its interface header.
   - Compile-time code can't use them (`sema.reflectorRequired`).
 - `c perform: "sel" on: obj` with zero to three `with:` arguments. The selector's colon count must match the arguments (`sema.blockArity` for a literal). The argument types are the expressions' own types, so an untyped `2` is an `int32`; write `2i64` for an int64 parameter. The result type comes from context. Without one, the message must return nothing.
@@ -412,7 +412,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 | Query | Result |
 |---|---|
 | `x meta size`, `x meta alignment` | `int64` bytes, as laid out on the target (a class gives its object size, header included) |
-| `x meta typeName` | `string`, e.g. `"Point"`, `"array of: int32"`, `"{ int32 [bool] }"` |
+| `x meta typeName` | `string`, e.g. `"Point"`, `"array of: int32"`, `"{ int32 -> bool }"` |
 | `x meta name` | the variable's, field's or type's name |
 | `x meta type` | the same information, for the type (so `self meta type fields` works) |
 | `T meta count` | members of an enum, elements of a fixed array, values of a subrange, fields of a record |
@@ -542,7 +542,7 @@ The model is Object Pascal's units (design §11.5).
 
 ## C functions (phase 9c, design §6.6)
 **Declaring**
-- `@[extern: "C"] msg name: a:T b:U [R];` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
+- `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
@@ -563,7 +563,7 @@ The model is Object Pascal's units (design §11.5).
 - A call to an import needs an unsafe region (`sema.unsafeRequired`). Compile-time code can't call one (`sema.invalidExtern`). Exports are called like any message.
 - The escape analysis treats C parameters as not keeping what they're given, so `x address` can be passed.
 
-**`cFunction { T… [R] }`**
+**`cFunction { T… -> R }`**
 - A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `[cFunction { … }]?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
@@ -672,7 +672,7 @@ The error is placed at the offending code and names the path, as in `tick: → l
 ## Freestanding programs (phase 9f, design §6.4)
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] { … }
+    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
     msg freePages: pages:[pointer to: uint8] count:uint64 { … }
     msg write: bytes:[slice of: uint8] stream:int32 { … }
     msg halt: reason:int32 { … }
@@ -709,7 +709,7 @@ buffer: array of: uint8 by: [0 to: 4095];
 n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
 spent := Clock nanosecondsToRun: { self work };
 
-msg load: path:string [int64] {
+msg load: path:string -> int64 {
     text := File readText: path;                              # a failure goes to the section
     return text codepoints count;
     error { [e] return e = IoError notFound ifTrue: { 0 } ifFalse: { -1 }; }
@@ -757,7 +757,7 @@ msg load: path:string [int64] {
 - **Other messages** on `Console`, `Clock` or a `File` are `sema.unknownMessage`, which lists the ones they understand.
 - **Freestanding** (`--profile=freestanding|uefi`):
   - `Console` writes through the `write:` hook, and `readLine` is always nil.
-  - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds [int64]`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
+  - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds -> int64`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
   - `File` is `sema.platformHosted`.
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
 - **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed:` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
@@ -815,7 +815,7 @@ t := io start: { file read };     # Task of: string
 class Stats {                                    # shareable: every field is @[atomic] or @[mutex]
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
-    msg hit [int64] { return hits add: 1; }
+    msg hit -> int64 { return hits add: 1; }
     msg note: k:string { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
 }
 ```
@@ -866,7 +866,7 @@ class Stats {                                    # shareable: every field is @[a
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
-@[static, async] msg total: values:[array of: int64] [int64] { … }
+@[static, async] msg total: values:[array of: int64] -> int64 { … }
 t := self total: numbers;     # Task of: int64
 sum := t wait;
 ```
@@ -1000,11 +1000,11 @@ sum := t wait;
 
 ## Error handling (design §5.6 item 4, stages 1–2)
 ```
-msg digit: n:int32 [int32] {
+msg digit: n:int32 -> int32 {
     if n < 0 { fail ParseError empty; }       # this message fails with ParseError
     return n;
 }
-msg sum: a:int32 with: b:int32 [int32] {
+msg sum: a:int32 with: b:int32 -> int32 {
     return (self digit: a) + (self digit: b);
     error { [e] return -1; }                    # every failure of the body comes here
 }
@@ -1087,13 +1087,13 @@ bob: error trace, oldest first:
 
 ## Contracts (design §5.6 item 3)
 ```
-msg push: v:int32 [int32] {
+msg push: v:int32 -> int32 {
     pre { before := items count; check that: v >= 0; }
     items add: v;
     return items count asInt32;
     post { [result] check that: items count = before + 1 because: "push adds one item"; }
 }
-msg pop [int32] {
+msg pop -> int32 {
     pre { check that: items isEmpty not; error { fail StackError empty; } }   # a guard
     return items removeLast;
 }
@@ -1132,14 +1132,14 @@ bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
 **Protocols and overrides** (design §5.6 item 3, decision 6):
 ```
 @[protocol] class Meter {
-    msg level [int32] { post { [r] check that: r >= 0; } }          # still a requirement
-    @[fails: MeterError] msg take: n:int32 [int32] {
+    msg level -> int32 { post { [r] check that: r >= 0; } }          # still a requirement
+    @[fails: MeterError] msg take: n:int32 -> int32 {
         pre { check that: n > 0; error { fail MeterError badAmount; } }
     }
 }
 class Gauge implements Meter {
-    msg level [int32] { return value; }                              # Meter's post runs here
-    msg take: n:int32 [int32] { … post { [r] check that: r < 1000; } }   # and may add a post
+    msg level -> int32 { return value; }                              # Meter's post runs here
+    msg take: n:int32 -> int32 { … post { [r] check that: r < 1000; } }   # and may add a post
 }
 ```
 - **A protocol message whose body holds only `pre`/`post` sections** is still a requirement (`MessageInfo::contractOnly`, `isRequired`), not a default: a class that conforms must implement it. A protocol default (a real body) may have a contract too.

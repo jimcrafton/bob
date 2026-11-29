@@ -6,11 +6,11 @@ import shapes, 2.0;
     record Point { a: int8; }
 
     extends app {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             p := geometry.Point x: -2 y: 5;

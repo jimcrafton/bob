@@ -465,11 +465,11 @@ struct PlatformHook {
 };
 
 const PlatformHook platformHooks[] = {
-    {"allocatePages:", "a", 'o', "msg allocatePages: count:uint64 [[pointer to: uint8]?]"},
+    {"allocatePages:", "a", 'o', "msg allocatePages: count:uint64 -> [pointer to: uint8]?"},
     {"freePages:count:", "pa", 'v', "msg freePages: pages:[pointer to: uint8] count:uint64"},
     {"write:stream:", "si", 'v', "msg write: bytes:[slice of: uint8] stream:int32"},
     {"halt:", "i", 'v', "msg halt: reason:int32"},
-    {"nanoseconds", "", 'n', "msg nanoseconds [int64]"},
+    {"nanoseconds", "", 'n', "msg nanoseconds -> int64"},
 };
 
 }

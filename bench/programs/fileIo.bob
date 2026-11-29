@@ -2,7 +2,7 @@
 program fileIo, 1.0.0
 {
     extends fileIo {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             path := "bobBenchFileIo.tmp";
             chunk: array of: uint8 by: [0 to: 65535];
             for i in 0 to: 65535 {

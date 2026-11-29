@@ -62,7 +62,7 @@ $LASTEXITCODE
   - That arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
 - **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The map goes into 8 pages reserved before the final `GetMemoryMap`.
 - **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries once more.
-- **The jump:** the entry address is written into a record with an optional `cFunction { uint64 [uint64] }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.
+- **The jump:** the entry address is written into a record with an optional `cFunction { uint64 -> uint64 }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.
 
 ## The handoff (BootInfo)
 Both programs declare the same record:

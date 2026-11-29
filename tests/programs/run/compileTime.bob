@@ -26,12 +26,12 @@ program compileTime, 0.1.0
     }
 
     extends compileTime {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         # The standard CRC-32 table (polynomial 0xEDB88320), built at compile time.
-        @[static] @[compiletime] msg crc32Table [array of: uint32] {
+        @[static] @[compiletime] msg crc32Table -> array of: uint32 {
             table: array of: uint32;
             for n in 0 to: 255 {
                 c := n asUInt32;
@@ -48,7 +48,7 @@ program compileTime, 0.1.0
         }
 
         # Ordinary messages can run at compile time too.
-        @[static] msg squaresUpTo: n:int32 [array of: int32] {
+        @[static] msg squaresUpTo: n:int32 -> array of: int32 {
             result: array of: int32;
             for i in 1 to: n {
                 result add: i * i;
@@ -56,14 +56,14 @@ program compileTime, 0.1.0
             return result;
         }
 
-        @[static] msg fib: n:int32 [int64] {
+        @[static] msg fib: n:int32 -> int64 {
             if n < 2 {
                 return n asInt64;
             }
             return (self fib: n - 1) + (self fib: n - 2);
         }
 
-        @[static] msg crc32: s:string [uint32] {
+        @[static] msg crc32: s:string -> uint32 {
             crc := 0xFFFFFFFFu32;
             for b in s bytes {
                 crc := (CRC_TABLE at: ((crc xor b asUInt32) and 255u32)) xor (crc shr 8);
@@ -71,7 +71,7 @@ program compileTime, 0.1.0
             return crc xor 0xFFFFFFFFu32;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             failures := failures + (self check: CRC_TABLE count = 256 and (CRC_TABLE at: 1) = 0x77073096u32 id: 1);
@@ -98,7 +98,7 @@ program compileTime, 0.1.0
             return failures;
         }
 
-        @[static] @[compiletime] msg fieldSummary [string] {
+        @[static] @[compiletime] msg fieldSummary -> string {
             parts: array of: string;
             for f in Packet meta fields {
                 parts add: f name + "@" + f offset printString + ":" + f size printString;

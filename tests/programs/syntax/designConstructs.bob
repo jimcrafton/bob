@@ -8,8 +8,8 @@ import core.collections, 2.0.0;
 {
     # 3.6 classes, protocols, records, extends
     @[protocol] class Shape {
-        msg area [real64];
-        msg describe [string] {
+        msg area -> real64;
+        msg describe -> string {
             return "shape with area " + self area printString;
         }
     }
@@ -31,29 +31,29 @@ import core.collections, 2.0.0;
             @[volatile] status: uint32;
         }
 
-        msg toString: t:int32 isFat:bool [string] {
+        msg toString: t:int32 isFat:bool -> string {
             return "my name is " + name;
         }
 
-        msg at: i:int64 put: value:int32 [int32] {
+        msg at: i:int64 put: value:int32 -> int32 {
             return value;
         }
 
-        msg pos [int32, int32] {
+        msg pos -> [int32, int32] {
             return x, y;
         }
 
-        msg stats [count: int32, label: string] {
+        msg stats -> [count: int32, label: string] {
             return 1, "one";
         }
 
-        msg sum: nums:[array of: int32] [int64] {
+        msg sum: nums:[array of: int32] -> int64 {
             total := 0;
             nums do: { [n] total := total + n; };
             return total;
         }
 
-        @[static] msg named: n:string [Bob] {
+        @[static] msg named: n:string -> Bob {
             b: Bob;
             b.name := n;
             return b;
@@ -63,7 +63,7 @@ import core.collections, 2.0.0;
             s print: name;
         }
 
-        msg area [real64] {
+        msg area -> real64 {
             return 0.0;
         }
     }
@@ -87,13 +87,13 @@ import core.collections, 2.0.0;
     }
 
     extends Point {
-        msg + other:Point [Point] {
+        msg + other:Point -> Point {
             return Point x: x + other.x y: y + other.y;
         }
     }
 
     extends Bob implements Printable {
-        msg shout [string] { return name; }
+        msg shout -> string { return name; }
     }
 
     # 4.6 enums, 4.7 subranges and named types
@@ -134,7 +134,7 @@ import core.collections, 2.0.0;
             p: pointer to: uint32;
         }
 
-        msg run: c:Color v:Value [int32] {
+        msg run: c:Color v:Value -> int32 {
             # 3.3 declarations
             x: int32;
             y: int32 := 4;

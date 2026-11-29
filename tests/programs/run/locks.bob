@@ -18,14 +18,14 @@ program locks, 0.1.0
         }
         msg hit { hits add: 1; }
         msg addApples: n:int64 { totals use: { [t] t.apples := t.apples + n; }; }
-        msg apples [int64] { return totals use: { [t] t.apples }; }
+        msg apples -> int64 { return totals use: { [t] t.apples }; }
         msg see: key:string { seen use: { [d] d at: key put: (d at: key ifAbsent: { 0 }) + 1; }; }
-        msg seen: key:string [int64] { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
+        msg seen: key:string -> int64 { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
         msg push: n:int64 { queue use: { [q] q add: n; }; }
         # Parks until a value is there; every release wakes it to look again.
-        msg take [int64] { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
+        msg take -> int64 { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
         # Leaving with `return` still unlocks.
-        msg firstOver: limit:int64 [int64] {
+        msg firstOver: limit:int64 -> int64 {
             queue use: { [q]
                 for v in q {
                     if v > limit {
@@ -35,12 +35,12 @@ program locks, 0.1.0
             };
             return -1;
         }
-        msg queued [int64] { return queue use: { [q] q count }; }
-        msg claim [bool] { return flag compare: false swap: true; }
-        msg flagged [bool] { return flag; }
-        msg start [Phase] { return phase exchange: Phase busy; }
-        msg phaseNow [Phase] { return phase; }
-        msg countDown [uint32] { return left subtract: 1; }
+        msg queued -> int64 { return queue use: { [q] q count }; }
+        msg claim -> bool { return flag compare: false swap: true; }
+        msg flagged -> bool { return flag; }
+        msg start -> Phase { return phase exchange: Phase busy; }
+        msg phaseNow -> Phase { return phase; }
+        msg countDown -> uint32 { return left subtract: 1; }
     }
 
     # The most tasks inside at once, with a compare:swap: loop.
@@ -59,15 +59,15 @@ program locks, 0.1.0
             }
         }
         msg leave { now subtract: 1; }
-        msg mostAtOnce [int64] { return most; }
+        msg mostAtOnce -> int64 { return most; }
     }
 
     extends locks {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg spin: n:int64 [int64] {
+        @[static] msg spin: n:int64 -> int64 {
             total: int64 := 0;
             for i in 1 to: n {
                 total := (total + i) % 1000003;
@@ -75,7 +75,7 @@ program locks, 0.1.0
             return total;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             stats: Stats;
 

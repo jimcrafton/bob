@@ -58,7 +58,7 @@ check(str(parser.message("strict:").failure) == "Problem", "strict: converts it 
 check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is a failureHandler send")
 
 # Diagnostics come with stable codes and positions.
-bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array [int32] { return "x"; } } }')
+bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array -> int32 { return "x"; } } }')
 check(not bad.ok and bad.diagnostics[0].code == "sema.typeMismatch" and bad.diagnostics[0].line == 1, "a type error")
 
 # A module and the program that imports it: imports are found next to the source.

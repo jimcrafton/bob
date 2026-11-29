@@ -3,9 +3,9 @@
 program trapWaitOnOwnQueue, 0.1.0
 {
     @[shareable] class Job {
-        @[async] msg step [int64] { return 1; }
+        @[async] msg step -> int64 { return 1; }
         # The compiler sees a direct wait; one through a container is caught when it runs.
-        msg run [int64] {
+        msg run -> int64 {
             pending: array of: [Task of: int64];
             pending add: self step;
             return (pending at: 0) wait;
@@ -13,7 +13,7 @@ program trapWaitOnOwnQueue, 0.1.0
     }
 
     extends trapWaitOnOwnQueue {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             job: Job;
             return job run asInt32;
         }

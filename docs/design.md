@@ -43,9 +43,9 @@ Non-goals (for now)
 | Area | scratch-lang state | Carry forward / change |
 |---|---|---|
 | Lexer/Parser | Hand-written recursive descent, ~5k lines | Keep the hand-written approach and rewrite it cleanly for the revised grammar |
-| Grammar | `program`/`lib`/`module` + version, `namespace`, `class`/`record`/`extends`, `public`/`private` scope blocks, `@[flags]`, `msg` declarations, `[T]` return types, `#` comments, `#{ }#` block comments, `:=` | Keep almost all of it (see §3) |
+| Grammar | `program`/`lib`/`module` + version, `namespace`, `class`/`record`/`extends`, `public`/`private` scope blocks, `@[flags]`, `msg` declarations, `[T]` return types (now `-> T`, §3.6), `#` comments, `#{ }#` block comments, `:=` | Keep almost all of it (see §3) |
 | Keyword sends | `f add: 3 @num2: 5` | Drop the `@` and use Smalltalk-style keyword tokens (see §3.4) |
-| Entry point | `extends <program> { @[static] msg main: args:array [int32] }` | Keep |
+| Entry point | `extends <program> { @[static] msg main: args:array -> int32 }` | Keep |
 | Runtime | C API (`Runtime_*`), no CRT, kernel32/user32/shell32 only, own `memset`/`memcpy`, `_fltused`, `/GS-`, custom entry point | Keep the strategy. Remove `<functional>`/`<string>` from the runtime (they drag in the CRT/STL). Add `__chkstk`, `memmove`, `memcmp` |
 | Type descriptors | `Runtime_TypeDescriptor` enum, duplicated in compiler and runtime | Generate one shared header for both sides |
 | Containers | Type-erased arrays/hashtables/dictionaries keyed by type descriptor | Keep type-erased runtime containers. The compiler infers element types and passes stride/type info (§4.5) |
@@ -168,7 +168,7 @@ case c of {                    # Pascal case, see 4.6
 
 **What stays as messages.**
 - **Blocks as values**: `{ [p1, p2] statements }`, with parameter types inferred from the expected block type or written explicitly (`{ [i: int32] … }`).
-  **[Decided 2026-11-27]** Block parameters are a bracketed, comma-separated list at the start of the literal, written like a named tuple (`[count: int32, name: string]`) and a message's `name:Type` parameters. This replaces Smalltalk's `{ :p1 :p2 | … }`: `|` carries C's bitwise-or history, and with bitwise operators now words (§3.2) the separator was its last use, so `|` is gone from the language. A block without parameters has no brackets (`{ x := 1; }`), and `{ [] … }` is an error. The old form is `parse.oldBlockParameters` with the new spelling. Trade-off accepted: in a block *type* `[R]` is the result (`{ int32 [int32] }`), as in a message declaration, while in a block *literal* the leading brackets are the parameters. The parser always knows which it's reading; a block literal whose first statement is an array literal parenthesises it. Rejected: `in` (Swift), a new word such as `do`, nested braces `{ {e} … }` (ambiguous with a statement group holding `e`), and a separate parameter block `{ e } { … }` (looks like two blocks).
+  **[Decided 2026-11-27]** Block parameters are a bracketed, comma-separated list at the start of the literal, written like a named tuple (`[count: int32, name: string]`) and a message's `name:Type` parameters. This replaces Smalltalk's `{ :p1 :p2 | … }`: `|` carries C's bitwise-or history, and with bitwise operators now words (§3.2) the separator was its last use, so `|` is gone from the language. A block without parameters has no brackets (`{ x := 1; }`), and `{ [] … }` is an error. The old form is `parse.oldBlockParameters` with the new spelling. Trade-off accepted at the time: in a block *type* `[R]` was the result (`{ int32 [int32] }`), as in a message declaration, while in a block *literal* the leading brackets are the parameters. **Replaced 2026-11-29:** results are written `-> R` everywhere (§3.6), so a block type is `{ int32 -> int32 }` and inside braces brackets only ever mean a literal's parameters. A block literal whose first statement is an array literal still parenthesises it. Rejected: `in` (Swift), a new word such as `do`, nested braces `{ {e} … }` (ambiguous with a statement group holding `e`), and a separate parameter block `{ e } { … }` (looks like two blocks).
 - **Block-taking library messages**: `items do: { [e] … }`, `collect:`, `select:`, `1 to: 10 do: { … }`. These are ordinary messages any class can implement. For built-in collections with a literal block, the compiler inlines them.
 - **Value-producing conditionals**: `m := (a > b) ifTrue: { a } ifFalse: { b };` is an ordinary message on `bool`.
 - **User-defined control abstractions**: error blocks (`onError:`), thread blocks (`fork`) and the like (§5.6).
@@ -189,11 +189,11 @@ class Bob inherits Man implements Printable {
         name: string;
     }
 
-    msg toString: t:int32 isFat:bool [string] {      # selector toString:isFat:
+    msg toString: t:int32 isFat:bool -> string {     # selector toString:isFat:
         return "my name is " + name;
     }
 
-    @[static] msg named: n:string [Bob] {            # class-side message
+    @[static] msg named: n:string -> Bob {           # class-side message
         b: Bob;
         b.name := n;      # field access; allowed only inside the class
         return b;
@@ -206,20 +206,36 @@ record Point {
 }
 
 extends Point {
-    msg plus: other:Point [Point] {
+    msg plus: other:Point -> Point {
         return Point x: x + other.x y: y + other.y;
     }
 }
 ```
 - `extends T { … }` adds messages to an existing type, Swift-style (§4.8).
-- Message declaration keeps the scratch-lang/plan form: `msg firstKeyword: p1:T1 kw2:T2 [Ret]`. The first keyword names the message; later parameter names *are* the keyword labels. Selector = `firstKeyword:kw2:`.
+- Message declaration keeps the scratch-lang/plan form: `msg firstKeyword: p1:T1 kw2:T2 -> Ret`. The first keyword names the message; later parameter names *are* the keyword labels. Selector = `firstKeyword:kw2:`.
   **[Decided]** A later parameter can optionally rename itself with `label: name:Type`. The label goes into the selector, and the body uses the name:
   ```
-  msg at: i:int64 put: value:T [T] { ... }      # selector at:put:, body uses i and value
-  msg toString: t:int32 isFat:bool [string]     # compact form, still valid
+  msg at: i:int64 put: value:T -> T { ... }     # selector at:put:, body uses i and value
+  msg toString: t:int32 isFat:bool -> string    # compact form, still valid
   ```
   Parsing: after a keyword token in a message declaration, a second keyword token (`value:`) means "rename". A type name means "compact". Parameter names must be unique within a declaration.
-- Return type: `[T]`. Multiple returns: `[int32, string]`. Named: `[count: int32, name: string]`.
+- **Result type: `-> T`.** **[Decided and built 2026-11-29; replaces `[T]`]**
+  ```
+  msg size -> int32 { … }
+  msg + other:Point -> Point { … }
+  msg names -> array of: string { … }              # a full type, spelled as for a local
+  msg buf -> [pointer to: uint8]? { … }            # brackets only group
+  msg pos -> [int32, int32] { … }                  # several results: a tuple
+  msg pair -> [count: int32, name: string] { … }   # named tuple
+  msg reset { … }                                  # no arrow, no result
+  ```
+  - The result follows the selector after `->`. It's a full `type`, the same spelling as a local's, and runs up to the body's `{` or the `;` of a bodiless message (protocol requirement, C import).
+  - Brackets after `->` are only grouping or a tuple. Several results always need them (`-> [int32, string]`, never `-> int32, string`).
+  - Block types and C function types use the same arrow (§5.5, §6.6): `{ int32 -> int32 }`, `{ -> int32 }`, `cFunction { int32 -> int32 }`.
+  - **Why.** `[ ]` had too many jobs: array literals, block parameters, grouping, tuples and results. Inside braces `[x]` was the parameters in a block literal but the result in a block type, and results nested as `[[pointer to: uint8]?]`. Now brackets never mark a result.
+  - **Why `->`.** It reads as "returns" in C++11 trailing return types, Rust, Swift, Python and TypeScript, and before that in ML and Haskell. bob has no `->` in expressions (pointer fields use `q.id`), so it can't be read as C's member access. In expressions `-` followed by `>` is never valid today, so the new token breaks nothing.
+  - **Rejected:** `^T` (it's Smalltalk's return statement, and bob already has `return`); keeping `[T]` and only dropping the redundant outer pair (doesn't fix the block-type collision).
+  - **Migration:** the old `[T]` result is `parse.oldResultType`, showing the new spelling. The old form still parses into the same tree, and the diagnostic carries its exact range, so a rewrite can be driven by the parser. The interface writer and bobimport write the new form, so `.bobi` files and generated modules follow on their own. On 2026-11-29 every `.bob` file in the repository was converted from the parser's diagnostics, and the bob code inside the C++ tests and the docs by a checked text rewrite. A few deliberate old spellings remain: the old-form parser tests, the history notes in this document and `grammar.md`, and the syntax review.
 - `#p.x := 100;` from the plan becomes `p.x := 100;`. Records allow direct field access. Classes only allow it from inside the class (outside, you go through accessor messages, which the compiler synthesises and inlines).
 
 ### 3.7 Attributes
@@ -234,11 +250,11 @@ import core.io;
     class Counter {
         private { count: int64; }
         msg increment { count := count + 1; }
-        msg count [int64] { return count; }
+        msg count -> int64 { return count; }
     }
 
     extends hello {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             c: Counter;
             for i in 1 to: 10 {
                 c increment;
@@ -266,7 +282,7 @@ import core.io;
     ```
     @[overflow: wrap] module kernel.mm, 0.1.0 { ... }
     h := @[overflow: wrap] (h * 31 + c);
-    @[overflow: trap] msg allocSize: n:uint64 [uint64] { return n * 16; }
+    @[overflow: trap] msg allocSize: n:uint64 -> uint64 { return n * 16; }
     ```
   - Division by zero always traps, in every mode. Signed `MIN / -1` traps under `trap`, gives `MIN` under `wrap`, and gives `MAX` under `saturate`.
 - No implicit narrowing. Widening int→int is implicit only when lossless. int↔real conversion is always explicit (`x asReal64`).
@@ -337,15 +353,15 @@ r := q copy;                     # a shallow copy (then `init`); always on the h
 There's no separate `protocol` keyword. A protocol is a class marked `@[protocol]`:
 ```
 @[protocol] class Shape {
-    msg area [real64];                      # no body: required, every implementer provides it
-    msg describe [string] {                 # body: default implementation
+    msg area -> real64;                      # no body: required, every implementer provides it
+    msg describe -> string {                 # body: default implementation
         return "shape with area " + self area printString;
     }
 }
 
 class Circle implements Shape, Printable {  # any module may do this
     private { r: real64; }
-    msg area [real64] { return 3.14159 * r * r; }
+    msg area -> real64 { return 3.14159 * r * r; }
 }
 ```
 Rules:
@@ -373,13 +389,13 @@ a := [1, 2, 3];              # local: from the literal → int32
 b: array;                    # local: from first use
 b add: "hi";                 #   → string
 
-msg sum: nums:array [int64] {           # parameter: the message is specialised per element
+msg sum: nums:array -> int64 {           # parameter: the message is specialised per element
     total := 0;                          # type used at its call sites (checked per use)
     nums do: { [n] total := total + n; };
     return total;
 }
 
-msg names [array] { ... }               # return: from the return statements
+msg names -> array { ... }               # return: from the return statements
 
 class Inventory {
     private { items: array; }           # field: from the class's own messages
@@ -406,11 +422,11 @@ h: hashtable keys: int32 values: Part;
   Element-type specialisation (`msg sum: nums:array`) applies *only* to the built-in containers. It isn't a general mechanism.
   - **[Decided in phase 6: keep the plan, build it as its own step after phase 6]** For user-written containers, the planned answer is **type-returning compile-time messages** (Zig-style), not generic syntax. They are needed because kernels and drivers depend on custom containers: ring buffers, intrusive lists, slab pools, fixed-capacity arrays, and `Mutex`/`Atomic` wrappers that own the data they guard. The alternatives are duplicated code, protocols (dynamic dispatch, and impossible for records), or raw pointers (giving up memory safety).
     ```
-    @[compiletime] msg RingBuffer of: T:type [type] {
+    @[compiletime] msg RingBuffer of: T:type -> type {
         return class {
             private { items: array of: T; head: uint32; tail: uint32; }
             msg push: v:T { ... }
-            msg pop [T?] { ... }
+            msg pop -> T? { ... }
         };
     }
     q: RingBuffer of: Packet;     # an ordinary compile-time keyword send that yields a class
@@ -521,8 +537,8 @@ sector: array of: uint8 by: [0 to: 511];    # fixed-size, index type 0..511
 **[Decided] Grouping in type positions uses `[ ]` only.** With one entry it groups, and with several it forms a tuple. Parentheses aren't allowed in type positions (`by: (0 to: 511)` is an error suggesting `[0 to: 511]`), so types and values look different at a glance:
 ```
 grid: array of: [array of: real32 by: [0 to: 7]] by: [0 to: 7];
-msg pos [int32, int32] { ... }       # tuple
-msg ok [bool] { ... }                # single entry = just bool
+msg pos -> [int32, int32] { ... }    # tuple
+msg buf -> [pointer to: T]? { ... }  # single entry = just grouping
 ```
 In expressions, `[ ... ]` is still an array literal: `r := [0 to: 511];` is an array holding one interval.
 
@@ -542,11 +558,11 @@ self mapPage: virt to: phys;        # swapping VirtAddr and PhysAddr arguments i
 ### 4.8 Extensions **[Decided and built 2026-11-28]**
 `extends T { … }` adds messages to a type after it's declared, as Swift extensions do:
 ```
-extends Size   { msg area [int32] { return w * h; } }          # a record: fields by name
-extends string { msg shout [string] { return self + "!"; } }   # self is the value
-extends int32  { msg squared [int32] { return self * self; } }
-extends Suit   { msg isRed [bool] { return self = Suit hearts or self = Suit diamonds; } }
-extends Meters { @[static] msg zero [Meters] { return Meters fromValue: 0; } }
+extends Size   { msg area -> int32 { return w * h; } }          # a record: fields by name
+extends string { msg shout -> string { return self + "!"; } }   # self is the value
+extends int32  { msg squared -> int32 { return self * self; } }
+extends Suit   { msg isRed -> bool { return self = Suit hearts or self = Suit diamonds; } }
+extends Meters { @[static] msg zero -> Meters { return Meters fromValue: 0; } }
 extends Counter { msg bumpTwice { self bump; self bump; } }    # a class of an imported module
 
 "hi" shout;   (Size w: 3 h: 4) area;   Meters zero;
@@ -636,7 +652,7 @@ Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`seal
 - Non-escaping literal blocks (the vast majority) are inlined or lowered to a local function plus a frame pointer, with zero allocation.
 - Escaping blocks are ARC-managed closure objects (function pointer + captured context). Escape is inferred from the parameter type: `@[escaping]` on block parameters, Swift-style.
 - **[Decided, built in phase 3]**
-  - **Block types** are written in braces, like the blocks they describe, with the result in brackets as in a message declaration's `[R]`: `{ int32, int32 [bool] }`, `{ int32 }` (no result), `{ [int32] }` (no parameters), `{ }` (neither). **[Decided 2026-11-27]**, replacing `[block takes: [T, …] returns: R]`; the old form is `sema.invalidBlockType` with the new spelling. `|` and `->` were ruled out. A shape can be named, `type Transform := { int32 [int32] };`, and a named block type is always an alias because blocks match by shape.
+  - **Block types** are written in braces, like the blocks they describe, with the result after `->` as in a message declaration: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither). **[Decided 2026-11-27]**, replacing `[block takes: [T, …] returns: R]`; the old form is `sema.invalidBlockType` with the new spelling. The result was first written in brackets (`{ int32 [bool] }`), with `|` and `->` ruled out; **[Decided 2026-11-29]** it moves to `->` with message results (§3.6). A shape can be named, `type Transform := { int32 -> int32 };`, and a named block type is always an alias because blocks match by shape.
   - **Bare `block` parameters are inferred from how the message body uses them**, and the message is compiled once. That's option A, chosen over per-call-site specialisation, which would be generics in disguise. The annotation is only needed when the body doesn't pin the type down.
   - **`return` is allowed only inside inlined blocks**, so nothing ever unwinds the stack.
 - **[Built in phase 8] Escaping closures.**
@@ -658,7 +674,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
    - whether a block with no captures is guaranteed to be a plain C function pointer, which matters for callbacks and interrupt vectors. **[Decided, §6.6]** yes, where a `cFunction` is expected.
 3. **Pre- and post-condition blocks.** Optional per message, design-by-contract style. Sketch only:
    ```
-   msg pop [int32]
+   msg pop -> int32
        pre  { items isEmpty not }
        post { [result] items count = (old items count) - 1 }
    {
@@ -741,7 +757,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
         - Not chosen: `try`/`?` at each send that passes a failure on, several typed `onError:` blocks, a switch over an error union.
      4. **Where they're written: inside the message body, as sections** (the user's design). `pre { … }`, `post { … }` and `error { [e] … }` are sections of the body, at its top level, each at most once:
         ```
-        msg load: path:string [Config]
+        msg load: path:string -> Config
         {
             pre { path isEmpty not }
 
@@ -832,13 +848,13 @@ Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a s
 #### Freestanding hooks **[Decided 2026-11-28, built in phase 9f]**
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] { … }   # nil → "out of memory" trap
+    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }   # nil → "out of memory" trap
     msg freePages: pages:[pointer to: uint8] count:uint64 { … }
     msg write: bytes:[slice of: uint8] stream:int32 { … }                    # traps' messages, leak reports
     msg halt: reason:int32 { … }                                              # after a trap
 }
 extends hello {
-    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] { … }
+    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }
 }
 ```
 **Decisions**
@@ -873,12 +889,12 @@ The guiding requirement was **reliability first, then understandability**. The d
     apic.eoi := 0;                       # exactly one 32-bit volatile store
 }
 
-@[unsafe] msg firstEntry: table:[pointer to: Table]? [uint32] {
+@[unsafe] msg firstEntry: table:[pointer to: Table]? -> uint32 {
     table ifNil: { return 0; };
     return table.entries contents;       # non-null inside, checked once
 }
 
-msg sum: frame:Frame [uint32] {
+msg sum: frame:Frame -> uint32 {
     raw: pointer to: uint8 := @[unsafe] (frame address asPointer);
     bytes := @[unsafe] (raw slice: frame meta size);
     total: uint32 := 0;
@@ -934,10 +950,10 @@ Left out for now: pointers that may legitimately hold address 0 (Zig's `allowzer
 
 ### 6.6 C functions and C function pointers **[Decided 2026-11-27, built in phase 9c]**
 ```
-type CompareFn := cFunction { [pointer to: int32], [pointer to: int32] [int32] };
+type CompareFn := cFunction { [pointer to: int32], [pointer to: int32] -> int32 };
 
 class Kernel {
-    @[extern: "C"] msg GetStdHandle: which:uint32 [uintptr];               # import: no body
+    @[extern: "C"] msg GetStdHandle: which:uint32 -> uintptr;               # import: no body
     @[extern: "C", symbol: "qsort"] msg sort: base:[pointer to: int32] count:uintptr size:uintptr by:CompareFn;
 }
 
@@ -947,7 +963,7 @@ class Kernel {
 }
 
 extends hello {
-    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] { … }   # export: has a body
+    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }   # export: has a body
 }
 ```
 
@@ -956,7 +972,7 @@ extends hello {
 2. **Exports are the same declaration with a body**: the message is also defined under its C name with the C ABI (UEFI's `efi_main` in 9f). bob code calls it like any message.
 3. **Every call to an imported C function needs `@[unsafe]`**, because the compiler can't check the declaration against the real function, and a mismatch is silent memory corruption. Safe APIs are bob wrappers.
 4. **Only C types cross** (`sema.notCType`): integers, reals, `bool` (C `_Bool`), `char`, enums, records of plain data (C layout), pointers, C functions, and optional pointers and C functions (nil is 0). Not classes, strings, containers, blocks, slices or other optionals; a slice is passed as `s pointer` and `s count`.
-5. **`cFunction { T… [R] }` is a C function pointer**: the block-type shape behind a word, so it can't be mistaken for an ARC closure. It's never null; `[cFunction { … }]?` is the nullable one. A record field or fixed-array element must be the optional one. A named cFunction type is an alias, like a named block type. It's called with `value:` inside `unsafe`.
+5. **`cFunction { T… -> R }` is a C function pointer**: the block-type shape behind a word, so it can't be mistaken for an ARC closure. It's never null; `[cFunction { … }]?` is the nullable one. A record field or fixed-array element must be the optional one. A named cFunction type is an alias, like a named block type. It's called with `value:` inside `unsafe`.
 6. **A block literal that captures nothing becomes a cFunction** where one is expected (Swift's `@convention(c)`). Using a local, a parameter or `self` from around it is `sema.cFunctionCaptures`; it may use constants and send class-side messages. Code is never freed, so a callback C keeps can't dangle. Per-call state goes through the C API's context pointer. This answers §5.6's question about capture-free blocks.
 7. **Nothing unwinds across the boundary**: bob has no exceptions and traps end the process, so Rust's `C-unwind` problem (RFC 2945) doesn't arise.
 8. **Pointers passed to C are assumed not kept**: passing `x address` to a C parameter is allowed (the escape analysis treats C parameters as not keeping it). Keeping it would be the C side's obligation, which the `unsafe` call accepts.
@@ -1308,7 +1324,7 @@ c qualifiedName                     // "ui.Button" (introspect)
 - **[Decided] Records, not names.** `c fields` gives the same `FieldMeta` that compile-time `T meta fields` (§8.3) gives, so one type serves both, and a property inspector gets a field's type and offset without a second query. `c messages` gives a `MessageMeta` per message. **[Built in phase 8b]**
 - **Typing at the call site.** `get:of:` and `perform:` take their argument types from the argument expressions and their result type from context (the declared variable, the parameter it's passed to). It's checked against the stored signature at runtime and traps on a mismatch. When the selector is a literal and the class is known statically, the check is done at compile time instead.
 - **[Decided] Qualified names.** `Class named:` takes the fully qualified name, the declaring unit's dotted name then the class (`"kernel.mm.Allocator"`). Once namespaces are analysed, they'll sit between the two. A bare name works when exactly one class in the program has it; when it's ambiguous or unknown the result is nil. **[Built in phase 8c]**
-- **The Reflector is a build-time switch.** Code that *acts* through reflection (`perform:`, `set:of:to:`, `new`, `Class named:`) only links into a program whose `main` declares a `Reflector` parameter (`msg main: r:Reflector [int32]` or `msg main: args:array reflector: r:Reflector [int32]`). A module that uses them records it in its interface, so a program can see what a library needs and refuse it. Reading (`identity`, `introspect`) needs nothing.
+- **The Reflector is a build-time switch.** Code that *acts* through reflection (`perform:`, `set:of:to:`, `new`, `Class named:`) only links into a program whose `main` declares a `Reflector` parameter (`msg main: r:Reflector -> int32` or `msg main: args:array reflector: r:Reflector -> int32`). A module that uses them records it in its interface, so a program can see what a library needs and refuse it. Reading (`identity`, `introspect`) needs nothing.
 - `obj isOnStack` (bool) is a query on the object, not on its class: whether escape analysis put it in a stack frame.
 - Reflection is the main consumer of Tier-3 dispatch (`bob_msgSend`) and the tracked allocator metadata.
 - **[Decided]** There are no symbol literals. Selectors and names are passed to reflection as strings: `obj respondsTo: "toString:isFat:"`, `r perform: "count" on: obj`. When the argument is a string literal, the compiler validates it at compile time and pre-interns the selector, so it costs the same as a symbol. Non-literal strings are interned at runtime.
@@ -1379,7 +1395,7 @@ Tasks run: { [group]                               # structured: waits for every
     for c in chunks { group start: { self crunch: c }; }
 };
 
-@[async] msg fetch: url:string [string] { … }     # sending it starts it and answers a Task
+@[async] msg fetch: url:string -> string { … }     # sending it starts it and answers a Task
 @[shareable] class Cache { … }                     # its messages run one at a time; other tasks' sends queue
 
 class Stats {
@@ -1543,7 +1559,7 @@ import core, 1.0;
         class Shape { … }
         @[constant] ORIGIN := Point x: 0 y: 0;
         extends geometry {
-            @[static] msg distance: a:Point to: b:Point [real64] { … }
+            @[static] msg distance: a:Point to: b:Point -> real64 { … }
         }
     }
     implementation {                  # invisible outside (optional: unsectioned items count too)
@@ -1617,8 +1633,8 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 | 5 ✅ | Built-ins: `string` (UTF-8, views, conversions), `array`, `dictionary`, `hashtable`, `set` with element-type inference and inferred unions, COW | String/collection test suite incl. grapheme cases. **Done 2026-11-27:** enums (ordinal messages, `fromValue:`, enum sets as bitmasks, exhaustive `case`), subranges (checked in, free out), distinct and `@[alias]` named types, optionals of every value type; immutable ARC strings with byte/codepoint/grapheme views (UAX #29 tables from Unicode 16.0 via `tools/unicodegen`, all of `GraphemeBreakTest.txt` passes), conversions and `printString`; COW `array`, `dictionary`, `hashtable`, `set`, fixed arrays indexed by enums or subranges; element types inferred from literals and first stores; mixed literals give a shared class/protocol or a closed union (`case`, `ifKindOf:do:`, `printString`; unions removed again on 2026-11-27, §4.5); `main:` gets real `args`. 166/166 tests (Release; no Debug LLVM on the build machine); run programs leak-free at -O0 and -O2. Rules as built: `docs/semantics.md`. Not done yet: per-call-site specialisation of `nums:array` parameters (an annotation is required), opaque string indices and slicing, normalisation/case mapping, `select:`/`collect:`, shortest round-trip real printing |
 | 6 ✅ | Compile-time execution via ORC; `compiler` object; `meta`; static asserts; constant tables. Revisit type-returning compile-time messages under the §4.5 leash rules | Compile-time CRC table and layout asserts work; decision made on `RingBuffer of: T`. **Done 2026-11-27:** unit-level constants (always compile-time, dependency-ordered, embedded as read-only data), `@[compiletime]` messages, expressions and blocks, the `compiler` object (`error:`/`warning:`/`note:` at the sending line), `meta` (size, alignment, typeName, name, type, count, members, elementType, fields), compile-time code JIT compiled with ORC against the hosted runtime (`bobrtHosted`), traps and endless loops reported as compile errors, layout rules shared by `meta` and checked against LLVM. A CRC-32 table generated at compile time checks `"123456789"`, and record layout asserts fail compilation at the asserting line. `RingBuffer of: T`: leash rules confirmed, built as a separate step after this phase. Not yet: compile-time unrolling and splicing over `meta fields`, `compiler target`/`readFile:`, synthesising messages and classes |
 | 7 ✅ | Modules/libraries: interface files, imports, separate compilation, versioning | Multi-module program with a static lib. **Done 2026-11-27:** the Object Pascal unit model (§11.5): `interface { }` / `implementation { }` sections, `bobc` builds a module or lib into a `.lib` (or `-c` `.obj`) plus a generated `.bobi` interface (bob syntax, no bodies, types and constants written out, escape summaries), imports found next to the source or on `--module-path=`, transitive, with semver checks and Pascal-style interface fingerprints (`recompile X`), unqualified names with module qualification on a clash, cross-module direct, vtable and protocol dispatch, stack placement and compile-time code through imported code. A program built from a module and a static lib passes; implementation-only changes keep the fingerprint. Not yet: `extends` on imported classes, dictionary constants in interfaces, dynamic libraries |
-| 8 ✅ | Reflection levels + Reflector capability; escaping closures; `weak`/`unowned`; a runtime query for whether an object is on the stack or the heap (a separate header flag bit, since string literals are immortal too) | Reflection tests per level, including denied access. **Done 2026-11-27, part 1:** escaping closures (inferred escape, stack environments vs ARC heap closures, shared boxes for mutable captures, block fields/results/optionals; block types later rewritten as `{ T [R] }`), `@[weak]`/`@[unowned]` fields and variables (zeroing weak, trapping unowned, weak counts in the header), the header's stack flag and `bobObjectIsOnStack`, all across modules; 195/195 tests in Debug and Release. **Part 2:** itable dispatch for protocol sends (`docs/proposals.md` §2, Stage 1): read-only witness tables per class and protocol, protocol messages may return records, `bob_msgSend` kept for reflection only, reaching messages through selector-dropping thunks (§2 Stage 2: instance messages take `(self, args…)`); as fast as a vtable send with one receiver, a tie with `bob_msgSend` when polymorphic; 200/200 tests. **Part 3 (8a):** reflection levels (`none`, `identity`, `introspect` default, `invoke`) per class, per unit and capped by `--reflect-max`; `Class` values (`obj class`, `Button class`, `name`, `superclass`, `isKindOf:`, `respondsTo:`, `=`); `obj isOnStack`; method-table thunks only at `invoke`; 204/204 tests. **Part 4 (8b):** per-class introspection tables (`BobClassMeta`) from `introspect`; `c fields` (the same `FieldMeta` as `T meta fields`, which now also works outside compile-time code), `c messages` (`MessageMeta` with signatures), `c protocols`, `c get:of:` typed by context and checked at compile time or at runtime (trap `reflection mismatch`); 207/207 tests. **Part 5 (8c):** `perform:on:with:…` (signature-checked, dispatched from the object's own class through the `.msgSend` thunks), `set:of:to:`, `c new`, `Class named:` (qualified or unique bare names; a program-wide registry built by the linker from the `.bobcls$m` COFF section), `c qualifiedName`, the `Reflector` on `main` (`sema.reflectorRequired`; modules record `reflector: "needed"` in their interface); 216/216 tests. **Part 6:** containers of blocks (array elements, dictionary/hashtable values; parameter types from the element type; one element type per block shape; not keys, set elements or fixed-array elements); 220/220 tests. Phase 8's planned work is complete |
-| 9 (in progress) | Systems profile: `unsafe`, pointers, volatile, packed/align, inline asm, freestanding target | Boots a UEFI "hello" or a minimal kernel under QEMU. **Part 1 (9a), 2026-11-27:** pointers per §6.5: non-null `pointer to: T`, `volatilePointer to: T`, optional `[pointer to: T]?`, bounds-checked `slice of: T`, `@[unsafe]` regions, `address`/`contents`/`p.x`/`advancedBy:`/`asPointer`/`slice:`, checked conversions (trap `invalid pointer`), frame-bound pointers checked by the escape analysis (`sema.pointerEscapes`); 229/229 tests. **Part 2 (9b):** `@[align: n]` (powers of two up to 4096) on records, record fields and variables; C layout, checked against LLVM; more than 16 bytes rejected where storage is heap (`sema.alignTooLarge`); not combined with `@[packed]` yet; 233/233 tests. **Bracketed block parameters** `{ [a, b] … }` replace `{ :a :b | … }` (§3.5); 235 tests. **Part 3 (9c):** `@[extern: "C"]` imports (bodiless messages, calls need `unsafe`) and exports, `@[symbol:]`, C types only, `cFunction { T [R] }` from capture-free block literals, Windows x64 C ABI for records (§6.6); 239/239 tests. **Part 4 (9d):** no free-form inline asm (§6.7): `port of: uint8|uint16|uint32` (one `in`/`out` per access), `Cpu` messages for single instructions (`cli`/`sti`/`hlt`/`pause`, `rdtsc`, control registers, MSRs, `invlpg`, `lgdt`/`lidt`, `cpuid`) as fixed inline asm with memory clobbers, and `.obj`/`.lib` inputs to bobc for assembly files (modules pack their `.obj`s); 247/247 tests. **Part 5 (9e), 2026-11-28:** `@[interrupt]` / `@[interrupt: n]` handlers behind a compiler-generated naked entry stub (Windows x64 volatile registers and `xmm0`–`xmm5` saved, `cld`, `iretq`), vector-checked error codes, built-in `InterruptFrame`, `interruptEntry:` for the IDT address, and an inferred no-allocation/no-ARC check through static calls (§6.8). The stubs are tested by entering them in user mode with a fake frame (same-privilege `iretq`); 251/251 tests. **Part 6 (9f), 2026-11-28:** `--profile=freestanding|uefi` with `extends Platform` hooks (§6.4): `bobrtFreestanding` (the same core plus a size-class allocator over the program's pages), `--entry=`, and EFI applications with no imports. **A UEFI hello boots under QEMU**: it allocates, writes to COM1 and halts through the hooks. The runtime's OS layer is behind `platform/platform.h` and its atomics behind `core/atomics.h` (`docs/porting.md`); 255/255 tests |
+| 8 ✅ | Reflection levels + Reflector capability; escaping closures; `weak`/`unowned`; a runtime query for whether an object is on the stack or the heap (a separate header flag bit, since string literals are immortal too) | Reflection tests per level, including denied access. **Done 2026-11-27, part 1:** escaping closures (inferred escape, stack environments vs ARC heap closures, shared boxes for mutable captures, block fields/results/optionals; block types later rewritten as `{ T -> R }`), `@[weak]`/`@[unowned]` fields and variables (zeroing weak, trapping unowned, weak counts in the header), the header's stack flag and `bobObjectIsOnStack`, all across modules; 195/195 tests in Debug and Release. **Part 2:** itable dispatch for protocol sends (`docs/proposals.md` §2, Stage 1): read-only witness tables per class and protocol, protocol messages may return records, `bob_msgSend` kept for reflection only, reaching messages through selector-dropping thunks (§2 Stage 2: instance messages take `(self, args…)`); as fast as a vtable send with one receiver, a tie with `bob_msgSend` when polymorphic; 200/200 tests. **Part 3 (8a):** reflection levels (`none`, `identity`, `introspect` default, `invoke`) per class, per unit and capped by `--reflect-max`; `Class` values (`obj class`, `Button class`, `name`, `superclass`, `isKindOf:`, `respondsTo:`, `=`); `obj isOnStack`; method-table thunks only at `invoke`; 204/204 tests. **Part 4 (8b):** per-class introspection tables (`BobClassMeta`) from `introspect`; `c fields` (the same `FieldMeta` as `T meta fields`, which now also works outside compile-time code), `c messages` (`MessageMeta` with signatures), `c protocols`, `c get:of:` typed by context and checked at compile time or at runtime (trap `reflection mismatch`); 207/207 tests. **Part 5 (8c):** `perform:on:with:…` (signature-checked, dispatched from the object's own class through the `.msgSend` thunks), `set:of:to:`, `c new`, `Class named:` (qualified or unique bare names; a program-wide registry built by the linker from the `.bobcls$m` COFF section), `c qualifiedName`, the `Reflector` on `main` (`sema.reflectorRequired`; modules record `reflector: "needed"` in their interface); 216/216 tests. **Part 6:** containers of blocks (array elements, dictionary/hashtable values; parameter types from the element type; one element type per block shape; not keys, set elements or fixed-array elements); 220/220 tests. Phase 8's planned work is complete |
+| 9 (in progress) | Systems profile: `unsafe`, pointers, volatile, packed/align, inline asm, freestanding target | Boots a UEFI "hello" or a minimal kernel under QEMU. **Part 1 (9a), 2026-11-27:** pointers per §6.5: non-null `pointer to: T`, `volatilePointer to: T`, optional `[pointer to: T]?`, bounds-checked `slice of: T`, `@[unsafe]` regions, `address`/`contents`/`p.x`/`advancedBy:`/`asPointer`/`slice:`, checked conversions (trap `invalid pointer`), frame-bound pointers checked by the escape analysis (`sema.pointerEscapes`); 229/229 tests. **Part 2 (9b):** `@[align: n]` (powers of two up to 4096) on records, record fields and variables; C layout, checked against LLVM; more than 16 bytes rejected where storage is heap (`sema.alignTooLarge`); not combined with `@[packed]` yet; 233/233 tests. **Bracketed block parameters** `{ [a, b] … }` replace `{ :a :b | … }` (§3.5); 235 tests. **Part 3 (9c):** `@[extern: "C"]` imports (bodiless messages, calls need `unsafe`) and exports, `@[symbol:]`, C types only, `cFunction { T -> R }` from capture-free block literals, Windows x64 C ABI for records (§6.6); 239/239 tests. **Part 4 (9d):** no free-form inline asm (§6.7): `port of: uint8|uint16|uint32` (one `in`/`out` per access), `Cpu` messages for single instructions (`cli`/`sti`/`hlt`/`pause`, `rdtsc`, control registers, MSRs, `invlpg`, `lgdt`/`lidt`, `cpuid`) as fixed inline asm with memory clobbers, and `.obj`/`.lib` inputs to bobc for assembly files (modules pack their `.obj`s); 247/247 tests. **Part 5 (9e), 2026-11-28:** `@[interrupt]` / `@[interrupt: n]` handlers behind a compiler-generated naked entry stub (Windows x64 volatile registers and `xmm0`–`xmm5` saved, `cld`, `iretq`), vector-checked error codes, built-in `InterruptFrame`, `interruptEntry:` for the IDT address, and an inferred no-allocation/no-ARC check through static calls (§6.8). The stubs are tested by entering them in user mode with a fake frame (same-privilege `iretq`); 251/251 tests. **Part 6 (9f), 2026-11-28:** `--profile=freestanding|uefi` with `extends Platform` hooks (§6.4): `bobrtFreestanding` (the same core plus a size-class allocator over the program's pages), `--entry=`, and EFI applications with no imports. **A UEFI hello boots under QEMU**: it allocates, writes to COM1 and halts through the hooks. The runtime's OS layer is behind `platform/platform.h` and its atomics behind `core/atomics.h` (`docs/porting.md`); 255/255 tests |
 | 10 ✅ | Python bindings over the semantic model | Script enumerates classes/sends in a module. **Done 2026-11-28:** `import bob` (pybind11 3.1.0 from `3rdparty/pybind11`, against the bundled python-build-standalone 3.13 in `3rdparty/python`, as in curvy; the user chose pybind11). It parses and analyzes only (no LLVM, no compile-time code), with read-only views of a unit's classes, fields, messages, records, enums, types, send sites (kind, target, `--explain-dispatch` text) and diagnostics. It's a thin layer over the C++ query API `src/semantic/query.h` (§11.4). `tools/python/listUnit.py` enumerates a unit; `docs/python.md`; 309/309 tests |
 | 11 (in progress) | Error handling, contracts, runtime performance | Error handling, pre/post, protocol contracts, error-return traces, the object heap rewrite built 2026-11-28..29 (tracker P11-*). Next: 16-byte strings with 15 bytes inline |
 | 12 (planned) | C header import and native binaries (§6.9): `bobimport` (libclang), opaque handles, strings into C, unions, generated import libraries, `--subsystem=windows`, `bobc --dll` with C exports; later bob-to-bob DLLs over `bobrt.dll` | A Win32 GUI program (window, message loop, GDI text) built from a generated `win32` module; a bob DLL called from C |
@@ -1626,6 +1642,8 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 ---
 
 ## 13. Open questions (summary)
+Decided 2026-11-29: results are written `-> T` after the selector, for messages, block types and `cFunction` types, replacing `[T]`; brackets after the arrow only group or form a tuple; `^T` rejected; old spelling is `parse.oldResultType` (§3.6, built the same day).
+
 Decided: `x := 4;` implicit declaration with inference (§3.3); block parameters are bracketed, `{ [a, b] … }`, and `|` is gone from the language (§3.5); phase 4 choices (confirm or change): object creation without `new` (§4.3a: `p: Point;`, constructor messages from public fields, required fields must be passed, automatic per-class `init`, `copy`, stack placement by escape analysis and checked `@[stack]`, records stay values), outside code reaches public fields through synthesized accessors `p x`/`p x: v`, `=`/`<>` on references compare identity, records can't hold references, every instance message gets a vtable slot, protocol messages can't return records yet (docs/semantics.md); `<>` for not equal and `shl`/`shr` word operators, no `<< >> == ~= ??` (§3.2); parameters and `for` variables are read-only, `and`/`or` short-circuit, runtime traps exit with code 101, program messages must be `@[static]` (docs/semantics.md); no `@` on keyword parts (§3.4); conventional operator precedence (§3.4); no symbol literals (§9); `@[protocol] class` replaces a `protocol` keyword (§4.4); concrete classes are closed to their module and there's no `@[open]` (§4.3, §5.4); unary binds tightest, no `->` (§3.4); no cascades (§3.4); compact message declarations with optional rename (§3.6); records allow both layout-prefix inheritance and embedding (§4.2); overflow traps by default, `@[overflow:]` at any level (§4.1); byte-wise string equality (§7.2); reflection access by capabilities, header declarations later (§9); generated import libs with SDK fallback (§11.2); inferred container element types, mixed contents only through a shared class or protocol (inferred unions removed 2026-11-27), `array of: T` annotation (§4.5); compile-time reflection via `meta` (§8.3); records can't implement protocols (§4.4); no generic syntax; type-returning compile-time messages, tightly restricted, are the planned answer for user containers, revisited in phase 6 (§4.5); enums `enum Name : type { a := 1; }`, no implicit integer conversion, Pascal ordinal features, `set of: Enum` bitsets instead of flags, enum-indexed arrays, `case x of { … } else { … }` statement with Pascal labels (§4.6); formal control statements `if/else if/else`, `while`, `for … in`, `loop`, `break`, `continue`, braces always required, `whileTrue:`/`caseOf:` removed (§3.5); Pascal subranges, `type Name := ...`, `[ ]`-only grouping in type positions; named types are distinct by default, with `@[alias]` (§4.7).
 
 Phase 8 choices (confirm or change): escape of blocks is inferred, no `@[escaping]`; capture is by reference everywhere (mutable captures of heap closures are boxed, read-only ones copied), and each loop pass declares a new variable; a block field with no initializer is required; a bare `block` is only inferred for parameters and initialized locals; `@[weak]`/`@[unowned]` are attributes, weak needs an optional type (inferred for `@[weak] x := …`), unowned fields are required; objects held weakly go on the heap; a destroyed object's memory lingers until its weak references are gone; `ifNotNil:` bindings are released when their block ends.

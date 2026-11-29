@@ -2,7 +2,7 @@
 program caseStatement, 0.1.0
 {
     extends caseStatement {
-        @[static] msg classify: n:int32 [int32] {
+        @[static] msg classify: n:int32 -> int32 {
             case n of {
                 0:            { return 10; }
                 1, 2, 3:      { return 20; }
@@ -13,7 +13,7 @@ program caseStatement, 0.1.0
             }
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             if (self classify: 0) = 10 and (self classify: 2) = 20 and (self classify: 9) = 30 {
             } else {

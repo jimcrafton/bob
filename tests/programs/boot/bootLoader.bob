@@ -19,10 +19,10 @@ program bootLoader, 0.1.0
     record Guid { low: uint64; high: uint64; }
     record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
 
-    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] [uint64] };
-    type GetMemoryMap := cFunction { pointer to: uint64, uint64, [pointer to: uint64], [pointer to: uint64], [pointer to: uint32] [uint64] };
-    type HandleProtocol := cFunction { uint64, [pointer to: Guid], [pointer to: uint64] [uint64] };
-    type ExitBootServices := cFunction { uint64, uint64 [uint64] };
+    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] -> uint64 };
+    type GetMemoryMap := cFunction { pointer to: uint64, uint64, [pointer to: uint64], [pointer to: uint64], [pointer to: uint32] -> uint64 };
+    type HandleProtocol := cFunction { uint64, [pointer to: Guid], [pointer to: uint64] -> uint64 };
+    type ExitBootServices := cFunction { uint64, uint64 -> uint64 };
 
     # EFI_BOOT_SERVICES up to ExitBootServices (UEFI 2.10, §4.4); unused entries are words.
     record BootServices {
@@ -73,14 +73,14 @@ program bootLoader, 0.1.0
     # EFI_LOADED_IMAGE_PROTOCOL: which device this loader came from.
     record LoadedImage { revision: uint32; parent: uint64; systemTable: uint64; device: uint64; }
 
-    type OpenVolume := cFunction { uint64, [pointer to: uint64] [uint64] };
+    type OpenVolume := cFunction { uint64, [pointer to: uint64] -> uint64 };
     record SimpleFileSystem { revision: uint64; openVolume: [OpenVolume]?; }
 
-    type FileOpen := cFunction { uint64, [pointer to: uint64], [pointer to: uint16], uint64, uint64 [uint64] };
-    type FileClose := cFunction { uint64 [uint64] };
-    type FileRead := cFunction { uint64, [pointer to: uint64], uint64 [uint64] };
-    type FileGetPosition := cFunction { uint64, [pointer to: uint64] [uint64] };
-    type FileSetPosition := cFunction { uint64, uint64 [uint64] };
+    type FileOpen := cFunction { uint64, [pointer to: uint64], [pointer to: uint16], uint64, uint64 -> uint64 };
+    type FileClose := cFunction { uint64 -> uint64 };
+    type FileRead := cFunction { uint64, [pointer to: uint64], uint64 -> uint64 };
+    type FileGetPosition := cFunction { uint64, [pointer to: uint64] -> uint64 };
+    type FileSetPosition := cFunction { uint64, uint64 -> uint64 };
     record FileProtocol {
         revision: uint64;
         open: [FileOpen]?;
@@ -105,7 +105,7 @@ program bootLoader, 0.1.0
         kernelSize: uint64;
     }
 
-    type KernelEntry := cFunction { uint64 [uint64] };
+    type KernelEntry := cFunction { uint64 -> uint64 };
     record EntrySlot { entry: [KernelEntry]?; }
 
     class Serial {
@@ -127,7 +127,7 @@ program bootLoader, 0.1.0
 
     # Little-endian fields of the kernel file, read a byte at a time (PE fields aren't all aligned).
     class Bytes {
-        @[unsafe] @[static] msg at: address:uint64 width:int64 [uint64] {
+        @[unsafe] @[static] msg at: address:uint64 width:int64 -> uint64 {
             value: uint64 := 0;
             for i in 0 to: width - 1 {
                 p: pointer to: uint8 := (address + i asUInt64) asPointer;
@@ -160,7 +160,7 @@ program bootLoader, 0.1.0
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 [[pointer to: uint8]?] {
+        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := loaderHeap asPointer;
             start := next contents;
             if start + count * 4096 > loaderHeap + loaderHeapPages * 4096 {
@@ -184,14 +184,14 @@ program bootLoader, 0.1.0
 
     extends bootLoader {
         # Stops QEMU (isa-debug-exit) with `code`, after saying why.
-        @[unsafe] @[static] msg abort: why:string code:uint32 [uintptr] {
+        @[unsafe] @[static] msg abort: why:string code:uint32 -> uintptr {
             Serial send: "loader: " + why + "\n";
             exit: port of: uint32 := 0xF4 asPort;
             exit contents: code;
             return 1;
         }
 
-        @[unsafe] @[static] msg pages: count:uint64 at:uint64 using:[pointer to: BootServices] [uint64] {
+        @[unsafe] @[static] msg pages: count:uint64 at:uint64 using:[pointer to: BootServices] -> uint64 {
             found: uint64 := at;
             status: uint64 := 1;
             using.allocatePages ifNotNil: { [allocate]
@@ -200,7 +200,7 @@ program bootLoader, 0.1.0
             return status = 0 ifTrue: { found } ifFalse: { 0u64 };
         }
 
-        @[unsafe] @[static] msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] [uint64] {
+        @[unsafe] @[static] msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] -> uint64 {
             id := guid;
             found: uint64 := 0;
             status: uint64 := 1;
@@ -212,7 +212,7 @@ program bootLoader, 0.1.0
 
         # Reads the whole file `name` from the root of the device the loader came from
         # into fresh pages: answers their address, and the size in `size`.
-        @[unsafe] @[static] msg read: name:string from:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] [uint64] {
+        @[unsafe] @[static] msg read: name:string from:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] -> uint64 {
             fsAddress := self protocol: (Guid low: 0x11D26459964E5B22 high: 0x3B7269C9A000398E) on: from using: using;
             if fsAddress = 0 {
                 return 0;
@@ -258,7 +258,7 @@ program bootLoader, 0.1.0
 
         # Lays the PE image in `file` out in fresh pages and relocates it there: answers
         # its base (0 on failure) and the entry point and size in `entry` and `size`.
-        @[unsafe] @[static] msg load: file:uint64 using:[pointer to: BootServices] entry:[pointer to: uint64] size:[pointer to: uint64] [uint64] {
+        @[unsafe] @[static] msg load: file:uint64 using:[pointer to: BootServices] entry:[pointer to: uint64] size:[pointer to: uint64] -> uint64 {
             if (Bytes at: file width: 2) <> 0x5A4D {
                 return 0;
             }
@@ -321,7 +321,7 @@ program bootLoader, 0.1.0
             return base;
         }
 
-        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] [uintptr] {
+        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
             result: uintptr := 1;
             @[unsafe] {
                 table.bootServices ifNotNil: { [boot] result := self start: image using: boot; };
@@ -329,7 +329,7 @@ program bootLoader, 0.1.0
             return result;
         }
 
-        @[unsafe] @[static] msg start: image:uintptr using:[pointer to: BootServices] [uintptr] {
+        @[unsafe] @[static] msg start: image:uintptr using:[pointer to: BootServices] -> uintptr {
             boot := using;
             @[unsafe] {
                 # The loader's heap, so its strings have somewhere to live.

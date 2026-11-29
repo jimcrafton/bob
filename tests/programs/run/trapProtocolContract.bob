@@ -4,18 +4,18 @@ program trapProtocolContract, 0.1.0
 {
     # The protocol's contract is checked inside the implementation, even on a direct send.
     @[protocol] class Meter {
-        msg level [int32] {
+        msg level -> int32 {
             post { [r]
                    check that: r >= 0 because: "a level is never negative"; }
         }
     }
 
     class Broken implements Meter {
-        msg level [int32] { return -3; }
+        msg level -> int32 { return -3; }
     }
 
     extends trapProtocolContract {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             b: Broken;
             return b level;
         }

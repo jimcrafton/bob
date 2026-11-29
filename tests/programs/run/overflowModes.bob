@@ -2,15 +2,15 @@
 program overflowModes, 0.1.0
 {
     extends overflowModes {
-        @[static, overflow: wrap] msg wrapped: x:int8 [int8] {
+        @[static, overflow: wrap] msg wrapped: x:int8 -> int8 {
             return x + 1;
         }
 
-        @[static, overflow: saturate] msg saturated: x:int8 [int8] {
+        @[static, overflow: saturate] msg saturated: x:int8 -> int8 {
             return x * 2;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             if (self wrapped: 127) = -128 {
             } else {

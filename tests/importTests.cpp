@@ -132,9 +132,9 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "@[alias] type HMODULE := HINSTANCE;")) << bob;
     EXPECT_TRUE(has(bob, "type HANDLE := opaque;")) << bob;
     EXPECT_TRUE(has(bob, "@[alias] type DWORD := uint32;")) << bob;
-    EXPECT_TRUE(has(bob, "@[alias] type WNDPROC := cFunction { HWND?, uint32, uint64, int64 [int64] };")) << bob;
+    EXPECT_TRUE(has(bob, "@[alias] type WNDPROC := cFunction { HWND?, uint32, uint64, int64 -> int64 };")) << bob;
     EXPECT_FALSE(has(bob, "HWND__")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleModule: instance:[HINSTANCE?] file: file:[HANDLE?] [HMODULE?];")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleModule: instance:[HINSTANCE?] file: file:[HANDLE?] -> HMODULE?;")) << bob;
     // Records keep their typedef names, fixed arrays and nullable pointers; packing is detected.
     EXPECT_TRUE(has(bob, "record POINT { x: int32; y: int32; }")) << bob;
     EXPECT_TRUE(has(bob, "record WINDOW_INFO { cbSize: DWORD; hwnd: HWND?; origin: POINT; lpfnProc: [WNDPROC]?; "
@@ -152,20 +152,20 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_FALSE(has(bob, "SAMPLE_MACRO")) << bob;
     // Functions: one class per DLL, labels without Hungarian prefixes.
     EXPECT_TRUE(has(bob, "class Sample {")) << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: wnd:[HWND?] point: point:[[pointer to: POINT]?] flags: flags:DWORD [BOOL];"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: wnd:[HWND?] point: point:[[pointer to: POINT]?] flags: flags:DWORD -> BOOL;"))
         << bob;
     // Strings: const wchar_t* parameters take strings converted to UTF-16 at the call, const
     // char* ones UTF-8; byte and WORD pointers are data; rawStrings keeps the pointers.
     EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg SampleCreate: className:[string?] wndProc: "
-                         "wndProc:[[WNDPROC]?] param: param:uint64 [HWND?];"))
+                         "wndProc:[[WNDPROC]?] param: param:uint64 -> HWND?;"))
         << bob;
     EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg SampleLog: text:[string?] data: data:[[pointer to: uint8]?] "
-                         "words: words:[[pointer to: uint16]?] [int32];"))
+                         "words: words:[[pointer to: uint16]?] -> int32;"))
         << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: instance:[HINSTANCE?] name: name:[[pointer to: WCHAR]?] [HANDLE?];"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: instance:[HINSTANCE?] name: name:[[pointer to: WCHAR]?] -> HANDLE?;"))
         << bob;
-    EXPECT_TRUE(has(bob, "msg SampleCount [DWORD];")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleColor: color:COLOR [COLOR];")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleCount -> DWORD;")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleColor: color:COLOR -> COLOR;")) << bob;
     // What's left out, and why.
     std::string notes = joined(result.notes);
     EXPECT_TRUE(has(notes, "function 'SampleStore': 'VALUE' is a union")) << notes;
@@ -222,7 +222,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
     EXPECT_TRUE(has(result.moduleSource, "@[alias] type HMODULE := HINSTANCE;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[constant] SM_CXSCREEN := 0;")) << result.moduleSource;
-    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: name:[string?] value: value:[string?] [BOOL];"))
+    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: name:[string?] value: value:[string?] -> BOOL;"))
         << result.moduleSource;
 
     write("win32.bob", result.moduleSource);
@@ -238,7 +238,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
         ASSERT_EQ(llvm::sys::ExecuteAndWait(BOB_TEST_DLLTOOL, args, std::nullopt, {}, 30, 0, &error), 0) << error;
         libraries.push_back(lib);
     }
-    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array [int32] {\n"
+    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array -> int32 {\n"
                         "            @[unsafe] {\n"
                         "                width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
                         "                process := Kernel32 GetCurrentProcessId;\n"

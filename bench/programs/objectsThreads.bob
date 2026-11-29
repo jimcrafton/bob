@@ -6,7 +6,7 @@ program objectsThreads, 1.0.0
     }
 
     extends objectsThreads {
-        @[static] msg work: seed:int64 [int64] {
+        @[static] msg work: seed:int64 -> int64 {
             total: int64 := 0;
             for round in 1 to: 4 {
                 nodes: array of: Node;
@@ -20,7 +20,7 @@ program objectsThreads, 1.0.0
             return total;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             t1 := { objectsThreads work: 1 } start;
             t2 := { objectsThreads work: 2 } start;
             t3 := { objectsThreads work: 3 } start;

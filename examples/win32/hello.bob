@@ -20,7 +20,7 @@ import win32;
             (target advancedBy: i) contents: 0u16;
         }
 
-        @[unsafe] @[static] msg paint: window:HWND? [int64] {
+        @[unsafe] @[static] msg paint: window:HWND? -> int64 {
             paint: PAINTSTRUCT;
             text := "Hello, Win32, from bob! \u{1F642}";
             dc := User32 BeginPaint: window paint: paint address;
@@ -31,7 +31,7 @@ import win32;
             return 0;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             nameBuffer: array of: uint16 by: [0 to: 63];
             messages := 0;
             @[unsafe] {

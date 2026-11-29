@@ -10,7 +10,7 @@ program collections, 0.1.0
     class Inventory {
         private { items: array; }
         msg add: p:Part { items add: p; }
-        msg totalWeight [int32] {
+        msg totalWeight -> int32 {
             total := 0;
             for p in items {
                 total := total + p weight;
@@ -20,24 +20,24 @@ program collections, 0.1.0
     }
 
     extends collections {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg sum: nums:[array of: int32] [int32] {
+        @[static] msg sum: nums:[array of: int32] -> int32 {
             total := 0;
             nums do: { [n] total := total + n; };
             return total;
         }
 
-        @[static] msg names [array] {
+        @[static] msg names -> array {
             n := [];
             n add: "a";
             n add: "b";
             return n;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             a := [1, 2, 3];

@@ -502,7 +502,7 @@ bool Importer::mapFunctionType(CXType function, std::string& out, std::string& w
         if (!mapType(result, resultType, why)) {
             return false;
         }
-        text += " [" + resultType + "]";
+        text += " -> " + resultType;
     }
     out = text + " }";
     return true;
@@ -835,7 +835,7 @@ void Importer::bindFunctions()
                     message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
                 }
                 if (!resultType.empty()) {
-                    message += " [" + resultType + "]";
+                    message += " -> " + resultType;
                 }
                 messages_[library.name].push_back(message + ";");
                 bound.push_back(name);

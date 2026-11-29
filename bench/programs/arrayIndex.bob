@@ -2,7 +2,7 @@
 program arrayIndex, 1.0.0
 {
     extends arrayIndex {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             n: int64 := 1000000;
             items: array of: int64;
             for i in 0 to: n - 1 {

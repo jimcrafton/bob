@@ -2,7 +2,7 @@
 program hashtable, 1.0.0
 {
     extends hashtable {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             n: int64 := 1000000;
             table: hashtable keys: int64 values: int64;
             for i in 0 to: n - 1 {

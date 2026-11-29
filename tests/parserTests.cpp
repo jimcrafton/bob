@@ -48,13 +48,13 @@ TEST(Parser, BitwiseOperatorsAreWords)
 
 TEST(Parser, BlockTypesAreWrittenInBraces)
 {
-    EXPECT_EQ(expectClean("f: { int32, string [bool] };"),
+    EXPECT_EQ(expectClean("f: { int32, string -> bool };"),
               "VarDecl name=f\n"
               "  type: BlockType\n"
               "    param: Type name=int32\n"
               "    param: Type name=string\n"
               "    result: Type name=bool\n");
-    EXPECT_EQ(expectClean("g: { [array of: int32] }?;"),
+    EXPECT_EQ(expectClean("g: { -> array of: int32 }?;"),
               "VarDecl name=g\n"
               "  type: Optional\n"
               "    inner: BlockType\n"
@@ -62,6 +62,42 @@ TEST(Parser, BlockTypesAreWrittenInBraces)
               "        receiver: Type name=array\n"
               "        argument: Type name=int32\n");
     EXPECT_EQ(expectClean("h: { };"), "VarDecl name=h\n  type: BlockType\n");
+    EXPECT_EQ(expectClean("k: { int32 };"), "VarDecl name=k\n  type: BlockType\n    param: Type name=int32\n");
+}
+
+TEST(Parser, BlockTypeParametersMayBeBracketed)
+{
+    std::string dump = expectClean("f: { [pointer to: uint8]?, int32 -> { int32 -> int32 } };");
+    EXPECT_NE(dump.find("param: Optional\n      inner: TypeMessage selector=to:"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("result: BlockType\n      param: Type name=int32\n      result: Type name=int32"), std::string::npos) << dump;
+}
+
+TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
+{
+    struct Case {
+        const char* source;
+        const char* spelling;
+    };
+    const Case cases[] = {
+        {"f: { int32 [bool] };", "'-> bool'"},
+        {"f: { [array of: int32] };", "'-> array of: int32'"},
+        {"f: cFunction { int32 [int32] };", "'-> int32'"},
+    };
+    for (const Case& c : cases) {
+        std::string diagnostics;
+        std::string dump = dumpFirstItem(c.source, &diagnostics);
+        EXPECT_NE(diagnostics.find("parse.oldResultType"), std::string::npos) << c.source << "\n" << diagnostics;
+        EXPECT_NE(diagnostics.find(c.spelling), std::string::npos) << c.source << "\n" << diagnostics;
+        EXPECT_NE(dump.find("result:"), std::string::npos) << dump;
+    }
+
+    auto parsed = parse("{ class C { msg a [[pointer to: uint8]?] { } msg b [int32, string] { } } }");
+    std::string diagnostics = parsed->diagnosticsText();
+    EXPECT_NE(diagnostics.find("'-> [pointer to: uint8]?'"), std::string::npos) << diagnostics;
+    EXPECT_NE(diagnostics.find("'-> [int32, string]'"), std::string::npos) << diagnostics;
+    std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
+    EXPECT_NE(dump.find("returns: Optional"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("returns: Tuple"), std::string::npos) << dump;
 }
 
 TEST(Parser, ShiftsBindLikeMultiplication)
@@ -426,7 +462,7 @@ TEST(Parser, ConstantAloneIsNotAType)
 
 TEST(Parser, TupleAndGroupTypes)
 {
-    auto parsed = parse("{ class C { msg a [bool] { } msg b [int32, string] { } msg c [count: int32, name: string] { } } }");
+    auto parsed = parse("{ class C { msg a -> bool { } msg b -> [int32, string] { } msg c -> [count: int32, name: string] { } } }");
     EXPECT_EQ(parsed->diagnosticsText(), "");
     std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
     EXPECT_NE(dump.find("selector=a kind=unary\n      returns: Type name=bool"), std::string::npos) << dump;
@@ -438,11 +474,13 @@ TEST(Parser, MessageDeclarationForms)
 {
     auto parsed = parse("{ class C {\n"
                         "  msg increment { }\n"
-                        "  msg + other:Point [Point] { }\n"
-                        "  msg toString : t:int32 isFat:bool [string] { }\n"
-                        "  msg at: i:int64 put: value:int32 [int32] { }\n"
-                        "  msg sum: nums:[array of: int32] [int64] { }\n"
-                        "  msg area [real64];\n"
+                        "  msg + other:Point -> Point { }\n"
+                        "  msg toString : t:int32 isFat:bool -> string { }\n"
+                        "  msg at: i:int64 put: value:int32 -> int32 { }\n"
+                        "  msg sum: nums:[array of: int32] -> int64 { }\n"
+                        "  msg area -> real64;\n"
+                        "  msg names -> array of: string { }\n"
+                        "  msg buf -> [pointer to: uint8]?;\n"
                         "} }");
     EXPECT_EQ(parsed->diagnosticsText(), "");
     std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
@@ -454,6 +492,8 @@ TEST(Parser, MessageDeclarationForms)
     EXPECT_NE(dump.find("param: Param label=put name=value"), std::string::npos) << dump;
     EXPECT_NE(dump.find("param: Param label=sum name=nums\n        type: TypeMessage selector=of:"), std::string::npos) << dump;
     EXPECT_NE(dump.find("Message selector=area kind=unary required=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("Message selector=names kind=unary\n      returns: TypeMessage selector=of:"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("Message selector=buf kind=unary required=true\n      returns: Optional"), std::string::npos) << dump;
 }
 
 TEST(Parser, DuplicateParameterName)
@@ -540,7 +580,7 @@ TEST(Parser, EmptyInputReportsMissingBody)
 
 TEST(Parser, PrivateSectionTakesMessages)
 {
-    auto parsed = parse("{ class C { private { n: int32; @[static] msg seed [int32] { return 1; } msg bump { } } msg go { } } }");
+    auto parsed = parse("{ class C { private { n: int32; @[static] msg seed -> int32 { return 1; } msg bump { } } msg go { } } }");
     EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
     auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
     ASSERT_EQ(classDecl->members.size(), 2u);
@@ -557,7 +597,7 @@ TEST(Parser, PrivateSectionTakesMessages)
 
 TEST(Parser, ErrorSectionAndFail)
 {
-    auto parsed = parse("{ class C { msg go: n:int32 [int32] { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");
+    auto parsed = parse("{ class C { msg go: n:int32 -> int32 { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");
     ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
     auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
     auto message = static_cast<bob::ast::MessageDecl*>(classDecl->members[0]);
@@ -572,7 +612,7 @@ TEST(Parser, ErrorSectionAndFail)
     EXPECT_EQ(body->statements[2]->kind, bob::ast::NodeKind::errorSection);
 
     // `error` is contextual: elsewhere it's a name. `fail` is reserved like `return`.
-    auto names = parse("{ class C { msg go [int32] { error := 1; return error; } } }");
+    auto names = parse("{ class C { msg go -> int32 { error := 1; return error; } } }");
     EXPECT_EQ(names->diagnostics.errorCount(), 0u) << names->diagnosticsText();
     struct Case {
         const char* body;
@@ -584,13 +624,13 @@ TEST(Parser, ErrorSectionAndFail)
         {"fail := 3; return 0;", "parse."},
     };
     for (const Case& c : rejected) {
-        auto bad = parse(std::string("{ class C { msg go [int32] { ") + c.body + " } } }");
+        auto bad = parse(std::string("{ class C { msg go -> int32 { ") + c.body + " } } }");
         EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
     }
-    auto selector = parse("{ class C { msg fail: n:int32 [int32] { return n; } } }");
+    auto selector = parse("{ class C { msg fail: n:int32 -> int32 { return n; } } }");
     EXPECT_GT(selector->diagnostics.errorCount(), 0u);
 
-    auto contracts = parse("{ class C { msg go: n:int32 [int32] { pre { check that: n > 0; error { [e] return 0; } } return n; "
+    auto contracts = parse("{ class C { msg go: n:int32 -> int32 { pre { check that: n > 0; error { [e] return 0; } } return n; "
                            "post { [r] check that: r = n; } } } }");
     ASSERT_EQ(contracts->diagnostics.errorCount(), 0u) << contracts->diagnosticsText();
     auto contractClass = static_cast<bob::ast::ClassDecl*>(contracts->unit.unit->items[0]);
@@ -602,7 +642,7 @@ TEST(Parser, ErrorSectionAndFail)
     EXPECT_NE(bob::ast::guardOf(pre), nullptr);
     EXPECT_EQ(bob::ast::guardOf(post), nullptr);
     EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(post->block)->params.size(), 1u);
-    auto preAndPost = parse("{ class C { msg go [int32] { pre := 1; post := pre; return post; } } }");
+    auto preAndPost = parse("{ class C { msg go -> int32 { pre := 1; post := pre; return post; } } }");
     EXPECT_EQ(preAndPost->diagnostics.errorCount(), 0u) << preAndPost->diagnosticsText();
 
     const std::pair<const char*, const char*> cases[] = {

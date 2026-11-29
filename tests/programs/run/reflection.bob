@@ -2,25 +2,25 @@
 program reflection, 0.1.0
 {
     @[protocol] class Shape {
-        msg area [int64];
+        msg area -> int64;
     }
 
     class Rect implements Shape {
         public { w: int64 := 2; h: int64 := 3; }
-        msg area [int64] { return w * h; }
+        msg area -> int64 { return w * h; }
     }
 
     class Square inherits Rect {
-        msg side [int64] { return w; }
+        msg side -> int64 { return w; }
     }
 
     @[reflect: none] class Secret {
         public { code: int32 := 7; }
-        msg reveal [int32] { return code; }
+        msg reveal -> int32 { return code; }
     }
 
     @[reflect: identity] class Tag {
-        msg label [string] { return "tag"; }
+        msg label -> string { return "tag"; }
     }
 
     class Holder {
@@ -30,20 +30,20 @@ program reflection, 0.1.0
     class Panel {
         public { title: string := "main"; owner: Rect?; }
         private { secret: int32 := 9; }
-        msg resize: w:int64 by: h:int32 [bool] { return w > 0; }
+        msg resize: w:int64 by: h:int32 -> bool { return w > 0; }
         msg reset { secret := 0; }
     }
 
     extends reflection {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg nameOf: s:Shape [string] {
+        @[static] msg nameOf: s:Shape -> string {
             return s class name;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             r: Rect;
             q: Square;

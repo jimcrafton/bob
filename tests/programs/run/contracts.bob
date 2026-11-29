@@ -7,7 +7,7 @@ program contracts, 0.1.0
         private { items: array of: int32; limit: int32 := 3; }
 
         # A plain pre and a post that sees pre's local and the result.
-        msg push: v:int32 [int32] {
+        msg push: v:int32 -> int32 {
             pre {
                 before := items count;
                 check that: v >= 0;
@@ -19,7 +19,7 @@ program contracts, 0.1.0
         }
 
         # A guard: a false check fails the message with an ordinary error.
-        msg pop [int32] {
+        msg pop -> int32 {
             pre {
                 check that: items isEmpty not;
                 error { fail StackError empty; }
@@ -28,7 +28,7 @@ program contracts, 0.1.0
         }
 
         # A guard that answers a stand-in result, with the ContractFailure.
-        msg peekOr [int32] {
+        msg peekOr -> int32 {
             pre {
                 check that: items isEmpty not;
                 error { [e] return (e.part = ContractPart pre) ifTrue: { -1 } ifFalse: { -2 }; }
@@ -37,7 +37,7 @@ program contracts, 0.1.0
         }
 
         # Checks per element.
-        msg allSmall [bool] {
+        msg allSmall -> bool {
             pre {
                 for v in items {
                     check that: v < 1000;
@@ -46,16 +46,16 @@ program contracts, 0.1.0
             return true;
         }
 
-        msg count [int32] { return items count asInt32; }
+        msg count -> int32 { return items count asInt32; }
     }
 
     # Plain contracts off here: the false check doesn't run, the guard still does.
     @[contracts: off] class Lenient {
-        msg take: n:int32 [int32] {
+        msg take: n:int32 -> int32 {
             pre { check that: n > 100; }
             return n;
         }
-        msg guarded: n:int32 [int32] {
+        msg guarded: n:int32 -> int32 {
             pre {
                 check that: n > 100;
                 error { return 0; }
@@ -65,18 +65,18 @@ program contracts, 0.1.0
     }
 
     extends contracts {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg where: n:int32 [int32] {
+        @[static] msg where: n:int32 -> int32 {
             r := 0;
             s: Stack;
             r := s pop ifFailed: { [e] (e = StackError empty) ifTrue: { 7 } ifFalse: { 8 } };
             return r;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             s: Stack;
             failures := failures + (self check: (s push: 5) = 1 and (s push: 6) = 2 id: 1);

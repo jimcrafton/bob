@@ -4,17 +4,17 @@ program stringAppend, 0.1.0
     # `s := s + …` appends in place only when nothing else holds the string;
     # every other holder must keep seeing its own value.
     extends stringAppend {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg grown: s:string [string] {
+        @[static] msg grown: s:string -> string {
             t := s;
             t := t + "!";
             return t;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             # From a literal (immortal): copied, the literal is untouched.

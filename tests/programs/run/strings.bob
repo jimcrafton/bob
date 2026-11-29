@@ -6,15 +6,15 @@ program strings, 0.1.0
     class Greeter {
         private { name: string := "world"; }
         msg name: n:string { name := n; }
-        msg greeting [string] { return "hello, " + name; }
+        msg greeting -> string { return "hello, " + name; }
     }
 
     extends strings {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             s := "héllo";

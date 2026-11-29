@@ -323,7 +323,7 @@ namespace {
 std::string compileSource(const std::string& directory, const std::string& items, const std::string& messages, int& exitCode)
 {
     std::string source = "program probe, 1.0.0\n{\n" + items + "\nextends probe {\n" + messages +
-                         "\n@[static] msg main: args:array [int32] { return 0; }\n}\n}\n";
+                         "\n@[static] msg main: args:array -> int32 { return 0; }\n}\n}\n";
     llvm::SmallString<260> path(directory);
     llvm::sys::path::append(path, "probe.bob");
     {
@@ -350,7 +350,7 @@ std::string compileSource(const std::string& directory, const std::string& items
 TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
 {
     int exitCode = 0;
-    std::string output = compileSource(workPath(""), "@[constant] BAD := self divide: 0;", "@[static] msg divide: n:int32 [int32] { return 10 / n; }", exitCode);
+    std::string output = compileSource(workPath(""), "@[constant] BAD := self divide: 0;", "@[static] msg divide: n:int32 -> int32 { return 10 / n; }", exitCode);
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("couldn't run constant 'BAD': it trapped: division by zero"), std::string::npos) << output;
 
@@ -359,7 +359,7 @@ TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
     EXPECT_NE(output.find("warning: just so you know"), std::string::npos) << output;
     EXPECT_NE(output.find("error: stop here [compiletime.error]"), std::string::npos) << output;
 
-    output = compileSource(workPath(""), "@[constant] A := self viaB;\n@[constant] B := A + 1;", "@[static] msg viaB [int32] { return B; }", exitCode);
+    output = compileSource(workPath(""), "@[constant] A := self viaB;\n@[constant] B := A + 1;", "@[static] msg viaB -> int32 { return B; }", exitCode);
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("constant"), std::string::npos) << output;
 
@@ -368,8 +368,8 @@ TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
 
     // A C import that only the final link supplies: compile-time code can't call it.
     // (Merely sitting beside a constant is fine: boundInterrupts.bob, uefiInterrupts.bob.)
-    output = compileSource(workPath(""), "class Asm { @[extern: \"C\"] msg bobTestNoted [uint64]; }\n@[constant] SEEN: uint64 := self read;",
-                           "@[static] msg read [uint64] { return @[unsafe] (Asm bobTestNoted); }", exitCode);
+    output = compileSource(workPath(""), "class Asm { @[extern: \"C\"] msg bobTestNoted -> uint64; }\n@[constant] SEEN: uint64 := self read;",
+                           "@[static] msg read -> uint64 { return @[unsafe] (Asm bobTestNoted); }", exitCode);
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("couldn't run constant 'SEEN': it trapped: a call to a C function that only the final program links in "
                           "('bobTestNoted' comes from an object or library linked into the final program"),
@@ -443,8 +443,8 @@ TEST_F(Modules, ProgramWithAModuleAndAStaticLibrary)
     EXPECT_EQ(bobi.find("return "), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[weak] target: geometry.Square?;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[reflect: introspect] class Square implements"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("onChange: { int32 [int32] };"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[alias] type Scale := { int32 [int32] };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("onChange: { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[alias] type Scale := { int32 -> int32 };"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[constant] SQUARES: array of: int32 := [1, 4, 9, 16, 25];"), std::string::npos) << bobi;
 
     // Changing only implementation code keeps the interface, so dependents stay valid.
@@ -476,9 +476,9 @@ TEST_F(Modules, ReflectionAcrossModules)
     std::string output;
     write("plugins.bob", "module plugins, 1.0.0\n{\n"
                          "    interface {\n"
-                         "        @[reflect: invoke] class Widget { public { size: int64 := 5; } msg grow: n:int64 [int64] { size := size + n; return size; } }\n"
+                         "        @[reflect: invoke] class Widget { public { size: int64 := 5; } msg grow: n:int64 -> int64 { size := size + n; return size; } }\n"
                          "        extends plugins {\n"
-                         "            @[static] msg sizeOf: name:string [int64] {\n"
+                         "            @[static] msg sizeOf: name:string -> int64 {\n"
                          "                result: int64 := 0;\n"
                          "                (Class named: name) ifNotNil: { [c] w: Widget := c new; result := c perform: \"grow:\" on: w with: 1i64; };\n"
                          "                return result;\n"
@@ -492,7 +492,7 @@ TEST_F(Modules, ReflectionAcrossModules)
     ASSERT_TRUE(static_cast<bool>(written));
     EXPECT_NE(std::string((*written)->getBuffer()).find("reflector: \"needed\""), std::string::npos) << std::string((*written)->getBuffer());
 
-    const std::string body = "{\n    extends host {\n        @[static] msg main: args:array%s [int32] {\n"
+    const std::string body = "{\n    extends host {\n        @[static] msg main: args:array%s -> int32 {\n"
                              "            a := plugins sizeOf: \"plugins.Widget\";\n"
                              "            b := plugins sizeOf: \"Hidden\";\n"
                              "            missing := plugins sizeOf: \"host.Widget\";\n"
@@ -517,18 +517,18 @@ TEST_F(Modules, ContainersOfBlocksInAnInterface)
 {
     std::string output;
     write("events.bob", "module events, 1.0.0\n{\n    interface {\n        class Bus {\n"
-                        "            public { handlers: dictionary of: { int32 [int32] }; }\n"
-                        "            msg on: name:string do: h:{ int32 [int32] } { handlers at: name put: h; }\n"
-                        "            msg all [array of: { int32 [int32] }] { return handlers values; }\n"
+                        "            public { handlers: dictionary of: { int32 -> int32 }; }\n"
+                        "            msg on: name:string do: h:{ int32 -> int32 } { handlers at: name put: h; }\n"
+                        "            msg all -> array of: { int32 -> int32 } { return handlers values; }\n"
                         "        }\n    }\n}\n");
     ASSERT_EQ(build("events.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("events.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("handlers: dictionary of: { int32 [int32] };"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("msg all [array of: { int32 [int32] }];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("handlers: dictionary of: { int32 -> int32 };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg all -> array of: { int32 -> int32 };"), std::string::npos) << bobi;
     write("listen.bob", "program listen, 1.0.0\nimport events;\n{\n    extends listen {\n"
-                        "        @[static] msg main: args:array [int32] {\n"
+                        "        @[static] msg main: args:array -> int32 {\n"
                         "            bus: Bus;\n            k := 5;\n"
                         "            bus on: \"a\" do: { [x] x + k };\n            bus on: \"b\" do: { [x] x * 2 };\n"
                         "            sum := 0;\n            for h in bus all { sum := sum + (h value: 10); }\n"
@@ -543,20 +543,20 @@ TEST_F(Modules, CFunctionsInAnInterface)
 {
     std::string output;
     write("clib.bob", "module clib, 1.0.0\n{\n    interface {\n"
-                      "        type Op := cFunction { int32 [int32] };\n"
-                      "        class C { @[extern: \"C\"] msg memset: dst:[pointer to: uint8] value:int32 count:uint64 [[pointer to: uint8]?]; }\n"
+                      "        type Op := cFunction { int32 -> int32 };\n"
+                      "        class C { @[extern: \"C\"] msg memset: dst:[pointer to: uint8] value:int32 count:uint64 -> [pointer to: uint8]?; }\n"
                       "        extends clib {\n"
-                      "            @[extern: \"C\"] msg clibTwice: f:Op x:int32 [int32] { return @[unsafe] (f value: (f value: x)); }\n"
+                      "            @[extern: \"C\"] msg clibTwice: f:Op x:int32 -> int32 { return @[unsafe] (f value: (f value: x)); }\n"
                       "        }\n    }\n}\n");
     ASSERT_EQ(build("clib.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("clib.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("extern: \"C\", symbol: \"memset\"] msg memset: dst:"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("msg clibTwice: f:[cFunction { int32 [int32] }] x: x:int32 [int32];"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[alias] type Op := cFunction { int32 [int32] };"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg clibTwice: f:[cFunction { int32 -> int32 }] x: x:int32 -> int32;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[alias] type Op := cFunction { int32 -> int32 };"), std::string::npos) << bobi;
     write("useC.bob", "program useC, 1.0.0\nimport clib;\n{\n    extends useC {\n"
-                      "        @[static] msg main: args:array [int32] {\n"
+                      "        @[static] msg main: args:array -> int32 {\n"
                       "            b: array of: uint8 by: [0 to: 1];\n"
                       "            @[unsafe] { C memset: b address asPointer value: 3 count: 2; }\n"
                       "            n := clib clibTwice: { [x] x + 1 } x: (b at: 1);\n"
@@ -570,10 +570,10 @@ TEST_F(Modules, CFunctionsInAnInterface)
 TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
 {
     std::string output;
-    const char* asmClass = "        class Asm { @[extern: \"C\"] msg bobTestAddTwo: a:int64 b:int64 [int64]; }\n";
+    const char* asmClass = "        class Asm { @[extern: \"C\"] msg bobTestAddTwo: a:int64 b:int64 -> int64; }\n";
     write("asmProgram.bob", std::string("program asmProgram, 1.0.0\n{\n") + asmClass +
                                 "    extends asmProgram {\n"
-                                "        @[static] msg main: args:array [int32] {\n"
+                                "        @[static] msg main: args:array -> int32 {\n"
                                 "            return @[unsafe] ((Asm bobTestAddTwo: 40 b: 2) = 42) ifTrue: { 0 } ifFalse: { 1 };\n"
                                 "        }\n    }\n}\n");
     ASSERT_EQ(build("asmProgram.bob", output, false, {BOB_TEST_ASM_OBJECT}), 0) << output;
@@ -583,8 +583,8 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     write("asmLib.bob", std::string("module asmLib, 1.0.0\n{\n    interface {\n") + asmClass +
                             "        record Device { status: port of: uint8; }\n"
                             "        extends asmLib {\n"
-                            "            @[static] msg addTwo: a:int64 b:int64 [int64] { return @[unsafe] (Asm bobTestAddTwo: a b: b); }\n"
-                            "            @[static] msg statusOf: d:Device [uint16] { return d.status asUInt16; }\n"
+                            "            @[static] msg addTwo: a:int64 b:int64 -> int64 { return @[unsafe] (Asm bobTestAddTwo: a b: b); }\n"
+                            "            @[static] msg statusOf: d:Device -> uint16 { return d.status asUInt16; }\n"
                             "        }\n    }\n}\n");
     ASSERT_EQ(build("asmLib.bob", output, false, {BOB_TEST_ASM_OBJECT}), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("asmLib.bobi"));
@@ -592,7 +592,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("status: port of: uint8;"), std::string::npos) << bobi;
     write("useAsm.bob", "program useAsm, 1.0.0\nimport asmLib;\n{\n    extends useAsm {\n"
-                        "        @[static] msg main: args:array [int32] {\n"
+                        "        @[static] msg main: args:array -> int32 {\n"
                         "            d := asmLib.Device status: @[unsafe] (0x64 asPort);\n"
                         "            return ((asmLib addTwo: 5 b: 6) = 11 and (asmLib statusOf: d) = 0x64) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "        }\n    }\n}\n");
@@ -683,7 +683,7 @@ TEST_F(Modules, InterruptHandlersInAnInterface)
     EXPECT_NE(bobi.find("@[static, interrupt: 13] msg protection: frame:[pointer to: InterruptFrame] errorCode: errorCode:uint64;"), std::string::npos)
         << bobi;
     write("useIrqs.bob", "program useIrqs, 1.0.0\nimport irqs;\n{\n    extends useIrqs {\n"
-                         "        @[static] msg main: args:array [int32] {\n"
+                         "        @[static] msg main: args:array -> int32 {\n"
                          "            entry := irqs.Handlers interruptEntry: \"protection\";\n"
                          "            return (entry <> 0) ifTrue: { 0 } ifFalse: { 1 };\n"
                          "        }\n    }\n}\n");
@@ -697,7 +697,7 @@ TEST_F(Modules, PointersInAnInterface)
     write("dev.bob", "module dev, 1.0.0\n{\n    interface {\n"
                      "        record Regs { id: uint32; next: [pointer to: Regs]?; }\n"
                      "        class Device { public { regs: volatilePointer to: Regs; window: slice of: uint8; } }\n"
-                     "        extends dev { @[static] @[unsafe] msg read: p:[pointer to: uint32] [uint32] { return p contents; } }\n"
+                     "        extends dev { @[static] @[unsafe] msg read: p:[pointer to: uint32] -> uint32 { return p contents; } }\n"
                      "    }\n}\n");
     ASSERT_EQ(build("dev.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("dev.bobi"));
@@ -705,9 +705,9 @@ TEST_F(Modules, PointersInAnInterface)
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("next: [pointer to: dev.Regs]?;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("regs: volatilePointer to: dev.Regs; window: slice of: uint8;"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("msg read: p:[pointer to: uint32] [uint32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg read: p:[pointer to: uint32] -> uint32;"), std::string::npos) << bobi;
     write("useDev.bob", "program useDev, 1.0.0\nimport dev;\n{\n    extends useDev {\n"
-                        "        @[static] msg main: args:array [int32] {\n"
+                        "        @[static] msg main: args:array -> int32 {\n"
                         "            n: uint32 := 3;\n            got: uint32 := @[unsafe] (dev read: n address);\n"
                         "            return (got = 3) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "        }\n    }\n}\n");
@@ -721,7 +721,7 @@ TEST_F(Modules, AlignedRecordsInAnInterface)
     std::string output;
     write("cache.bob", "module cache, 1.0.0\n{\n    interface {\n"
                        "        @[align: 64] record Line { a: uint8; @[align: 16] b: uint32; }\n"
-                       "        extends cache { @[static] msg make: n:uint32 [Line] { return Line a: 1 b: n; } }\n"
+                       "        extends cache { @[static] msg make: n:uint32 -> Line { return Line a: 1 b: n; } }\n"
                        "    }\n}\n");
     ASSERT_EQ(build("cache.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("cache.bobi"));
@@ -730,7 +730,7 @@ TEST_F(Modules, AlignedRecordsInAnInterface)
     EXPECT_NE(bobi.find("@[align: 64] record Line { a: uint8; @[align: 16] b: uint32; }"), std::string::npos) << bobi;
     // The importer lays the record out the same way: the value crosses intact.
     write("useCache.bob", "program useCache, 1.0.0\nimport cache;\n{\n    extends useCache {\n"
-                          "        @[static] msg main: args:array [int32] {\n"
+                          "        @[static] msg main: args:array -> int32 {\n"
                           "            line := cache make: 42;\n"
                           "            return (line.b = 42 and Line meta size = 64) ifTrue: { 0 } ifFalse: { 1 };\n"
                           "        }\n    }\n}\n");
@@ -748,14 +748,14 @@ TEST_F(Modules, InterfaceRules)
     ASSERT_EQ(build("b.bob", output), 0) << output;
 
     // Two imports declare Point: unqualified use is ambiguous; qualified works.
-    write("clash.bob", "program clash, 1.0.0\nimport a;\nimport b;\n{\n    extends clash {\n        @[static] msg main: args:array [int32] {\n"
+    write("clash.bob", "program clash, 1.0.0\nimport a;\nimport b;\n{\n    extends clash {\n        @[static] msg main: args:array -> int32 {\n"
                        "            p: Point;\n            q: a.Point;\n            return 0;\n        }\n    }\n}\n");
     EXPECT_NE(build("clash.bob", output), 0);
     EXPECT_NE(output.find("'Point' is declared in both 'a' and 'b'; write 'a.Point' or 'b.Point'"), std::string::npos) << output;
 
     // Versions, closed classes, missing modules.
     write("rules.bob", "program rules, 1.0.0\nimport a, 1.2;\nimport b, 1.0;\nimport nowhere;\n{\n    class Mine inherits a.Base { }\n"
-                       "    extends rules { @[static] msg main: args:array [int32] { return 0; } }\n}\n");
+                       "    extends rules { @[static] msg main: args:array -> int32 { return 0; } }\n}\n");
     EXPECT_NE(build("rules.bob", output), 0);
     EXPECT_NE(output.find("needs 'a' 1.2"), std::string::npos) << output;
     EXPECT_NE(output.find("needs 'b' 1.0"), std::string::npos) << output;
@@ -767,7 +767,7 @@ TEST_F(Modules, InterfaceRules)
     EXPECT_NE(build("leaky.bob", output), 0);
     EXPECT_NE(output.find("isn't in the interface section"), std::string::npos) << output;
     write("sections.bob", "program sections, 1.0.0\n{\n    interface { record R { v: int32; } }\n"
-                          "    extends sections { @[static] msg main: args:array [int32] { return 0; } }\n}\n");
+                          "    extends sections { @[static] msg main: args:array -> int32 { return 0; } }\n}\n");
     EXPECT_NE(build("sections.bob", output), 0);
     EXPECT_NE(output.find("a program's declarations are all its own"), std::string::npos) << output;
 }
@@ -779,7 +779,7 @@ TEST_F(Modules, AsyncMessagesAcrossModules)
     std::string output;
     write("crunch.bob", "module crunch, 1.0.0\n{\n    interface {\n"
                         "        extends crunch {\n"
-                        "            @[static, async] msg total: values:[array of: int64] [int64] {\n"
+                        "            @[static, async] msg total: values:[array of: int64] -> int64 {\n"
                         "                sum: int64 := 0;\n"
                         "                for v in values { sum := sum + v; }\n"
                         "                return sum;\n"
@@ -791,9 +791,9 @@ TEST_F(Modules, AsyncMessagesAcrossModules)
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("crunch.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("@[static, async] msg total: values:[array of: int64] [int64];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[static, async] msg total: values:[array of: int64] -> int64;"), std::string::npos) << bobi;
 
-    write("user.bob", "program user, 1.0.0\nimport crunch;\n{\n    extends user {\n        @[static] msg main: args:array [int32] {\n"
+    write("user.bob", "program user, 1.0.0\nimport crunch;\n{\n    extends user {\n        @[static] msg main: args:array -> int32 {\n"
                       "            t := crunch total: [1i64, 2i64, 3i64];\n"
                       "            return (t wait = 6) ifTrue: { 0 } ifFalse: { 1 };\n"
                       "        }\n    }\n}\n");
@@ -814,7 +814,7 @@ TEST_F(Modules, ShareableClassesAcrossModules)
                       "            public { balance: int64; }\n"
                       "            private { msg credit: n:int64 { balance := balance + n; } }\n"
                       "            msg deposit: n:int64 { self credit: n; }\n"
-                      "            @[async] msg audit [int64] { return balance; }\n"
+                      "            @[async] msg audit -> int64 { return balance; }\n"
                       "        }\n"
                       "        @[shareable, extensionsInside] class Notes {\n"
                       "            public { count: int64; }\n"
@@ -833,7 +833,7 @@ TEST_F(Modules, ShareableClassesAcrossModules)
     write("teller.bob", "program teller, 1.0.0\nimport bank;\n{\n"
                         "    extends bank.Account { msg double { self deposit: self balance; } }\n"
                         "    extends bank.Notes { msg addTwice { self add; count := count + 1; } }\n"
-                        "    extends teller {\n        @[static] msg main: args:array [int32] {\n"
+                        "    extends teller {\n        @[static] msg main: args:array -> int32 {\n"
                         "            a := bank.Account balance: 5;\n"
                         "            notes := bank.Notes count: 0;\n"
                         "            Tasks run: { [group]\n"
@@ -851,7 +851,7 @@ TEST_F(Modules, ShareableClassesAcrossModules)
 
     write("bad.bob", "program bad, 1.0.0\nimport bank;\n{\n"
                      "    extends bank.Account { msg zero { balance := 0; } }\n"
-                     "    extends bad {\n        @[static] msg main: args:array [int32] {\n"
+                     "    extends bad {\n        @[static] msg main: args:array -> int32 {\n"
                      "            a := bank.Account balance: 5;\n"
                      "            a credit: 1;\n"
                      "            return 0;\n"
@@ -872,7 +872,7 @@ TEST_F(Modules, LockFieldsAcrossModules)
                        "            private { @[mutex] names: array of: string; }\n"
                        "            msg tick { ticks add: 1; }\n"
                        "            msg note: s:string { names use: { [n] n add: s; }; }\n"
-                       "            msg noted [int64] { return names use: { [n] n count }; }\n"
+                       "            msg noted -> int64 { return names use: { [n] n count }; }\n"
                        "        }\n"
                        "    }\n"
                        "}\n");
@@ -884,7 +884,7 @@ TEST_F(Modules, LockFieldsAcrossModules)
     EXPECT_NE(bobi.find("@[mutex] names: array of: string;"), std::string::npos) << bobi;
 
     write("reader.bob", "program reader, 1.0.0\nimport meter;\n{\n"
-                        "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                        "    extends reader {\n        @[static] msg main: args:array -> int32 {\n"
                         "            m: meter.Meter;\n"
                         "            Tasks run: { [group]\n"
                         "                for i in 1 to: 4 {\n"
@@ -908,28 +908,28 @@ TEST_F(Modules, ExtensionsAcrossModules)
     write("textkit.bob", "module textkit, 1.0.0\n{\n    interface {\n"
                          "        record Span { first: int32; length: int32; }\n"
                          "        class Counter { public { count: int32; } msg bump { count := count + 1; } }\n"
-                         "        extends Span { msg limit [int32] { return first + length; } }\n"
+                         "        extends Span { msg limit -> int32 { return first + length; } }\n"
                          "        extends string {\n"
-                         "            msg shout [string] { return self whispered + \"!\"; }\n"
-                         "            @[static] msg banner: s:string [string] { return \"** \" + s + \" **\"; }\n"
+                         "            msg shout -> string { return self whispered + \"!\"; }\n"
+                         "            @[static] msg banner: s:string -> string { return \"** \" + s + \" **\"; }\n"
                          "        }\n"
                          "    }\n"
-                         "    implementation { extends string { msg whispered [string] { return self; } } }\n"
+                         "    implementation { extends string { msg whispered -> string { return self; } } }\n"
                          "}\n");
     ASSERT_EQ(build("textkit.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("textkit.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("extends textkit.Span {\n        msg limit [int32];"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[static] msg banner: s:string [string];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("extends textkit.Span {\n        msg limit -> int32;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[static] msg banner: s:string -> string;"), std::string::npos) << bobi;
     EXPECT_EQ(bobi.find("whispered"), std::string::npos) << bobi;
 
     const std::string head = "program reader, 1.0.0\nimport textkit;\n{\n"
                              "    extends Counter {\n"
                              "        msg bumpTwice { self bump; self bump; }\n"
-                             "        msg isBig [bool] { return count > 1; }\n"
+                             "        msg isBig -> bool { return count > 1; }\n"
                              "    }\n"
-                             "    extends reader {\n        @[static] msg main: args:array [int32] {\n";
+                             "    extends reader {\n        @[static] msg main: args:array -> int32 {\n";
     write("reader.bob", head + "            s := Span first: 2 length: 3;\n"
                                "            c := Counter count: 0;\n"
                                "            c bumpTwice;\n"
@@ -944,9 +944,9 @@ TEST_F(Modules, ExtensionsAcrossModules)
     EXPECT_NE(build("reader.bob", output), 0);
     EXPECT_NE(output.find("doesn't understand 'whispered'"), std::string::npos) << output;
 
-    write("reader.bob", "program reader, 1.0.0\nimport textkit;\n{\n    @[protocol] class Named { msg name [string]; }\n"
-                        "    extends Counter implements Named { msg name [string] { return \"c\"; } msg bump [int32] { return 0; } }\n"
-                        "    extends reader { @[static] msg main: args:array [int32] { return 0; } }\n}\n");
+    write("reader.bob", "program reader, 1.0.0\nimport textkit;\n{\n    @[protocol] class Named { msg name -> string; }\n"
+                        "    extends Counter implements Named { msg name -> string { return \"c\"; } msg bump -> int32 { return 0; } }\n"
+                        "    extends reader { @[static] msg main: args:array -> int32 { return 0; } }\n}\n");
     EXPECT_NE(build("reader.bob", output), 0);
     EXPECT_NE(output.find("only its own module can make it implement a protocol"), std::string::npos) << output;
     EXPECT_NE(output.find("'Counter' already understands 'bump'"), std::string::npos) << output;
@@ -960,25 +960,25 @@ TEST_F(Modules, FailuresAcrossModules)
     std::string output;
     write("errkit.bob", "module errkit, 1.0.0\n{\n    interface {\n"
                         "        enum Bad { low; high; }\n"
-                        "        @[protocol] class Source { @[fails: Bad] msg next [int32]; }\n"
+                        "        @[protocol] class Source { @[fails: Bad] msg next -> int32; }\n"
                         "        class Gauge implements Source {\n"
                         "            public { value: int32; }\n"
-                        "            msg next [int32] { if value < 0 { fail Bad low; } return value; }\n"
+                        "            msg next -> int32 { if value < 0 { fail Bad low; } return value; }\n"
                         "        }\n"
-                        "        class Base { msg run: n:int32 [int32] { return n; } }\n"
-                        "        class Loud inherits Base { msg run: n:int32 [int32] { if n = 0 { fail Bad high; } return n; } }\n"
-                        "        class Quiet inherits Base { msg run: n:int32 [int32] { return n * 2; } }\n"
+                        "        class Base { msg run: n:int32 -> int32 { return n; } }\n"
+                        "        class Loud inherits Base { msg run: n:int32 -> int32 { if n = 0 { fail Bad high; } return n; } }\n"
+                        "        class Quiet inherits Base { msg run: n:int32 -> int32 { return n * 2; } }\n"
                         "    }\n"
                         "}\n");
     ASSERT_EQ(build("errkit.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("errkit.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg next [int32];"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg run: n:int32 [int32];"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[abiFails: errkit.Bad] msg run: n:int32 [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg next -> int32;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg run: n:int32 -> int32;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[abiFails: errkit.Bad] msg run: n:int32 -> int32;"), std::string::npos) << bobi;
 
-    const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    extends reader {\n        @[static] msg main: args:array [int32] {\n";
+    const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    extends reader {\n        @[static] msg main: args:array -> int32 {\n";
     write("reader.bob", head + "            g := Gauge value: -1;\n"
                                "            a := g next ifFailed: { [e] (e = Bad low) ifTrue: { 7 } ifFalse: { 8 } };\n"
                                "            s: Source := g;\n"
@@ -1010,18 +1010,18 @@ TEST_F(Modules, ContractsAcrossModules)
     write("meterkit.bob", "module meterkit, 1.0.0\n{\n    interface {\n"
                           "        enum MeterError { badAmount; }\n"
                           "        @[protocol] class Meter {\n"
-                          "            msg level [int32] { post { [r] check that: r >= 0 because: \"a level is never negative\"; } }\n"
-                          "            msg bump [int32] {\n"
+                          "            msg level -> int32 { post { [r] check that: r >= 0 because: \"a level is never negative\"; } }\n"
+                          "            msg bump -> int32 {\n"
                           "                pre { before := self level; tag := \"bump\"; }\n"
                           "                post { [r] check that: r = before + 1 and tag = \"bump\"; }\n"
                           "            }\n"
-                          "            @[fails: MeterError] msg take: n:int32 [int32] {\n"
+                          "            @[fails: MeterError] msg take: n:int32 -> int32 {\n"
                           "                pre { check that: n > 0; error { fail MeterError badAmount; } }\n"
                           "            }\n"
-                          "            msg half: n:int32 [int32] { pre { check that: n % 2 = 0; error { return -1; } } }\n"
+                          "            msg half: n:int32 -> int32 { pre { check that: n % 2 = 0; error { return -1; } } }\n"
                           "        }\n"
                           "        class Account {\n"
-                          "            msg withdraw: n:int32 [int32] { pre { check that: n > 0; } return n; }\n"
+                          "            msg withdraw: n:int32 -> int32 { pre { check that: n > 0; } return n; }\n"
                           "        }\n"
                           "    }\n"
                           "}\n");
@@ -1029,31 +1029,31 @@ TEST_F(Modules, ContractsAcrossModules)
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("meterkit.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
     std::string bobi = std::string((*written)->getBuffer());
-    EXPECT_NE(bobi.find("@[contract: \"post\"] msg level [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[contract: \"post\"] msg level -> int32;"), std::string::npos) << bobi;
     // `before` (an int32 in an 8-byte slot) and `tag` (a 16-byte string).
-    EXPECT_NE(bobi.find("contract: \"pre post\", contractFrame: \"24 8\"] msg bump [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("contract: \"pre post\", contractFrame: \"24 8\"] msg bump -> int32;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[fails: meterkit.MeterError, contract: \"pre fails\"] msg take:"), std::string::npos) << bobi;
     // A class's contract runs only in its own module: classes are closed to it.
-    EXPECT_NE(bobi.find("    msg withdraw: n:int32 [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("    msg withdraw: n:int32 -> int32;"), std::string::npos) << bobi;
     EXPECT_EQ(bobi.find("check that"), std::string::npos) << bobi;
 
     const std::string head = "program reader, 1.0.0\nimport meterkit;\n{\n";
     write("reader.bob", head + "    class Gauge implements Meter {\n"
                                "        private { value: int32; }\n"
-                               "        msg level [int32] { return value; }\n"
-                               "        msg bump [int32] { value := value + 1; return value; }\n"
-                               "        msg take: n:int32 [int32] { value := value - n; return value; post { [r] check that: r < 1000; } }\n"
-                               "        msg half: n:int32 [int32] { return n / 2; }\n"
+                               "        msg level -> int32 { return value; }\n"
+                               "        msg bump -> int32 { value := value + 1; return value; }\n"
+                               "        msg take: n:int32 -> int32 { value := value - n; return value; post { [r] check that: r < 1000; } }\n"
+                               "        msg half: n:int32 -> int32 { return n / 2; }\n"
                                "    }\n"
                                // The contract's self sends come back into the object's turn, nested.
                                "    @[shareable] class Shared implements Meter {\n"
                                "        private { value: int32; }\n"
-                               "        msg level [int32] { return value; }\n"
-                               "        msg bump [int32] { value := value + 1; return value; }\n"
-                               "        msg take: n:int32 [int32] { return n; }\n"
-                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "        msg level -> int32 { return value; }\n"
+                               "        msg bump -> int32 { value := value + 1; return value; }\n"
+                               "        msg take: n:int32 -> int32 { return n; }\n"
+                               "        msg half: n:int32 -> int32 { return n; }\n"
                                "    }\n"
-                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "    extends reader {\n        @[static] msg main: args:array -> int32 {\n"
                                "            sh: Shared;\n"
                                "            viaMeter: Meter := sh;\n"
                                "            shared := sh bump = 1 and viaMeter bump = 2 and (sh take: 0 ifFailed: { -3 }) = -3;\n"
@@ -1072,12 +1072,12 @@ TEST_F(Modules, ContractsAcrossModules)
 
     // The trap is the protocol's: its text and location, from its module.
     write("reader.bob", head + "    class Broken implements Meter {\n"
-                               "        msg level [int32] { return -3; }\n"
-                               "        msg bump [int32] { return 0; }\n"
-                               "        msg take: n:int32 [int32] { return n; }\n"
-                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "        msg level -> int32 { return -3; }\n"
+                               "        msg bump -> int32 { return 0; }\n"
+                               "        msg take: n:int32 -> int32 { return n; }\n"
+                               "        msg half: n:int32 -> int32 { return n; }\n"
                                "    }\n"
-                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "    extends reader {\n        @[static] msg main: args:array -> int32 {\n"
                                "            b: Broken;\n            return b level;\n        }\n    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     run = runExe(workPath("reader.exe"));
@@ -1085,12 +1085,12 @@ TEST_F(Modules, ContractsAcrossModules)
 
     // A direct send to an implementation that inherits a failing guard must handle it.
     write("reader.bob", head + "    class Gauge implements Meter {\n"
-                               "        msg level [int32] { return 0; }\n"
-                               "        msg bump [int32] { return 1; }\n"
-                               "        msg take: n:int32 [int32] { return n; }\n"
-                               "        msg half: n:int32 [int32] { return n; }\n"
+                               "        msg level -> int32 { return 0; }\n"
+                               "        msg bump -> int32 { return 1; }\n"
+                               "        msg take: n:int32 -> int32 { return n; }\n"
+                               "        msg half: n:int32 -> int32 { return n; }\n"
                                "    }\n"
-                               "    extends reader {\n        @[static] msg main: args:array [int32] {\n"
+                               "    extends reader {\n        @[static] msg main: args:array -> int32 {\n"
                                "            g: Gauge;\n            return g take: 1;\n        }\n    }\n}\n");
     EXPECT_NE(build("reader.bob", output), 0);
     EXPECT_NE(output.find("'take:' can fail with 'MeterError'"), std::string::npos) << output;

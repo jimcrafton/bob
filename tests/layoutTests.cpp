@@ -52,9 +52,9 @@ TEST(Layout, MatchesTheCodeGenerator)
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
     extends layout {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             f := { [x: int32] x + 1 };
-            g: { int32 [int32] }? := f;
+            g: { int32 -> int32 }? := f;
             o: Mixed? := nil;
             c: char := 'a';
             return 0;

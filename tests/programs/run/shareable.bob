@@ -12,7 +12,7 @@ program shareable, 0.1.0
         msg bumpBy: n:int64 { self add: n; }
         # Queued on the object, run in the order they were sent.
         @[async] msg record: n:int64 { log add: n; }
-        msg inOrder [bool] {
+        msg inOrder -> bool {
             for i in 1 to: log count - 1 {
                 if ((log at: i - 1) > (log at: i)) {
                     return false;
@@ -20,10 +20,10 @@ program shareable, 0.1.0
             }
             return true;
         }
-        msg logged [int64] { return log count; }
+        msg logged -> int64 { return log count; }
         # An @[async] send to self is queued behind this message.
-        msg later [Task of: int64] { return self doubled; }
-        @[async] msg doubled [int64] { return total * 2; }
+        msg later -> Task of: int64 { return self doubled; }
+        @[async] msg doubled -> int64 { return total * 2; }
     }
 
     # A subclass of a shareable class is shareable too.
@@ -39,7 +39,7 @@ program shareable, 0.1.0
     }
 
     extends shareable {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
@@ -49,7 +49,7 @@ program shareable, 0.1.0
             }
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             c: Counter;

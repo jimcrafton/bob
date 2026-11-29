@@ -4,12 +4,12 @@ program itables, 0.1.0
     record Size { w: int32; h: int32; }
 
     @[protocol] class Shape {
-        msg area [int32];
+        msg area -> int32;
         # a protocol message that returns a record (used to be unsupported)
-        msg bounds [Size];
+        msg bounds -> Size;
         # defaults that call other protocol messages on self
-        msg describe [string] { return "area " + self area printString; }
-        msg summary [string] { return self describe + "!"; }
+        msg describe -> string { return "area " + self area printString; }
+        msg summary -> string { return self describe + "!"; }
     }
 
     # refinement: Scalable's slots start with Shape's
@@ -18,44 +18,44 @@ program itables, 0.1.0
     }
 
     @[protocol] class Named {
-        msg name [string];
+        msg name -> string;
     }
 
     class Rect implements Scalable, Named {
         public { w: int32 := 2; h: int32 := 3; }
-        msg area [int32] { return w * h; }
-        msg bounds [Size] { return Size w: w h: h; }
+        msg area -> int32 { return w * h; }
+        msg bounds -> Size { return Size w: w h: h; }
         msg scale: k:int32 { w := w * k; h := h * k; }
-        msg name [string] { return "rect"; }
+        msg name -> string { return "rect"; }
     }
 
     # conforms through its superclass, overriding one implementation
     class Square inherits Rect {
-        msg describe [string] { return "square of area " + self area printString; }
-        msg name [string] { return "square"; }
+        msg describe -> string { return "square of area " + self area printString; }
+        msg name -> string { return "square"; }
     }
 
     class Dot implements Shape {
-        msg area [int32] { return 0; }
-        msg bounds [Size] { return Size w: 1 h: 1; }
+        msg area -> int32 { return 0; }
+        msg bounds -> Size { return Size w: 1 h: 1; }
     }
 
     extends itables {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg widthOf: s:Shape [int32] {
+        @[static] msg widthOf: s:Shape -> int32 {
             b := s bounds;
             return b.w;
         }
 
-        @[static] msg grow: s:Scalable [int32] {
+        @[static] msg grow: s:Scalable -> int32 {
             s scale: 2;
             return s area;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             r := Rect w: 4 h: 5;

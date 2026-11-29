@@ -27,7 +27,7 @@ ParsedUnit parseSource(std::string_view text, DiagnosticEngine& diagnostics, ast
 // and parseUnit() always returns a complete tree with parent links set.
 class Parser {
 public:
-    Parser(const lexer::TokenStream& stream, ast::AstArena& arena, DiagnosticEngine& diagnostics);
+    Parser(std::string_view text, const lexer::TokenStream& stream, ast::AstArena& arena, DiagnosticEngine& diagnostics);
 
     ast::Unit* parseUnit();
 
@@ -122,8 +122,11 @@ private:
     ast::Node* parseTypeTerm();
     ast::Node* parseBracketType();
     ast::Node* parseBlockType();
+    ast::Node* parseOldResultType(const char* example);
     ast::Node* parseOptionalSuffix(ast::Node* inner, uint32_t begin);
+    std::string_view sourceText(SourceRange range) const;
 
+    std::string_view text_;
     const lexer::TokenStream& stream_;
     std::vector<lexer::Token> tokens_;
     ast::AstArena& arena_;

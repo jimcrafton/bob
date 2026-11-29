@@ -3,7 +3,7 @@ program blocks, 0.1.0
 {
     extends blocks {
         # f is a bare 'block': inferred as '{ int32 [int32] }' from the body
-        @[static] msg apply: f:block to: x:int32 [int32] {
+        @[static] msg apply: f:block to: x:int32 -> int32 {
             return f value: x;
         }
 
@@ -15,15 +15,15 @@ program blocks, 0.1.0
         }
 
         # inferred by passing it on to apply:to:
-        @[static] msg twice: f:block on: x:int32 [int32] {
+        @[static] msg twice: f:block on: x:int32 -> int32 {
             return self apply: f to: (self apply: f to: x);
         }
 
-        @[static] msg combine: a:int32 with: b:int32 using: f:{ int32, int32 [int32] } [int32] {
+        @[static] msg combine: a:int32 with: b:int32 using: f:{ int32, int32 -> int32 } -> int32 {
             return f value: a value: b;
         }
 
-        @[static] msg firstAbove: limit:int32 [int32] {
+        @[static] msg firstAbove: limit:int32 -> int32 {
             1 to: 100 do: { [i]
                 (i * i > limit) ifTrue: {
                     return i;
@@ -32,11 +32,11 @@ program blocks, 0.1.0
             return -1;
         }
 
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             failures := failures + (self check: (self apply: { [n] n * 2 } to: 21) = 42 id: 1);

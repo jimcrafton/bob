@@ -64,13 +64,13 @@ ParsedUnit parseSource(std::string_view text, DiagnosticEngine& diagnostics, ast
     ParsedUnit result;
     result.tokens = lexer::tokenize(text, diagnostics);
     result.arena = std::make_unique<AstArena>(firstId);
-    Parser parser(result.tokens, *result.arena, diagnostics);
+    Parser parser(text, result.tokens, *result.arena, diagnostics);
     result.unit = parser.parseUnit();
     return result;
 }
 
-Parser::Parser(const lexer::TokenStream& stream, AstArena& arena, DiagnosticEngine& diagnostics)
-    : stream_(stream), arena_(arena), diagnostics_(diagnostics)
+Parser::Parser(std::string_view text, const lexer::TokenStream& stream, AstArena& arena, DiagnosticEngine& diagnostics)
+    : text_(text), stream_(stream), arena_(arena), diagnostics_(diagnostics)
 {
     for (const Token& token : stream.tokens) {
         if (token.kind != TokenKind::invalid) {
@@ -748,8 +748,11 @@ Node* Parser::parseMessage()
         failExpected("a message pattern (unary, binary or keyword)");
     }
 
-    if (at(TokenKind::leftBracket)) {
-        decl->returnType = parseBracketType();
+    if (accept(TokenKind::arrow)) {
+        decl->returnType = parseType(true);
+    }
+    else if (at(TokenKind::leftBracket)) {
+        decl->returnType = parseOldResultType("msg size -> int32");
     }
     if (!accept(TokenKind::semicolon)) {
         if (!at(TokenKind::leftBrace)) {
@@ -1579,24 +1582,82 @@ Node* Parser::parseBracketType()
     return tuple;
 }
 
-// `{ T1, T2 [R] }`: parameter types, then the result type in brackets, as in a
-// message declaration's `[R]`.
+// `{ [R] }` and `{ T [R] }` are the old spellings of `{ -> R }` and `{ T -> R }`.
+// A lone bracketed entry without `?` is read as the old result: as a parameter
+// its brackets would be redundant.
 Node* Parser::parseBlockType()
 {
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     BlockType* block = make<BlockType>(open.range.begin);
-    if (!at(TokenKind::rightBrace) && !at(TokenKind::leftBracket)) {
-        do {
-            block->params.push_back(parseType(true));
-        } while (accept(TokenKind::comma));
+    constexpr const char* example = "{ int32 -> bool }";
+    bool oldResultFirst = at(TokenKind::leftBracket);
+    if (oldResultFirst) {
+        size_t depth = 0;
+        for (size_t ahead = 0;; ++ahead) {
+            TokenKind kind = peek(ahead).kind;
+            if (kind == TokenKind::leftBracket) {
+                ++depth;
+            }
+            else if (kind == TokenKind::rightBracket && --depth == 0) {
+                oldResultFirst = at(TokenKind::rightBrace, ahead + 1);
+                break;
+            }
+            else if (kind == TokenKind::endOfFile) {
+                oldResultFirst = false;
+                break;
+            }
+        }
     }
-    if (accept(TokenKind::leftBracket)) {
-        block->result = parseType(true);
-        expect(TokenKind::rightBracket, "']' after the block's result type");
+    if (oldResultFirst) {
+        block->result = parseOldResultType("{ -> int32 }");
     }
-    expect(TokenKind::rightBrace, "'}' to end the block type, as in '{ int32 [bool] }'");
+    else {
+        if (!at(TokenKind::rightBrace) && !at(TokenKind::arrow)) {
+            do {
+                block->params.push_back(parseType(true));
+            } while (accept(TokenKind::comma));
+        }
+        if (accept(TokenKind::arrow)) {
+            block->result = parseType(true);
+        }
+        else if (at(TokenKind::leftBracket)) {
+            block->result = parseOldResultType(example);
+        }
+    }
+    expect(TokenKind::rightBrace, "'}' to end the block type, as in '{ int32 -> bool }'");
     block->range = rangeFrom(open.range.begin);
     return block;
+}
+
+// The pre-2026-11-29 `[R]` result: parsed as before so the tree stays usable
+// (and a rewrite tool can convert it), reported with the new spelling.
+Node* Parser::parseOldResultType(const char* example)
+{
+    uint32_t begin = current().range.begin;
+    Node* result = parseBracketType();
+    SourceRange range = rangeFrom(begin);
+    std::string_view written = sourceText(range);
+    std::string_view inner = written;
+    if (result->kind != NodeKind::tupleType && written.size() >= 2) {
+        inner = written.substr(1, written.size() - 2);
+        while (!inner.empty() && (inner.front() == ' ' || inner.front() == '\t')) {
+            inner.remove_prefix(1);
+        }
+        while (!inner.empty() && (inner.back() == ' ' || inner.back() == '\t')) {
+            inner.remove_suffix(1);
+        }
+    }
+    diagnostics_.error(range, "parse.oldResultType",
+                       "a result type is written after '->': '-> " + std::string(inner) + "' (as in '" + example + "')");
+    return result;
+}
+
+std::string_view Parser::sourceText(SourceRange range) const
+{
+    if (range.end > text_.size() || range.begin > range.end) {
+        return {};
+    }
+    return text_.substr(range.begin, range.end - range.begin);
 }
 
 Node* Parser::parseOptionalSuffix(Node* inner, uint32_t begin)

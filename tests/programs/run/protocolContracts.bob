@@ -7,23 +7,23 @@ program protocolContracts, 0.1.0
 
     @[protocol] class Meter {
         # Requirements with a contract, not defaults.
-        msg level [int32] {
+        msg level -> int32 {
             post { [r] check that: r >= 0 because: "a level is never negative"; }
         }
         # pre's locals are visible in post; self is the implementation.
-        msg bump [int32] {
+        msg bump -> int32 {
             pre { before := self level; }
             post { [r] check that: r = before + 1; }
         }
         # A guard fails with the declared failure.
-        @[fails: MeterError] msg take: n:int32 [int32] {
+        @[fails: MeterError] msg take: n:int32 -> int32 {
             pre {
                 check that: n > 0;
                 error { fail MeterError badAmount; }
             }
         }
         # A guard that answers a stand-in result.
-        msg half: n:int32 [int32] {
+        msg half: n:int32 -> int32 {
             pre {
                 check that: n % 2 = 0;
                 error { return -1; }
@@ -33,24 +33,24 @@ program protocolContracts, 0.1.0
 
     class Gauge implements Meter {
         private { value: int32; }
-        msg level [int32] { return value; }
-        msg bump [int32] {
+        msg level -> int32 { return value; }
+        msg bump -> int32 {
             value := value + 1;
             return value;
         }
-        msg take: n:int32 [int32] {
+        msg take: n:int32 -> int32 {
             value := value - n;
             return value;
             # An implementation may promise more.
             post { [r] check that: r < 1000; }
         }
-        msg half: n:int32 [int32] { return n / 2; }
+        msg half: n:int32 -> int32 { return n / 2; }
     }
 
     # Overrides run the contract of the message they override.
     class Account {
         private { balance: int32 := 10; }
-        msg withdraw: n:int32 [int32] {
+        msg withdraw: n:int32 -> int32 {
             pre {
                 check that: n <= balance;
                 error { return -1; }
@@ -58,23 +58,23 @@ program protocolContracts, 0.1.0
             balance := balance - n;
             return balance;
         }
-        msg balance [int32] { return balance; }
+        msg balance -> int32 { return balance; }
     }
 
     class Savings inherits Account {
-        msg withdraw: n:int32 [int32] { return 0; }
+        msg withdraw: n:int32 -> int32 { return 0; }
     }
 
     extends protocolContracts {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg viaProtocol: m:Meter [int32] {
+        @[static] msg viaProtocol: m:Meter -> int32 {
             return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             g: Gauge;
             failures := failures + (self check: g bump = 1 and g bump = 2 and g level = 2 id: 1);

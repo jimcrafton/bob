@@ -6,20 +6,20 @@ program pointers, 0.1.0
     record Node { value: int32; next: [pointer to: Node]?; }
 
     extends pointers {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         @[static] @[unsafe] msg bump: p:[pointer to: int32] { p contents: p contents + 1; }
 
         # A slice is used in safe code: bounds-checked indexing and iteration.
-        @[static] msg total: bytes:[slice of: uint8] [int64] {
+        @[static] msg total: bytes:[slice of: uint8] -> int64 {
             sum: int64 := 0;
             for b in bytes { sum := sum + b; }
             return sum;
         }
 
-        @[static] @[unsafe] msg length: list:[pointer to: Node]? [int32] {
+        @[static] @[unsafe] msg length: list:[pointer to: Node]? -> int32 {
             n := 0;
             cursor := list;
             while cursor <> nil {
@@ -28,7 +28,7 @@ program pointers, 0.1.0
             return n;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             # Address of a local, load and store, passed to a message that doesn't keep it.

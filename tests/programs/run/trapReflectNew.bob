@@ -8,7 +8,7 @@ program trapReflectNew, 0.1.0
     }
 
     extends trapReflectNew {
-        @[static] msg main: args:array reflector: r:Reflector [int32] {
+        @[static] msg main: args:array reflector: r:Reflector -> int32 {
             p: Plain;
             k: Class := p class;
             made: Plain := k new;

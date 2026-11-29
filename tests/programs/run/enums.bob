@@ -20,29 +20,29 @@ program enums, 0.1.0
         public { color: Color := Color green; }
         private { seen: set of: Color; }
         msg see: c:Color { seen add: c; }
-        msg seenCount [int32] { return seen count; }
+        msg seenCount -> int32 { return seen count; }
     }
 
     extends enums {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg describe: c:Color [int32] {
+        @[static] msg describe: c:Color -> int32 {
             case c of {
                 Color red:               { return 1; }
                 Color green, Color blue: { return 2; }
             }
         }
 
-        @[static] msg isWeekend: d:Day [bool] {
+        @[static] msg isWeekend: d:Day -> bool {
             case d of {
                 (Day mon to: Day fri): { return false; }
                 Day sat, Day sun:      { return true; }
             }
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             c := Color green;

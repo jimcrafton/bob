@@ -4,8 +4,8 @@ program trapShareableContractReentry, 0.1.0
 {
     # Only a contract's own sends run nested: once a guard has left, re-entry traps again.
     @[protocol] class Meter {
-        msg level [int32];
-        msg half [int32] {
+        msg level -> int32;
+        msg half -> int32 {
             pre {
                 check that: self level > 1;
                 error { return -1; }
@@ -14,8 +14,8 @@ program trapShareableContractReentry, 0.1.0
     }
 
     @[shareable] class Gauge implements Meter {
-        msg level [int32] { return 0; }
-        msg half [int32] { return 0; }
+        msg level -> int32 { return 0; }
+        msg half -> int32 { return 0; }
         msg poke: feed:Feed { feed push: self; }
         msg add { }
     }
@@ -25,7 +25,7 @@ program trapShareableContractReentry, 0.1.0
     }
 
     extends trapShareableContractReentry {
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             g: Gauge;
             feed: Feed;
             n := g half;

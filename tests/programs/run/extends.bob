@@ -3,7 +3,7 @@ program extends, 0.1.0
 {
     class Point {
         public { x: int32; y: int32; }
-        msg sum [int32] { return x + y; }
+        msg sum -> int32 { return x + y; }
     }
 
     class Point3 inherits Point {
@@ -11,7 +11,7 @@ program extends, 0.1.0
     }
 
     @[protocol] class Describable {
-        msg describe [string];
+        msg describe -> string;
     }
 
     record Size { w: int32; h: int32; }
@@ -22,52 +22,52 @@ program extends, 0.1.0
 
     # A class of this program: new instance and class-side messages, and a protocol conformance added afterwards.
     extends Point implements Describable {
-        msg doubled [int32] { return self sum * 2; }
-        msg describe [string] { return "(" + x printString + ", " + y printString + ")"; }
-        @[static] msg origin [Point] { return Point x: 0 y: 0; }
+        msg doubled -> int32 { return self sum * 2; }
+        msg describe -> string { return "(" + x printString + ", " + y printString + ")"; }
+        @[static] msg origin -> Point { return Point x: 0 y: 0; }
     }
 
     # A record: fields by name; self is a copy, so a message answers a new value.
     extends Size {
-        msg area [int32] { return w * h; }
-        msg scaledBy: k:int32 [Size] { return Size w: w * k h: h * k; }
-        msg isSquare [bool] { return w = h; }
-        @[static] msg square: side:int32 [Size] { return Size w: side h: side; }
+        msg area -> int32 { return w * h; }
+        msg scaledBy: k:int32 -> Size { return Size w: w * k h: h * k; }
+        msg isSquare -> bool { return w = h; }
+        @[static] msg square: side:int32 -> Size { return Size w: side h: side; }
     }
 
     # Built-in value types.
     extends string {
-        msg shout [string] { return self + "!"; }
-        msg repeated: n:int32 [string] {
+        msg shout -> string { return self + "!"; }
+        msg repeated: n:int32 -> string {
             out := "";
             n timesRepeat: { out := out + self; };
             return out;
         }
-        @[static] msg dashes: n:int32 [string] { return "-" repeated: n; }
+        @[static] msg dashes: n:int32 -> string { return "-" repeated: n; }
     }
 
     extends int32 {
-        msg squared [int32] { return self * self; }
-        msg isEven [bool] { return self % 2 = 0; }
-        msg clampLow: low:int32 high: high:int32 [int32] { return (self max: low) min: high; }
+        msg squared -> int32 { return self * self; }
+        msg isEven -> bool { return self % 2 = 0; }
+        msg clampLow: low:int32 high: high:int32 -> int32 { return (self max: low) min: high; }
     }
 
     extends real64 {
-        msg half [real64] { return self / 2.0; }
+        msg half -> real64 { return self / 2.0; }
     }
 
     extends bool {
-        msg asBit [int32] { return self ifTrue: { 1 } ifFalse: { 0 }; }
+        msg asBit -> int32 { return self ifTrue: { 1 } ifFalse: { 0 }; }
     }
 
     extends char {
-        msg isDigit [bool] { return self value >= '0' value and self value <= '9' value; }
+        msg isDigit -> bool { return self value >= '0' value and self value <= '9' value; }
     }
 
     # An enum and a distinct type.
     extends Suit {
-        msg isRed [bool] { return self = Suit diamonds or self = Suit hearts; }
-        msg symbol [string] {
+        msg isRed -> bool { return self = Suit diamonds or self = Suit hearts; }
+        msg symbol -> string {
             case self of {
                 Suit clubs: { return "C"; }
                 Suit diamonds: { return "D"; }
@@ -78,16 +78,16 @@ program extends, 0.1.0
     }
 
     extends Meters {
-        msg asKilometers [int64] { return self value / 1000; }
-        msg plus: other:Meters [Meters] { return Meters fromValue: self value + other value; }
+        msg asKilometers -> int64 { return self value / 1000; }
+        msg plus: other:Meters -> Meters { return Meters fromValue: self value + other value; }
     }
 
     extends extends {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
             p := Point x: 3 y: 4;
             d: Describable := p;

@@ -2,14 +2,14 @@
 program arithmetic, 0.1.0
 {
     extends arithmetic {
-        @[static] msg check: ok:bool id:int32 [int32] {
+        @[static] msg check: ok:bool id:int32 -> int32 {
             if ok {
                 return 0;
             }
             return id;
         }
 
-        @[static] msg main: args:array [int32] {
+        @[static] msg main: args:array -> int32 {
             failures := 0;
 
             failures := failures + (self check: 2 + 3 * 4 = 14 id: 1);
