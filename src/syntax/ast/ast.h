@@ -30,6 +30,9 @@ enum class NodeKind : uint8_t {
     variableDecl,
     assignment,
     returnStmt,
+    failStmt,
+    errorSection,
+    contractSection,
     expressionStmt,
     statementGroup,
     ifStmt,
@@ -225,6 +228,25 @@ struct Assignment : NodeOf<NodeKind::assignment> {
 
 struct ReturnStmt : NodeOf<NodeKind::returnStmt> {
     std::vector<Node*> values;
+};
+
+// `fail value;` (design §5.6 item 4).
+struct FailStmt : NodeOf<NodeKind::failStmt> {
+    Node* value = nullptr;
+};
+
+// `error { [e] … }` among a message body's top-level statements; `block` is a
+// BlockLiteral with at most one parameter.
+struct ErrorSection : NodeOf<NodeKind::errorSection> {
+    Node* block = nullptr;
+};
+
+// `pre { … }` or `post { [result] … }` among a message body's top-level statements
+// (design §5.6 item 3). `block` is a BlockLiteral; an `error { }` among its top-level
+// statements makes the section a guard.
+struct ContractSection : NodeOf<NodeKind::contractSection> {
+    bool isPost = false;
+    Node* block = nullptr;
 };
 
 struct ExpressionStmt : NodeOf<NodeKind::expressionStmt> {
@@ -449,6 +471,13 @@ struct Property {
 const char* nodeKindName(NodeKind kind);
 std::vector<ChildRef> childrenOf(const Node* node);
 std::vector<Property> propertiesOf(const Node* node);
+
+// The `error { }` section of a message body, or null.
+const ErrorSection* errorSectionOf(const MessageDecl* decl);
+// The `pre { }` or `post { }` section of a message body, or null.
+const ContractSection* contractSectionOf(const MessageDecl* decl, bool post);
+// The guard's `error { }` inside a contract section's block, or null.
+const ErrorSection* guardOf(const ContractSection* section);
 
 void linkParents(Node* root);
 Node* findInnermostNode(Node* root, uint32_t offset);

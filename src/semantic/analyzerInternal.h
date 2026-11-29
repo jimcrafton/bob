@@ -6,6 +6,7 @@
 
 #include "analyzer.h"
 
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -37,6 +38,15 @@ struct FunctionContext {
     int loopDepth = 0;
     // Compile-time code: @[compiletime] messages, expressions and blocks, constants.
     bool compileTime = false;
+    // Checking the message's `error { }` section (design §5.6 item 4).
+    bool inErrorSection = false;
+    // Checking a `pre` (1) or `post` (2) section (design §5.6 item 3), its guard's
+    // `error { }` block (inGuard), whether its checks are compiled, and the guard.
+    int contractPart = 0;
+    bool inGuard = false;
+    bool checksEnabled = true;
+    const BlockLiteral* guardBlock = nullptr;
+    const LocalInfo* guardLocal = nullptr;
 };
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
@@ -371,6 +381,55 @@ private:
     void checkOutsideFieldName(const Node* name, const FieldInfo* field);
     // Locals holding a Task from an @[async] send to self, for checkWaitOnOwnQueue.
     std::unordered_set<const LocalInfo*> ownQueueTasks_;
+    // Contracts (design §5.6 item 3, analyzerContracts.cpp).
+    // `@[contracts: on|off]` on `node`; false when it isn't there (an error when its value is wrong).
+    bool contractsSetting(const Node* node, bool& on);
+    // Whether plain contracts in `message` are compiled: innermost setting, and --contracts=off.
+    bool contractsOn(const MessageInfo* message);
+    std::unordered_set<const Attribute*> reportedContracts_;
+    void checkContractSection(MessageInfo* message, const ContractSection* section);
+    const Type* checkContractCheck(const KeywordSend* send);
+    const Type* contractFailureType();
+    // A plain `pre`/`post` must not change anything: assigning a field (or `fail`, `return`) there.
+    bool inPlainContract() const { return context_.contractPart != 0 && !context_.inGuard; }
+    // Error handling (design §5.6 item 4, analyzerFailures.cpp).
+    void checkErrorSection(MessageInfo* message);
+    // `@[fails: T]` (protocol messages; any message in an interface) and the interface's `@[abiFails: T]`.
+    void applyFailsAttribute(MessageInfo* message, const MessageDecl* decl);
+    const Type* failsAttributeType(const Attribute* attribute);
+    // Integers, enums, records, strings and objects (named types, so interfaces can spell them).
+    bool isErrorType(const Type* type) const;
+    // What a send of `target` fails with: for a vtable send, any implementation below
+    // the receiver's class may run.
+    const Type* sendFailure(const Node* send, const MessageInfo* target);
+    // Override families and protocol implementations share a calling convention (slotFailureType).
+    void resolveFailureSlots();
+    void checkFail(const FailStmt* statement);
+    // After a send of `target` is recorded: its failure goes to the enclosing
+    // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
+    void noteFailingSend(const Node* send, const MessageInfo* target);
+    // Checks `send` with `checkSend` as the failing send that `handler` (an `ifFailed:`
+    // argument) handles; answers the send's result type.
+    const Type* checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
+                                 const std::function<const Type*()>& checkSend);
+    // `x load: p ifFailed: { … }` when the receiver has no `load:ifFailed:`: the send of
+    // `load:` (found by `understands`), handled. Null when it isn't that shape.
+    const Type* checkCombinedIfFailed(const Node* send, const std::string& selector, const std::vector<Node*>& arguments,
+                                      const std::function<bool(const std::string&)>& understands,
+                                      const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend);
+    void checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result);
+    // Adds `type` to what something fails with; false (with an error at `site`) on a second type.
+    bool mergeFailure(const Type*& accumulated, const ast::Node*& accumulatedSite, const Type* type, const Node* site, const std::string& what);
+    // Where a failing message can't be used yet, overrides that fail differently, and
+    // sends that ran before their recursive target's failure was known.
+    void checkFailingMessages();
+    const Node* handledSend_ = nullptr;
+    const Type* handledFailure_ = nullptr;
+    struct RecursiveSend {
+        const Node* send;
+        const MessageInfo* target;
+    };
+    std::vector<RecursiveSend> recursiveSends_;
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);

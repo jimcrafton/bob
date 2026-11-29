@@ -17,7 +17,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 | punctuation | `:=` `:` `;` `,` `.` `(` `)` `{` `}` `[` `]` `@[` | |
 | comments | `# …` to end of line, `#{ … }#` block (not nested) | trivia |
 
-**Reserved words** (never identifiers): `return self super nil true false and or shl shr if else while for in loop break continue case`.
+**Reserved words** (never identifiers): `return fail self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
 **Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import namespace class record enum type extends inherits implements public private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
@@ -59,8 +59,17 @@ pattern     = identifier                                          # unary:   msg
             | keywordPart keywordPart paramType                   # keyword: msg at: i:int64
               { keywordPart [keywordPart] paramType }             #          put: value:int32  (rename) | isFat:bool (compact)
 paramType   = typeTerm                                            # no unbracketed type messages, see below
-body        = '{' statementList '}'
+body        = '{' { statement | errorSection | contractSection } '}'   # at most one of each section
+errorSection = 'error' block [';']                                # block: '{' ['[' blockParam ']'] statementList '}'
+contractSection = ('pre' | 'post') '{' ['[' blockParam ']'] { statement | errorSection } '}' [';']
+                                                                  # pre: no parameter; post: at most one (the result)
 ```
+- **`pre` and `post` sections** (design §5.6 item 3) are contextual in the same way as `error`: the word followed by `{` at the start of a statement at the body's top level. Each appears at most once (`parse.duplicateSection`). A `pre` with a parameter, or a `post` with more than one, is `parse.sectionParameters`. Nested elsewhere they're `parse.misplacedSection`. They're `ContractSection` nodes (`isPost`; `contractSectionOf(decl, post)`).
+- **A guard:** one `error { [e] … }` among a contract section's top-level statements (`guardOf(section)`). A second one is `parse.duplicateSection`.
+- `check that: c because: "…"` parses as an ordinary keyword send to `check`. The analyzer gives it its meaning.
+- **The `error` section** (design §5.6 item 4) is contextual: `error` followed by `{` at the start of a statement at the body's top level. It may stand anywhere among the statements (by convention last). It has at most one parameter (`parse.sectionParameters`) and appears at most once (`parse.duplicateSection`). Inside a nested block or statement it's `parse.misplacedSection`. Elsewhere `error` is an ordinary name (`error := 1`).
+- The parser keeps the section in the body's statement list as an `ErrorSection` node (`errorSectionOf(decl)` finds it), so generic walkers see it.
+
 The selector is every label plus `:` (`toString:isFat:`). For later parameters, a second keyword part means "rename" (`put: value:T` gives label `put`, name `value`). Otherwise the label is also the name. Duplicate parameter names are an error.
 
 **Parameter types must be simple or bracketed.** `msg sum: nums:[array of: int32]`. Unbracketed, `int32 isFat:` would read as a type message.
@@ -69,6 +78,7 @@ The selector is every label plus `:` (`toString:isFat:`). For later parameters, 
 ```
 statementList = { statement }                 # ';' required between statements, optional before '}'
 statement   = [attributes] ( 'return' [expression {',' expression}] ';'
+                           | 'fail' expression ';'                          # design §5.6 item 4
                            | ifStatement | whileStatement | forStatement | loopStatement | caseStatement
                            | ('break' | 'continue') ';'
                            | keywordPart type [':=' expression] ';'         # explicit declaration
@@ -91,6 +101,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **Conditions** are ordinary expressions without surrounding parentheses. A block literal in operand position inside a condition is `parse.blockInCondition`, because its `{` would be ambiguous with the body. Parenthesise that part: `if (items anySatisfy: { [e] e }) { … }`.
 - **`of`** is not reserved (`array of: Part` must keep working). After a `case` subject, the identifier `of` followed by `{` ends the subject instead of being read as a unary send.
 - **Case labels** are members, constants or parenthesised ranges: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`. The entry body parses as a block literal, so `{ [n] … }` parses, but the analyzer rejects a binding (`sema.invalidCaseBinding`). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
+- **`fail value;`** takes its value like `return`, and the value is required. `fail;` is `parse.failValue`. The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
 - **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.)
 - **Forgotten `;`.** An identifier followed by `:=` is never consumed as a unary selector, so `x := 1` followed by `y := 2;` reports the missing `;` and continues.

@@ -231,8 +231,10 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
         target = turnTakingThunk(message, message->owner);
     }
     llvm::FunctionType* targetType = target->getFunctionType();
+    // A failing message's hidden failure slot is the thunk's own: reflection has no caller to hand a failure to.
+    bool fails = message->slotFailureType != nullptr;
     std::vector<llvm::Type*> params{builder_.getPtrTy(), builder_.getPtrTy()};
-    params.insert(params.end(), targetType->param_begin() + 1, targetType->param_end());
+    params.insert(params.end(), targetType->param_begin() + 1, targetType->param_end() - (fails ? 1 : 0));
     llvm::Function* thunk = llvm::Function::Create(llvm::FunctionType::get(targetType->getReturnType(), params, false),
                                                    llvm::GlobalValue::InternalLinkage, message->symbolName + ".msgSend", module_.get());
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
@@ -241,8 +243,23 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
     for (unsigned i = 2; i < thunk->arg_size(); ++i) {
         args.push_back(thunk->getArg(i));
     }
+    llvm::StructType* slotType = fails ? failureSlotType(message->slotFailureType) : nullptr;
+    llvm::Value* slot = nullptr;
+    if (fails) {
+        slot = builder_.CreateAlloca(slotType, nullptr, "failure");
+        builder_.CreateStore(builder_.getFalse(), builder_.CreateStructGEP(slotType, slot, 0));
+        args.push_back(slot);
+    }
     llvm::CallInst* call = builder_.CreateCall(target, args);
-    call->setTailCall();
+    if (fails) {
+        llvm::Function* savedFunction = function_;
+        function_ = thunk;
+        trapIf(builder_.CreateLoad(builder_.getInt1Ty(), builder_.CreateStructGEP(slotType, slot, 0)), abi::TrapReason::unhandledFailure);
+        function_ = savedFunction;
+    }
+    else {
+        call->setTailCall();
+    }
     if (targetType->getReturnType()->isVoidTy()) {
         builder_.CreateRetVoid();
     }
@@ -264,6 +281,9 @@ llvm::FunctionType* Generator::methodType(const sema::MessageInfo* message)
     }
     for (const sema::LocalInfo* param : message->params) {
         params.push_back(llvmType(param->type));
+    }
+    if (message->slotFailureType != nullptr) {
+        params.push_back(builder_.getPtrTy());
     }
     return llvm::FunctionType::get(llvmType(message->returnType), params, false);
 }
@@ -687,11 +707,19 @@ void Generator::releaseLocals()
 
 // Every exit from a function: release pending temporaries (they stay listed for
 // other paths) and owned locals, then return.
-void Generator::emitReturn(llvm::Value* value)
+void Generator::emitReturn(llvm::Value* value, bool runPost)
 {
     waitForGroups(0, true);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
+    }
+    // The message's post checks the result before the locals are released (emitPost).
+    if (runPost && postBlock_ != nullptr && block_ == nullptr) {
+        if (value != nullptr) {
+            builder_.CreateStore(value, resultSlot_);
+        }
+        builder_.CreateBr(postBlock_);
+        return;
     }
     releaseLocals();
     if (value != nullptr) {
@@ -831,6 +859,9 @@ void Generator::declareMessage(const sema::MessageInfo* message)
     for (size_t i = 0; i < message->params.size(); ++i) {
         function->getArg(static_cast<unsigned>(i) + offset)->setName(message->params[i]->name);
     }
+    if (message->slotFailureType != nullptr) {
+        function->getArg(static_cast<unsigned>(function->arg_size() - 1))->setName("failure");
+    }
     functions_[message] = function;
     if (message->isAsync) {
         auto startType = llvm::FunctionType::get(builder_.getPtrTy(), function->getFunctionType()->params(), false);
@@ -961,6 +992,19 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         }
     }
 
+    failureSlot_ = message->slotFailureType != nullptr ? function_->getArg(static_cast<unsigned>(function_->arg_size() - 1)) : nullptr;
+    errorBlock_ = message->errorSection != nullptr && message->sectionErrorType != nullptr
+                      ? llvm::BasicBlock::Create(context_, "error.section", function_)
+                      : nullptr;
+    postBlock_ = nullptr;
+    resultSlot_ = nullptr;
+    if (message->post != nullptr && message->postActive) {
+        postBlock_ = llvm::BasicBlock::Create(context_, "post", function_);
+        if (message->returnType->kind != TypeKind::voidType) {
+            resultSlot_ = entryAlloca(llvmType(message->returnType), "result.slot");
+        }
+    }
+    emitPre(message);
     auto body = nodeCast<StatementGroup>(message->decl->body);
     if (body != nullptr) {
         emitStatements(body->statements);
@@ -973,6 +1017,11 @@ void Generator::emitMessage(const sema::MessageInfo* message)
             builder_.CreateUnreachable();
         }
     }
+    emitErrorSection(message);
+    emitPost(message);
+    postBlock_ = nullptr;
+    errorBlock_ = nullptr;
+    failureSlot_ = nullptr;
     if (message->externC) {
         emitExport(message);
     }
@@ -1131,6 +1180,9 @@ void Generator::emitStatement(const Node* statement)
         emitReturn(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], message_->returnType));
         break;
     }
+    case NodeKind::failStmt:
+        emitFail(static_cast<const FailStmt*>(statement));
+        break;
     case NodeKind::ifStmt:
         emitIf(static_cast<const IfStmt*>(statement));
         break;
@@ -1515,7 +1567,14 @@ llvm::Value* Generator::emit(const Node* expression)
     case NodeKind::binarySend:
     case NodeKind::keywordSend: {
         const sema::SendInfo* send = model_.sendOf(expression);
-        return send != nullptr ? emitSend(expression, *send) : nullptr;
+        if (send == nullptr) {
+            return nullptr;
+        }
+        const sema::Failure* failure = model_.failureOf(expression);
+        if (failure != nullptr && send->target != nullptr && send->target->slotFailureType != nullptr) {
+            return emitFailingSend(expression, *send, *failure);
+        }
+        return emitSend(expression, *send);
     }
     default:
         return nullptr;
@@ -1626,12 +1685,17 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::staticCall: {
         std::vector<llvm::Value*> args;
         if (auto keyword = nodeCast<KeywordSend>(node)) {
-            for (size_t i = 0; i < keyword->arguments.size(); ++i) {
+            for (size_t i = 0; i < send.target->params.size(); ++i) {
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
+        appendFailureSlot(send.target, args);
         return builder_.CreateCall(callee(send.target), args);
     }
+    case SendKind::failureHandler:
+        return emit(static_cast<const KeywordSend*>(node)->receiver);
+    case SendKind::contractCheck:
+        return emitContractCheck(static_cast<const KeywordSend*>(node));
     case SendKind::recordConstructor: {
         auto keyword = static_cast<const KeywordSend*>(node);
         llvm::Value* value = llvm::UndefValue::get(structType(send.record));
@@ -1667,10 +1731,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::classStaticCall: {
         std::vector<llvm::Value*> args;
         if (auto keyword = nodeCast<KeywordSend>(node)) {
-            for (size_t i = 0; i < keyword->arguments.size(); ++i) {
+            for (size_t i = 0; i < send.target->params.size(); ++i) {
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
+        appendFailureSlot(send.target, args);
         return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::extensionCall: {
@@ -1685,9 +1750,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
             arguments = keyword->arguments;
         }
         std::vector<llvm::Value*> args{emitAs(receiver, type)};
-        for (size_t i = 0; i < arguments.size(); ++i) {
+        for (size_t i = 0; i < send.target->params.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
+        appendFailureSlot(send.target, args);
         bool turn = send.takesTurn && !send.target->isAsync;
         if (turn) {
             enterTurn(args[0], send.classInfo, send.target->selector);
@@ -1718,9 +1784,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         llvm::Value* self = send.kind == SendKind::superCall ? selfValue() : emitAs(receiver, nullptr);
         std::vector<llvm::Value*> args{self};
-        for (size_t i = 0; i < arguments.size(); ++i) {
+        for (size_t i = 0; i < send.target->params.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
+        appendFailureSlot(send.target, args);
         // From outside a @[shareable] object: wait for its turn around the call.
         // (An @[async] target queues on the object itself.)
         bool turn = send.takesTurn && !send.target->isAsync;
@@ -1840,6 +1907,10 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     auto savedStack = std::move(stackSlots_);
     stackSlots_.clear();
     temporaries_.clear();
+    llvm::Value* savedFailureSlot = failureSlot_;
+    llvm::BasicBlock* savedErrorBlock = errorBlock_;
+    failureSlot_ = nullptr;
+    errorBlock_ = nullptr;
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
 
     const Type* blockType = info->type;
@@ -1871,6 +1942,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     groups_ = std::move(savedGroups);
     temporaries_ = std::move(savedTemporaries);
     stackSlots_ = std::move(savedStack);
+    failureSlot_ = savedFailureSlot;
+    errorBlock_ = savedErrorBlock;
     builder_.restoreIP(savedPoint);
     return function;
 }

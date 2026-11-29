@@ -51,6 +51,8 @@ const char* tokenKindName(TokenKind kind)
         return "attributeOpen";
     case TokenKind::kwReturn:
         return "kwReturn";
+    case TokenKind::kwFail:
+        return "kwFail";
     case TokenKind::kwSelf:
         return "kwSelf";
     case TokenKind::kwSuper:
@@ -120,6 +122,7 @@ bool isReservedWord(TokenKind kind)
 {
     switch (kind) {
     case TokenKind::kwReturn:
+    case TokenKind::kwFail:
     case TokenKind::kwSelf:
     case TokenKind::kwSuper:
     case TokenKind::kwNil:

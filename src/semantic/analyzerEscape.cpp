@@ -474,6 +474,19 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         const SendInfo* send = model_.sendOf(node);
+        // `ifFailed: { [e] … }` runs inlined where the send is; in `load: p ifFailed: { … }`
+        // the block isn't an argument of `load:`.
+        const Failure* failure = model_.failureOf(node);
+        if (failure != nullptr && failure->handler != nullptr) {
+            if (!arguments.empty() && arguments.back() == failure->handler) {
+                arguments.pop_back();
+            }
+            walkInlined(failure->handler, effect, false);
+        }
+        if (send != nullptr && send->kind == SendKind::failureHandler) {
+            walkExpression(receiver, effect);
+            return;
+        }
         if (send == nullptr) {
             walkExpression(receiver, escapeEffect("used here"));
             for (const Node* argument : arguments) {
@@ -492,6 +505,9 @@ private:
         case SendKind::metaFields:
         case SendKind::compilerDiagnostic:
             // `x meta …` only looks at the static type; nothing is evaluated.
+            walkArguments(noEffect());
+            return;
+        case SendKind::contractCheck:
             walkArguments(noEffect());
             return;
         case SendKind::directMethodCall:
@@ -804,6 +820,25 @@ private:
         case NodeKind::returnStmt:
             for (const Node* value : static_cast<const ReturnStmt*>(statement)->values) {
                 walkExpression(value, escapeEffect("returned"));
+            }
+            return;
+        case NodeKind::failStmt:
+            walkExpression(static_cast<const FailStmt*>(statement)->value, escapeEffect("failed with"));
+            return;
+        case NodeKind::errorSection:
+            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false);
+            return;
+        case NodeKind::contractSection:
+            // Its last expression is a statement, never a value; a guard's block is an errorSection inside.
+            if (auto block = nodeCast<BlockLiteral>(static_cast<const ContractSection*>(statement)->block)) {
+                if (const BlockInfo* info = model_.blockOf(block)) {
+                    for (const LocalInfo* param : info->params) {
+                        declare(param);
+                    }
+                }
+                for (const Node* inner : block->statements) {
+                    walkStatement(inner);
+                }
             }
             return;
         case NodeKind::ifStmt: {

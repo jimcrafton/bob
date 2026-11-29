@@ -84,7 +84,9 @@ void Analyzer::run(const Unit* unit)
     model_.program.type = types_.addProgram(&model_.program);
     model_.freestanding = options_.freestanding;
     model_.platform.name = "Platform";
-    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect"});
+    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts"});
+    bool contracts = true;
+    contractsSetting(unit, contracts);
     for (const Attribute* attribute : unit->attributes) {
         if (attribute->name == "reflect") {
             reflectAttribute(attribute, unitReflect_);
@@ -152,6 +154,7 @@ void Analyzer::run(const Unit* unit)
     }
 
     finalizePendingContainers();
+    checkFailingMessages();
     checkExports(unit);
     checkReflector(unit);
     if (diagnostics_.errorCount() == 0) {
@@ -445,6 +448,10 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "extensionsInside" && attribute->value == nullptr) {
             info->extensionsInside = true;
         }
+        else if (attribute->name == "contracts") {
+            bool on = true;
+            contractsSetting(decl, on);
+        }
         else if (attribute->name != "reflect") {
             unsupported(attribute, "the class attribute '@[" + attribute->name + "]'", "a later phase");
         }
@@ -707,7 +714,8 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isRequired = info->isProtocol && !hasBody;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private", "deferred"});
+                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "interrupt", "async", "private", "deferred",
+                      "fails", "abiFails", "contracts"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
@@ -733,6 +741,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
+    applyFailsAttribute(message.get(), decl);
 
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
@@ -933,6 +942,13 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
         return checkInterruptEntry(send, info, arguments, false);
     }
     if (it == info->classMethods.end()) {
+        if (const Type* handled = checkCombinedIfFailed(
+                send, selector, arguments, [&](const std::string& prefix) { return info->classMethods.count(prefix) != 0; },
+                [&](const std::string& prefix, const std::vector<Node*>& head) {
+                    return checkClassSideSend(send, info, prefix, head, selectorRange);
+                })) {
+            return handled;
+        }
         if (const Type* constructed = checkConstructor(send, const_cast<ClassInfo*>(info), selector, arguments, selectorRange)) {
             return constructed;
         }
@@ -968,6 +984,7 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
     const Type* result = sentType(send, target);
     addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     model_.sends[send->id].target = target;
+    noteFailingSend(send, target);
     return result;
 }
 
@@ -1018,8 +1035,15 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         return types_.error();
     }
     if (target == nullptr) {
+        if (const Type* handled = checkCombinedIfFailed(
+                send, selector, arguments, [&](const std::string& prefix) { return info->lookup(prefix) != nullptr; },
+                [&](const std::string& prefix, const std::vector<Node*>& head) {
+                    return checkInstanceSend(send, receiverNode, receiver, prefix, head, selectorRange);
+                })) {
+            return handled;
+        }
         const FieldInfo* field = nullptr;
-        bool setter = !selector.empty() && selector.back() == ':' && arguments.size() == 1;
+        bool setter =!selector.empty() && selector.back() == ':' && arguments.size() == 1;
         std::string fieldName = setter ? selector.substr(0, selector.size() - 1) : selector;
         if (!info->isProtocol && (arguments.empty() || setter)) {
             field = info->field(fieldName);
@@ -1119,6 +1143,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     model_.sends[send->id].classInfo = info;
     model_.sends[send->id].slot = slot;
     model_.sends[send->id].takesTurn = info->isShareable && !insideShareable(receiverNode, info);
+    noteFailingSend(send, target);
     return result;
 }
 
@@ -1277,7 +1302,8 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "async"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "async", "fails", "abiFails",
+                                                                          "contracts"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();
@@ -1353,6 +1379,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
+    applyFailsAttribute(message.get(), decl);
     unitProgram_->bySelector[message->selector] = message.get();
     unitProgram_->messages.push_back(message.get());
     model_.messages.push_back(std::move(message));
@@ -1396,6 +1423,13 @@ const Type* Analyzer::resolveType(const Node* node)
         }
         if (name->name == "InterruptFrame") {
             return interruptFrameType();
+        }
+        if (name->name == "ContractFailure") {
+            return contractFailureType();
+        }
+        if (name->name == "ContractPart") {
+            contractFailureType();
+            return model_.contractPartEnum->type;
         }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
         return types_.error();
@@ -1694,10 +1728,53 @@ void Analyzer::checkMessage(MessageInfo* message)
     }
     auto body = message->decl != nullptr ? nodeCast<StatementGroup>(message->decl->body) : nullptr;
     if (body != nullptr) {
+        message->errorSection = errorSectionOf(message->decl);
+        message->pre = contractSectionOf(message->decl, false);
+        message->post = contractSectionOf(message->decl, true);
+        bool contracts = false;
+        contractsSetting(message->decl, contracts);
+        // pre's locals are visible in post, and only there (design §5.6 item 3 decision 5).
+        std::unordered_map<std::string, LocalInfo*> preScope;
+        if (message->pre != nullptr) {
+            pushScope();
+            checkContractSection(message, message->pre);
+            preScope = std::move(scopes_.back());
+            popScope();
+        }
         checkStatements(body->statements);
         if (message->returnType != types_.voidType() && message->returnType != types_.error() && !alwaysReturns(body->statements)) {
             error(message->decl->selectorRange, "sema.missingReturn",
                   "'" + message->selector + "' doesn't return a value on every path");
+        }
+        if (message->post != nullptr) {
+            auto bodyScope = std::move(scopes_.back());
+            scopes_.back().clear();
+            if (message->self != nullptr) {
+                scopes_.back()["self"] = message->self;
+            }
+            for (LocalInfo* param : message->params) {
+                scopes_.back()[param->name] = param;
+            }
+            pushScope();
+            scopes_.back() = std::move(preScope);
+            pushScope();
+            checkContractSection(message, message->post);
+            popScope();
+            popScope();
+            scopes_.back() = std::move(bodyScope);
+        }
+        if (message->errorSection != nullptr) {
+            // The section sees the parameters, self and fields, not the body's locals.
+            auto bodyScope = std::move(scopes_.back());
+            scopes_.back().clear();
+            if (message->self != nullptr) {
+                scopes_.back()["self"] = message->self;
+            }
+            for (LocalInfo* param : message->params) {
+                scopes_.back()[param->name] = param;
+            }
+            checkErrorSection(message);
+            scopes_.back() = std::move(bodyScope);
         }
     }
     popScope();
@@ -1865,11 +1942,25 @@ void Analyzer::checkStatement(const Node* statement)
         checkAssignment(static_cast<const Assignment*>(statement));
         checkPlacementAttributes(statement);
         break;
-    case NodeKind::expressionStmt:
-        check(static_cast<const ExpressionStmt*>(statement)->expression, nullptr);
+    case NodeKind::expressionStmt: {
+        const Node* expression = static_cast<const ExpressionStmt*>(statement)->expression;
+        const Type* type = check(expression, nullptr);
+        if (inPlainContract() && type == types_.boolType()) {
+            error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
+        }
+        break;
+    }
+    case NodeKind::contractSection:
+        // Checked before (pre) and after (post) the body; one elsewhere is a parse error.
         break;
     case NodeKind::returnStmt:
         checkReturn(static_cast<const ReturnStmt*>(statement));
+        break;
+    case NodeKind::failStmt:
+        checkFail(static_cast<const FailStmt*>(statement));
+        break;
+    case NodeKind::errorSection:
+        // Checked after the body (checkErrorSection); one elsewhere is a parse error.
         break;
     case NodeKind::ifStmt: {
         auto ifStmt = static_cast<const IfStmt*>(statement);
@@ -1926,6 +2017,15 @@ void Analyzer::checkStatement(const Node* statement)
 
 void Analyzer::checkAssignment(const Assignment* assignment)
 {
+    if (inPlainContract()) {
+        auto identifier = nodeCast<Identifier>(assignment->target);
+        bool field = assignment->target->kind == NodeKind::fieldAccess ||
+                     (identifier != nullptr && lookupLocal(identifier->name) == nullptr && selfField(identifier->name) != nullptr);
+        if (field) {
+            error(assignment->target, "sema.contractChanges",
+                  "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; assign locals only");
+        }
+    }
     if (auto identifier = nodeCast<Identifier>(assignment->target)) {
         if (LocalInfo* local = lookupLocal(identifier->name)) {
             for (const Attribute* attribute : assignment->attributes) {
@@ -2018,6 +2118,14 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 
 void Analyzer::checkReturn(const ReturnStmt* statement)
 {
+    if (inPlainContract()) {
+        error(statement, "sema.returnInContract",
+              "a 'pre' or 'post' only checks; to answer a stand-in result when a check is false, return from its 'error { }' block");
+        for (const Node* value : statement->values) {
+            check(value, nullptr);
+        }
+        return;
+    }
     if (!context_.allowReturn) {
         error(statement, "sema.returnInBlock",
               "'return' inside a block that isn't inlined would have to unwind the stack; make the value the block's last "
@@ -2646,6 +2754,7 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         const Type* result = sentType(send, it->second);
         addSend(send, SendKind::staticCall, selector, nullptr, result);
         model_.sends[send->id].target = it->second;
+        noteFailingSend(send, it->second);
         return result;
     }
     receiver = canonical(receiver);
@@ -2871,11 +2980,46 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     if (send->receiver->kind == NodeKind::superExpr) {
         return checkInstanceSend(send, send->receiver, nullptr, selector, send->arguments, selectorRange);
     }
+    if (auto check = nodeCast<Identifier>(send->receiver);
+        check != nullptr && check->name == "check" && (selector == "that:" || selector == "that:because:") && lookupLocal("check") == nullptr) {
+        return checkContractCheck(send);
+    }
     // `totals use: { … }`: the one place a @[mutex] field may be named.
     if (selector == "use:" || selector == "waitUntil:then:") {
         mutexReceivers_.insert(send->receiver);
     }
-    const Type* receiver = check(send->receiver, nullptr);
+    // `x next ifFailed: { [e] … }`: the receiver is the failing send (design §5.6 item 4).
+    const Node* inner = send->receiver;
+    while (auto attributed = nodeCast<AttributedExpr>(inner)) {
+        inner = attributed->expression;
+    }
+    bool sendReceiver = inner->kind == NodeKind::unarySend || inner->kind == NodeKind::binarySend || inner->kind == NodeKind::keywordSend;
+    if (selector == "ifFailed:" && sendReceiver) {
+        const Node* savedSend = handledSend_;
+        const Type* savedFailure = handledFailure_;
+        handledSend_ = inner;
+        handledFailure_ = nullptr;
+        const Type* result = check(send->receiver, nullptr);
+        const Type* failure = handledFailure_;
+        handledSend_ = savedSend;
+        handledFailure_ = savedFailure;
+        if (failure != nullptr) {
+            checkFailureHandler(inner, send->arguments[0], failure, result);
+            addSend(send, SendKind::failureHandler, selector, nullptr, result);
+            return result;
+        }
+        if (result == types_.error()) {
+            return result;
+        }
+        if (!isClass(result) || result->classInfo->lookup(selector) == nullptr) {
+            auto innerSend = model_.sendOf(inner);
+            std::string sent = innerSend != nullptr && innerSend->target != nullptr ? innerSend->target->selector : "this send";
+            error(send->arguments[0], "sema.cannotFail",
+                  (sent == "this send" ? sent : "'" + sent + "'") + " can't fail, so it takes no 'ifFailed:'");
+            return types_.error();
+        }
+    }
+    const Type* receiver = sendReceiver && selector == "ifFailed:" ? model_.typeOf(send->receiver) : check(send->receiver, nullptr);
     if (receiver == types_.error()) {
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
@@ -2961,32 +3105,41 @@ const Type* Analyzer::checkKeyword(const KeywordSend* send, const Type* expected
     }
 
     if (receiver->kind == TypeKind::meta && receiver->program != nullptr) {
-        auto it = receiver->program->bySelector.find(selector);
-        if (it == receiver->program->bySelector.end()) {
+        const ProgramInfo* program = receiver->program;
+        auto checkProgramSend = [&](const std::string& sent, const std::vector<Node*>& arguments) -> const Type* {
+            MessageInfo* target = program->bySelector.at(sent);
+            ensureChecked(target);
+            noteCall(send, target);
+            for (size_t i = 0; i < arguments.size(); ++i) {
+                const Type* parameterType = target->params[i]->type;
+                if (isBlock(parameterType) && parameterType->pending) {
+                    error(arguments[i], "sema.cannotInferBlock",
+                          "the block parameter '" + target->params[i]->name + "' of '" + target->selector +
+                              "' is still being inferred (the messages call each other); write its type, such as '{ T [R] }'");
+                    check(arguments[i], nullptr);
+                    continue;
+                }
+                checkArgument(arguments[i], parameterType);
+            }
+            const Type* result = sentType(send, target);
+            addSend(send, SendKind::staticCall, sent, nullptr, result);
+            model_.sends[send->id].target = target;
+            noteFailingSend(send, target);
+            return result;
+        };
+        if (program->bySelector.count(selector) == 0) {
+            if (const Type* handled = checkCombinedIfFailed(
+                    send, selector, send->arguments, [&](const std::string& prefix) { return program->bySelector.count(prefix) != 0; },
+                    checkProgramSend)) {
+                return handled;
+            }
             for (const Node* argument : send->arguments) {
                 check(argument, nullptr);
             }
             error(selectorRange, "sema.unknownMessage", "'" + receiver->name + "' has no message '" + selector + "'");
             return types_.error();
         }
-        MessageInfo* target = it->second;
-        ensureChecked(target);
-        noteCall(send, target);
-        for (size_t i = 0; i < send->arguments.size(); ++i) {
-            const Type* parameterType = target->params[i]->type;
-            if (isBlock(parameterType) && parameterType->pending) {
-                error(send->arguments[i], "sema.cannotInferBlock",
-                      "the block parameter '" + target->params[i]->name + "' of '" + target->selector +
-                          "' is still being inferred (the messages call each other); write its type, such as '{ T [R] }'");
-                check(send->arguments[i], nullptr);
-                continue;
-            }
-            checkArgument(send->arguments[i], parameterType);
-        }
-        const Type* result = sentType(send, target);
-        addSend(send, SendKind::staticCall, selector, nullptr, result);
-        model_.sends[send->id].target = target;
-        return result;
+        return checkProgramSend(selector, send->arguments);
     }
 
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && receiver->instance->kind == TypeKind::record) {
@@ -3448,6 +3601,7 @@ bool Analyzer::alwaysReturns(const Node* statement) const
 {
     switch (statement->kind) {
     case NodeKind::returnStmt:
+    case NodeKind::failStmt:
         return true;
     case NodeKind::statementGroup:
         return alwaysReturns(static_cast<const StatementGroup*>(statement)->statements);

@@ -246,6 +246,8 @@ PYBIND11_MODULE(bob, m)
             return result;
         })
         .def_property_readonly("result", [](const Message& x) { return typeOf(x.session, x.info->returnType); }, "Its result type, or None")
+        .def_property_readonly("failure", [](const Message& x) { return typeOf(x.session, x.info->failureType); },
+                               "What it fails with (inferred from its 'fail' statements), or None when it can't fail")
         .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
         .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
         .def_property_readonly("column",

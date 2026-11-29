@@ -47,6 +47,15 @@ check(lines == sorted(lines) and len(lines) > 100, "every send, in source order"
 
 add = stats.message("addApples:")
 check([(p.name, str(p.type)) for p in add.parameters] == [("n", "int64")], "parameters")
+check(add.failure is None, "addApples: can't fail")
+
+# Inferred failure (design §5.6 item 4).
+errors = bob.analyze(programs + "/run/errorHandling.bob")
+parser = errors.class_named("Parser")
+check(errors.ok and str(parser.message("digit:").failure) == "ParseError", "digit: fails with ParseError")
+check(parser.message("digitOrZero:").failure is None, "digitOrZero: handles it")
+check(str(parser.message("strict:").failure) == "Problem", "strict: converts it to a Problem")
+check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is a failureHandler send")
 
 # Diagnostics come with stable codes and positions.
 bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array [int32] { return "x"; } } }')

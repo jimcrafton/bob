@@ -120,6 +120,13 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
                 return "--reflect-max takes none, identity, introspect or invoke, not '" + options.reflectMax + "'";
             }
         }
+        else if (arg.starts_with("--contracts=")) {
+            std::string_view value = arg.substr(std::string_view("--contracts=").size());
+            if (value != "off" && value != "on") {
+                return "--contracts takes off or on, not '" + std::string(value) + "'";
+            }
+            options.contractsOff = value == "off";
+        }
         else if (arg.starts_with("-")) {
             return "unknown option '" + std::string(arg) + "'";
         }
@@ -192,6 +199,7 @@ const char* driverUsage()
            "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"
+           "  --contracts=off|on      off removes plain pre/post checks (guards stay); on (default) keeps them\n"
            "  --syntax-only           parse a .bob file and report errors, nothing else\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"

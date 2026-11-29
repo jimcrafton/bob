@@ -554,3 +554,68 @@ TEST(Parser, PrivateSectionTakesMessages)
     auto inPublic = parse("{ class C { public { msg go { } } } }");
     EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
 }
+
+TEST(Parser, ErrorSectionAndFail)
+{
+    auto parsed = parse("{ class C { msg go: n:int32 [int32] { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto message = static_cast<bob::ast::MessageDecl*>(classDecl->members[0]);
+    const bob::ast::ErrorSection* section = bob::ast::errorSectionOf(message);
+    ASSERT_NE(section, nullptr);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(section->block)->params.size(), 1u);
+    auto body = static_cast<bob::ast::StatementGroup*>(message->body);
+    ASSERT_EQ(body->statements.size(), 3u);
+    auto ifStmt = static_cast<bob::ast::IfStmt*>(body->statements[0]);
+    auto thenBody = static_cast<bob::ast::StatementGroup*>(ifStmt->thenBody);
+    EXPECT_EQ(thenBody->statements[0]->kind, bob::ast::NodeKind::failStmt);
+    EXPECT_EQ(body->statements[2]->kind, bob::ast::NodeKind::errorSection);
+
+    // `error` is contextual: elsewhere it's a name. `fail` is reserved like `return`.
+    auto names = parse("{ class C { msg go [int32] { error := 1; return error; } } }");
+    EXPECT_EQ(names->diagnostics.errorCount(), 0u) << names->diagnosticsText();
+    struct Case {
+        const char* body;
+        const char* code;
+    };
+    const Case rejected[] = {
+        {"fail;", "parse.failValue"},
+        {"fail: 1;", "parse.failColon"},
+        {"fail := 3; return 0;", "parse."},
+    };
+    for (const Case& c : rejected) {
+        auto bad = parse(std::string("{ class C { msg go [int32] { ") + c.body + " } } }");
+        EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
+    }
+    auto selector = parse("{ class C { msg fail: n:int32 [int32] { return n; } } }");
+    EXPECT_GT(selector->diagnostics.errorCount(), 0u);
+
+    auto contracts = parse("{ class C { msg go: n:int32 [int32] { pre { check that: n > 0; error { [e] return 0; } } return n; "
+                           "post { [r] check that: r = n; } } } }");
+    ASSERT_EQ(contracts->diagnostics.errorCount(), 0u) << contracts->diagnosticsText();
+    auto contractClass = static_cast<bob::ast::ClassDecl*>(contracts->unit.unit->items[0]);
+    auto go = static_cast<bob::ast::MessageDecl*>(contractClass->members[0]);
+    const bob::ast::ContractSection* pre = bob::ast::contractSectionOf(go, false);
+    const bob::ast::ContractSection* post = bob::ast::contractSectionOf(go, true);
+    ASSERT_NE(pre, nullptr);
+    ASSERT_NE(post, nullptr);
+    EXPECT_NE(bob::ast::guardOf(pre), nullptr);
+    EXPECT_EQ(bob::ast::guardOf(post), nullptr);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(post->block)->params.size(), 1u);
+    auto preAndPost = parse("{ class C { msg go [int32] { pre := 1; post := pre; return post; } } }");
+    EXPECT_EQ(preAndPost->diagnostics.errorCount(), 0u) << preAndPost->diagnosticsText();
+
+    const std::pair<const char*, const char*> cases[] = {
+        {"{ class C { msg go { pre { } pre { } } } }", "parse.duplicateSection"},
+        {"{ class C { msg go { pre { [x] } } } }", "parse.sectionParameters"},
+        {"{ class C { msg go { if true { post { } } } } }", "parse.misplacedSection"},
+        {"{ class C { msg go { pre { error { } error { } } } } }", "parse.duplicateSection"},
+        {"{ class C { msg go { if true { error { } } } } }", "parse.misplacedSection"},
+        {"{ class C { msg go { error { } error { } } } }", "parse.duplicateSection"},
+        {"{ class C { msg go { error { [a, b] } } } }", "parse.sectionParameters"},
+    };
+    for (const auto& [source, code] : cases) {
+        auto bad = parse(source);
+        EXPECT_NE(bad->diagnosticsText().find(code), std::string::npos) << source << "\n" << bad->diagnosticsText();
+    }
+}

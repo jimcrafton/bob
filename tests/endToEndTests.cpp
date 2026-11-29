@@ -952,6 +952,55 @@ TEST_F(Modules, ExtensionsAcrossModules)
     EXPECT_NE(output.find("'Counter' already understands 'bump'"), std::string::npos) << output;
 }
 
+// Failures across modules (design §5.6 item 4, stage 2): the interface writes what each
+// message fails with (`@[fails: T]`), and the calling convention when that differs
+// (`@[abiFails: T]`, a non-failing override in a failing family).
+TEST_F(Modules, FailuresAcrossModules)
+{
+    std::string output;
+    write("errkit.bob", "module errkit, 1.0.0\n{\n    interface {\n"
+                        "        enum Bad { low; high; }\n"
+                        "        @[protocol] class Source { @[fails: Bad] msg next [int32]; }\n"
+                        "        class Gauge implements Source {\n"
+                        "            public { value: int32; }\n"
+                        "            msg next [int32] { if value < 0 { fail Bad low; } return value; }\n"
+                        "        }\n"
+                        "        class Base { msg run: n:int32 [int32] { return n; } }\n"
+                        "        class Loud inherits Base { msg run: n:int32 [int32] { if n = 0 { fail Bad high; } return n; } }\n"
+                        "        class Quiet inherits Base { msg run: n:int32 [int32] { return n * 2; } }\n"
+                        "    }\n"
+                        "}\n");
+    ASSERT_EQ(build("errkit.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("errkit.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg next [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg run: n:int32 [int32];"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[abiFails: errkit.Bad] msg run: n:int32 [int32];"), std::string::npos) << bobi;
+
+    const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    extends reader {\n        @[static] msg main: args:array [int32] {\n";
+    write("reader.bob", head + "            g := Gauge value: -1;\n"
+                               "            a := g next ifFailed: { [e] (e = Bad low) ifTrue: { 7 } ifFalse: { 8 } };\n"
+                               "            s: Source := g;\n"
+                               "            b := s next ifFailed: { 9 };\n"
+                               "            q: Quiet;\n"
+                               "            d := q run: 5;\n"
+                               "            l: Loud;\n"
+                               "            base: Base := l;\n"
+                               "            f := base run: 0 ifFailed: { [e] (e = Bad high) ifTrue: { 11 } ifFalse: { 12 } };\n"
+                               "            base := q;\n"
+                               "            h := base run: 2 ifFailed: { 0 };\n"
+                               "            return (a = 7 and b = 9 and d = 10 and f = 11 and h = 4) ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    write("reader.bob", head + "            g := Gauge value: 1;\n            return g next;\n        }\n    }\n}\n");
+    EXPECT_NE(build("reader.bob", output), 0);
+    EXPECT_NE(output.find("'next' can fail with 'Bad'"), std::string::npos) << output;
+}
+
 // Console, File and Clock (design §10.3): io.bob gets a scratch directory as its
 // argument and four lines on standard input; it checks itself and exits 0.
 TEST_F(EndToEnd, ConsoleFileAndClock)

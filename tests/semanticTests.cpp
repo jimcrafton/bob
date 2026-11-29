@@ -1644,3 +1644,144 @@ TEST(Semantic, ReflectionLevelDefaultsAndTheBuildCap)
     EXPECT_EQ(a->model.classNamed("Asks")->reflectLevel, bob::sema::ReflectLevel::identity);
     EXPECT_EQ(a->model.classNamed("Hidden")->reflectLevel, bob::sema::ReflectLevel::none);
 }
+
+TEST(Semantic, FailureIsInferredFromFail)
+{
+    const char* items = "enum E { bad; worse; }\n"
+                        "class Base { public { code: int32; } }\n"
+                        "class Left inherits Base { }\n"
+                        "class Right inherits Base { }\n"
+                        "class C {\n"
+                        "  msg digit: n:int32 [int32] { if n < 0 { fail E bad; } return n; }\n"
+                        "  msg safe: n:int32 [int32] { return self digit: n ifFailed: { [e] 0 }; }\n"
+                        "  msg passOn: n:int32 [int32] { return self digit: n; error { [e] fail e; } }\n"
+                        "  msg shared: n:int32 [int32] { if n = 1 { fail Left code: 1; } if n = 2 { fail Right code: 2; } return n; }\n"
+                        "  msg wide: n:int32 [int64] { x: int64 := 4; y: int32 := 5; if n = 1 { fail x; } if n = 2 { fail 3; } fail y; }\n"
+                        "}\n";
+    auto a = analyzeMain("c: C; return c safe: 1;", "", items);
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    const bob::sema::ClassInfo* c = a->model.classNamed("C");
+    const bob::sema::Type* e = a->model.enumNamed("E")->type;
+    EXPECT_EQ(c->lookup("digit:")->failureType, e);
+    EXPECT_EQ(c->lookup("safe:")->failureType, nullptr);
+    EXPECT_EQ(c->lookup("passOn:")->failureType, e);
+    EXPECT_EQ(c->lookup("passOn:")->sectionErrorType, e);
+    EXPECT_EQ(c->lookup("shared:")->failureType, a->model.classNamed("Base")->type);
+    EXPECT_EQ(c->lookup("wide:")->failureType, a->model.types.int64());
+}
+
+TEST(Semantic, FailureRules)
+{
+    struct Case {
+        const char* body;
+        std::string messages;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const char* fails = "@[static] msg f: n:int32 [int32] { if n = 0 { fail 1; } return n; }\n"
+                        "@[static] msg g: n:int32 [int32] { return n; }\n";
+    const Case cases[] = {
+        {"x := self f: 1; return 0;", fails, "", "sema.unhandledFailure", "'f:' can fail with 'int32', and nothing handles it"},
+        {"b := { self f: 1 }; return 0;", fails, "", "sema.unhandledFailure", "this block runs as its own function"},
+        {"b := { fail 1; }; return 0;", "", "", "sema.failInBlock", "can't leave the message"},
+        {"x := self g: 1 ifFailed: { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
+        {"x := (self g: 1) ifFailed: { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
+        {"fail 1;", "", "", "sema.entryCantFail", "is the program's entry point"},
+        {"return self h: 1;", "@[static] msg h: n:int32 [int32] { if n = 0 { fail 1; } fail \"two\"; }", "", "sema.mixedFailure",
+         "already fails with 'int32'"},
+        {"return self h: 1;", std::string(fails) + "@[static] msg h: n:int32 [int32] { x := n; return self f: x; error { [e] return x; } }\n", "",
+         "sema.undeclared", "'x'"},
+        {"return self h: 1;", "@[static] msg h: n:int32 [int32] { return n; error { [e] return 0; } }\n", "", "sema.nothingFails",
+         "never runs"},
+        {"return self h: 1;", std::string(fails) + "@[static] msg h: n:int32 [int32] { return self f: n; error { [e] } }\n", "",
+         "sema.missingReturn", "must return a value or fail on every path"},
+        {"return self h: 1;", std::string(fails) + "@[static] msg h: n:int32 [int32] { return self f: n; error { [e] return self f: n; } }\n",
+         "", "sema.unhandledFailure", "the 'error' section's own failures aren't caught"},
+        {"return self h;", "@[static] msg h [int32] { fail nil; }", "", "sema.invalidFailure", "can't be an error"},
+        {"return 0;", "", "class A { msg m [int32] { fail 1; } }\nclass B inherits A { msg m [int32] { fail \"no\"; } }",
+         "sema.overrideFailure", "a message and its overrides fail with one type, or not at all"},
+        {"return 0;", "", "@[protocol] class P { msg m [int32]; }\nclass C implements P { msg m [int32] { fail 1; } }", "sema.protocolFailure",
+         "can't fail; declare '@[fails: int32]' on it"},
+        {"return 0;", "", "@[protocol] class P { @[fails: string] msg m [int32]; }\nclass C implements P { msg m [int32] { fail 1; } }",
+         "sema.protocolFailure", "fails with 'string'; fail with a 'string'"},
+        {"return 0;", "", "@[protocol] class P { @[fails: string] msg m [int32] { fail 3; } }", "sema.protocolFailure",
+         "is declared '@[fails: string]', so it fails with a 'string', not a 'int32'"},
+        {"return 0;", "", "class A { @[fails: int32] msg m [int32] { return 1; } }", "sema.invalidAttribute",
+         "only protocol messages declare '@[fails: T]'"},
+        {"return 0;", "", "@[protocol] class P { @[fails: [array of: int32]] msg m; }", "sema.invalidAttribute", "names the error type"},
+        {"return self f: 1 ifFailed: { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, c.messages, c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
+TEST(Semantic, ContractRules)
+{
+    struct Case {
+        const char* messages;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"@[static] msg h: n:int32 [int32] { pre { n > 0; } return n; }", "sema.bareCondition", "write 'check that: …'"},
+        {"@[static] msg h: n:int32 [int32] { pre { check that: n; } return n; }", "sema.conditionNotBool", "must be a bool"},
+        {"@[static] msg h: n:int32 [int32] { pre { fail 1; } return n; }", "sema.failInContract", "add an 'error { [e] … }' block"},
+        {"@[static] msg h: n:int32 [int32] { pre { return 1; } return n; }", "sema.returnInContract", "only checks"},
+        {"@[static] msg h: n:int32 [int32] { pre { check that: n > 0; error { x := 1; } } return n; }", "sema.guardMustLeave",
+         "must 'fail' or 'return' on every path"},
+        {"@[static] msg h: n:int32 [int32] { pre { x := n; } x := 2; return x; post { check that: x > 0; } }", "", ""},
+        {"@[static] msg h: n:int32 [int32] { pre { x := n; } return x; }", "sema.undeclared", "'x'"},
+        {"@[static] msg h: n:int32 { post { [r] check that: n > 0; } }", "sema.postResult", "has no result"},
+        {"@[static] msg h: n:int32 [int32] { check that: n > 0; return n; }", "sema.checkOutsideContract", "only exists inside"},
+        {"@[static] msg h: n:int32 [int32] { pre { check that: n > 0 because: n printString; } return n; }", "sema.invalidCheck",
+         "takes a string literal"},
+        {"@[static] msg h: n:int32 [int32] { pre { check that: n > 0; error { [e] fail e.line; } } return n; }", "", ""},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", c.messages);
+        if (std::string(c.code).empty()) {
+            EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.messages << "\n" << a->text();
+            continue;
+        }
+        EXPECT_TRUE(a->hasCode(c.code)) << c.messages << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.messages << "\n" << a->text();
+    }
+
+    const char* items = "class Counter {\n"
+                        "  private { n: int32; }\n"
+                        "  msg bump [int32] { pre { n := 1; } return n; }\n"
+                        "}\n"
+                        "class Base { msg go: k:int32 [int32] { return k; } }\n"
+                        "class Sub inherits Base { msg go: k:int32 [int32] { pre { check that: k > 0; } return k; } }\n";
+    auto rules = analyzeMain("return 0;", "", items);
+    EXPECT_TRUE(rules->hasCode("sema.contractChanges")) << rules->text();
+    EXPECT_TRUE(rules->hasCode("sema.preOnOverride")) << rules->text();
+
+    // Plain checks are removed by @[contracts: off] (innermost wins) and --contracts=off; guards stay.
+    const char* messages = "@[static] msg plain: n:int32 [int32] { pre { check that: n > 0; } return n; }\n"
+                           "@[static] msg guard: n:int32 [int32] { pre { check that: n > 0; error { return 0; } } return n; }\n"
+                           "@[contracts: off] @[static] msg quiet: n:int32 [int32] { pre { check that: n > 0; } return n; }\n";
+    auto enabled = [](const Analyzed& a, const std::string& selector) {
+        for (const auto& [id, check] : a.model.contractChecks) {
+            if (check.message == selector) {
+                return check.enabled;
+            }
+        }
+        ADD_FAILURE() << "no check in " << selector;
+        return false;
+    };
+    auto on = analyzeMain("return 0;", messages);
+    ASSERT_EQ(on->diagnostics.errorCount(), 0u) << on->text();
+    EXPECT_TRUE(enabled(*on, "plain:"));
+    EXPECT_TRUE(enabled(*on, "guard:"));
+    EXPECT_FALSE(enabled(*on, "quiet:"));
+    bob::sema::AnalyzeOptions off;
+    off.contractsOff = true;
+    auto built = analyzeMain("return 0;", messages, "", off);
+    EXPECT_FALSE(enabled(*built, "plain:"));
+    EXPECT_TRUE(enabled(*built, "guard:"));
+}

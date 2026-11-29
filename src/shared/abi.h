@@ -87,6 +87,15 @@ enum class TrapReason : int32_t {
     waitAlone = 21,        // waiting for a lock, condition or Semaphore that no other task is running to change
     interruptBound = 22,   // binding a second object to an interrupt handler (design §6.8 decision 8)
     linkedLater = 23,      // compile-time code calling a C function that only the final link supplies
+    // error handling (design §5.6 item 4)
+    unhandledFailure = 24, // a message reached through `perform:` failed, and reflection has no caller to hand the failure to
+    contractFailed = 25,   // a plain `pre`/`post` check was false (design §5.6 item 3); reported by bobContractFailed
+};
+
+// The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.
+enum class ContractPart : int32_t {
+    pre = 0,
+    post = 1,
 };
 
 }

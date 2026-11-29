@@ -71,6 +71,7 @@ void Session::analyze(sema::AnalyzeOptions options)
 {
     parsed_ = parser::parseSource(file_->text(), diagnostics_);
     if (diagnostics_.errorCount() == 0) {
+        options.source = file_.get();
         sema::analyze(parsed_.unit, model_, diagnostics_, options);
     }
 }
@@ -299,6 +300,8 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, lockOperation)
         BOB_NAME(SendKind, deferredSend)
         BOB_NAME(SendKind, extensionCall)
+        BOB_NAME(SendKind, failureHandler)
+        BOB_NAME(SendKind, contractCheck)
     }
     return "unknown";
 }

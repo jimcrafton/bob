@@ -114,7 +114,8 @@ private:
     void addTemporary(llvm::Value* value, const Type* type);
     void flushTemporaries(size_t mark);
     void releaseLocals();
-    void emitReturn(llvm::Value* value);
+    // `runPost`: a normal return runs the message's compiled `post` first; a failure doesn't.
+    void emitReturn(llvm::Value* value, bool runPost = true);
 
     // LLVM 23's getTerminator() asserts a well-formed block instead of
     // returning null, so this works on both 22 and 23.
@@ -331,6 +332,28 @@ private:
     void atomicStore(llvm::Value* value, llvm::Value* address);
     // How a field is stored in its object: a @[mutex] one is { BobMutex, value }.
     llvm::Type* fieldStorageType(const sema::FieldInfo& field);
+    // ---- error handling (codegenFailures.cpp, design §5.6 item 4) ----
+    // A failing message takes a hidden last parameter: the caller's slot, { i1 failed, E error }.
+    // The caller clears `failed` before the call and tests it after.
+    llvm::StructType* failureSlotType(const Type* errorType);
+    // Adds a fresh slot for `target` when it fails; remembered as lastFailureSlot_.
+    void appendFailureSlot(const sema::MessageInfo* target, std::vector<llvm::Value*>& args);
+    llvm::Value* emitFailingSend(const Node* node, const sema::SendInfo& send, const sema::Failure& failure);
+    void emitFail(const FailStmt* statement);
+    // Leaves the body for the error section with `owned` (the error): what `return` releases, then a branch.
+    void enterErrorSection(llvm::Value* owned);
+    void emitErrorSection(const sema::MessageInfo* message);
+    // ---- contracts (codegenFailures.cpp, design §5.6 item 3) ----
+    // pre runs at entry; returns store the result and branch to the post block, which
+    // checks and then really returns.
+    void emitPre(const sema::MessageInfo* message);
+    void emitPost(const sema::MessageInfo* message);
+    llvm::Value* emitContractCheck(const KeywordSend* send);
+    llvm::BasicBlock* postBlock_ = nullptr;
+    llvm::AllocaInst* resultSlot_ = nullptr;
+    llvm::Value* failureSlot_ = nullptr;
+    llvm::BasicBlock* errorBlock_ = nullptr;
+    llvm::Value* lastFailureSlot_ = nullptr;
     // Console, Clock and File sends (codegenIo.cpp, design §10.3).
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitIoOutcome(const sema::SendInfo& send, const BlockLiteral* failBlock, llvm::Value* errorSlot,

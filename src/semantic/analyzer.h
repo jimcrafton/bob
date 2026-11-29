@@ -20,6 +20,10 @@ struct AnalyzeOptions {
     // hooks allowed, and `entrySymbol` must be one of the program's C exports.
     bool freestanding = false;
     std::string entrySymbol;
+    // `--contracts=off` (design §5.6 item 3): removes plain `pre`/`post` checks; guards stay.
+    bool contractsOff = false;
+    // The unit's source, for contract reports (the condition's text, file, line); optional.
+    const SourceFile* source = nullptr;
 };
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);

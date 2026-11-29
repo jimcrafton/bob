@@ -188,10 +188,11 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return std::string("tier 0, one '") + (send.kind == SendKind::portIn ? "in" : "out") + "' instruction (" + type + ")";
     case SendKind::cpuInstruction:
         return "tier 0, the processor instruction for 'Cpu " + send.op + "'";
+    case SendKind::failureHandler:
+        return "inlined: the receiver's failure flag is tested and the 'ifFailed:' block runs in place";
     default:
         return "tier 0, intrinsic";
     }
-    return "";
 }
 
 }

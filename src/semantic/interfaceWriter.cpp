@@ -302,6 +302,26 @@ private:
         if (!keeps.empty()) {
             attributes.push_back("keeps: \"" + keeps + "\"");
         }
+        // Failure (design §5.6 item 4): what a send from an importer must handle (overrides
+        // below the class count, since importers don't see private subclasses), and the
+        // calling convention when that differs.
+        const Type* fails = message.failureType;
+        if (message.owner != nullptr && message.isInstance && !message.owner->isProtocol) {
+            for (const auto& info : model_.classes) {
+                if (info.get() != message.owner && info->isKindOf(message.owner)) {
+                    auto own = info->methods.find(message.selector);
+                    if (own != info->methods.end()) {
+                        joinFailure(fails, own->second->failureType);
+                    }
+                }
+            }
+        }
+        if (fails != nullptr) {
+            attributes.push_back("fails: " + spell(fails, false));
+        }
+        if (message.slotFailureType != nullptr && (fails == nullptr || canonical(fails) != canonical(message.slotFailureType))) {
+            attributes.push_back("abiFails: " + spell(message.slotFailureType, false));
+        }
         std::string out;
         if (!attributes.empty()) {
             out += "@[";

@@ -13,6 +13,7 @@ add_library(bobCompiler STATIC
     codegen/codegenPointers.cpp
     codegen/codegenHardware.cpp
     codegen/codegenIo.cpp
+    codegen/codegenFailures.cpp
     codegen/codegenTasks.cpp
     codegen/codegenLocks.cpp
     codegen/codegenExtern.cpp

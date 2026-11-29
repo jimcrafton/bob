@@ -45,6 +45,18 @@ TEST(DriverOptions, ObjectsAndLibrariesAreLinkInputs)
     EXPECT_NE(error->find("no .bob or .ll input"), std::string::npos) << *error;
 }
 
+TEST(DriverOptions, ContractsSwitch)
+{
+    DriverOptions options;
+    EXPECT_FALSE(options.contractsOff);
+    EXPECT_FALSE(parse({"--contracts=off", "a.bob"}, options));
+    EXPECT_TRUE(options.contractsOff);
+    DriverOptions bad;
+    std::optional<std::string> error = parse({"--contracts=debug", "a.bob"}, bad);
+    ASSERT_TRUE(error);
+    EXPECT_NE(error->find("--contracts takes off or on"), std::string::npos) << *error;
+}
+
 TEST(DriverOptions, ParsesValueOptions)
 {
     DriverOptions options;

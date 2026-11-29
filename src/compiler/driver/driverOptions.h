@@ -45,6 +45,8 @@ struct DriverOptions {
     std::vector<std::string> modulePaths;
     // `--reflect-max=`: none, identity, introspect or invoke (design §9).
     std::string reflectMax = "invoke";
+    // `--contracts=off` (design §5.6 item 3): removes plain pre/post checks; guards stay.
+    bool contractsOff = false;
     bool compileOnly = false;
     bool verbose = false;
     bool showHelp = false;

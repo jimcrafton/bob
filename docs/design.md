@@ -671,7 +671,42 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
    - when checks run (always, debug only, or per `@[contracts: ...]` level);
    - proving conditions at compile time and dropping the check, in line with "resolve at compile time";
    - whether protocol messages can declare contracts that implementers inherit.
-4. **Error-trapping blocks: a safer alternative to exceptions.** The goal is error handling without exception tables or stack unwinding, which are hard to make safe in kernels, drivers and across C boundaries. Direction to explore:
+
+   **Decisions (settled with the user from 2026-11-28; the sections' placement is item 4's decision 4):**
+   1. **A failed plain contract is a trap.** A false `pre` condition is the caller's bug, and a false `post` the message's own, so they're fatal like the other runtime checks (item 4, decision 5). They never reach `error` sections. That keeps it safe to compile plain contracts out, since no code can depend on catching them.
+      - The report names the part (precondition or postcondition), the message, the condition's text and its location: `bob: precondition failed in 'Robot move:': steps <= self remaining (robot.bob:12:9)`.
+      - Ada (`Assertion_Error`), D (`in`/`out`), C++26 (terminate by default) and Swift's `precondition` do the same. Eiffel raises an exception that `rescue` can catch, which assumes unwinding.
+   2. **Conditions are `check that: cond;`,** optionally `check that: cond because: "…"` (the user's idea). `check` is a built-in receiver that exists only inside `pre` and `post` blocks.
+      - The block is otherwise ordinary code (locals, `if`, loops), so conditions can be checked per element: `for v in values { check that: v >= 0; }`.
+      - The first false `check that:` stops the block.
+      - A bare `bool` statement in the block is a compile error pointing to `check that:`, so a forgotten `check` can't silently do nothing.
+      - `pre` and `post` must not change anything (no field assignments, no sends that change `self` or arguments), because checks may be compiled out. Exactly what counts is still to be pinned down.
+      - Not chosen: every top-level statement being a condition (no loops), assigning conditions to a test object (reads as a mistyped assignment).
+   3. **An `error { … }` block inside a `pre` or `post` turns it into a checked guard** (the user's idea). A false check then becomes an ordinary failure: the block fails with a value (`fail StackError empty`), making the message fail with that type (inferred), or answers a stand-in result.
+      - Its `fail` leaves the message directly, not through the message's own `error` section, which is for the body's failures.
+      - **A `pre`/`post` with an `error` block is always checked:** it's part of what the program does, so a setting that turns contracts off doesn't remove it.
+      - **Its `[e]` is optional,** and the compiler makes it: `ContractFailure`, a record of `part` (`ContractPart pre`/`post`), `text` (the condition's source, or the `because:` text), `line` and `column`. Each check's values are compile-time constants, so nothing is allocated until a check fails. A plain contract's trap message is built from the same data.
+   4. **Plain contracts are always checked unless turned off** (the user's call). There are two ways to turn them off, mirroring reflection's `@[reflect:]` and `--reflect-max`:
+      - **`@[contracts: off]`** on a unit, class or message, for a check its author knows is too costly there. The innermost setting wins, like `@[overflow:]`, and it's visible to anyone reading the code.
+      - **`bobc --contracts=off`** removes every plain contract in the unit being compiled, for measured release builds. No build flag turns contracts back on where the source says off.
+      - **Guards** (a `pre`/`post` with an `error` block) are never removed by either.
+      - **The setting is the unit's that the contract is written in.** A `pre` is checked inside its own message, so a library built with contracts on checks every caller, including programs built with them off.
+   5. **No `old`: locals declared in `pre` are visible in `post`, and only there.** `pre` runs at entry, so what it computes is the entry value (`pre { before := items count; … }`, `post { [result] check that: items count = before - 1; }`).
+      - The body can't see them (a compile error), so turning contracts off can't change what the body does.
+      - Turning plain contracts off removes `pre` and `post` together. A guard `pre` is always checked, so its locals stay available to a plain `post`.
+      - Not chosen: Eiffel's `old expr` or Ada's `X'Old`, which need new syntax (`old items count` already parses as a send). D and C++26 have no `old` at all.
+   6. **Contracts on protocol messages and overrides.**
+      - A protocol message whose body holds only `pre`/`post` sections is still a requirement, with a contract attached, not a default implementation.
+      - **The protocol's contract applies to every implementation** and is checked inside each one, so direct calls are checked too.
+      - **An implementation may add `post` checks** (promising more is always safe), checked along with the protocol's.
+      - **It may not add `pre` checks** to a protocol message (demanding more breaks code written against the protocol). That's a compile error pointing to the protocol, or to checking in the body and failing.
+      - **Overrides** follow the same rule with the base message's contract.
+      - **Interfaces carry the contract:** `.bobi` files write the `pre`/`post` sections, and implementations in other modules compile them in.
+      - **A guard in a protocol's `pre`** must fail with the protocol message's declared `@[fails: T]` type.
+      - Not chosen: Eiffel's `require else`/`ensure then` (loosening preconditions, with confusing combination rules). It can be added later without breaking code written under these rules.
+
+   The `pre`/`post` design is complete; it's built with error handling (item 4). **[Built 2026-11-29 (P11-03): sections, `check that:`/`because:`, the trap report, guards with `ContractFailure`, pre locals in post, `@[contracts:]` and `--contracts=off`, no `pre` on overrides. Not yet: decision 6's protocol contracts (checked in every implementation, carried by interfaces) and inheriting a base message's contract into overrides. See docs/semantics.md "Contracts".]**
+4. **Error-trapping blocks: a safer alternative to exceptions.** **[Stage 1 built 2026-11-28: `fail`, inferred failure, the `error` section, `ifFailed:` on any failing send, unhandled failures as errors. Stage 2 built 2026-11-29: `@[fails: T]` on protocol messages, overrides inferred (a family shares a calling convention), failures in interfaces (`@[fails:]`/`@[abiFails:]`). See docs/semantics.md "Error handling". Confirmed by the user 2026-11-29: a `fail` in the body of a message with an `error` section goes to the section, like a failing send (as `throw` inside `try`). `fail` is a reserved word written like `return` (`fail ParseError empty;`, no colon; the value is required).]** The goal is error handling without exception tables or stack unwinding, which are hard to make safe in kernels, drivers and across C boundaries. Direction to explore:
    - Errors are values that travel back through **ordinary returns**, the way Swift's `throws` is implemented or Rust's `Result` with `?`. ARC cleanup then happens at normal scope exits and nothing unwinds the stack.
    - An error block traps them:
      ```
@@ -680,6 +715,61 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
      ```
    - The compiler knows which messages can fail, so a send that can fail outside a handling block is a compile error unless it's explicitly propagated.
    - Open: how propagation is written; the error value type (a protocol? a union of error records?); and how hardware traps (overflow, bounds, divide-by-zero) relate. They're fatal by default, but a kernel may want to trap them in a block, for example to isolate a faulty driver.
+   - **Decisions (being settled with the user one at a time, from 2026-11-28):**
+     1. **The error value is chosen per message: a plain value or an object.**
+        - A plain value is an integer, enum or record of plain data. It never allocates, which suits kernels and drivers (`IoError` is one).
+        - An object is a class instance. It can carry a message, a cause and its own data, and families of errors can share a base class that handlers test with `isKindOf:`.
+        - No per-module toggle: modules call each other, so a library must mean the same thing wherever it's built. The existing inferred checks keep object errors out of places that can't allocate: an interrupt handler or Platform hook can't call a message that fails with an object, as they already can't make a string.
+        - **Error-return traces are a separate, switchable feature,** Zig-style. Each return that passes an error on records its source location in a small fixed buffer, so the error's path can be shown. No allocation, it works with plain errors, and the build turns it on or off (on for debug, off for a kernel release). Fuller dumps can build on it.
+        - Not chosen: enums only (no details travel with the error), objects only (every failure allocates), a per-module switch between them.
+     2. **Whether a message can fail, and with what, is inferred from its body.** A message fails if it uses `fail`, or passes on a failure from a send it makes. Its error type is the type of what it fails with. The user's reason: keeping declarations in sync with what code throws never works well (Java's checked exceptions are the cautionary tale), and bob already infers escape, sharing and interrupt safety.
+        - **Protocol messages declare it,** `@[fails: SinkError] msg take: …`, because their implementations can live in modules that don't exist yet. Implementations fail with that type or not at all. Overrides within a class hierarchy are inferred, since classes are closed to their module and the compiler sees them all.
+        - **Interfaces write the inferred failure out,** like escape summaries. A change that makes a message start failing changes the interface's fingerprint, so dependents are told to recompile instead of breaking silently.
+        - **One error type per message.** A body that would fail with two different types is a compile error that asks for one to be converted.
+        - **Entry points can't fail:** `main`, interrupt handlers, C exports and Platform hooks have no bob caller to pass it to. Neither, for now, can a block that outlives its send. Inlined blocks (`ifTrue:`, `do:` …) pass failures on to their message.
+        - Not chosen: an attribute on every failing message, or the error type in the result brackets (both need keeping in sync by hand).
+     3. **Handling: one optional error block per message** (the user's idea; Eiffel's `rescue` clause is the precedent; written as the body's `error { [e] … }` section, decision 4).
+        - A failure from any send in the body that isn't handled at the send goes there. The block **handles** it (its value becomes the message's result) or **passes it on** with `fail e` or `fail` with a converted error. So passing on is explicit, written once per message, and there's no `try`.
+        - **`ifFailed: { [e] … }` on a single send** still works and comes first, for when one failure has an obvious fallback or needs converting. Today's `File … ifFailed:` is this form.
+        - **No unions for errors** (the user's decision). Everything that reaches the block has one type, so `e` is an ordinary value (`case e of` on an enum, fields of a record).
+          - A body with sends that fail with different types is a compile error at the second one, pointing to `ifFailed:` to convert it there.
+          - Object errors may share a base class or protocol, as mixed array literals do (`TimeoutError` and `RefusedError` reach the block as `NetworkError`). That's ordinary class typing, not a union.
+        - **Execution doesn't resume** after the failing send. The block stands in for the rest of the body, and reference counting has already cleaned up through normal exits.
+        - The block sees the parameters, `self` and fields, not the body's locals, which a failure may have left unassigned.
+        - **A send that can fail with nothing to handle it is a compile error** (the user's rule; errors, not warnings, because ignored failures are the bug class this prevents). Nothing to handle it means no `ifFailed:` on it and no `onError:` in its message.
+        - Entry points (`main`, interrupt handlers, C exports, Platform hooks) may have an `onError:`, but it must handle, not fail on.
+        - Not chosen: `try`/`?` at each send that passes a failure on, several typed `onError:` blocks, a switch over an error union.
+     4. **Where they're written: inside the message body, as sections** (the user's design). `pre { … }`, `post { … }` and `error { [e] … }` are sections of the body, at its top level, each at most once:
+        ```
+        msg load: path:string [Config]
+        {
+            pre { path isEmpty not }
+
+            text := File readText: path ifFailed: { [e] fail (ConfigError cantRead: path) };
+            return self parse: text;
+
+            post { [result] result entries isEmpty not }
+            error { [e] return Config defaults; }
+        }
+        ```
+        - **The order in the source doesn't matter**; the compiler always treats them as pre, post, error. The convention is the one above: `pre` first, the code, then `post` and `error` at the end.
+        - `pre`, `post` and `error` are contextual: special only directly before `{` at the start of a statement at the body's top level, so they stay usable as names elsewhere (`error := …`, `x error`).
+        - The `error` section's rules are decision 3's `onError:` block, renamed. That covers what it handles, `fail` to pass on, no unions, no resuming, and seeing parameters, `self` and fields but not the body's locals.
+        - `pre`/`post` (§5.6 item 3) get their own questions later: `old` values, when the checks run, and protocol contracts.
+        - Not chosen: `onError:` after the body's closing brace, or the sections between the signature and the body.
+     5. **Hardware and runtime traps stay fatal, outside error handling.** Traps are overflow, division by zero, an index out of range, an invalid pointer and the other runtime checks.
+        - **Errors are expected failures** (a missing file, bad input), which programs handle. **Traps are bugs**, where continuing means running with broken assumptions. `error` sections don't see traps.
+        - Making them catchable would make nearly every message fail (almost all do arithmetic or indexing), and decision 3's rule would then flag nearly every send. It would also need stack unwinding, which bob avoids.
+        - **Where a check is expected to fail,** use a send that reports it instead of trapping. `at:ifAbsent:` and `wait:` already do; more of the same shape can be added as needed (for example arithmetic that answers nil on overflow).
+        - **Kernels decide what a trap does** through the freestanding `halt:` Platform hook (print, halt, reboot), as Zig's custom panic handler does.
+        - **Future direction: task-level isolation.** A trap in a started task would end only that task, and whoever waits on it would see it failed, as with Rust's thread panics and Erlang's processes. It needs its own design: bob's tasks share memory and nothing unwinds, so a dead task's objects aren't released the way an Erlang process's are.
+        - **What others do:**
+          - Catchable, built on unwinding: Java/C# exceptions, Ada `Constraint_Error`, Delphi/Free Pascal `ERangeError`/`EIntOverflow` with `{$R+}`/`{$Q+}`, Go `recover`, Windows SEH for C/C++.
+          - Fatal, and kept apart from errors: Swift traps (with `&+`, `addingReportingOverflow`), Rust panics (thread-isolated; `panic = abort` in kernels; `checked_add`), Zig (with a replaceable panic handler).
+          - Isolated, not recovered: Erlang's "let it crash" with supervisors.
+          - Kernels: Linux oops kills the task; microkernels restart driver processes.
+          
+          Bob belongs with Swift, Rust and Zig.
 5. **Thread blocks.** Blocks as the unit of concurrency, possibly combined with error blocks. Sketch:
    ```
    t := { self crunch: chunk } fork;            # runs on another thread

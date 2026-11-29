@@ -184,7 +184,7 @@ program bootLoader, 0.1.0
 
     extends bootLoader {
         # Stops QEMU (isa-debug-exit) with `code`, after saying why.
-        @[unsafe] @[static] msg fail: why:string code:uint32 [uintptr] {
+        @[unsafe] @[static] msg abort: why:string code:uint32 [uintptr] {
             Serial send: "loader: " + why + "\n";
             exit: port of: uint32 := 0xF4 asPort;
             exit contents: code;
@@ -342,13 +342,13 @@ program bootLoader, 0.1.0
 
                 loaded := self protocol: (Guid low: 0x11D295625B1B31A1 high: 0x3B7269C9A0003F8E) on: image using: boot;
                 if loaded = 0 {
-                    return self fail: "no loaded-image protocol" code: 2;
+                    return self abort: "no loaded-image protocol" code: 2;
                 }
                 me: pointer to: LoadedImage := loaded asPointer;
                 fileSize: uint64 := 0;
                 file := self read: "kernel.efi" from: me.device using: boot size: fileSize address;
                 if file = 0 {
-                    return self fail: "can't read kernel.efi" code: 3;
+                    return self abort: "can't read kernel.efi" code: 3;
                 }
                 Serial send: "loader: read kernel.efi, " + fileSize printString + " bytes\n";
 
@@ -356,18 +356,18 @@ program bootLoader, 0.1.0
                 kernelSize: uint64 := 0;
                 base := self load: file using: boot entry: entry address size: kernelSize address;
                 if base = 0 {
-                    return self fail: "kernel.efi isn't a PE image this loader can relocate" code: 4;
+                    return self abort: "kernel.efi isn't a PE image this loader can relocate" code: 4;
                 }
                 Serial send: "loader: kernel at " + base printString + ", " + kernelSize printString + " bytes\n";
 
                 if (self pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
-                    return self fail: "can't reserve the kernel's heap" code: 5;
+                    return self abort: "can't reserve the kernel's heap" code: 5;
                 }
                 infoPage := self pages: 2 at: 0 using: boot;
                 mapPages: uint64 := 8;
                 map := self pages: mapPages at: 0 using: boot;
                 if infoPage = 0 or map = 0 {
-                    return self fail: "out of memory" code: 6;
+                    return self abort: "out of memory" code: 6;
                 }
                 info: pointer to: BootInfo := infoPage asPointer;
                 info contents: (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
@@ -396,7 +396,7 @@ program bootLoader, 0.1.0
                     }
                 }
                 if left not {
-                    return self fail: "ExitBootServices failed" code: 7;
+                    return self abort: "ExitBootServices failed" code: 7;
                 }
 
                 # The firmware is gone: only our code and the serial port from here.
@@ -405,7 +405,7 @@ program bootLoader, 0.1.0
                 place: pointer to: uint64 := slot address asPointer;
                 place contents: address;
                 slot.entry ifNotNil: { [start] result := start value: infoPage; };
-                return self fail: "the kernel returned" code: 8;
+                return self abort: "the kernel returned" code: 8;
             }
         }
     }

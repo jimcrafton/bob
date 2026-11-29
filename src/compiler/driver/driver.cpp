@@ -103,6 +103,8 @@ int Driver::runBobSource(const DriverOptions& options)
     sema::parseReflectLevel(options.reflectMax, analyzeOptions.reflectMax);
     analyzeOptions.freestanding = isFreestanding(options);
     analyzeOptions.entrySymbol = options.entrySymbol;
+    analyzeOptions.contractsOff = options.contractsOff;
+    analyzeOptions.source = &file;
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;

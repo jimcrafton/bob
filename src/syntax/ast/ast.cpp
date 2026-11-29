@@ -104,6 +104,12 @@ const char* nodeKindName(NodeKind kind)
         return "Assign";
     case NodeKind::returnStmt:
         return "Return";
+    case NodeKind::failStmt:
+        return "Fail";
+    case NodeKind::errorSection:
+        return "ErrorSection";
+    case NodeKind::contractSection:
+        return "ContractSection";
     case NodeKind::expressionStmt:
         return "ExprStmt";
     case NodeKind::statementGroup:
@@ -273,6 +279,15 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::returnStmt:
         addAll(out, "value", static_cast<const ReturnStmt*>(node)->values);
+        break;
+    case NodeKind::failStmt:
+        addOne(out, "value", static_cast<const FailStmt*>(node)->value);
+        break;
+    case NodeKind::errorSection:
+        addOne(out, "block", static_cast<const ErrorSection*>(node)->block);
+        break;
+    case NodeKind::contractSection:
+        addOne(out, "block", static_cast<const ContractSection*>(node)->block);
         break;
     case NodeKind::expressionStmt:
         addOne(out, "expression", static_cast<const ExpressionStmt*>(node)->expression);
@@ -532,6 +547,9 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::forStmt:
         out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
         break;
+    case NodeKind::contractSection:
+        out.push_back({"part", static_cast<const ContractSection*>(node)->isPost ? "post" : "pre"});
+        break;
     case NodeKind::ifStmt:
     case NodeKind::whileStmt:
     case NodeKind::loopStmt:
@@ -541,6 +559,8 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::extendsDecl:
     case NodeKind::assignment:
     case NodeKind::returnStmt:
+    case NodeKind::failStmt:
+    case NodeKind::errorSection:
     case NodeKind::expressionStmt:
     case NodeKind::statementGroup:
     case NodeKind::nilLiteral:
@@ -556,6 +576,48 @@ std::vector<Property> propertiesOf(const Node* node)
         break;
     }
     return out;
+}
+
+const ErrorSection* errorSectionOf(const MessageDecl* decl)
+{
+    auto body = decl != nullptr ? nodeCast<StatementGroup>(decl->body) : nullptr;
+    if (body == nullptr) {
+        return nullptr;
+    }
+    for (const Node* statement : body->statements) {
+        if (auto section = nodeCast<ErrorSection>(statement)) {
+            return section;
+        }
+    }
+    return nullptr;
+}
+
+const ContractSection* contractSectionOf(const MessageDecl* decl, bool post)
+{
+    auto body = decl != nullptr ? nodeCast<StatementGroup>(decl->body) : nullptr;
+    if (body == nullptr) {
+        return nullptr;
+    }
+    for (const Node* statement : body->statements) {
+        if (auto section = nodeCast<ContractSection>(statement); section != nullptr && section->isPost == post) {
+            return section;
+        }
+    }
+    return nullptr;
+}
+
+const ErrorSection* guardOf(const ContractSection* section)
+{
+    auto block = section != nullptr ? nodeCast<BlockLiteral>(section->block) : nullptr;
+    if (block == nullptr) {
+        return nullptr;
+    }
+    for (const Node* statement : block->statements) {
+        if (auto guard = nodeCast<ErrorSection>(statement)) {
+            return guard;
+        }
+    }
+    return nullptr;
 }
 
 void linkParents(Node* root)

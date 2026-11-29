@@ -16,6 +16,8 @@ void bobStart();
 void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);
 
 [[noreturn]] void bobRuntimeTrap(int32_t reason);
+// A failed plain contract check (design §5.6 item 3); `part` is an abi::ContractPart.
+[[noreturn]] void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column);
 
 void* bobAllocObject(BobClass* cls);
 void bobRetain(void* object);

@@ -146,7 +146,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->decl = decl;
     message->extension = extension;
     message->isInstance = !isStatic;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async", "fails", "abiFails", "contracts"});
     std::string typePart = type->name;
     for (char& c : typePart) {
         if (c == ' ' || c == ':') {
@@ -170,6 +170,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
+    applyFailsAttribute(message.get(), decl);
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
     extension->messageList.push_back(raw);
@@ -281,28 +282,36 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
     if (model_.extensions.empty()) {
         return nullptr;
     }
-    MessageInfo* target = nullptr;
     const Type* type = canonical(receiver);
-    if (type->kind == TypeKind::meta && type->instance != nullptr) {
-        if (const ExtensionInfo* extension = model_.extensionOf(canonical(type->instance))) {
-            auto it = extension->classMethods.find(selector);
-            target = it != extension->classMethods.end() ? it->second : nullptr;
+    auto find = [&](const std::string& wanted) -> MessageInfo* {
+        if (type->kind == TypeKind::meta && type->instance != nullptr) {
+            if (const ExtensionInfo* extension = model_.extensionOf(canonical(type->instance))) {
+                auto it = extension->classMethods.find(wanted);
+                return it != extension->classMethods.end() ? it->second : nullptr;
+            }
+            return nullptr;
         }
-    }
-    else {
         // A subclass inherits its superclass's extension messages.
         const ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
-        for (const Type* candidate = type; candidate != nullptr && target == nullptr;) {
+        for (const Type* candidate = type; candidate != nullptr;) {
             if (const ExtensionInfo* extension = model_.extensionOf(candidate)) {
-                auto it = extension->methods.find(selector);
-                target = it != extension->methods.end() ? it->second : nullptr;
+                auto it = extension->methods.find(wanted);
+                if (it != extension->methods.end()) {
+                    return it->second;
+                }
             }
             info = info != nullptr ? info->superclass : nullptr;
             candidate = info != nullptr ? info->type : nullptr;
         }
-    }
-    if (target == nullptr) {
         return nullptr;
+    };
+    MessageInfo* target = find(selector);
+    if (target == nullptr) {
+        return checkCombinedIfFailed(
+            send, selector, arguments, [&](const std::string& prefix) { return find(prefix) != nullptr; },
+            [&](const std::string& prefix, const std::vector<Node*>& head) {
+                return checkExtensionSend(send, receiver, prefix, head, selectorRange);
+            });
     }
     ensureChecked(target);
     noteCall(send, target);
@@ -330,6 +339,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
         model_.sends[send->id].classInfo = owner;
         model_.sends[send->id].takesTurn = !insideShareable(receiverNode, owner);
     }
+    noteFailingSend(send, target);
     return result;
 }
 

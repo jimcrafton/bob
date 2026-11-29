@@ -86,6 +86,12 @@ private:
 
     ast::Node* parseStatement(std::vector<ast::Attribute*> attributes);
     ast::Node* parseReturn(uint32_t begin);
+    ast::Node* parseFail(uint32_t begin);
+    bool atErrorSection() const;
+    ast::Node* parseErrorSection(uint32_t begin);
+    bool atContractSection() const;
+    ast::Node* parseContractSection(uint32_t begin);
+    ast::Node* parseMessageBody();
     ast::Node* parseVariableDecl(uint32_t begin);
     ast::Node* parseBlockStatement(uint32_t begin);
     ast::Node* parseExpressionStatement(uint32_t begin);
@@ -108,7 +114,8 @@ private:
     ast::Node* parsePostfixExpression();
     ast::Node* parsePrimary();
     ast::Node* parseNumber(bool negative, uint32_t begin);
-    ast::Node* parseBlockLiteral();
+    // `allowErrorSection`: a contract section's block, where `error { }` makes a guard.
+    ast::Node* parseBlockLiteral(bool allowErrorSection = false);
     ast::Node* parseArrayLiteral();
 
     ast::Node* parseType(bool allowTypeMessage);

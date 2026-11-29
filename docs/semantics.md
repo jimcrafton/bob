@@ -952,6 +952,121 @@ sum := t wait;
   - Their parameter and result types, and T itself, must be interface types (`sema.privateInInterface`).
   - Extensions in `implementation` are private to the module.
 
+## Error handling (design §5.6 item 4, stages 1–2)
+```
+msg digit: n:int32 [int32] {
+    if n < 0 { fail ParseError empty; }       # this message fails with ParseError
+    return n;
+}
+msg sum: a:int32 with: b:int32 [int32] {
+    return (self digit: a) + (self digit: b);
+    error { [e] return -1; }                    # every failure of the body comes here
+}
+x := p digit: n ifFailed: { [e] 0 };            # one send, handled where it is
+y := self risky ifFailed: { return 1; };       # any failing send, unary and binary too
+```
+**`fail value;`** leaves the message with an error. A message fails if it has a `fail` that leaves it. What it fails with is the type of what it fails with. Nothing declares it.
+- **Error values** are integers, enums, subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
+- **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed:` to convert it, with these exceptions:
+  - an untyped literal takes the type already in use;
+  - a narrower number widens to it (`int32` into `int64`);
+  - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
+- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed:` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed:` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
+- `fail` ends a path like `return` does (for "returns a value on every path").
+
+**A send that can fail must be handled** (`sema.unhandledFailure`). There are two ways:
+- **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
+  - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
+  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`).
+  - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
+  - On a send that can't fail it's `sema.cannotFail`.
+  - Inside a block that runs as its own function this is the only way.
+- **The message's `error { [e] … }` section.** It takes every failure of the body, `fail` included, that isn't handled at the send.
+  - Execution doesn't resume. The section stands in for the rest of the body: it returns the message's result or fails on (`fail e`, or a converted value). Falling off its end returns from a message without a result. A message with a result must return or fail on every path of the section (`sema.missingReturn`).
+  - `e` (optional) is read-only and has the body's failure type. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
+  - A failing send inside the section must have `ifFailed:`, since nothing catches the section's own failures.
+  - A section whose body can't fail is the warning `sema.nothingFails`.
+- **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`. They handle failures in their section instead.
+- **Not yet (`sema.unsupported`):** failing `@[async]` messages, since a Task can't carry a failure.
+- **Overrides are inferred.** An override may fail where the message it overrides doesn't, and the other way round.
+  - **A send** must handle what any implementation it can reach fails with. A send to a leaf class's own non-failing message needs no handler, even when an override elsewhere in the family fails. A vtable send through a base class joins the failures of every override below that class.
+  - **One type per family.** A message, its overrides and the protocol messages it implements fail with one type, or not at all. Classes join to their nearest common superclass. Anything else is `sema.overrideFailure`.
+- **Protocol messages declare it:** `@[fails: SinkError] msg take: …`. Their implementations may live in modules that don't exist yet, so it's written, not inferred.
+  - A protocol message without the attribute can't fail. An implementation that fails is then `sema.protocolFailure`, which suggests the attribute.
+  - Implementations, protocol defaults and refining protocols fail with the declared type, a subclass of a declared class, or not at all (`sema.protocolFailure`).
+  - A send through a protocol type handles the declared type.
+  - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). On any other message it's `sema.invalidAttribute`, since their failure is inferred.
+- **Interfaces** write each message's failure as `@[fails: T]`. For an instance message it's what a send through that class must handle, so overrides below the class count, including those of the module's private subclasses. When the calling convention differs (a non-failing override in a failing family) they add `@[abiFails: T]`, which only the compiler writes (`sema.invalidAttribute` in source). The failure types must be in the interface section (`sema.privateInInterface`). Since interfaces are fingerprinted, a message that starts failing tells dependents to recompile.
+- **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[async]` and `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`).
+- **Recursion.** A message's failure is known once its first `fail` has been checked. A send in a cycle that runs before that is `sema.failureCycle`.
+- **Traps aren't failures.** Overflow, bounds and the other runtime checks stay fatal (design §5.6 item 4, decision 5).
+
+**Code generation.** A message whose family fails (`slotFailureType`) takes a hidden last parameter, a pointer to the caller's slot `{ i1 failed, E error }`. Nothing unwinds. A send that can't fail (a non-failing member, called directly) still passes a slot but doesn't test it.
+- **The caller** clears `failed` before the call and tests it after.
+  - On failure it moves the error into the handler's parameter (or releases an unused object error) and runs the handler inline, its value joining the result in a phi.
+  - Or it does what `return` does (the pending temporaries, `Tasks run:` groups and locks the code leaves), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
+- **`fail` that leaves** stores the error (+1 for objects), sets `failed`, and returns a zero result through the normal exit, which releases the locals.
+- **`perform:`** of a failing message passes a slot of its own and traps (`unhandledFailure`, "a message sent through perform: failed"), since reflection has no caller to give the failure to.
+- **The model:**
+  - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrorType` and `errorLocal`;
+  - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed:` handler and bound local, and whether it goes to the section;
+  - `SendKind::failureHandler` for the outer node of `send ifFailed: { … }`;
+  - in Python, `Message.failure`.
+
+## Contracts (design §5.6 item 3)
+```
+msg push: v:int32 [int32] {
+    pre { before := items count; check that: v >= 0; }
+    items add: v;
+    return items count asInt32;
+    post { [result] check that: items count = before + 1 because: "push adds one item"; }
+}
+msg pop [int32] {
+    pre { check that: items isEmpty not; error { fail StackError empty; } }   # a guard
+    return items removeLast;
+}
+```
+**Sections.** `pre { … }` runs at entry. `post { [result] … }` runs at every normal return (failures skip it), with `result` the value being returned. Both are ordinary code (locals, `if`, loops) around `check that: cond` or `check that: cond because: "text"`.
+- `check` is a built-in receiver that exists only there (`sema.checkOutsideContract`). `cond` is a `bool` (`sema.conditionNotBool`). `because:` takes a string literal (`sema.invalidCheck`). The first false check stops the section.
+- A bare `bool` statement is `sema.bareCondition`, so a forgotten `check` can't silently do nothing.
+- **Plain sections must not change anything**, since they can be compiled out:
+  - assigning a field (bare or `x.f :=`) is `sema.contractChanges`;
+  - `fail` is `sema.failInContract`;
+  - `return` is `sema.returnInContract`.
+  
+  Locals are fine. Sends that change objects aren't checked yet.
+- **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
+- `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
+- Failing sends inside a section never go to the message's `error` section. They need `ifFailed:`.
+
+**A failed plain check traps**, with this report, and exits 101 (hosted):
+```
+bob: precondition failed in 'Robot move:': steps <= remaining (robot.bob:10:17)
+```
+- The text is the condition's source, or the `because:` text. The location is the `check`.
+- The runtime function is `bobContractFailed(part, message, text, file, line, column)`, and the trap reason is `contractFailed`.
+
+**A guard:** an `error { [e] … }` block inside a `pre` or `post`. A false check runs the block instead of trapping. The block must `fail` or `return` on every path (`sema.guardMustLeave`).
+- Its `fail` leaves the message directly, not through the body's `error` section. It makes the message fail (inferred, as for any `fail`).
+- Its `return` answers a stand-in result, and no `post` runs for it.
+- `e` is optional. It's a `ContractFailure` record: `part` (`ContractPart pre` or `post`), `text`, `line` and `column`, all compile-time constants, so nothing is allocated until a check fails. The two types are built in and made on first use. They're kept out of interfaces, so `@[fails: ContractFailure]` across modules isn't possible yet.
+- **Guards are always checked.**
+
+**Turning plain contracts off:**
+- **`@[contracts: off]`** (or `on`) on the unit, a class or a message. The innermost setting wins. Other values are `sema.invalidAttribute`.
+- **`bobc --contracts=off`** removes every plain check in the unit. It never turns on what the source turned off.
+- A removed check isn't evaluated. When `post` is compiled but a plain `pre` isn't (a guard post), pre's statements still run for their locals, with its checks removed.
+
+**Overrides and protocols (partial):**
+- A `pre` on a message that overrides another, or that implements a protocol message, is `sema.preOnOverride`: it would demand more than the message it stands in for. An added `post` is allowed.
+- **Not yet:** contracts on protocol messages (`sema.unsupported`), and inheriting the base message's contract into overrides.
+
+**Code generation.**
+- pre's statements come first in the function.
+- A normal return stores the result in a slot, does what `return` does for temporaries and groups, and branches to one post block. The post block binds `result`, runs the checks, then releases the locals and returns.
+- A false check branches to the guard's block, or to `bobContractFailed`.
+- **The model:** `SendKind::contractCheck` and `SemanticModel::contractChecks` (per `check`: part, text, message, file, line, column, `enabled`, the guard and its `e`); `MessageInfo::pre`, `post`, `preActive`, `postActive` and `resultLocal`; `AnalyzeOptions::contractsOff` and `source` (the driver and the query API pass the source, for the report).
+
 ## Overflow and traps
 - `+ - *`, `negated`, `abs` and `shl` follow the overflow mode: `trap` (default), `wrap` or `saturate`. It's set with `@[overflow: …]` on the unit, a message, a statement group or a parenthesised expression, and the innermost wins.
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.

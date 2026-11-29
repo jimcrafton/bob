@@ -63,10 +63,46 @@ const char* reasonText(int32_t reason)
         return "bound a second object to an interrupt handler";
     case bob::abi::TrapReason::linkedLater:
         return "called a C function that only the final program links in";
+    case bob::abi::TrapReason::unhandledFailure:
+        return "a message sent through perform: failed";
+    case bob::abi::TrapReason::contractFailed:
+        return "a contract failed";
     }
     return "unknown trap";
 }
 
+}
+
+// `bob: precondition failed in 'Robot move:': steps <= self remaining (robot.bob:12:9)`.
+extern "C" void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column)
+{
+    auto writeNumber = [](int32_t value) {
+        char digits[12];
+        int count = 0;
+        uint32_t rest = value < 0 ? 0u : static_cast<uint32_t>(value);
+        do {
+            digits[count++] = static_cast<char>('0' + rest % 10);
+            rest /= 10;
+        } while (rest != 0);
+        char out[12];
+        for (int i = 0; i < count; ++i) {
+            out[i] = digits[count - 1 - i];
+        }
+        out[count] = '\0';
+        writeError(out);
+    };
+    writeError(part == static_cast<int32_t>(bob::abi::ContractPart::pre) ? "bob: precondition failed in '" : "bob: postcondition failed in '");
+    writeError(message);
+    writeError("': ");
+    writeError(text);
+    writeError(" (");
+    writeError(file);
+    writeError(":");
+    writeNumber(line);
+    writeError(":");
+    writeNumber(column);
+    writeError(")\n");
+    bob::runtime::platformTrapExit(static_cast<int32_t>(bob::abi::TrapReason::contractFailed));
 }
 
 extern "C" void bobRuntimeTrap(int32_t reason)

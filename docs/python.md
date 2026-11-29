@@ -50,7 +50,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 
 **`Field`:** `name`, `type`, `owner`, `is_public`, `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
-**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_extern`, `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `sends` (the send sites in its body, blocks included), `line`, `column`.
+**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_extern`, `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `sends` (the send sites in its body, blocks included), `line`, `column`.
 
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.

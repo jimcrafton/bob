@@ -755,10 +755,95 @@ Node* Parser::parseMessage()
         if (!at(TokenKind::leftBrace)) {
             failExpected("'{' to start the message body, or ';' for a required message");
         }
-        decl->body = parseStatementGroupBody();
+        decl->body = parseMessageBody();
     }
     decl->range = rangeFrom(begin);
     return decl;
+}
+
+// A message body: statements, plus at most one `error { }` section at its top level.
+Node* Parser::parseMessageBody()
+{
+    const Token& open = expect(TokenKind::leftBrace, "'{'");
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    StatementGroup* group = make<StatementGroup>(open.range.begin);
+    const Node* sections[3] = {nullptr, nullptr, nullptr};
+    parseList(group->statements, [this, &sections]() {
+        int kind = atErrorSection() ? 0 : atWord("pre") && atContractSection() ? 1 : atContractSection() ? 2 : -1;
+        if (kind < 0) {
+            return parseStatement({});
+        }
+        Node* parsed = kind == 0 ? parseErrorSection(current().range.begin) : parseContractSection(current().range.begin);
+        if (sections[kind] != nullptr) {
+            static const char* const names[] = {"error", "pre", "post"};
+            diagnostics_.error(parsed->range, "parse.duplicateSection",
+                               std::string("a message has at most one '") + names[kind] + " { }' section");
+        }
+        sections[kind] = parsed;
+        return parsed;
+    });
+    expect(TokenKind::rightBrace, "'}' to close the body");
+    group->range = rangeFrom(open.range.begin);
+    return group;
+}
+
+bool Parser::atErrorSection() const
+{
+    return atWord("error") && at(TokenKind::leftBrace, 1);
+}
+
+Node* Parser::parseErrorSection(uint32_t begin)
+{
+    advance();
+    ErrorSection* section = make<ErrorSection>(begin);
+    auto block = static_cast<BlockLiteral*>(parseBlockLiteral());
+    if (block->params.size() > 1) {
+        diagnostics_.error(block->params[1]->range, "parse.sectionParameters", "an 'error' section has one parameter, the error: 'error { [e] … }'");
+    }
+    section->block = block;
+    accept(TokenKind::semicolon);
+    section->range = rangeFrom(begin);
+    return section;
+}
+
+bool Parser::atContractSection() const
+{
+    return (atWord("pre") || atWord("post")) && at(TokenKind::leftBrace, 1);
+}
+
+Node* Parser::parseContractSection(uint32_t begin)
+{
+    bool isPost = advance().text == "post";
+    ContractSection* section = make<ContractSection>(begin);
+    section->isPost = isPost;
+    auto block = static_cast<BlockLiteral*>(parseBlockLiteral(true));
+    if (!isPost && !block->params.empty()) {
+        diagnostics_.error(block->params[0]->range, "parse.sectionParameters", "a 'pre' section has no parameters");
+    }
+    else if (block->params.size() > 1) {
+        diagnostics_.error(block->params[1]->range, "parse.sectionParameters", "a 'post' section has one parameter, the result: 'post { [result] … }'");
+    }
+    section->block = block;
+    accept(TokenKind::semicolon);
+    section->range = rangeFrom(begin);
+    return section;
+}
+
+Node* Parser::parseFail(uint32_t begin)
+{
+    advance();
+    if (at(TokenKind::colon)) {
+        fail(current().range, "parse.failColon", "'fail' takes its value like 'return', without a colon: 'fail ParseError empty;'");
+    }
+    if (at(TokenKind::semicolon) || at(TokenKind::rightBrace)) {
+        fail(current().range, "parse.failValue", "'fail' needs the error value: 'fail ParseError empty;'");
+    }
+    FailStmt* statement = make<FailStmt>(begin);
+    statement->value = parseExpression();
+    expectTerminator();
+    statement->range = rangeFrom(begin);
+    return statement;
 }
 
 // ---------------------------------------------------------------------------
@@ -799,6 +884,20 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
     }
     else if (at(TokenKind::kwCase)) {
         statement = parseCase(begin);
+    }
+    else if (at(TokenKind::kwFail)) {
+        statement = parseFail(begin);
+    }
+    else if (atErrorSection()) {
+        statement = parseErrorSection(begin);
+        diagnostics_.error(statement->range, "parse.misplacedSection",
+                           "an 'error { }' section goes at the top level of a message body or of its 'pre'/'post' section, not inside a block "
+                           "or statement");
+    }
+    else if (atContractSection()) {
+        statement = parseContractSection(begin);
+        diagnostics_.error(statement->range, "parse.misplacedSection",
+                           "a 'pre { }' or 'post { }' section goes at the top level of a message body, not inside a block or statement");
     }
     else if (atKeywordPart()) {
         statement = parseVariableDecl(begin);
@@ -1318,7 +1417,7 @@ Node* Parser::parseNumber(bool negative, uint32_t begin)
     return literal;
 }
 
-Node* Parser::parseBlockLiteral()
+Node* Parser::parseBlockLiteral(bool allowErrorSection)
 {
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     ValueRestorer<bool> caseMode(caseLabelMode_, false);
@@ -1346,7 +1445,18 @@ Node* Parser::parseBlockLiteral()
         } while (accept(TokenKind::comma));
         expect(TokenKind::rightBracket, "']' after the block parameters");
     }
-    parseList(block->statements, [this]() { return parseStatement({}); });
+    const Node* guard = nullptr;
+    parseList(block->statements, [this, allowErrorSection, &guard]() {
+        if (!allowErrorSection || !atErrorSection()) {
+            return parseStatement({});
+        }
+        Node* parsed = parseErrorSection(current().range.begin);
+        if (guard != nullptr) {
+            diagnostics_.error(parsed->range, "parse.duplicateSection", "a 'pre' or 'post' section has at most one 'error { }' block");
+        }
+        guard = parsed;
+        return parsed;
+    });
     expect(TokenKind::rightBrace, "'}' to close the block");
     block->range = rangeFrom(open.range.begin);
     return block;

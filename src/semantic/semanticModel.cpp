@@ -250,6 +250,46 @@ const SendInfo* SemanticModel::sendOf(const ast::Node* node) const
     return it == sends.end() ? nullptr : &it->second;
 }
 
+bool joinFailure(const Type*& into, const Type* other)
+{
+    if (other == nullptr) {
+        return true;
+    }
+    if (into == nullptr || canonical(into) == canonical(other)) {
+        into = into == nullptr ? other : into;
+        return true;
+    }
+    if (isClass(into) && isClass(other)) {
+        for (const ClassInfo* base = canonical(into)->classInfo; base != nullptr; base = base->superclass) {
+            if (canonical(other)->classInfo->isKindOf(base)) {
+                into = base->type;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool failureConforms(const Type* type, const Type* declared)
+{
+    if (type == nullptr) {
+        return true;
+    }
+    if (declared == nullptr) {
+        return false;
+    }
+    if (canonical(type) == canonical(declared)) {
+        return true;
+    }
+    return isClass(type) && isClass(declared) && canonical(type)->classInfo->isKindOf(canonical(declared)->classInfo);
+}
+
+const Failure* SemanticModel::failureOf(const ast::Node* node) const
+{
+    auto it = node != nullptr ? failures.find(node->id) : failures.end();
+    return it == failures.end() ? nullptr : &it->second;
+}
+
 const FieldInfo* SemanticModel::fieldOf(const ast::Node* node) const
 {
     auto it = node != nullptr ? fieldRefs.find(node->id) : fieldRefs.end();

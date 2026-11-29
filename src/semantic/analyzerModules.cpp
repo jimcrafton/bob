@@ -371,6 +371,12 @@ void Analyzer::checkExports(const Unit* unit)
             require(param->type, message->decl->selectorRange, owner + "'" + message->selector + "'");
         }
         require(message->returnType, message->decl->selectorRange, owner + "'" + message->selector + "'");
+        // Interfaces write what a message fails with (design §5.6 item 4).
+        for (const Type* failure : {message->failureType, message->slotFailureType}) {
+            if (failure != nullptr) {
+                require(failure, message->decl->selectorRange, "the failure of " + owner + "'" + message->selector + "'");
+            }
+        }
     };
     for (const auto& record : model_.records) {
         if (record->origin.exported) {

@@ -188,6 +188,31 @@ struct MessageInfo {
     // parameter beyond the call (store it in a field or container, return it ...).
     bool selfEscapes = false;
     std::vector<bool> paramEscapes;
+    // Error handling (design §5.6 item 4): what the message fails with (inferred from
+    // its `fail` statements; null when it can't fail) and where it first does.
+    // A failing message takes a hidden last parameter, the caller's failure slot.
+    const Type* failureType = nullptr;
+    const ast::Node* failureSite = nullptr;
+    // Written, not inferred: `@[fails: T]` on a protocol message (none written: it can't
+    // fail), or an imported message's interface.
+    bool failureFixed = false;
+    // What its calling convention carries: the hidden slot is there when this is set.
+    // A message, its overrides and the protocol messages it implements share one, so a
+    // non-failing override of a failing message still takes the slot.
+    const Type* slotFailureType = nullptr;
+    // The `error { [e] … }` section: what reaches it, and the local holding it.
+    const ast::ErrorSection* errorSection = nullptr;
+    const Type* sectionErrorType = nullptr;
+    const ast::Node* sectionErrorSite = nullptr;
+    LocalInfo* errorLocal = nullptr;
+    // Contracts (design §5.6 item 3): the `pre`/`post` sections, whether each is compiled
+    // (a guard always is; a plain one unless contracts are off), and post's `[result]`.
+    // A compiled post also runs the pre's statements, for its locals.
+    const ast::ContractSection* pre = nullptr;
+    const ast::ContractSection* post = nullptr;
+    bool preActive = false;
+    bool postActive = false;
+    LocalInfo* resultLocal = nullptr;
 };
 
 struct ClassInfo {
@@ -505,6 +530,49 @@ enum class SendKind : uint8_t {
     // An instance message added by an extension: a direct call of `target` with the
     // receiver (converted to `operandType`, the extended type) as self.
     extensionCall,
+    // `send ifFailed: { [e] … }` (design §5.6 item 4): the receiver is the failing send,
+    // whose Failure entry holds the handler.
+    failureHandler,
+    // `check that: c [because: "…"]` in a `pre`/`post` section (design §5.6 item 3);
+    // its ContractCheck says what a false condition does.
+    contractCheck,
+};
+
+// One `check that:` (design §5.6 item 3).
+struct ContractCheck {
+    bool isPost = false;
+    // The condition's source text (or the `because:` text), the message ("Robot move:"),
+    // and where the check is, for the report and for `ContractFailure`.
+    std::string text;
+    std::string message;
+    std::string file;
+    uint32_t line = 0;
+    uint32_t column = 0;
+    // False when `@[contracts: off]` or `--contracts=off` removed a plain contract.
+    bool enabled = true;
+    // A guard: the section's `error { [e] … }` block runs instead of a trap, with `e`
+    // (if written) bound to a ContractFailure.
+    const ast::BlockLiteral* guard = nullptr;
+    const LocalInfo* bound = nullptr;
+};
+
+// Joins `other` into what something fails with: the same type, or two classes' nearest
+// common superclass (null means "can't fail"). False when they don't join.
+bool joinFailure(const Type*& into, const Type* other);
+// Whether failing with `type` keeps a message declared `@[fails: declared]`: the same
+// type, or a subclass of a declared class.
+bool failureConforms(const Type* type, const Type* declared);
+
+// A send that can fail, or a `fail` statement (design §5.6 item 4).
+struct Failure {
+    // What it fails with: the target's failure type (sends), or the value's (`fail`).
+    const Type* errorType = nullptr;
+    // `ifFailed: { [e] … }` on the send: the block (inlined) and its parameter, if any.
+    const ast::BlockLiteral* handler = nullptr;
+    const LocalInfo* bound = nullptr;
+    // Goes to the message's `error { }` section; otherwise (no handler) it leaves the
+    // message, which then fails with it.
+    bool toSection = false;
 };
 
 // How a send node is implemented. `operandType` is the type every operand is
@@ -637,7 +705,16 @@ public:
     // Blocks sent `start` (design §10.4): heap closures that copy what they
     // capture, so the task never shares a variable with the code that started it.
     std::unordered_set<const BlockInfo*> startedBlocks;
+    // Sends that can fail and `fail` statements, keyed by the node (design §5.6 item 4).
+    std::unordered_map<ast::NodeId, Failure> failures;
+    // `check that:` sends (design §5.6 item 3).
+    std::unordered_map<ast::NodeId, ContractCheck> contractChecks;
+    // `ContractFailure { part: ContractPart; text: string; line: int32; column: int32 }`, made
+    // on first use and kept out of `records` (and so out of interfaces), like interruptFrameRecord.
+    std::unique_ptr<RecordInfo> contractFailureRecord;
+    EnumInfo* contractPartEnum = nullptr;
 
+    const Failure* failureOf(const ast::Node* node) const;
     const Type* typeOf(const ast::Node* node) const;
     const LocalInfo* localOf(const ast::Node* node) const;
     const SendInfo* sendOf(const ast::Node* node) const;
