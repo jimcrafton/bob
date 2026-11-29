@@ -1,0 +1,171 @@
+# expect-exit: 0
+program locks, 0.1.0
+{
+    record Totals { apples: int64; pears: int64; }
+    enum Phase { idle; busy; done; }
+
+    # Every field is @[atomic] or @[mutex], so a Stats can be shared between tasks,
+    # and its messages run on many of them at once.
+    class Stats {
+        public { @[atomic] hits: int64 := 0; }
+        private {
+            @[atomic] flag: bool := false;
+            @[atomic] phase: Phase;
+            @[atomic] left: uint32 := 3;
+            @[mutex] totals: Totals;
+            @[mutex] seen: dictionary of: int64;
+            @[mutex] queue: array of: int64;
+        }
+        msg hit { hits add: 1; }
+        msg addApples: n:int64 { totals use: { [t] t.apples := t.apples + n; }; }
+        msg apples [int64] { return totals use: { [t] t.apples }; }
+        msg see: key:string { seen use: { [d] d at: key put: (d at: key ifAbsent: { 0 }) + 1; }; }
+        msg seen: key:string [int64] { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
+        msg push: n:int64 { queue use: { [q] q add: n; }; }
+        # Parks until a value is there; every release wakes it to look again.
+        msg take [int64] { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
+        # Leaving with `return` still unlocks.
+        msg firstOver: limit:int64 [int64] {
+            queue use: { [q]
+                for v in q {
+                    if v > limit {
+                        return v;
+                    }
+                }
+            };
+            return -1;
+        }
+        msg queued [int64] { return queue use: { [q] q count }; }
+        msg claim [bool] { return flag compare: false swap: true; }
+        msg flagged [bool] { return flag; }
+        msg start [Phase] { return phase exchange: Phase busy; }
+        msg phaseNow [Phase] { return phase; }
+        msg countDown [uint32] { return left subtract: 1; }
+    }
+
+    # The most tasks inside at once, with a compare:swap: loop.
+    class Gauge {
+        private { @[atomic] now: int64 := 0; @[atomic] most: int64 := 0; }
+        msg enter {
+            n := now add: 1;
+            seen := most;
+            while n > seen {
+                if (most compare: seen swap: n) {
+                    seen := n;
+                }
+                else {
+                    seen := most;
+                }
+            }
+        }
+        msg leave { now subtract: 1; }
+        msg mostAtOnce [int64] { return most; }
+    }
+
+    extends locks {
+        @[static] msg check: ok:bool id:int32 [int32] {
+            return ok ifTrue: { 0 } ifFalse: { id };
+        }
+
+        @[static] msg spin: n:int64 [int64] {
+            total: int64 := 0;
+            for i in 1 to: n {
+                total := (total + i) % 1000003;
+            }
+            return total;
+        }
+
+        @[static] msg main: args:array [int32] {
+            failures := 0;
+            stats: Stats;
+
+            # Atomic counting from many tasks at once loses nothing.
+            Tasks run: { [group]
+                for i in 1 to: 8 {
+                    group start: {
+                        for k in 1 to: 20000 {
+                            stats hit;
+                        }
+                    };
+                }
+            };
+            failures := failures + (self check: stats hits = 160000 id: 1);
+
+            # Through the public accessor, from outside: still one atomic step.
+            now := stats hits add: 5;
+            failures := failures + (self check: now = 160005 and stats hits = 160005 id: 2);
+
+            # A mutex record and a mutex table, changed by many tasks.
+            words := ["ant", "bee", "cat", "ant"];
+            Tasks run: { [group]
+                for i in 1 to: 8 {
+                    group start: {
+                        for k in 1 to: 1000 {
+                            stats addApples: 1;
+                        }
+                        for w in words {
+                            stats see: w;
+                        }
+                    };
+                }
+            };
+            failures := failures + (self check: stats apples = 8000 id: 3);
+            failures := failures + (self check: (stats seen: "ant") = 16 and (stats seen: "cat") = 8 and (stats seen: "dog") = 0 id: 4);
+
+            # waitUntil:then: — a consumer waits for values a producer pushes later.
+            consumer := {
+                sum: int64 := 0;
+                for k in 1 to: 100 {
+                    sum := sum + stats take;
+                }
+                sum
+            } start;
+            for v in 1 to: 100 {
+                stats push: v;
+            }
+            failures := failures + (self check: consumer wait = 5050 id: 5);
+
+            # `return` out of a use: block unlocks, so the next use: gets in.
+            stats push: 3;
+            stats push: 70;
+            stats push: 9;
+            failures := failures + (self check: (stats firstOver: 50) = 70 and stats queued = 3 id: 6);
+
+            # compare:swap:, exchange: and subtract: on bool, enum and unsigned fields.
+            first := stats claim;
+            second := stats claim;
+            failures := failures + (self check: first and second not and stats flagged id: 7);
+            before := stats start;
+            failures := failures + (self check: before = Phase idle and stats phaseNow = Phase busy id: 8);
+            failures := failures + (self check: stats countDown = 2 and stats countDown = 1 id: 9);
+
+            # A Semaphore caps how many are inside at once.
+            slots := Semaphore count: 2;
+            gauge: Gauge;
+            Tasks run: { [group]
+                for i in 1 to: 10 {
+                    group start: {
+                        slots use: {
+                            gauge enter;
+                            unused := self spin: 200000;
+                            gauge leave;
+                        };
+                    };
+                }
+            };
+            failures := failures + (self check: gauge mostAtOnce >= 1 and gauge mostAtOnce <= 2 id: 10);
+
+            # acquire/release by hand, handing a unit to a waiting task.
+            signal := Semaphore count: 0;
+            waiter := { signal acquire; 42 } start;
+            signal release;
+            failures := failures + (self check: waiter wait = 42 id: 11);
+
+            # copy: the atomics and the mutex values come across; later changes don't.
+            twin := stats copy;
+            twin addApples: 1;
+            failures := failures + (self check: twin apples = 8001 and stats apples = 8000 and twin hits = 160005 id: 12);
+            return failures;
+        }
+    }
+}

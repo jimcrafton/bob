@@ -1,0 +1,16 @@
+# expect-exit: 101
+# expect-stderr: 'waitUntil:' is waiting for the condition on @[mutex] 'queue', but no other task is running to change it
+program trapWaitAlone, 0.1.0
+{
+    class Inbox {
+        private { @[mutex] queue: array of: int64; }
+        msg take [int64] { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
+    }
+
+    extends trapWaitAlone {
+        @[static] msg main: args:array [int32] {
+            inbox: Inbox;
+            return inbox take asInt32;
+        }
+    }
+}
