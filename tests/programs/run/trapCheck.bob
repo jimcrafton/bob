@@ -1,0 +1,23 @@
+# expect-exit: 101
+# expect-stderr: bob: check failed in 'Stack pop': the stack isn't empty (trapCheck.bob:11:13)
+program trapCheck, 0.1.0
+{
+    # `check that:` in ordinary code is an assertion: true carries on, false traps.
+    class Stack {
+        public { items: array of: int32; }
+
+        msg pop -> int32 {
+            check that: items count > 0;
+            check that: items count > 1 because: "the stack isn't empty";
+            return items removeLast;
+        }
+    }
+
+    extends trapCheck {
+        @[static] msg main: args:array -> int32 {
+            s := Stack items: [1, 2];
+            check that: s pop = 2;
+            return s pop;
+        }
+    }
+}
