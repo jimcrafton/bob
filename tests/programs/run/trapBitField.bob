@@ -1,0 +1,18 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: integer overflow
+program trapBitField, 0.1.0
+{
+    record Flags { @[bits: 3] ready: uint32; @[bits: 5] rest: uint32; }
+
+    extends trapBitField {
+        @[static] msg main: args:array -> int32 {
+            f: Flags;
+            n: uint32 := 7;
+            f.ready := n;
+            n := n + 1;
+            # 8 doesn't fit in 3 bits.
+            f.ready := n;
+            return 0;
+        }
+    }
+}

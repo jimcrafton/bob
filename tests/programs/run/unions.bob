@@ -1,0 +1,84 @@
+# expect-exit: 0
+program unions, 0.1.0
+{
+    record Parts { low: uint32; high: int32; }
+
+    # C's LARGE_INTEGER: the same 8 bytes seen whole or as two halves.
+    @[union] record Quad { parts: Parts; whole: int64; }
+    @[union] record Bits { real: real64; integer: uint64; }
+    @[union] record Word { value: uint32; bytes: array of: uint8 by: [0 to: 3]; }
+    # The size is the largest field's, rounded to the largest alignment.
+    @[union] record Mixed { tag: uint8; three: array of: uint8 by: [0 to: 8]; wide: uint32; }
+    @[union, align: 16] record Aligned { value: uint32; }
+    record Holder { kind: uint8; quad: Quad; }
+
+    @[compiletime] {
+        if Quad meta size <> 8 or Quad meta alignment <> 8 {
+            compiler error: "Quad layout changed";
+        }
+        if Mixed meta size <> 12 or Mixed meta alignment <> 4 {
+            compiler error: "Mixed layout changed";
+        }
+        if Aligned meta size <> 16 or Aligned meta alignment <> 16 {
+            compiler error: "Aligned layout changed";
+        }
+        if Holder meta size <> 16 {
+            compiler error: "Holder layout changed";
+        }
+    }
+
+    extends unions {
+        @[static] msg swapHalves: q:Quad -> Quad {
+            out: Quad;
+            @[unsafe] {
+                out.parts.low := q.parts.high asUInt32;
+                out.parts.high := q.parts.low asInt32;
+            }
+            return out;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            # Zeroed, written through one field, read through another.
+            q: Quad;
+            @[unsafe] {
+                check that: q.whole = 0;
+            }
+            q.whole := 0x0000000500000007;
+            @[unsafe] {
+                check that: q.parts.low = 7 and q.parts.high = 5;
+            }
+            # A nested field is written without unsafe: nothing is read.
+            q.parts.high := -1;
+            @[unsafe] {
+                check that: q.whole = -4294967289;
+            }
+
+            # Created from one field, the rest zero; passed and returned by value.
+            r := self swapHalves: (Quad whole: 0x0000000200000003);
+            @[unsafe] {
+                check that: r.parts.low = 2 and r.parts.high = 3;
+            }
+
+            b := Bits real: 1.0;
+            @[unsafe] {
+                check that: b.integer = 0x3FF0000000000000;
+            }
+
+            w := Word value: 0x04030201;
+            @[unsafe] {
+                check that: (w.bytes at: 0) = 1 and (w.bytes at: 3) = 4;
+            }
+
+            # Inside a record, and through a pointer.
+            h: Holder;
+            h.quad.whole := 12;
+            @[unsafe] {
+                p := h.quad address;
+                p.parts.high := 1;
+                check that: h.quad.whole = 4294967308;
+                check that: p.parts.low = 12;
+            }
+            return 0;
+        }
+    }
+}

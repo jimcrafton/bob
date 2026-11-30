@@ -1,0 +1,76 @@
+# expect-exit: 0
+program bitFields, 0.1.0
+{
+    # C's `unsigned ready : 3; unsigned count : 7; unsigned mode : 2;`: one 32-bit word.
+    record Flags {
+        @[bits: 3] ready: uint32;
+        @[bits: 7] count: uint32;
+        @[bits: 2] mode: uint32;
+    }
+    # Signed fields sign-extend; a new type size or a full unit starts another unit.
+    record Mixed {
+        @[bits: 4] small: int32;
+        @[bits: 30] large: int32;
+        tag: uint8;
+        @[bits: 3] low: uint8;
+        @[bits: 6] high: uint8;
+    }
+    @[packed] record Packet { kind: uint8; @[bits: 12] length: uint16; @[bits: 4] version: uint16; }
+    @[constant] DEFAULTS := Flags ready: 5 count: 100 mode: 2;
+
+    @[compiletime] {
+        if Flags meta size <> 4 or Mixed meta size <> 12 or Packet meta size <> 3 {
+            compiler error: "bit-field layouts changed";
+        }
+    }
+
+    extends Flags {
+        msg isReady -> bool { return ready = 5; }
+    }
+
+    extends bitFields {
+        @[static] msg bump: f:Flags -> Flags {
+            out := f;
+            out.count := f.count + 1;
+            return out;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            f: Flags;
+            check that: f.ready = 0 and f.count = 0 and f.mode = 0;
+            f.ready := 5;
+            f.count := 100;
+            f.mode := 3;
+            check that: f.ready = 5 and f.count = 100 and f.mode = 3;
+            # Writing one field leaves its neighbours alone.
+            f.count := 1;
+            check that: f.ready = 5 and f.count = 1 and f.mode = 3;
+            check that: f isReady;
+
+            g := self bump: (Flags ready: 1 count: 126 mode: 0);
+            check that: g.ready = 1 and g.count = 127 and g.mode = 0;
+            check that: DEFAULTS.ready = 5 and DEFAULTS.count = 100 and DEFAULTS.mode = 2;
+
+            m: Mixed;
+            m.small := -3;
+            m.large := -100000;
+            m.tag := 200;
+            m.low := 7;
+            m.high := 63;
+            check that: m.small = -3 and m.large = -100000 and m.tag = 200 and m.low = 7 and m.high = 63;
+
+            p: Packet;
+            p.length := 4095;
+            p.version := 9;
+            check that: p.kind = 0 and p.length = 4095 and p.version = 9;
+
+            # Through a pointer, as hardware registers are reached.
+            @[unsafe] {
+                q := f address;
+                q.mode := 1;
+                check that: q.ready = 5 and f.mode = 1;
+            }
+            return 0;
+        }
+    }
+}
