@@ -7,6 +7,7 @@
 
 #include "abi.h"
 #include "objectModel.h"
+#include "ranges.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
@@ -219,6 +220,8 @@ private:
     // Value conversions the analyzer allowed implicitly: T -> T?, checked
     // conversions into subranges. Everything else goes through widen().
     llvm::Value* coerce(llvm::Value* value, const Type* from, const Type* to);
+    llvm::Value* narrowToSubrange(llvm::Value* value, const Type* from, const Type* to, bool checked);
+    llvm::Value* convertValue(const Node* expression, llvm::Value* value, const Type* target);
     llvm::Value* optionalPresent(llvm::Value* value, const Type* type);
     llvm::Value* optionalValue(llvm::Value* value, const Type* type);
     llvm::Value* makeOptional(llvm::Value* present, llvm::Value* value, const Type* type);
@@ -277,6 +280,8 @@ private:
     void collectConcatParts(const Node* node, std::vector<const Node*>& parts) const;
     // The parts (borrowed) in a stack array, for bobStringConcatN / bobStringAppend.
     llvm::Value* emitStringParts(const std::vector<const Node*>& parts, size_t first);
+    // `"a \(x) b"`: each part converted as `printString` would, then one concatenation.
+    llvm::Value* emitInterpolatedString(const InterpolatedString* string);
     // `s := s + …` on a string local: append in place (bobStringAppend). False when the assignment isn't that shape.
     bool emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local);
     // A string's byte count, from its value; byte `index` of the bytes at `bytes`.
@@ -401,6 +406,9 @@ private:
     void endContractTurn();
     llvm::Value* contractTurn_ = nullptr;
     llvm::Value* emitContractCheck(const KeywordSend* send);
+    // Vector messages (codegenVectors.cpp).
+    llvm::Value* emitVectorOperation(const Node* node, const sema::SendInfo& send);
+    llvm::Value* reciprocalSqrtEstimate(llvm::Value* value, const Type* type);
     llvm::BasicBlock* postBlock_ = nullptr;
     llvm::AllocaInst* resultSlot_ = nullptr;
     llvm::Value* failureSlot_ = nullptr;

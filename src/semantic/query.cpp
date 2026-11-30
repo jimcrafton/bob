@@ -177,6 +177,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, logicalOr)
         BOB_NAME(SendKind, negate)
         BOB_NAME(SendKind, absolute)
+        BOB_NAME(SendKind, squareRoot)
         BOB_NAME(SendKind, boolNot)
         BOB_NAME(SendKind, conversion)
         BOB_NAME(SendKind, minimum)
@@ -306,6 +307,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, extensionCall)
         BOB_NAME(SendKind, failureHandler)
         BOB_NAME(SendKind, contractCheck)
+        BOB_NAME(SendKind, vectorOperation)
     }
     return "unknown";
 }
@@ -354,6 +356,7 @@ const char* typeKindName(sema::TypeKind kind)
         BOB_NAME(TypeKind, semaphore)
         BOB_NAME(TypeKind, interrupts)
         BOB_NAME(TypeKind, opaque)
+        BOB_NAME(TypeKind, vector)
     }
     return "unknown";
 }

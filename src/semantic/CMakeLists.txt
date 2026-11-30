@@ -10,6 +10,7 @@ add_library(bobSemantic STATIC
     analyzerReflection.cpp
     analyzerPointers.cpp
     analyzerHardware.cpp
+    analyzerVectors.cpp
     analyzerIo.cpp
     analyzerTasks.cpp
     analyzerLocks.cpp
@@ -24,6 +25,7 @@ add_library(bobSemantic STATIC
     interfaceWriter.cpp
     cHeaderWriter.cpp
     layout.cpp
+    ranges.cpp
     explainDispatch.cpp
     query.cpp
 )

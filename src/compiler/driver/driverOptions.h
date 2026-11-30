@@ -57,6 +57,8 @@ struct DriverOptions {
     // the source with their fixes and stops (docs/tooling.md "Lint").
     LintMode lint = LintMode::off;
     int optLevel = 0;
+    // `--cpu=`: the processor whose instructions the code may use (objectEmitter.h).
+    std::string cpu = "baseline";
     std::string outputPath;
     std::string linkerPath;
     std::string runtimeDir;

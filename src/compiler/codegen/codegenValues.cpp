@@ -337,19 +337,28 @@ llvm::Value* Generator::coerce(llvm::Value* value, const Type* from, const Type*
             trapIf(builder_.CreateNot(inRange), abi::TrapReason::valueOutOfRange);
             return value;
         }
-        const Type* source = sema::decay(from);
-        llvm::Type* wide = builder_.getIntNTy(128);
-        llvm::Value* extended = source->isSigned ? builder_.CreateSExt(value, wide) : builder_.CreateZExt(value, wide);
-        llvm::Value* inRange = builder_.CreateAnd(
-            builder_.CreateICmpSGE(extended, llvm::ConstantInt::get(wide, static_cast<uint64_t>(to->low), true)),
-            builder_.CreateICmpSLE(extended, llvm::ConstantInt::get(wide, static_cast<uint64_t>(to->high), true)));
-        trapIf(builder_.CreateNot(inRange), abi::TrapReason::valueOutOfRange);
-        return builder_.CreateTrunc(extended, llvmType(to));
+        return narrowToSubrange(value, from, to, true);
     }
     if (sema::isSubrange(from)) {
         return widen(value, from->inner, to);
     }
     return value;
+}
+
+// An integer into an integer subrange, through 128 bits so every source fits; `checked`
+// is false only where sema/ranges.h proves the value is in range.
+llvm::Value* Generator::narrowToSubrange(llvm::Value* value, const Type* from, const Type* to, bool checked)
+{
+    const Type* source = sema::decay(from);
+    llvm::Type* wide = builder_.getIntNTy(128);
+    llvm::Value* extended = source->isSigned ? builder_.CreateSExt(value, wide) : builder_.CreateZExt(value, wide);
+    if (checked) {
+        llvm::Value* inRange = builder_.CreateAnd(
+            builder_.CreateICmpSGE(extended, llvm::ConstantInt::get(wide, static_cast<uint64_t>(to->low), true)),
+            builder_.CreateICmpSLE(extended, llvm::ConstantInt::get(wide, static_cast<uint64_t>(to->high), true)));
+        trapIf(builder_.CreateNot(inRange), abi::TrapReason::valueOutOfRange);
+    }
+    return builder_.CreateTrunc(extended, llvmType(to));
 }
 
 // ---------------------------------------------------------------------------

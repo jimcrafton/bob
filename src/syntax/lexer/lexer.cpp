@@ -100,6 +100,10 @@ void Lexer::lexTrivia(TokenStream& stream)
             stream.trivia.push_back({TriviaKind::whitespace, {begin, pos_}});
         }
         else if (c == '\r' || c == '\n') {
+            if (!interpolations_.empty()) {
+                diagnostics_.error({begin, begin}, "lex.unterminatedInterpolation", "the line ends inside a string interpolation '\\(…)'");
+                interpolations_.clear();
+            }
             if (c == '\r' && peek(1) == '\n') {
                 pos_ += 2;
             }
@@ -157,7 +161,7 @@ Token Lexer::lexToken()
     }
     switch (c) {
     case '"':
-        return lexQuoted(begin, '"');
+        return lexStringPart(begin, false);
     case '\'':
         return lexQuoted(begin, '\'');
     case ':':
@@ -178,8 +182,18 @@ Token Lexer::lexToken()
         return makeToken(TokenKind::dot, begin);
     case '(':
         ++pos_;
+        if (!interpolations_.empty()) {
+            ++interpolations_.back();
+        }
         return makeToken(TokenKind::leftParen, begin);
     case ')':
+        if (!interpolations_.empty()) {
+            if (interpolations_.back() == 0) {
+                interpolations_.pop_back();
+                return lexStringPart(begin, true);
+            }
+            --interpolations_.back();
+        }
         ++pos_;
         return makeToken(TokenKind::rightParen, begin);
     case '{':
@@ -325,25 +339,66 @@ Token Lexer::lexQuoted(uint32_t begin, char quote)
     if (pos_ > text_.size()) {
         pos_ = static_cast<uint32_t>(text_.size());
     }
-    TokenKind kind = quote == '"' ? TokenKind::stringLiteral : TokenKind::charLiteral;
-    Token token = makeToken(kind, begin);
+    Token token = makeToken(TokenKind::charLiteral, begin);
     if (!terminated) {
-        diagnostics_.error(token.range, "lex.unterminatedLiteral",
-                           quote == '"' ? "unterminated string literal" : "unterminated character literal");
+        diagnostics_.error(token.range, "lex.unterminatedLiteral", "unterminated character literal");
         token.kind = TokenKind::invalid;
         return token;
     }
-    if (kind == TokenKind::stringLiteral) {
-        std::string value;
-        if (std::optional<std::string> error = decodeString(token.text, value)) {
-            diagnostics_.error(token.range, "lex.invalidString", *error);
+    uint32_t codepoint = 0;
+    if (std::optional<std::string> error = decodeChar(token.text, codepoint)) {
+        diagnostics_.error(token.range, "lex.invalidChar", *error);
+    }
+    return token;
+}
+
+// A string, or the piece of one between a quote or the `)` closing an interpolation
+// and the next quote or `\(`: stringLiteral, stringHead, stringMiddle or stringTail.
+Token Lexer::lexStringPart(uint32_t begin, bool continuation)
+{
+    ++pos_;
+    bool terminated = false;
+    bool opensInterpolation = false;
+    while (!atEnd()) {
+        char c = peek();
+        if (c == '\n' || c == '\r') {
+            break;
+        }
+        if (c == '\\' && peek(1) == '(') {
+            pos_ += 2;
+            opensInterpolation = true;
+            break;
+        }
+        if (c == '\\') {
+            pos_ += 2;
+            continue;
+        }
+        ++pos_;
+        if (c == '"') {
+            terminated = true;
+            break;
         }
     }
-    else {
-        uint32_t codepoint = 0;
-        if (std::optional<std::string> error = decodeChar(token.text, codepoint)) {
-            diagnostics_.error(token.range, "lex.invalidChar", *error);
-        }
+    if (pos_ > text_.size()) {
+        pos_ = static_cast<uint32_t>(text_.size());
+    }
+    TokenKind kind = TokenKind::stringLiteral;
+    if (opensInterpolation) {
+        kind = continuation ? TokenKind::stringMiddle : TokenKind::stringHead;
+        interpolations_.push_back(0);
+    }
+    else if (continuation) {
+        kind = TokenKind::stringTail;
+    }
+    Token token = makeToken(kind, begin);
+    if (!terminated && !opensInterpolation) {
+        diagnostics_.error(token.range, "lex.unterminatedLiteral", "unterminated string literal");
+        token.kind = TokenKind::invalid;
+        return token;
+    }
+    std::string value;
+    if (std::optional<std::string> error = decodeStringPart(token.text, value)) {
+        diagnostics_.error(token.range, "lex.invalidString", *error);
     }
     return token;
 }

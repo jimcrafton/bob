@@ -105,6 +105,7 @@ uint64_t sizeOf(const Type* type)
     case TypeKind::subrange:
     case TypeKind::character:
     case TypeKind::ioPort:
+    case TypeKind::vector:
         return type->bits / 8;
     case TypeKind::set:
         return isBitSet(type) ? type->bits / 8 : 8;
@@ -132,6 +133,31 @@ uint64_t sizeOf(const Type* type)
     }
 }
 
+uint64_t heapAlignmentOf(const Type* type)
+{
+    type = canonical(type);
+    switch (type->kind) {
+    case TypeKind::vector:
+        return 8;
+    case TypeKind::fixedArray:
+        return heapAlignmentOf(type->inner);
+    case TypeKind::optional:
+        return isWordOptional(type) ? 8 : heapAlignmentOf(type->inner);
+    case TypeKind::record: {
+        if (type->record->packed) {
+            return alignmentOf(type);
+        }
+        uint64_t alignment = std::max<uint64_t>(type->record->align, 1);
+        for (const FieldInfo& field : type->record->fields) {
+            alignment = std::max({alignment, field.align, heapAlignmentOf(field.type)});
+        }
+        return alignment;
+    }
+    default:
+        return alignmentOf(type);
+    }
+}
+
 uint64_t alignmentOf(const Type* type)
 {
     type = canonical(type);
@@ -147,6 +173,8 @@ uint64_t alignmentOf(const Type* type)
         return type->bits / 8;
     case TypeKind::set:
         return isBitSet(type) ? type->bits / 8 : 8;
+    case TypeKind::vector:
+        return type->bits / 8;
     case TypeKind::record:
         return recordLayout(type->record, SIZE_MAX, nullptr).alignment;
     case TypeKind::fixedArray:

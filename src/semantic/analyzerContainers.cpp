@@ -492,6 +492,25 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
     return nullptr;
 }
 
+const Type* Analyzer::checkInterpolatedString(const InterpolatedString* string)
+{
+    bool valid = true;
+    for (const Node* part : string->parts) {
+        const Type* type = check(part, nullptr);
+        if (type == types_.error()) {
+            valid = false;
+            continue;
+        }
+        if (!isPrintable(type)) {
+            error(part, "sema.notInterpolatable",
+                  "a '" + typeName(type) + "' can't be interpolated into a string; only strings, numbers, 'bool', 'char' and enums can" +
+                      (isOptional(canonical(type)) ? std::string("; unwrap the optional first") : std::string()));
+            valid = false;
+        }
+    }
+    return valid ? types_.string() : types_.error();
+}
+
 const Type* Analyzer::checkStringBinary(const BinarySend* send, const Type* left)
 {
     const std::string& op = send->selector;

@@ -117,6 +117,7 @@ private:
     // `allowErrorSection`: a contract section's block, where `error { }` makes a guard.
     ast::Node* parseBlockLiteral(bool allowErrorSection = false);
     ast::Node* parseArrayLiteral();
+    ast::Node* parseInterpolatedString(uint32_t begin);
 
     ast::Node* parseType(bool allowTypeMessage);
     ast::Node* parseTypeTerm();

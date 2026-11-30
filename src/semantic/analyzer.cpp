@@ -406,7 +406,7 @@ void Analyzer::resolveRecord(RecordInfo* record)
 // it captures: neither can hold a value that needs more than 16-byte alignment.
 void Analyzer::checkCapturedAlignment()
 {
-    auto alignment = [](const LocalInfo* local) { return std::max<uint64_t>(local->align, alignmentOf(local->type)); };
+    auto alignment = [](const LocalInfo* local) { return std::max<uint64_t>(local->align, heapAlignmentOf(local->type)); };
     for (const auto& local : model_.locals) {
         if (local->decl != nullptr && model_.boxedLocals.count(local.get()) != 0 && alignment(local.get()) > 16) {
             error(local->decl, "sema.alignTooLarge",
@@ -430,7 +430,7 @@ void Analyzer::checkCapturedAlignment()
 
 bool Analyzer::fitsHeapAlignment(const Node* site, const Type* type, const std::string& what)
 {
-    uint64_t alignment = alignmentOf(type);
+    uint64_t alignment = heapAlignmentOf(type);
     if (alignment <= 16) {
         return true;
     }
@@ -2640,6 +2640,9 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
     case NodeKind::stringLiteral:
         type = types_.string();
         break;
+    case NodeKind::interpolatedString:
+        type = checkInterpolatedString(static_cast<const InterpolatedString*>(node));
+        break;
     case NodeKind::charLiteral:
         type = types_.character();
         break;
@@ -3071,6 +3074,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
             return result;
         }
     }
+    if (const Type* result = checkVectorUnary(send, receiver)) {
+        return result;
+    }
     if (const Type* result = checkValueUnary(send, receiver)) {
         return result;
     }
@@ -3098,6 +3104,15 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         }
         if (selector == "abs") {
             addSend(send, SendKind::absolute, selector, receiver, receiver);
+            return receiver;
+        }
+        if (selector == "sqrt") {
+            if (!isReal(receiver)) {
+                error(send->selectorRange, "sema.typeMismatch",
+                      "'sqrt' takes a real, not '" + receiver->name + "'; convert it first with 'asReal64'");
+                return types_.error();
+            }
+            addSend(send, SendKind::squareRoot, selector, receiver, receiver);
             return receiver;
         }
         if (selector.rfind("as", 0) == 0) {
@@ -3136,17 +3151,22 @@ const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const T
     const Type* right = nullptr;
     bool leftUntyped = isUntypedLiteral(lhs);
     bool rightUntyped = isUntypedLiteral(rhs);
+    // A literal next to a vector is one of its lanes: `0.5 * v` on a real32x4 is a real32.
+    auto laneOf = [](const Type* type) { return isVector(type) ? canonical(type)->inner : type; };
+    auto literalHint = [&](const Type* other) {
+        return isNumeric(decay(other)) ? decay(other) : isVector(other) ? canonical(other)->inner : laneOf(expected);
+    };
     if (leftUntyped && !rightUntyped) {
         right = check(rhs, expected);
-        left = check(lhs, isNumeric(decay(right)) ? decay(right) : expected);
+        left = check(lhs, literalHint(right));
     }
     else if (rightUntyped && !leftUntyped) {
         left = check(lhs, expected);
-        right = check(rhs, isNumeric(decay(left)) ? decay(left) : expected);
+        right = check(rhs, literalHint(left));
     }
     else if (leftUntyped && rightUntyped) {
-        left = check(lhs, expected);
-        right = check(rhs, isNumeric(decay(left)) ? decay(left) : expected);
+        left = check(lhs, laneOf(expected));
+        right = check(rhs, literalHint(left));
     }
     else {
         left = check(lhs, nullptr);
@@ -3154,6 +3174,9 @@ const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const T
     }
     if (left == types_.error() || right == types_.error()) {
         return types_.error();
+    }
+    if (isVector(left) || isVector(right)) {
+        return vectorOperands(left, right, what, site);
     }
     const Type* common = commonType(decay(left), decay(right));
     if (common == nullptr || !isValueType(common) || isBlock(common)) {
@@ -3276,11 +3299,11 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
         addSend(send, SendKind::bitwise, op, common, common);
         return common;
     }
-    if (!isNumeric(common)) {
+    if (!isNumeric(common) && !isVector(common)) {
         error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs numeric operands, not '" + typeName(common) + "'");
         return types_.error();
     }
-    if (op == "%" && isReal(common)) {
+    if (op == "%" && isFloating(common)) {
         unsupported(send, "'%' on real numbers", "a later phase");
         return types_.error();
     }
@@ -3382,6 +3405,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         return checkInstanceSend(send, send->receiver, receiver, selector, send->arguments, selectorRange);
     }
     receiver = canonical(receiver);
+    if (const Type* result = checkVectorKeyword(send, receiver)) {
+        return result;
+    }
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && !isClass(receiver->instance) &&
         receiver->instance->kind != TypeKind::record) {
         if (const Type* result = checkMetaKeyword(send, receiver, expected)) {

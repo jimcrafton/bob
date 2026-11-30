@@ -316,6 +316,7 @@ private:
     const Type* checkStringUnary(const UnarySend* send, const Type* receiver);
     const Type* checkStringKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     const Type* checkStringBinary(const BinarySend* send, const Type* left);
+    const Type* checkInterpolatedString(const InterpolatedString* string);
     const Type* checkContainerUnary(const UnarySend* send, const Type* receiver);
     const Type* checkContainerKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     // Gives a pending container its element (and key) type; false on a conflict.
@@ -365,6 +366,11 @@ private:
     // I/O port and `Cpu` messages (analyzerHardware.cpp); null when the send isn't one.
     const Type* checkPortUnary(const UnarySend* send, const Type* receiver, const Type* expected);
     const Type* checkPortKeyword(const KeywordSend* send, const Type* receiver);
+    // Vector messages and operands (analyzerVectors.cpp); null when the send isn't one.
+    const Type* checkVectorUnary(const UnarySend* send, const Type* receiver);
+    const Type* checkVectorKeyword(const KeywordSend* send, const Type* receiver);
+    // The vector type of a binary operation with a vector on either side, or error.
+    const Type* vectorOperands(const Type* left, const Type* right, const char* what, const Node* site);
     const Type* checkCpuSend(const Node* send, const std::string& selector, const std::vector<const Node*>& arguments, SourceRange selectorRange);
     const Type* cpuidResultType();
     // Interrupt handlers (design §6.8, analyzerHardware.cpp).

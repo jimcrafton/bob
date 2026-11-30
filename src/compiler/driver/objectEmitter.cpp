@@ -1,5 +1,7 @@
 #include "driver/objectEmitter.h"
 
+#include "codegen/codeGenerator.h"
+
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
@@ -15,6 +17,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
+#include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
 #include <memory>
@@ -49,7 +52,7 @@ llvm::CodeGenOptLevel codeGenLevel(int optLevel)
     }
 }
 
-std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::string& error)
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::string& error, const std::string& cpu = "baseline")
 {
     initializeTargets();
     llvm::Triple triple(windowsTargetTriple);
@@ -58,9 +61,20 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::stri
         error = "no LLVM target for " + triple.str() + ": " + error;
         return nullptr;
     }
+    std::string cpuName = "x86-64";
+    std::string features;
+    if (cpu == "native") {
+        cpuName = llvm::sys::getHostCPUName().str();
+        for (const auto& feature : llvm::sys::getHostCPUFeatures()) {
+            features += (features.empty() ? "" : ",") + std::string(feature.second ? "+" : "-") + feature.first().str();
+        }
+    }
+    else if (cpu != "baseline") {
+        cpuName = "x86-64-" + cpu;
+    }
     llvm::TargetOptions options;
     std::unique_ptr<llvm::TargetMachine> machine(
-        target->createTargetMachine(triple, "x86-64", "", options, llvm::Reloc::PIC_, std::nullopt, codeGenLevel(optLevel)));
+        target->createTargetMachine(triple, cpuName, features, options, llvm::Reloc::PIC_, std::nullopt, codeGenLevel(optLevel)));
     if (!machine) {
         error = "could not create an x86-64 target machine";
     }
@@ -97,6 +111,11 @@ std::string targetDataLayout(std::string& error)
     return machine->createDataLayout().getStringRepresentation();
 }
 
+bool isTargetCpu(const std::string& cpu)
+{
+    return cpu == "baseline" || cpu == "v2" || cpu == "v3" || cpu == "v4" || cpu == "native";
+}
+
 std::optional<std::string> prepareModule(llvm::Module& module)
 {
     std::string error;
@@ -109,10 +128,10 @@ std::optional<std::string> prepareModule(llvm::Module& module)
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel)
+std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu)
 {
     std::string error;
-    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error);
+    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error, cpu);
     if (!machine) {
         return error;
     }
@@ -126,6 +145,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     }
     if (optLevel > 0) {
         optimize(module, *machine, optLevel);
+        codegen::capMemoryAlignment(module);
     }
 
     std::error_code ec;
@@ -142,7 +162,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel)
+std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel, const std::string& cpu)
 {
     llvm::LLVMContext context;
     llvm::SMDiagnostic diagnostic;
@@ -153,7 +173,7 @@ std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const
         diagnostic.print("bobc", stream, false);
         return message;
     }
-    if (std::optional<std::string> error = emitObjectFile(*module, objectPath, optLevel)) {
+    if (std::optional<std::string> error = emitObjectFile(*module, objectPath, optLevel, cpu)) {
         return irPath + ": " + *error;
     }
     return std::nullopt;

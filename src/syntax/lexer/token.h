@@ -54,6 +54,9 @@ enum class TokenKind : uint8_t {
     kwShr,
     kwXor,
     arrow,
+    stringHead,
+    stringMiddle,
+    stringTail,
 };
 
 enum class TriviaKind : uint8_t {

@@ -20,6 +20,14 @@ TypeTable::TypeTable()
     }
     builtins_["real32"] = own({TypeKind::real, "real32", 32});
     builtins_["real64"] = own({TypeKind::real, "real64", 64});
+    const std::pair<uint32_t, uint64_t> vectors[] = {{64, 2}, {64, 4}, {32, 4}, {32, 8}};
+    for (auto [bits, lanes] : vectors) {
+        std::string name = "real" + std::to_string(bits) + "x" + std::to_string(lanes);
+        Type* type = own({TypeKind::vector, name, static_cast<uint32_t>(bits * lanes)});
+        type->inner = builtins_["real" + std::to_string(bits)];
+        type->count = lanes;
+        builtins_[name] = type;
+    }
     builtins_["bool"] = bool_;
     builtins_["byte"] = builtins_["uint8"];
     builtins_["intptr"] = builtins_["int64"];
@@ -433,6 +441,22 @@ bool isNumeric(const Type* type)
     return isInteger(type) || isReal(type);
 }
 
+bool isVector(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::vector;
+}
+
+bool isFloating(const Type* type)
+{
+    return isReal(type) || isVector(type);
+}
+
+const Type* TypeTable::vector(uint32_t bits, uint64_t lanes) const
+{
+    return builtin("real" + std::to_string(bits) + "x" + std::to_string(lanes));
+}
+
 bool isBlock(const Type* type)
 {
     return type != nullptr && type->kind == TypeKind::block;
@@ -645,6 +669,7 @@ bool isPointee(const Type* type)
     case TypeKind::cFunction:
     case TypeKind::opaque:
     case TypeKind::ioPort:
+    case TypeKind::vector:
         return true;
     case TypeKind::fixedArray:
         return isPointee(type->inner);
@@ -690,6 +715,7 @@ bool isValueType(const Type* type)
     case TypeKind::task:
     case TypeKind::taskPool:
     case TypeKind::semaphore:
+    case TypeKind::vector:
         return true;
     default:
         return false;

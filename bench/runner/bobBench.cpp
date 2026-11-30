@@ -113,7 +113,8 @@ std::optional<std::string> parseOptions(int argc, char** argv, Options& options)
         }
         else if (arg == "-h" || arg == "--help") {
             return std::string("usage: bobBench [--runs=N] [--markdown=<file>] [benchmark ...]\n"
-                               "  compiles bench/programs/*.bob with bobc -O2 and times them against bench/cpp/<name>.<variant>.exe\n");
+                               "  compiles bench/programs/<name>[.<variant>].bob with bobc -O2 and times them against\n"
+                               "  bench/cpp/<name>[.<variant>].exe\n");
         }
         else if (arg.rfind("-", 0) == 0) {
             return "unknown option '" + arg + "'\n";
@@ -180,20 +181,33 @@ int main(int argc, char** argv)
     std::sort(sources.begin(), sources.end());
     for (const fs::path& source : sources) {
         std::string name = source.stem().string();
+        // `<name>.<variant>.bob` is another bob implementation of `<name>.bob`, timed with it.
+        if (name.find('.') != std::string::npos) {
+            continue;
+        }
         if (!options.only.empty() && std::find(options.only.begin(), options.only.end(), name) == options.only.end()) {
             continue;
         }
         Benchmark benchmark;
         benchmark.name = name;
         benchmark.description = describe(source);
-        fs::path bobExe = work / (name + ".exe");
-        std::wstring arguments = L"-O2 \"--runtime-dir=" + bin.wstring() + L"\" \"" + source.wstring() + L"\" -o \"" + bobExe.wstring() + L"\"";
-        Measurement compiled = run(bobc, arguments);
-        if (!compiled.started || compiled.exitCode != 0) {
-            std::fprintf(stderr, "bobBench: compiling %s failed\n", source.string().c_str());
-            return 1;
+        std::vector<fs::path> bobSources = {source};
+        for (const fs::path& other : sources) {
+            if (other.stem().string().rfind(name + ".", 0) == 0) {
+                bobSources.push_back(other);
+            }
         }
-        benchmark.implementations.push_back({"bob", bobExe, {}});
+        for (const fs::path& bobSource : bobSources) {
+            std::string stem = bobSource.stem().string();
+            fs::path bobExe = work / (stem + ".exe");
+            std::wstring arguments = L"-O2 \"--runtime-dir=" + bin.wstring() + L"\" \"" + bobSource.wstring() + L"\" -o \"" + bobExe.wstring() + L"\"";
+            Measurement compiled = run(bobc, arguments);
+            if (!compiled.started || compiled.exitCode != 0) {
+                std::fprintf(stderr, "bobBench: compiling %s failed\n", bobSource.string().c_str());
+                return 1;
+            }
+            benchmark.implementations.push_back({stem == name ? "bob" : "bob " + stem.substr(name.size() + 1), bobExe, {}});
+        }
         std::vector<fs::path> variants;
         for (const fs::directory_entry& entry : fs::directory_iterator(cppDir)) {
             std::string stem = entry.path().stem().string();

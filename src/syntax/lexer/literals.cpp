@@ -287,6 +287,21 @@ std::optional<std::string> decodeString(std::string_view text, std::string& valu
     return decodeQuotedBody(text.substr(1, text.size() - 2), value);
 }
 
+std::optional<std::string> decodeStringPart(std::string_view text, std::string& value)
+{
+    value.clear();
+    if (text.size() < 2 || (text.front() != '"' && text.front() != ')')) {
+        return std::string("unterminated string literal");
+    }
+    if (text.back() == '(' && text.size() >= 3 && text[text.size() - 2] == '\\') {
+        return decodeQuotedBody(text.substr(1, text.size() - 3), value);
+    }
+    if (text.back() != '"') {
+        return std::string("unterminated string literal");
+    }
+    return decodeQuotedBody(text.substr(1, text.size() - 2), value);
+}
+
 std::optional<std::string> decodeChar(std::string_view text, uint32_t& codepoint)
 {
     codepoint = 0;

@@ -45,6 +45,7 @@ enum class NodeKind : uint8_t {
     integerLiteral,
     realLiteral,
     stringLiteral,
+    interpolatedString,
     charLiteral,
     boolLiteral,
     nilLiteral,
@@ -302,6 +303,12 @@ struct RealLiteral : NodeOf<NodeKind::realLiteral> {
 
 struct StringLiteral : NodeOf<NodeKind::stringLiteral> {
     std::string value;
+};
+
+// `"x = \(x)!"`: parts in source order, StringLiteral pieces (empty ones left out)
+// and the interpolated expressions.
+struct InterpolatedString : NodeOf<NodeKind::interpolatedString> {
+    std::vector<Node*> parts;
 };
 
 struct CharLiteral : NodeOf<NodeKind::charLiteral> {

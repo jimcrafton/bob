@@ -58,6 +58,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::shift:
     case SendKind::negate:
     case SendKind::absolute:
+    case SendKind::squareRoot:
         return "tier 0, intrinsic " + type + " (overflow: " + overflowName(send.overflow) + ")";
     case SendKind::wrapArithmetic:
         return "tier 0, intrinsic " + type + " (always wraps)";
@@ -68,6 +69,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::minimum:
     case SendKind::maximum:
     case SendKind::boolNot:
+    case SendKind::vectorOperation:
         return "tier 0, intrinsic " + type;
     case SendKind::logicalAnd:
     case SendKind::logicalOr:

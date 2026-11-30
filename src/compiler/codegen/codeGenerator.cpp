@@ -68,6 +68,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         emitSharedEntry();
     }
     lowerLargeAggregates(*module_);
+    capMemoryAlignment(*module_);
     applyDllStorage(unit);
     return std::move(module_);
 }
@@ -714,7 +715,7 @@ bool Generator::producesOwned(const Node* node) const
         const sema::LocalInfo* self = model_.localOf(node);
         return self != nullptr && self->captured;
     }
-    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral) {
+    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString) {
         return true;
     }
     if (node->kind == NodeKind::attributedExpr) {
@@ -729,7 +730,7 @@ llvm::Value* Generator::emitOwnedAs(const Node* expression, const Type* target)
     if (sema::needsCleanup(model_.typeOf(expression)) && !producesOwned(expression) && !isStackOnlyValue(expression)) {
         retainValue(value, model_.typeOf(expression));
     }
-    return widen(value, model_.typeOf(expression), target);
+    return convertValue(expression, value, target);
 }
 
 void Generator::storeReference(llvm::Value* address, llvm::Value* owned, const Type* type)
@@ -884,6 +885,8 @@ llvm::Type* Generator::llvmType(const Type* type)
         return builder_.getIntNTy(type->bits);
     case TypeKind::real:
         return type->bits == 32 ? builder_.getFloatTy() : builder_.getDoubleTy();
+    case TypeKind::vector:
+        return llvm::FixedVectorType::get(llvmType(type->inner), static_cast<unsigned>(type->count));
     case TypeKind::record:
         return structType(type->record);
     case TypeKind::block:
@@ -1578,6 +1581,22 @@ llvm::Value* Generator::emitAs(const Node* expression, const Type* target)
     if (value != nullptr && sema::needsCleanup(model_.typeOf(expression)) && producesOwned(expression)) {
         addTemporary(value, model_.typeOf(expression));
     }
+    return convertValue(expression, value, target);
+}
+
+// `expression`'s value as `target`: widen, except that into an integer subrange the
+// value provably fits (sema/ranges.h) it goes unchecked.
+llvm::Value* Generator::convertValue(const Node* expression, llvm::Value* value, const Type* target)
+{
+    const Type* from = sema::canonical(model_.typeOf(expression));
+    const Type* to = sema::canonical(target);
+    if (value != nullptr && to != nullptr && from != to && sema::isSubrange(to) && sema::isInteger(to->inner) &&
+        sema::isInteger(sema::decay(from))) {
+        std::optional<sema::IntegerRange> range = sema::integerRange(expression, model_);
+        if (range && range->within(to->low, to->high)) {
+            return narrowToSubrange(value, from, to, false);
+        }
+    }
     return widen(value, model_.typeOf(expression), target);
 }
 
@@ -1596,6 +1615,11 @@ llvm::Value* Generator::widen(llvm::Value* value, const Type* from, const Type* 
     }
     if (sema::isReal(from) && sema::isReal(to)) {
         return builder_.CreateFPExt(value, llvmType(to));
+    }
+    // A real next to a vector goes to every lane.
+    if (sema::isVector(to) && !sema::isVector(from)) {
+        llvm::Value* lane = widen(value, from, to->inner);
+        return builder_.CreateVectorSplat(static_cast<unsigned>(to->count), lane);
     }
     return value;
 }
@@ -1722,6 +1746,8 @@ llvm::Value* Generator::emit(const Node* expression)
     case NodeKind::charLiteral:
     case NodeKind::stringLiteral:
         return emitLiteral(expression);
+    case NodeKind::interpolatedString:
+        return emitInterpolatedString(static_cast<const InterpolatedString*>(expression));
     case NodeKind::arrayLiteral: {
         const sema::SendInfo* send = model_.sendOf(expression);
         return send != nullptr ? emitSend(expression, *send) : nullptr;
@@ -1848,6 +1874,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         OverflowMode mode = send.kind == SendKind::wrapArithmetic       ? OverflowMode::wrap
                             : send.kind == SendKind::saturateArithmetic ? OverflowMode::saturate
                                                                         : send.overflow;
+        // A result that provably fits needs no overflow test (sema/ranges.h).
+        if (mode != OverflowMode::wrap && sema::cannotOverflow(node, model_)) {
+            mode = OverflowMode::wrap;
+        }
         return arithmetic(send.op[0], emitAs(lhs, type), emitAs(rhs, type), type, mode);
     }
     case SendKind::bitwise: {
@@ -1888,9 +1918,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::negate:
         return negate(emitAs(static_cast<const UnarySend*>(node)->receiver, type), type, send.overflow);
+    case SendKind::squareRoot:
+        return builder_.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, emitAs(static_cast<const UnarySend*>(node)->receiver, type));
     case SendKind::absolute: {
         llvm::Value* value = emitAs(static_cast<const UnarySend*>(node)->receiver, type);
-        if (sema::isReal(type)) {
+        if (sema::isFloating(type)) {
             return builder_.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, value);
         }
         if (!type->isSigned) {
@@ -1942,6 +1974,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emit(static_cast<const KeywordSend*>(node)->receiver);
     case SendKind::contractCheck:
         return emitContractCheck(static_cast<const KeywordSend*>(node));
+    case SendKind::vectorOperation:
+        return emitVectorOperation(node, send);
     case SendKind::recordConstructor: {
         auto keyword = static_cast<const KeywordSend*>(node);
         if (send.record->isUnion) {
@@ -2358,7 +2392,7 @@ llvm::Value* Generator::maxValue(const Type* type)
 
 llvm::Value* Generator::arithmetic(char op, llvm::Value* a, llvm::Value* b, const Type* type, OverflowMode mode)
 {
-    if (sema::isReal(type)) {
+    if (sema::isFloating(type)) {
         switch (op) {
         case '+':
             return builder_.CreateFAdd(a, b);
@@ -2432,7 +2466,7 @@ llvm::Value* Generator::divide(char op, llvm::Value* a, llvm::Value* b, const Ty
 
 llvm::Value* Generator::negate(llvm::Value* value, const Type* type, OverflowMode mode)
 {
-    if (sema::isReal(type)) {
+    if (sema::isFloating(type)) {
         return builder_.CreateFNeg(value);
     }
     return arithmetic('-', llvm::ConstantInt::get(value->getType(), 0), value, type, mode);
@@ -2440,7 +2474,7 @@ llvm::Value* Generator::negate(llvm::Value* value, const Type* type, OverflowMod
 
 llvm::Value* Generator::compare(const std::string& op, llvm::Value* a, llvm::Value* b, const Type* type)
 {
-    if (sema::isReal(type)) {
+    if (sema::isFloating(type)) {
         if (op == "=") {
             return builder_.CreateFCmpOEQ(a, b);
         }
@@ -2507,7 +2541,7 @@ llvm::Value* Generator::convert(llvm::Value* value, const Type* from, const Type
     if (sema::isInteger(from) && sema::isReal(to)) {
         return from->isSigned ? builder_.CreateSIToFP(value, target) : builder_.CreateUIToFP(value, target);
     }
-    if (sema::isReal(from) && sema::isReal(to)) {
+    if ((sema::isReal(from) && sema::isReal(to)) || (sema::isVector(from) && sema::isVector(to))) {
         return to->bits > from->bits ? builder_.CreateFPExt(value, target) : builder_.CreateFPTrunc(value, target);
     }
     llvm::Value* real = from->bits == 32 ? builder_.CreateFPExt(value, builder_.getDoubleTy()) : value;

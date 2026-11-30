@@ -1310,6 +1310,8 @@ Node* Parser::parsePrimary()
         literal->range = token.range;
         return literal;
     }
+    case TokenKind::stringHead:
+        return parseInterpolatedString(begin);
     case TokenKind::charLiteral: {
         advance();
         CharLiteral* literal = make<CharLiteral>(begin);
@@ -1482,6 +1484,33 @@ Node* Parser::parseArrayLiteral()
     expect(TokenKind::rightBracket, "']' to close the array literal");
     array->range = rangeFrom(open.range.begin);
     return array;
+}
+
+Node* Parser::parseInterpolatedString(uint32_t begin)
+{
+    ValueRestorer<bool> caseMode(caseLabelMode_, false);
+    ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    InterpolatedString* string = make<InterpolatedString>(begin);
+    while (true) {
+        const Token& piece = advance();
+        StringLiteral* literal = make<StringLiteral>(piece.range.begin);
+        lexer::decodeStringPart(piece.text, literal->value);
+        literal->range = piece.range;
+        if (!literal->value.empty()) {
+            string->parts.push_back(literal);
+        }
+        if (piece.kind == TokenKind::stringTail) {
+            break;
+        }
+        string->parts.push_back(parseExpression());
+        if (!at(TokenKind::stringMiddle) && !at(TokenKind::stringTail)) {
+            failExpected("')' to close the string interpolation '\\(…)'");
+        }
+    }
+    string->range = rangeFrom(begin);
+    return string;
 }
 
 // ---------------------------------------------------------------------------

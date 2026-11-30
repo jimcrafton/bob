@@ -15,6 +15,7 @@ What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compi
 | `bool` | `true`, `false` |
 | `int8 int16 int32 int64`, `uint8 … uint64` | `byte` = `uint8`, `intptr`/`uintptr` = 64-bit |
 | `real32 real64` | IEEE |
+| `real64x2 real64x4 real32x4 real32x8` | vectors of reals, see [Vectors](#vectors-p12-23-design-610) |
 | records | value types, C layout in declaration order, `inherits` places the base fields first, `@[packed]` and `@[align: n]` supported, see [Alignment](#alignment-phase-9b) |
 
 | blocks | closures, see [Blocks](#blocks-phase-3) |
@@ -47,6 +48,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 | `= <> < <= > >=` | numeric (`=` and `<>` also on `bool`) | `bool`; for reals `<>` is true when either side is NaN |
 | `and`, `or`, `xor` | `bool` | `bool`; `and`/`or` **short-circuit** |
 | `x negated`, `x abs` | signed integer or real (`abs` also unsigned) | same |
+| `x sqrt` | real (an integer is `sema.typeMismatch`, convert it with `asReal64`) | same; the LLVM `sqrt` intrinsic (one `sqrtsd`/`sqrtss`, no libm), IEEE correctly rounded, NaN below zero |
 | `b not` | `bool` | `bool` |
 | `x asInt8 … asUInt64 asReal32 asReal64` | numeric | target type, **checked** |
 | `a max: b`, `a min: b` | numeric | common type |
@@ -361,6 +363,10 @@ return list value;                     # narrowed for the rest of the message
 
   Views are iterable with `for` and `do:`. A view is the same string, so no copy is made.
 - `+` concatenates two strings (`"n = " + n printString`; other types need `printString`).
+- **Interpolation** (P12-15, Swift's form): `"n = \(n), next \(n + 1)"`. Each `\(…)` holds any expression whose type `printString` takes (strings, numbers, `bool`, `char`, enums) and converts it the same way. Anything else is `sema.notInterpolatable`; an optional asks to be unwrapped first.
+  - The whole string is one `bobStringConcatN` (`bobStringConcat` for two pieces), so one allocation at most, none when the result fits in 15 bytes. A lone `"\(s)"` of a string is `s` itself; of a number, just its `printString`.
+  - Converted pieces are temporaries released at the end of the statement. Interpolating a value doesn't make it escape.
+  - The pieces are evaluated left to right. An interpolated string is never a compile-time literal constant (it isn't folded); in `@[compiletime]` code it runs like any other expression.
 - `=` and `<` compare byte-wise, which for UTF-8 is codepoint order.
 - `startsWith:`, `endsWith:`, `includesSubstring:`, `isEmpty`.
 - `s split: ","` gives `array of: string` (empty pieces are kept), and `", " join: parts` joins one.
@@ -589,8 +595,21 @@ The model is Object Pascal's units (design §11.5).
   - an element of an `array`, `dictionary` or `hashtable`;
   - a variable a heap closure keeps a copy of, or one a box shares between a frame and its closures.
 
-  Up to 16-byte alignment works everywhere.
+  A vector's own alignment doesn't count here (`heapAlignmentOf`): it's LLVM's preference, not something the code relies on (see [Vectors](#vectors-p12-23-design-610)).
+- **Known gap:** container elements start 40 bytes into their buffer (`abi::arrayDataOffset`), so they're only 8-byte aligned, and an `@[align: 16]` record in an `array` isn't 16-byte aligned. Nothing faults, since no access claims more than 8 (below), but the address isn't what the attribute asks for.
+- **Accesses claim at most 8 bytes:** after generating a module, and again after optimizing it, every non-atomic load, store, `memcpy` and `memset` that claims more than 8-byte alignment is lowered to 8 (`codegen::capMemoryAlignment`). Layouts keep LLVM's offsets; only the promise each access makes changes, so the backend never picks an aligned move (`movapd`, or an SSE operand folded into `addpd`) for memory that may not be aligned. Unaligned moves cost the same as aligned ones on aligned data.
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
+
+## Vectors (P12-23, design §6.10)
+- **Types:** `real64x2` (128 bits), `real64x4` (256), `real32x4` (128), `real32x8` (256): `TypeKind::vector` with the lane type in `inner` and the lane count in `count`. Value types, plain data (a pointer may point at one), zero by default. LLVM `<n x double>` / `<n x float>`. They align to their size in records (C and LLVM layout), but heap storage needs only 8 (see [Alignment](#alignment-phase-9b)). Not C types, not embeddable, not extensible yet.
+- **Making one:** `T all: s` (every lane), `real64x2 x: a y: b`, `real64x4 x: … y: … z: … w: …` and `real32x4 x:y:z:w:`, `T low: h high: h` for the 256-bit ones from two halves. Arguments are the lane type (halves: the 128-bit vector of the same lane type); another selector is `sema.unknownMessage`, listing the ones there are.
+- **Arithmetic:** `+ - * /` element-wise. The other operand is the same vector, or a scalar the lane type takes (`canWiden`), which goes to every lane: `v * 2.0`, `0.5 * v`, `dt / v`. A literal next to a vector is typed as a lane (`f * 0.5` on a `real32x4` is `real32`). Anything else is `sema.typeMismatch` (a `real64x2` with a `real64x4`, or a `real64` with a `real32x4`: convert one first). `%`, comparisons and the bitwise operators aren't defined on vectors (no masks yet).
+- **Unary:** `negated`, `abs`, `sqrt` (element-wise, sends `negate`/`absolute`/`squareRoot`), `sum` (the lanes added in order, `llvm.vector.reduce.fadd`), `reciprocalSqrtEstimate`, `low` and `high` (the halves of a 256-bit vector), `x y z w` (a lane; only as many as there are), and conversions `asReal64x4`, `asReal32x4`, `asReal64x2`… between vectors with the same lane count (`SendKind::conversion`; real64 lanes to real32 round).
+- **`reciprocalSqrtEstimate`:** SSE's `rsqrtps`, four real32 lanes at a time (real64 lanes go through real32, as the benchmarks game's n-body does; a two-lane vector is padded with ones). About 12 bits; refine it with Newton steps, `r := r * 1.5 - x * 0.5 * r * (r * r)`.
+- **Keyword:** `v at: i` (an integer lane; a literal past the last lane is `sema.literalOutOfRange`, a computed one traps with index out of range), `v min: w`, `v max: w` (element-wise, the same vector type).
+- **Sends:** the vector-only messages are `SendKind::vectorOperation` with the selector in `op` and the vector in `operandType`; arithmetic, `negated`, `abs`, `sqrt`, `min:`, `max:` and conversions reuse the scalar kinds with a vector `operandType`.
+- **Target CPU:** `bobc --cpu=baseline` (default: x86-64, SSE2), `v2` (x86-64-v2: SSE4.2, POPCNT), `v3` (x86-64-v3: AVX2, FMA, BMI), `v4` (x86-64-v4: AVX-512) or `native` (the build machine's CPU and features). It sets LLVM's target CPU, so it changes the instructions chosen for all code, not only vectors; results are the same. A program built for `v3` won't start on a CPU without AVX2.
+- **Not yet:** integer vectors, comparisons and masks, shuffles, `at:put:` (build a new vector), `printString` and interpolation, vectors in C signatures, and run-time CPU dispatch.
 
 ## Unions (phase 12, design §6.9 step 3)
 A `@[union] record` is C's union: every field starts at offset 0, so the fields are different views of the same bytes.
@@ -1339,6 +1358,21 @@ class Gauge implements Meter {
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
 - A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, and `invalid pointer (null or misaligned)` (`asPointer`).
+
+### Proven ranges (P12-24)
+A check that can't fail is left out. `sema::integerRange(node, model)` (`src/semantic/ranges.h`, no LLVM) gives the values an integer expression can have, and code generation consults it. What it knows:
+- an integer literal, and a literal constant (`@[constant] LAST := 3`), is that one value;
+- a value of an integer subrange type is within the subrange's bounds. Every write to one is checked, so this holds everywhere, as it already does for a fixed array's unchecked `at:`. Writing raw bytes through a pointer or a union can break it, as it can there;
+- a `for x in a to: b` variable is between the least `a` can be and the most `b` can be. It's read-only, and the bounds are evaluated once, before the first pass;
+- `a + b`, `a - b`, `a * b` combine their operands' ranges. A checked one is at most its type's range, since it traps instead of giving a value past it; a wrapping or saturating one that could pass it can be anything of its type;
+- anything else has its type's range. Nothing is learned from conditions, and the range of a mutable non-subrange variable is its type's.
+
+Where it's used:
+- **Conversion into an integer subrange** (an assignment, an initial value, an argument): no `value out of range` check when the value's range is inside the bounds (`Generator::convertValue`).
+- **Checked `+ - *`:** no `integer overflow` test when the result's range fits the operand type (`sema::cannotOverflow`). This also opens the way for LLVM: in `k := k + 1` on a `k: 0 to: 10` inside loops with constant bounds, once the addition can't overflow, LLVM counts the loops' passes and removes the remaining range check itself (nbody: the SIMD version went from 215 to 201 ms).
+- **A vector's `at:`:** no lane check when the index's range is inside the lanes.
+
+`EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, ranges learned from `if` conditions, and dropping the zeroing of locals that are written before they're read.
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:

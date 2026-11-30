@@ -334,6 +334,37 @@ llvm::Value* Generator::emitStringParts(const std::vector<const Node*>& parts, s
     return array;
 }
 
+llvm::Value* Generator::emitInterpolatedString(const InterpolatedString* literal)
+{
+    const Type* string = model_.types.string();
+    if (literal->parts.size() == 1) {
+        const Node* part = literal->parts[0];
+        const Type* type = model_.typeOf(part);
+        return sema::isString(sema::decay(sema::canonical(type))) ? emitOwnedAs(part, string) : printString(emitAs(part, type), type);
+    }
+    std::vector<llvm::Value*> values;
+    for (const Node* part : literal->parts) {
+        const Type* type = model_.typeOf(part);
+        if (sema::isString(sema::decay(sema::canonical(type)))) {
+            values.push_back(emitAs(part, string));
+            continue;
+        }
+        llvm::Value* text = printString(emitAs(part, type), type);
+        addTemporary(text, string);
+        values.push_back(text);
+    }
+    llvm::Type* ptr = builder_.getPtrTy();
+    if (values.size() == 2) {
+        return callStringResult("bobStringConcat", {ptr, ptr}, {stringRef(values[0]), stringRef(values[1])});
+    }
+    auto* arrayType = llvm::ArrayType::get(stringType(), values.size());
+    llvm::AllocaInst* array = entryAlloca(arrayType, "parts");
+    for (size_t i = 0; i < values.size(); ++i) {
+        builder_.CreateStore(values[i], builder_.CreateConstInBoundsGEP2_32(arrayType, array, 0, static_cast<unsigned>(i)));
+    }
+    return callStringResult("bobStringConcatN", {ptr, builder_.getInt64Ty()}, {array, builder_.getInt64(values.size())});
+}
+
 bool Generator::emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local)
 {
     if (!sema::isString(local->type) || local->ownership != sema::Ownership::strong || isStackOnly(local)) {

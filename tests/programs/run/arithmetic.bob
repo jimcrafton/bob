@@ -16,6 +16,8 @@ program arithmetic, 0.1.0
             check that: 3 <> 4 and (3 <> 3) not and true <> false;
             check that: (3 max: 9) = 9 and (3 min: 9) = 3;
             check that: -5 abs = 5 and 5 negated = -5;
+            root := 2.0;
+            check that: 16.0 sqrt = 4.0 and (root sqrt * root sqrt - root) abs < 1.0e-15 and 2.25r32 sqrt = 1.5r32;
 
             small: int8 := 100;
             big: int64 := small;

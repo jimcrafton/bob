@@ -23,6 +23,7 @@ private:
     Token lexNumber(uint32_t begin);
     Token lexIdentifier(uint32_t begin);
     Token lexQuoted(uint32_t begin, char quote);
+    Token lexStringPart(uint32_t begin, bool continuation);
     Token lexOperator(uint32_t begin);
 
     char peek(uint32_t ahead = 0) const;
@@ -31,6 +32,8 @@ private:
     std::string_view text_;
     DiagnosticEngine& diagnostics_;
     uint32_t pos_ = 0;
+    // One entry per open `\(` in a string: the parentheses opened inside it so far.
+    std::vector<uint32_t> interpolations_;
 };
 
 TokenStream tokenize(std::string_view text, DiagnosticEngine& diagnostics);

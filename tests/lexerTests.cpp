@@ -122,6 +122,28 @@ TEST(Lexer, StringsAndChars)
     EXPECT_EQ(diagnostics.errorCount(), 0u);
 }
 
+TEST(Lexer, InterpolatedStringsSplitIntoPieces)
+{
+    DiagnosticEngine diagnostics;
+    EXPECT_EQ(kinds("\"a \\(x) b \\((y + 1) * 2) c\" '\\t'", &diagnostics),
+              (std::vector<TokenKind>{TokenKind::stringHead, TokenKind::identifier, TokenKind::stringMiddle, TokenKind::leftParen,
+                                      TokenKind::identifier, TokenKind::binaryOperator, TokenKind::integerLiteral, TokenKind::rightParen,
+                                      TokenKind::binaryOperator, TokenKind::integerLiteral, TokenKind::stringTail, TokenKind::charLiteral,
+                                      TokenKind::endOfFile}));
+    EXPECT_EQ(diagnostics.errorCount(), 0u);
+    EXPECT_EQ(texts("\"\\(\"in \\(n)\")!\""), (std::vector<std::string>{"\"\\(", "\"in \\(", "n", ")\"", ")!\""}));
+    EXPECT_EQ(texts("\"\\\\(n)\""), (std::vector<std::string>{"\"\\\\(n)\""}));
+}
+
+TEST(Lexer, InterpolationMustCloseOnItsLine)
+{
+    DiagnosticEngine diagnostics;
+    std::vector<TokenKind> tokens = kinds("\"a \\(x\ny := 1;", &diagnostics);
+    EXPECT_EQ(tokens.front(), TokenKind::stringHead);
+    EXPECT_EQ(diagnostics.diagnostics().at(0).code, "lex.unterminatedInterpolation");
+    EXPECT_EQ(tokens.at(tokens.size() - 2), TokenKind::semicolon);
+}
+
 TEST(Lexer, StringErrors)
 {
     DiagnosticEngine unterminated;

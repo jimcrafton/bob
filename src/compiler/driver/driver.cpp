@@ -179,7 +179,7 @@ int Driver::run(const DriverOptions& options)
         }
     }
     return produceOutput(
-        options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, objectPath, options.optLevel); }, libraries);
+        options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, objectPath, options.optLevel, options.cpu); }, libraries);
 }
 
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
@@ -325,7 +325,7 @@ int Driver::runBobSource(const DriverOptions& options)
         module->print(out_, nullptr);
         return 0;
     }
-    auto emit = [&](const std::string& objectPath) { return emitObjectFile(*module, objectPath, options.optLevel); };
+    auto emit = [&](const std::string& objectPath) { return emitObjectFile(*module, objectPath, options.optLevel, options.cpu); };
     if (isModule && !options.dll) {
         return buildModule(options, parsed.unit, model, emit);
     }

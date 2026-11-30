@@ -12,6 +12,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 | real | `3.25`, `1e-9`, `2.5e+3`, optional suffix `r32`/`r64` | `3.0r32`. An integer with an `r` suffix is a real (`2r64`) |
 | version | three or more dot-separated integers: `1.4.11` | only meaningful in unit headers and imports |
 | string | `"…"` | escapes `\n \t \r \0 \\ \" \' \u{1F600}`. Must be valid UTF-8, no raw newlines |
+| interpolated string | `"a \(x) b \(y) c"` | split into `stringHead` (`"a \(`), the expression's tokens, `stringMiddle` (`) b \(`), more tokens, and `stringTail` (`) c"`). The lexer counts parentheses inside each `\(…)`, so `\((a + b) * 2)` closes at the right `)`; strings nest (`"\("in \(n)")"`). `\\(` is a backslash then `(`. The line ending inside an interpolation is `lex.unterminatedInterpolation` |
 | char | `'…'` | exactly one Unicode scalar value after escapes |
 | binaryOperator | `<=` `>=` `<>`, or one of `+ - * / % & \| ^ < > = ?` | maximal munch over that set. There are no `<< >> == ~= ??` operators: `<<` lexes as two `<`, and `~` is an invalid character. `&`, `^` and `\|` lex, but they're `parse.unexpectedOperator` ("bitwise operations are words"); none of them has any use in the language. `and`, `or`, `xor`, `shl` and `shr` are reserved words that act as binary operators |
 | arrow | `->` | introduces a result type (messages, block types). Checked before the operators, so `a - -1` and `a >- 1` are unaffected; `-` followed by `>` is never valid in an expression |
@@ -117,6 +118,8 @@ unaryExpr   = postfix { identifier }                                 # unary sen
 postfix     = primary { '.' identifier }                             # field access / qualification
 primary     = literal | identifier | 'self' | 'super' | 'nil' | 'true' | 'false'
             | '-' number | '(' expression ')' | block | array | attributes '(' expression ')'
+            | interpolated
+interpolated = stringHead expression { stringMiddle expression } stringTail   # InterpolatedString: its parts, empty text pieces left out
 block       = '{' [ '[' blockParam {',' blockParam} ']' ] statementList '}'
 blockParam  = identifier | keywordPart type                           # [i]   [i: int32]   [a, b]   [xs: array of: int32, n]
 array       = '[' [expression {',' expression} [',']] ']'

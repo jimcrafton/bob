@@ -81,6 +81,9 @@ enum class TypeKind : uint8_t {
     // back, never null (`HWND?` is the nullable one), not reference counted; each
     // declaration is its own type.
     opaque,
+    // `real64x2`, `real64x4`, `real32x4`, `real32x8` (design §6.10): `count` lanes of the
+    // real `inner`, operated on element-wise; `bits` is the whole width.
+    vector,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -149,6 +152,8 @@ public:
     const Type* real64() const { return real(64); }
     const Type* string() const { return string_; }
     const Type* character() const { return character_; }
+    // The built-in vector of `lanes` reals of `bits` each, or nullptr if there isn't one.
+    const Type* vector(uint32_t bits, uint64_t lanes) const;
 
     // Primitive and placeholder names (`int32`, `byte`, `string`, ...); nullptr if not built in.
     const Type* builtin(std::string_view name) const;
@@ -237,6 +242,9 @@ const Type* canonical(const Type* type);
 bool isInteger(const Type* type);
 bool isReal(const Type* type);
 bool isNumeric(const Type* type);
+bool isVector(const Type* type);
+// Reals and vectors of reals: what the floating-point operations take.
+bool isFloating(const Type* type);
 bool isBlock(const Type* type);
 bool isClass(const Type* type);
 bool isOptional(const Type* type);

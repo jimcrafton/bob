@@ -46,6 +46,20 @@ Peak memory is within a few MB of C++ on every row.
 
 On 24 logical processors. `objectsThreads` was 50× slower than C++ with one global heap lock: every allocation and free fought for it, and for the leak report's two global atomic counters. With a heap per thread and per-thread counts it's ahead of `new`/`delete`. Dropping the global atomics also helped single-threaded code (`stringConcat` 91 → 86 ms min).
 
+**Floating point** (2026-11-29, same setup, 5 runs). `nbody` is the benchmarks game's n-body program: the Sun and the four gas giants, 5,000,000 steps of 0.01, energy before and after. The checksum is both energies to nine decimals, as the game prints them, so all three must agree on every digit.
+
+| benchmark | what | bob (ms) | C++ (ms) | bob / C++ |
+|---|---|---:|---:|---:|
+| nbody | 5M steps of the 5-body system | 206.4 | 215.8 scalar, 191.1 SSE | 0.96x, 1.08x |
+| nbody, bob simd (2026-11-29, 5 runs, after P12-24) | the same with `real64x2` | 200.2 | 214.4 scalar, 190.3 SSE | 0.93x, 1.05x |
+
+- **bob** (`bench/programs/nbody.bob`): a `Body` record in a fixed array indexed by `0 to: 4`, so `at:` has no bounds check, and `x sqrt` (one `sqrtsd`). Each body is read into a local, updated and written back with `at:put:`, since a record in an array can't be changed in place. At -O2 LLVM keeps those copies in registers.
+- **bob simd** (`nbody.simd.bob`, P12-23): a line-by-line port of the SSE program, with the same loops (`for j in i + 1 to: 4`, one running pair index `k`), with vector types in place of intrinsics. Each pair of squared distances gets `reciprocalSqrtEstimate` (one `rsqrtps`) and two Newton steps, then `dt / squared * distance`. The compiled vector loop is the same instructions MSVC gives the intrinsics (`mulpd`, `addpd`, `cvtpd2ps`, `rsqrtps`, `cvtps2pd`, `divpd`), with the same checksum. The runner times `bench/programs/<name>.<variant>.bob` as "bob <variant>" next to `<name>.bob`.
+- **What the 5% to C++ SSE is.** Before P12-24 the SIMD version took 215 ms, 13% behind. Adding bob's guarantees to scratch copies of `nbody.sse.cpp` (9 runs each) showed where that went. Zeroing `r` and `mag` added about 5 ms, range checks like bob's on `j` and `k` about 14 more, and bob then trailed that C++ by about 5 ms. Making C++ save and restore the six extra XMM registers bob's prologue saves changed nothing measurable. The checks can never fail, since the loop bounds keep the values in range, and neither compiler removed them. P12-24 ([Proven ranges](semantics.md#proven-ranges-p12-24)) drops the overflow test on `k + 1` (k is in `0 to: 10`). With that gone LLVM counts the loops and drops the `0 to: 10` checks too, which leaves `advance:` with no checks at all: 215 → 200 ms. The zeroing remains. With `--cpu=v3` (AVX2) it's 199 ms (208 before P12-24). An earlier version that paired the deltas with a toggle and visited all 25 `(i, j)` with `if j > i` took 224 ms; it had 31 branches in `advance:` against MSVC's 8.
+- **Other benchmarks after P12-24:** the same within noise. `objectsLarge` runs at about 35 ms against the 28.5 in the objects table above. Turning the proven-range shortcuts or the alignment cap off doesn't change it, so it comes from somewhere before this session; not investigated yet.
+- **C++ scalar** (`nbody.scalar.cpp`): the same algorithm with `std::sqrt`.
+- **C++ SSE** (`nbody.sse.cpp`): the game's g++ #3, ported to MSVC (`_mm_*_pd` calls in place of GCC's vector operators). It computes two pairs at a time and replaces the square root and division with `rsqrtps` plus two Newton steps.
+
 ## The object heap
 How a heap object is laid out and allocated (`platform/common/pageHeap.cpp`, `core/objects.cpp`; rewritten 2026-11-29):
 - **Every object has a 16-byte header:** class pointer, 32-bit reference count, 32-bit flags (immortal, weak count, destroyed). This is the price of type-checked dispatch, reflection, weak references and the leak report, and it stays. Unlike C and C++, the runtime always knows what a block holds.

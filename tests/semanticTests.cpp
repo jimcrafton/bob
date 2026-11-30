@@ -92,6 +92,48 @@ TEST(Semantic, ImplicitDeclarationCantReadItself)
     EXPECT_TRUE(a->hasCode("sema.undeclared")) << a->text();
 }
 
+TEST(Semantic, InterpolationTakesPrintableValues)
+{
+    auto clean = analyzeMain("n := 3;\ns := \"n = \\(n), \\(n > 2) \\('c') \\(\"x\")\";\nreturn 0;");
+    EXPECT_EQ(clean->text(), "") << clean->text();
+    auto optional = analyzeMain("a := [1, 2];\ns := \"\\(a)\";\nt := \"\\(a at: 0)\";\nreturn 0;");
+    EXPECT_TRUE(optional->hasCode("sema.notInterpolatable")) << optional->text();
+    auto undeclared = analyzeMain("s := \"\\(missing)\";\nreturn 0;");
+    EXPECT_TRUE(undeclared->hasCode("sema.undeclared")) << undeclared->text();
+    EXPECT_FALSE(undeclared->hasCode("sema.notInterpolatable")) << undeclared->text();
+}
+
+TEST(Semantic, SqrtTakesReals)
+{
+    auto clean = analyzeMain("x := 2.0 sqrt;\ny: real32 := 4.0;\nz := y sqrt;\nreturn 0;");
+    EXPECT_EQ(clean->text(), "") << clean->text();
+    auto integer = analyzeMain("n := 4;\nr := n sqrt;\nreturn 0;");
+    EXPECT_TRUE(integer->hasCode("sema.typeMismatch")) << integer->text();
+    EXPECT_NE(integer->text().find("asReal64"), std::string::npos) << integer->text();
+}
+
+TEST(Semantic, VectorRules)
+{
+    auto clean = analyzeMain("a := real64x2 x: 1.0 y: 2.0;\nb := a * 2.0 + 0.5 * a - a sqrt;\nf := real32x4 all: 1.5;\n"
+                             "g := f * 0.5;\nh := (real64x4 low: a high: b) high;\ns: real64 := (a max: b) sum + (a at: 1) + b y;\n"
+                             "w := f asReal64x4;\nreturn 0;");
+    EXPECT_EQ(clean->text(), "") << clean->text();
+    auto mixed = analyzeMain("a := real64x2 all: 1.0;\nb := real64x4 all: 1.0;\nc := a + b;\nreturn 0;");
+    EXPECT_TRUE(mixed->hasCode("sema.typeMismatch")) << mixed->text();
+    auto narrower = analyzeMain("f := real32x4 all: 1.0;\nx := 2.0;\ng := f * x;\nreturn 0;");
+    EXPECT_TRUE(narrower->hasCode("sema.typeMismatch")) << narrower->text();
+    auto lane = analyzeMain("a := real64x2 all: 1.0;\nx := a at: 2;\nreturn 0;");
+    EXPECT_TRUE(lane->hasCode("sema.literalOutOfRange")) << lane->text();
+    auto noZ = analyzeMain("a := real64x2 all: 1.0;\nx := a z;\nreturn 0;");
+    EXPECT_TRUE(noZ->hasCode("sema.unknownMessage")) << noZ->text();
+    auto constructor = analyzeMain("a := real64x2 x: 1.0 y: 2.0 z: 3.0 w: 4.0;\nreturn 0;");
+    EXPECT_TRUE(constructor->hasCode("sema.unknownMessage")) << constructor->text();
+    auto compared = analyzeMain("a := real64x2 all: 1.0;\nb := a < a;\nreturn 0;");
+    EXPECT_TRUE(compared->hasCode("sema.unknownMessage")) << compared->text();
+    auto modulo = analyzeMain("a := real64x2 all: 1.0;\nb := a % a;\nreturn 0;");
+    EXPECT_FALSE(modulo->text().empty());
+}
+
 TEST(Semantic, NarrowingNeedsExplicitConversion)
 {
     auto a = analyzeMain("y := 5;\nx: int8 := y;\nreturn 0;");

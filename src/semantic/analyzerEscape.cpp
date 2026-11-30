@@ -340,6 +340,11 @@ private:
         case NodeKind::fieldAccess:
             walkExpression(static_cast<const FieldAccess*>(node)->receiver, noEffect());
             return;
+        case NodeKind::interpolatedString:
+            for (const Node* part : static_cast<const InterpolatedString*>(node)->parts) {
+                walkExpression(part, noEffect());
+            }
+            return;
         case NodeKind::arrayLiteral:
             for (const Node* element : static_cast<const ArrayLiteral*>(node)->elements) {
                 walkExpression(element, escapeEffect("stored in a container"));

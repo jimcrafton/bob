@@ -44,4 +44,8 @@ std::unique_ptr<llvm::Module> generateEvaluationModule(const ast::Unit* unit, co
 // The allocation size LLVM gives a type, to check the semantic library's layout rules.
 uint64_t llvmSizeOf(const sema::Type* type, const sema::SemanticModel& model, const std::string& dataLayout);
 
+// Non-atomic loads, stores and copies claim at most 8-byte alignment (codegenVectors.cpp):
+// after generating, and again after optimizing, which can raise it.
+void capMemoryAlignment(llvm::Module& module);
+
 }

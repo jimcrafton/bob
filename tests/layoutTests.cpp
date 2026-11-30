@@ -54,6 +54,7 @@ TEST(Layout, MatchesTheCodeGenerator)
     record HoldsUnions { tag: uint8; overlay: Overlay; wide: Wide32; maybe: Overlay?; }
     record Bits { @[bits: 3] a: uint32; @[bits: 30] b: uint32; c: uint8; @[bits: 4] d: uint16; @[bits: 4] e: uint8; @[bits: 60] f: int64; }
     @[packed] record PackedBits { a: uint8; @[bits: 12] b: uint16; @[bits: 4] c: uint16; }
+    record Lanes { m: real64; two: real64x2; f: real32; four: real64x4; quad: real32x4; eight: real32x8; }
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
     extends layout {
@@ -96,6 +97,14 @@ TEST(Layout, MatchesTheCodeGenerator)
     EXPECT_EQ(bob::sema::objectSize(derived), 16u + 16 + 8 + 16 + bob::sema::sizeOf(derived->fields[4].type));
     EXPECT_EQ(bob::sema::fieldOffset(model.recordNamed("Mixed"), 2), 16u);
     EXPECT_EQ(bob::sema::fieldOffset(model.recordNamed("Packed"), 2), 9u);
+
+    // Vectors align to their size, as LLVM lays them out; heap storage needs only 8.
+    const bob::sema::RecordInfo* lanes = model.recordNamed("Lanes");
+    EXPECT_EQ(bob::sema::fieldOffset(lanes, 1), 16u);
+    EXPECT_EQ(bob::sema::fieldOffset(lanes, 3), 64u);
+    EXPECT_EQ(bob::sema::alignmentOf(lanes->type), 32u);
+    EXPECT_EQ(bob::sema::heapAlignmentOf(lanes->type), 8u);
+    EXPECT_EQ(bob::sema::heapAlignmentOf(model.recordNamed("Line")->type), 64u);
 
     // @[align: n] raises the alignment of a record or of one field's offset.
     EXPECT_EQ(bob::sema::alignmentOf(model.recordNamed("Line")->type), 64u);

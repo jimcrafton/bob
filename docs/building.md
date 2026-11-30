@@ -49,6 +49,7 @@ A `program` unit compiles to an executable (phase 2: primitives, records, static
 ```
 bobc prog.bob                      # → prog.exe
 bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
+bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
 bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled

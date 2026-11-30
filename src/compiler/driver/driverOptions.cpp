@@ -1,5 +1,7 @@
 #include "driver/driverOptions.h"
 
+#include "driver/objectEmitter.h"
+
 #include <string_view>
 
 namespace bob::driver {
@@ -120,6 +122,11 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
             }
             else {
                 return "--profile takes hosted, freestanding or uefi, not '" + std::string(name) + "'";
+            }
+        }
+        else if (takeValue(arg, "--cpu=", options.cpu)) {
+            if (!isTargetCpu(options.cpu)) {
+                return "--cpu takes baseline, v2, v3, v4 or native, not '" + options.cpu + "'";
             }
         }
         else if (takeValue(arg, "--entry=", options.entrySymbol)) {
@@ -243,6 +250,8 @@ const char* driverUsage()
            "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
            "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
+           "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
+           "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"
            "  --contracts=off|on      off removes plain pre/post checks (guards stay); on (default) keeps them\n"
            "  --error-traces=on|off   record where each failure starts and passes on, for 'Console writeTrace'\n"

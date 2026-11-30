@@ -29,6 +29,28 @@ TEST(Parser, ArithmeticPrecedence)
               "      argument: Int value=4\n");
 }
 
+TEST(Parser, InterpolatedStrings)
+{
+    EXPECT_EQ(expectClean("s := \"n = \\(n + 1)!\";"),
+              "Assign\n"
+              "  target: Ident name=s\n"
+              "  value: InterpolatedString\n"
+              "    part: String value=\"n = \"\n"
+              "    part: Binary selector=+\n"
+              "      receiver: Ident name=n\n"
+              "      argument: Int value=1\n"
+              "    part: String value=\"!\"\n");
+    EXPECT_EQ(expectClean("s := \"\\(a)\\(b)\";"),
+              "Assign\n"
+              "  target: Ident name=s\n"
+              "  value: InterpolatedString\n"
+              "    part: Ident name=a\n"
+              "    part: Ident name=b\n");
+    std::string diagnostics;
+    dumpFirstItem("s := \"\\(a b: )\";", &diagnostics);
+    EXPECT_NE(diagnostics, "");
+}
+
 TEST(Parser, BitwiseOperatorsAreWords)
 {
     // `and` binds tighter than `xor` and `or`, as for bools.

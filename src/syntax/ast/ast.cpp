@@ -134,6 +134,8 @@ const char* nodeKindName(NodeKind kind)
         return "Real";
     case NodeKind::stringLiteral:
         return "String";
+    case NodeKind::interpolatedString:
+        return "InterpolatedString";
     case NodeKind::charLiteral:
         return "Char";
     case NodeKind::boolLiteral:
@@ -385,6 +387,9 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addOne(out, "result", n->result);
         break;
     }
+    case NodeKind::interpolatedString:
+        addAll(out, "part", static_cast<const InterpolatedString*>(node)->parts);
+        break;
     case NodeKind::import:
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
@@ -567,6 +572,7 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::selfExpr:
     case NodeKind::superExpr:
     case NodeKind::arrayLiteral:
+    case NodeKind::interpolatedString:
     case NodeKind::blockLiteral:
     case NodeKind::caseEntry:
     case NodeKind::attributedExpr:

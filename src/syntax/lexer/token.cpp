@@ -93,6 +93,12 @@ const char* tokenKindName(TokenKind kind)
         return "kwXor";
     case TokenKind::arrow:
         return "arrow";
+    case TokenKind::stringHead:
+        return "stringHead";
+    case TokenKind::stringMiddle:
+        return "stringMiddle";
+    case TokenKind::stringTail:
+        return "stringTail";
     }
     return "unknown";
 }

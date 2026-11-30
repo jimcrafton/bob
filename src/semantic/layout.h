@@ -14,6 +14,9 @@ struct ClassInfo;
 
 uint64_t sizeOf(const Type* type);
 uint64_t alignmentOf(const Type* type);
+// The alignment code relies on, which heap storage must give: alignmentOf, except that a
+// vector's own alignment is only LLVM's preference (no access claims more than 8 bytes).
+uint64_t heapAlignmentOf(const Type* type);
 // Offset of field `index` within a record.
 uint64_t fieldOffset(const RecordInfo* record, size_t index);
 // An object: its 16-byte header, then the fields (inherited ones first).

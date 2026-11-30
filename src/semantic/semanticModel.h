@@ -413,6 +413,7 @@ enum class SendKind : uint8_t {
     logicalOr,
     negate,
     absolute,
+    squareRoot,
     boolNot,
     conversion,
     minimum,
@@ -573,6 +574,9 @@ enum class SendKind : uint8_t {
     // `check that: c [because: "…"]` in a `pre`/`post` section (design §5.6 item 3);
     // its ContractCheck says what a false condition does.
     contractCheck,
+    // Vector messages (design §6.10): `op` is the selector, `operandType` the vector
+    // (the receiver, or the type a class-side constructor makes).
+    vectorOperation,
 };
 
 // One `check that:` (design §5.6 item 3): in a `pre`/`post`, or (inBody) an assertion in

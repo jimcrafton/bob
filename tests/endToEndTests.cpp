@@ -259,6 +259,47 @@ TEST_F(EndToEnd, DumpLlvmPrintsTheModule)
     EXPECT_NE(output.find("llvm.smul.with.overflow.i32"), std::string::npos) << output;
 }
 
+TEST_F(EndToEnd, ProvenRangesDropChecks)
+{
+    bob::driver::DriverOptions options;
+    options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/provenRanges.bob";
+    options.dumpLlvm = true;
+    std::string output;
+    std::string diagnostics;
+    llvm::raw_string_ostream out(output);
+    llvm::raw_string_ostream err(diagnostics);
+    bob::driver::Driver driver(out, err);
+    ASSERT_EQ(driver.run(options), 0) << diagnostics;
+    auto body = [&](const std::string& message) {
+        size_t start = output.find("@\"bob.provenRanges." + message + "\"(");
+        if (start == std::string::npos) {
+            start = output.find("@bob.provenRanges." + message + "(");
+        }
+        EXPECT_NE(start, std::string::npos) << message;
+        size_t end = output.find("\n}\n", start);
+        return start == std::string::npos ? std::string() : output.substr(start, end - start);
+    };
+    auto traps = [](const std::string& code, int reason) {
+        return code.find("@bobRuntimeTrap(i32 " + std::to_string(reason) + ")") != std::string::npos;
+    };
+    const int overflow = 1;
+    const int outOfRange = 6;
+    const int badIndex = 8;
+    std::string loopIndex = body("loopIndex");
+    EXPECT_FALSE(traps(loopIndex, outOfRange)) << loopIndex;
+    std::string doubled = body("doubled:");
+    EXPECT_FALSE(traps(doubled, outOfRange)) << doubled;
+    EXPECT_FALSE(traps(doubled, overflow)) << doubled;
+    std::string increment = body("increment:");
+    EXPECT_TRUE(traps(increment, outOfRange)) << increment;
+    EXPECT_FALSE(traps(increment, overflow)) << increment;
+    std::string anything = body("anything:");
+    EXPECT_TRUE(traps(anything, outOfRange)) << anything;
+    EXPECT_TRUE(traps(anything, overflow)) << anything;
+    std::string lanes = body("lanes");
+    EXPECT_FALSE(traps(lanes, badIndex)) << lanes;
+}
+
 TEST_F(EndToEnd, PortsAndCpuMessagesAreFixedInlineAsm)
 {
     for (int optLevel : {0, 2}) {
