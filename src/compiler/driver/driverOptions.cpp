@@ -55,8 +55,12 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "-c") {
             options.compileOnly = true;
         }
-        else if (arg == "--dll") {
+        else if (arg == "--dll" || arg == "--dll=c") {
             options.dll = true;
+        }
+        else if (arg == "--dll=bob") {
+            options.dll = true;
+            options.bobDll = true;
         }
         else if (arg == "-v" || arg == "--verbose") {
             options.verbose = true;
@@ -230,6 +234,8 @@ const char* driverUsage()
            "  -c                      compile to an object file only, do not link\n"
            "  --dll                   build a 'lib' or 'module' as a DLL: <name>.dll exporting its @[extern: \"C\"]\n"
            "                          messages, <name>.lib to link against it, and <name>.h declaring them for C\n"
+           "  --dll=bob               the same, for bob code to import or load (Library load:): it shares bobrt.dll\n"
+           "                          with them and also writes <name>.bobi\n"
            "  --profile=<profile>     hosted (default): a Windows console program;\n"
            "                          freestanding: no OS, the program supplies 'extends Platform' hooks;\n"
            "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"

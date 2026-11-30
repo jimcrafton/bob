@@ -36,6 +36,7 @@ Visual Studio opens the folder directly and picks up the presets.
 | `bobc.exe` | compiler driver |
 | `bobrt.lib` | runtime for Windows programs (no CRT, only `kernel32`) |
 | `bobrtFreestanding.lib` | the same core for `--profile=freestanding` and `--profile=uefi`: no OS, memory and output through the program's `extends Platform` hooks |
+| `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image |
 | `bobrtHosted.lib` | the same runtime core built for the compiler's own process; linked into `bobc` so compile-time code (ORC JIT) runs against it. Not shipped with programs |
 | `kernel32.lib` | import library generated from `src/runtime/platform/win64/kernel32.def` by `llvm-dlltool` |
 | `bobTests.exe` | GoogleTest unit and end-to-end tests |
@@ -58,6 +59,7 @@ bobc win32.bob                     # → win32.lib + win32.bobi, and user32.lib 
 bobc app.bob user32.def           # make user32.lib from a .def and link it
 bobc --subsystem=windows hello.bob # a GUI program: no console window (examples/win32)
 bobc --dll mathlib.bob             # a lib as mathlib.dll + mathlib.lib + mathlib.h (C exports)
+bobc --dll=bob api.bob             # a lib for bob code: api.dll + api.lib + api.bobi, sharing bobrt.dll
 bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on at -O0, off otherwise)
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native

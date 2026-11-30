@@ -188,6 +188,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     module->fingerprint = stringAttribute(unit, "interface");
     module->needsReflector = attributeNamed(unit, "reflector") != nullptr;
     module->links = splitLinks(stringAttribute(unit, "links"));
+    module->dll = stringAttribute(unit, "dll");
     std::stringstream depends(stringAttribute(unit, "depends"));
     std::string entry;
     while (std::getline(depends, entry, ';')) {

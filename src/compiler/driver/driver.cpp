@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 
+#include "abi.h"
 #include "analyzer.h"
 #include "ast/astDump.h"
 #include "codegen/codeGenerator.h"
@@ -297,7 +298,26 @@ int Driver::runBobSource(const DriverOptions& options)
         return fail(layoutError);
     }
     llvm::LLVMContext context;
-    std::unique_ptr<llvm::Module> module = codegen::generateModule(parsed.unit, model, context, dataLayout);
+    // Sharing bobrt.dll (design §6.9): a bob DLL does, and so does an image that imports one
+    // or loads DLLs at run time (`Library load:`).
+    codegen::GenerateOptions generate;
+    for (const auto& imported : model.modules) {
+        if (!imported->dll.empty()) {
+            generate.dllUnits.insert(imported->name);
+        }
+    }
+    bool sharesRuntime = options.bobDll || model.libraryClass != nullptr || !generate.dllUnits.empty();
+    if (options.bobDll) {
+        generate.sharedEntry = codegen::GenerateOptions::SharedEntry::dll;
+        generate.exportUnit = true;
+    }
+    else if (sharesRuntime && !isModule) {
+        generate.sharedEntry = codegen::GenerateOptions::SharedEntry::program;
+    }
+    if (sharesRuntime && isFreestanding(options)) {
+        return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs or use 'Library load:'");
+    }
+    std::unique_ptr<llvm::Module> module = codegen::generateModule(parsed.unit, model, context, dataLayout, generate);
     if (options.dumpLlvm) {
         if (std::optional<std::string> error = prepareModule(*module)) {
             return fail(*error);
@@ -320,11 +340,15 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     libraries.insert(libraries.end(), linkLibraries.begin(), linkLibraries.end());
     if (!options.dll) {
-        return produceOutput(options, emit, libraries);
+        int result = produceOutput(options, emit, libraries, [&](LinkJob& job) { job.sharedRuntime = sharesRuntime; });
+        if (result == 0 && sharesRuntime) {
+            return copySharedDlls(options, model, defaultOutputPath(options));
+        }
+        return result;
     }
 
     std::vector<std::string> exports = sema::cExports(model);
-    if (exports.empty()) {
+    if (exports.empty() && !options.bobDll) {
         return fail("a DLL exports its @[extern: \"C\"] messages that have bodies, and '" + parsed.unit->name + "' has none");
     }
     std::string dllPath = defaultOutputPath(options);
@@ -341,11 +365,60 @@ int Driver::runBobSource(const DriverOptions& options)
         job.dll = true;
         job.exports = exports;
         job.importLibrary = replaceExtension(dllPath, ".lib");
+        job.sharedRuntime = options.bobDll;
     });
-    if (result == 0 && options.verbose) {
+    if (result != 0) {
+        return result;
+    }
+    if (options.bobDll) {
+        // Its interface, for bob code that imports it (design §6.9): it names the DLL.
+        model.dllName = std::string(llvm::sys::path::filename(dllPath));
+        std::string fingerprint;
+        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint);
+        std::string interfacePath = replaceExtension(dllPath, ".bobi");
+        std::error_code ec;
+        llvm::raw_fd_ostream file(interfacePath, ec);
+        if (ec) {
+            return fail("cannot write '" + interfacePath + "': " + ec.message());
+        }
+        file << interfaceText;
+        if (int copied = copySharedDlls(options, model, dllPath); copied != 0) {
+            return copied;
+        }
+    }
+    if (options.verbose) {
         err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
     }
-    return result;
+    return 0;
+}
+
+// An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
+// Windows looks first: next to it.
+int Driver::copySharedDlls(const DriverOptions& options, const sema::SemanticModel& model, const std::string& outputPath)
+{
+    std::string directory = std::string(llvm::sys::path::parent_path(outputPath));
+    if (directory.empty()) {
+        directory = ".";
+    }
+    std::vector<std::string> sources = {joined(options.runtimeDir, abi::sharedRuntimeDllName)};
+    for (const auto& imported : model.modules) {
+        if (!imported->dll.empty()) {
+            sources.push_back(joined(directoryOf(imported->interfacePath), imported->dll));
+        }
+    }
+    for (const std::string& source : sources) {
+        llvm::SmallString<260> target(directory);
+        llvm::sys::path::append(target, llvm::sys::path::filename(source));
+        llvm::sys::fs::UniqueID from;
+        llvm::sys::fs::UniqueID to;
+        if (!llvm::sys::fs::getUniqueID(source, from) && !llvm::sys::fs::getUniqueID(target, to) && from == to) {
+            continue;
+        }
+        if (std::error_code ec = llvm::sys::fs::copy_file(source, target)) {
+            return fail("cannot copy '" + source + "' next to '" + outputPath + "': " + ec.message());
+        }
+    }
+    return 0;
 }
 
 // A module or lib: its code as a static library (or, with -c, an object file),

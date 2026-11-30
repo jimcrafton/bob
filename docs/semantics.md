@@ -667,6 +667,22 @@ x := f.count;                     # a uint32, 0..127
 - **The runtime is linked into the DLL**, entered at `bobDllMain` (it sets up output on attach). The DLL has its own heap, classes and leak-free rules; only C types cross the boundary, so nothing bob-managed is shared. A trap inside it ends the host process with exit code 101, as in a program. Leaks aren't reported (the process outlives the DLL's own view of it).
 - `Modules.DllWithCExports` checks the header with clang (`_Static_assert` on the layouts) and calls the exports from the test process.
 
+**bob DLLs (`bobc --dll=bob`, design §6.9)**
+A bob DLL is a `lib` or `module` other bob code uses with everything bob has (objects, strings, containers, protocols, blocks), not only C types. It shares one runtime with the program, `bobrt.dll`, so there is one heap, one class registry, one set of threads and one leak report.
+- **Building one:** `bobc --dll=bob api.bob` writes `api.dll`, its import library `api.lib`, `api.bobi` (its interface, with `dll: "api.dll"` in the header) and `api.h` for any C exports. It links `bobrt.dll`'s import library (`bobrtShared.lib`) and `bobrtImage.lib`: each image's own `mem*`, `_fltused` and `__chkstk`.
+- **Two ways to use one:**
+  - **Linked at build time:** `import api;` as for any module. The program links `api.lib` and loads `api.dll` when it starts.
+  - **Loaded at run time** (plugins): `plugin := Library load: "doubler.dll"` (a failing send: `IoError`, `notFound` when the file or a DLL it needs is missing). Then `plugin classesImplementing: Plugin` answers an `array of: Class` of the DLL's `@[reflect: invoke]` classes that conform to the protocol, and `c new` makes one (checked against the type the context expects, as always). `Class named:` finds a loaded DLL's classes too. Loading acts through reflection, so main needs its `Reflector` (`sema.reflectorRequired`). `Library` is a built-in, like `File`.
+- **Who shares the runtime:** a bob DLL, and any program that imports one (directly or not) or uses `Library`. Everything else links the static runtime as before. `bobc` copies `bobrt.dll`, and the imported bob DLLs, next to the image it writes. A freestanding image can't share it.
+- **DLLs are never unloaded.** An object whose class lives in a DLL stays valid as long as the program runs.
+- **How identity crosses images:**
+  - each image brackets its own class registry section and registers it from its entry (`bobStart` for a program, `bobImageDllMain` for a bob DLL) with `bobRegisterClasses`;
+  - selectors, and protocol descriptors (now with a qualified name), are per-image copies, matched by address and then by name in the runtime's slow paths (`bobMsgSendLookup`, `bobWitness`, `bobClassNew`);
+  - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
+  - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
+- Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
+- A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module exists once per image, so `isKindOf:` between the two copies is false: put classes both sides share in a bob DLL.
+
 **Strings into C (design §6.9 step 2)**
 - An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.
   - **Encoding:** UTF-8 by default; `@[extern: "C", strings: utf16]` makes it UTF-16 (the Win32 `W` functions). Other values are `sema.invalidAttribute`, and so is `@[strings:]` without `@[extern:]`.

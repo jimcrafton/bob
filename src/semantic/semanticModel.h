@@ -668,6 +668,9 @@ struct ModuleInfo {
     bool needsReflector = false;
     // The import libraries it needs (`@[links: "user32 gdi32"]` in its interface).
     std::vector<std::string> links;
+    // Built as a bob DLL (`dll: "name.dll"` in its interface): its code is in that DLL,
+    // which shares bobrt.dll, so an importer does too (design §6.9).
+    std::string dll;
     std::string interfacePath;
     // The compiled code next to the interface (`.lib`, else `.obj`); empty if missing.
     std::string libraryPath;
@@ -749,6 +752,8 @@ public:
     // The unit's own `@[links: "user32 gdi32"]` (and, for a module, the `.def` files it was
     // built with): import libraries its code needs. Interfaces write them back.
     std::vector<std::string> links;
+    // Set by the driver for `bobc --dll=bob`: the DLL the unit's interface names.
+    std::string dllName;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.
     std::unordered_set<const LocalInfo*> stackOnlyLocals;
     // Block functions whose environment lives in the creating frame, because the

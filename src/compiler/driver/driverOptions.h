@@ -39,6 +39,9 @@ struct DriverOptions {
     bool windowsSubsystem = false;
     // `--dll`: a lib or module unit linked as a DLL with C exports (design §6.9).
     bool dll = false;
+    // `--dll=bob`: a DLL other bob code imports or loads, sharing bobrt.dll with them;
+    // it also writes the unit's interface (.bobi). Sets `dll` too.
+    bool bobDll = false;
     // `.obj` and `.lib` inputs (assembled code, import libraries): linked into a
     // program, or (objects only) added to a module's static library.
     std::vector<std::string> linkInputs;

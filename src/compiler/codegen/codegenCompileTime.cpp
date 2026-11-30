@@ -134,7 +134,7 @@ llvm::Constant* Generator::constantOf(const sema::ConstValue& value, const Type*
         llvm::ArrayType* dataType = llvm::ArrayType::get(llvmType(type->inner), elements.size());
         llvm::StructType* layout = llvm::StructType::get(context_, {builder_.getPtrTy(), builder_.getInt32Ty(), builder_.getInt32Ty(),
                                                                     builder_.getInt64Ty(), builder_.getInt64Ty(), builder_.getPtrTy(), dataType});
-        llvm::Constant* cls = module_->getOrInsertGlobal("bobArrayClass", builder_.getInt8Ty());
+        llvm::Constant* cls = llvm::ConstantPointerNull::get(builder_.getPtrTy());  // immortal: see heapStringLiteral
         uint64_t count = elements.size();
         llvm::Constant* initial = llvm::ConstantStruct::get(
             layout, {cls, builder_.getInt32(1), builder_.getInt32(bobObjectImmortal), builder_.getInt64(count), builder_.getInt64(count),

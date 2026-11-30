@@ -36,6 +36,8 @@ private:
                       const std::vector<std::string>& libraries = {}, const std::function<void(struct LinkJob&)>& configure = {});
     int buildModule(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
                     const std::function<std::optional<std::string>(const std::string&)>& emitObject);
+    // Copies bobrt.dll and the imported bob DLLs next to an image that shares the runtime.
+    int copySharedDlls(const DriverOptions& options, const sema::SemanticModel& model, const std::string& outputPath);
     // The `.def` inputs and every `@[links:]` (the unit's, and for a program each imported
     // module's): import libraries made next to `outputPath` or found, in `libraries`.
     // A module records its `.def` inputs in `model->links` for its interface.

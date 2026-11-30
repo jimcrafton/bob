@@ -563,6 +563,104 @@ TEST_F(Modules, ReflectionAcrossModules)
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
 }
 
+// bob-to-bob DLLs (P12-08), linked at build time: `bobc --dll=bob` writes the DLL, its import
+// library and its interface; the program imports it like a module. Both share bobrt.dll, so
+// objects, strings and protocol calls cross in both directions, and a trap in the DLL ends
+// the program as any trap does.
+TEST_F(Modules, BobDllLinkedAtBuildTime)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("api.bob", "lib api, 1.0.0\n{\n    interface {\n"
+                     "        @[protocol] class Greeter { msg greet: name:string -> string; }\n"
+                     "        class Counter { public { count: int64 := 0; } msg bump -> int64 { count := count + 1; return count; } }\n"
+                     "        extends api {\n"
+                     "            @[static] msg makeCounter -> Counter { c: Counter; return c; }\n"
+                     "            @[static] msg shout: s:string -> string { return s + \", loudly!\"; }\n"
+                     "            @[static] msg ask: g:Greeter -> string { return g greet: \"the dll\"; }\n"
+                     "            @[static] msg divide: a:int32 by: b:int32 -> int32 { return a / b; }\n"
+                     "        }\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(buildWith("api.bob", true, output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("api.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    EXPECT_NE(std::string((*written)->getBuffer()).find(", dll: \"api.dll\"]"), std::string::npos) << std::string((*written)->getBuffer());
+
+    write("app.bob", "program app, 1.0.0\nimport api;\n{\n"
+                     "    class Hello implements Greeter { msg greet: name:string -> string { return \"hello from the program to \" + name; } }\n"
+                     "    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                     "            c := api makeCounter;\n            c bump;\n            n := c bump;\n"
+                     "            s := api shout: \"a string made in the program\";\n"
+                     "            h: Hello;\n            answer := api ask: h;\n"
+                     "            check that: n = 2 and c count = 2;\n"
+                     "            check that: s = \"a string made in the program, loudly!\";\n"
+                     "            check that: answer = \"hello from the program to the dll\";\n"
+                     "            return 0;\n        }\n    }\n}\n");
+    ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("bobrt.dll")));
+    RunResult run = runExe(workPath("app.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+    EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+
+    write("app.bob", "program app, 1.0.0\nimport api;\n{\n    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                     "            return api divide: 1 by: args count asInt32 - args count asInt32;\n        }\n    }\n}\n");
+    ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 101);
+}
+
+// bob-to-bob DLLs (P12-08), loaded at run time: `Library load:` maps a plugin built with
+// `--dll=bob`, `classesImplementing:` finds its classes through a protocol from a module
+// both sides import, and `c new` makes them. A missing DLL fails with IoError notFound.
+TEST_F(Modules, PluginLoadedAtRunTime)
+{
+    write("pluginApi.bob", "lib pluginApi, 1.0.0\n{\n    interface {\n"
+                           "        @[protocol] class Plugin { msg name -> string; msg run: n:int64 -> int64; }\n    }\n}\n");
+    write("doubler.bob", "lib doubler, 1.0.0\nimport pluginApi;\n{\n    implementation {\n"
+                         "        @[reflect: invoke] class Doubler implements Plugin {\n"
+                         "            msg name -> string { return \"doubler\"; }\n"
+                         "            msg run: n:int64 -> int64 { return n * 2; }\n"
+                         "        }\n    }\n}\n");
+    write("host.bob", "program host, 1.0.0\nimport pluginApi;\n{\n    extends host {\n"
+                      "        @[static] msg failureOf: path:string -> int32 {\n"
+                      "            library := Library load: path ifFailed: { [e] return (e = IoError notFound) ifTrue: { 1 } ifFalse: { 2 }; };\n"
+                      "            return 0;\n        }\n"
+                      "        @[static] msg main: args:array reflector: r:Reflector -> int32 {\n"
+                      "            check that: (self failureOf: \"noSuchPlugin.dll\") = 1;\n"
+                      "            plugin := Library load: \"doubler.dll\" ifFailed: { [e] return 3; };\n"
+                      "            classes := plugin classesImplementing: Plugin;\n"
+                      "            check that: classes count = 1;\n"
+                      "            total := 0i64;\n            names := \"\";\n"
+                      "            for c in classes {\n                p: Plugin := c new;\n"
+                      "                total := total + (p run: 21);\n                names := names + p name;\n            }\n"
+                      "            check that: total = 42 and names = \"doubler\";\n"
+                      "            check that: (Class named: \"doubler.Doubler\") <> nil;\n"
+                      "            return 0;\n        }\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(build("pluginApi.bob", output), 0) << output;
+    {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath("doubler.bob");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = true;
+        options.bobDll = true;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+    }
+    ASSERT_EQ(build("host.bob", output), 0) << output;
+    RunResult run = runExe(workPath("host.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // `@[extern: "C", variadic: n]` (P12-09): msvcrt's sprintf, with C's default promotions
 // (int8/uint8 to int, real32 to double) and a string converted for a variadic argument.
 TEST_F(Modules, VariadicCFunction)

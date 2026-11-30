@@ -22,6 +22,9 @@ struct LinkJob {
     bool dll = false;
     std::vector<std::string> exports;
     std::string importLibrary;
+    // The image shares bobrt.dll (design §6.9): its own entry (bobStart, or the bob DLL
+    // entry), and bobrt.dll's import library in place of the static runtime.
+    bool sharedRuntime = false;
 
     std::vector<std::string> buildArguments(const ToolchainPaths& paths) const;
 };

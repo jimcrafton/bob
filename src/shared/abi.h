@@ -7,6 +7,13 @@ namespace bob::abi {
 inline constexpr const char* entrySymbol = "bobStart";
 // A DLL's entry (`bobc --dll`): DllMain's signature, no bobMain.
 inline constexpr const char* dllEntrySymbol = "bobDllMain";
+// The entry of a bob DLL that shares bobrt.dll (`bobc --dll=bob`): it registers the DLL's classes.
+inline constexpr const char* sharedDllEntrySymbol = "bobImageDllMain";
+// What bobc links an image that shares the runtime against: bobrt.dll's import library,
+// and the pieces every image needs of its own (mem*, _fltused, __chkstk).
+inline constexpr const char* sharedRuntimeLibraryName = "bobrtShared.lib";
+inline constexpr const char* sharedRuntimeDllName = "bobrt.dll";
+inline constexpr const char* imageRuntimeLibraryName = "bobrtImage.lib";
 inline constexpr const char* mainSymbol = "bobMain";
 inline constexpr const char* runtimeLibraryName = "bobrt.lib";
 inline constexpr const char* kernel32LibraryName = "kernel32.lib";

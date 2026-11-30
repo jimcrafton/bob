@@ -20,7 +20,7 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     args.push_back("/nodefaultlib");
     if (dll) {
         args.push_back("/dll");
-        args.push_back("/entry:" + std::string(abi::dllEntrySymbol));
+        args.push_back("/entry:" + std::string(sharedRuntime ? abi::sharedDllEntrySymbol : abi::dllEntrySymbol));
         args.push_back("/implib:" + importLibrary);
         for (const std::string& symbol : exports) {
             args.push_back("/export:" + symbol);
@@ -33,7 +33,13 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     for (const std::string& object : objects) {
         args.push_back(object);
     }
-    args.push_back(paths.runtimeLibrary);
+    if (sharedRuntime) {
+        args.push_back(paths.imageRuntimeLibrary);
+        args.push_back(paths.sharedRuntimeLibrary);
+    }
+    else {
+        args.push_back(paths.runtimeLibrary);
+    }
     if (!freestanding) {
         args.push_back(paths.kernel32Library);
     }

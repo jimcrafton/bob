@@ -121,11 +121,14 @@ void* commandLineArguments()
 
 }
 
-extern "C" void bobStart()
+// Runs a program: output, the arguments, `main`, the leak report, the exit. The static
+// runtime's bobStart calls it with bobMain; a program that shares bobrt.dll calls it
+// from its own bobStart (design §6.9).
+extern "C" [[noreturn]] void bobRunProgram(int32_t (*main)(void*))
 {
     bob::runtime::win64::consoleInit();
     void* args = commandLineArguments();
-    int32_t result = bobMain(args);
+    int32_t result = main(args);
     bobRelease(args);
     if (bobTasksQuiesce()) {
         bobRuntimeReportLeaks();

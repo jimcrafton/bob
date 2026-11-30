@@ -1,6 +1,8 @@
 #include "codegenInternal.h"
 #include "layout.h"
 
+#include <llvm/Transforms/Utils/ModuleUtils.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -62,8 +64,88 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     else if (model_.program.main != nullptr) {
         emitEntryPoint();
     }
+    if (evaluating_ == nullptr && shared_.sharedEntry != GenerateOptions::SharedEntry::none) {
+        emitSharedEntry();
+    }
     lowerLargeAggregates(*module_);
+    applyDllStorage(unit);
     return std::move(module_);
+}
+
+// An image that shares bobrt.dll (design §6.9) brackets its own class registry section
+// and registers it at start: a program in bobStart, before running main; a bob DLL in its
+// DLL entry, when it's loaded (at program start, or by `Library load:`).
+void Generator::emitSharedEntry()
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    llvm::ArrayType* slot = llvm::ArrayType::get(ptr, 1);
+    auto bracket = [&](const char* name, const char* section) {
+        auto global = new llvm::GlobalVariable(*module_, slot, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(slot), name);
+        global->setSection(section);
+        global->setAlignment(llvm::Align(8));
+        llvm::appendToUsed(*module_, {global});
+        return global;
+    };
+    llvm::GlobalVariable* start = bracket("bob.registry.start", ".bobcls$a");
+    llvm::GlobalVariable* end = bracket("bob.registry.end", ".bobcls$z");
+    llvm::Constant* first = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, start, builder_.getInt64(1));
+    llvm::FunctionCallee registerClasses =
+        module_->getOrInsertFunction("bobRegisterClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr, ptr}, false));
+    llvm::IRBuilderBase::InsertPoint saved = builder_.saveIP();
+    if (shared_.sharedEntry == GenerateOptions::SharedEntry::program) {
+        llvm::Function* entry = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {}, false), llvm::GlobalValue::ExternalLinkage,
+                                                       abi::entrySymbol, module_.get());
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
+        llvm::Constant* imageBase = module_->getOrInsertGlobal("__ImageBase", builder_.getInt8Ty());
+        builder_.CreateCall(registerClasses, {first, end, imageBase});
+        llvm::FunctionCallee runProgram =
+            module_->getOrInsertFunction("bobRunProgram", llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false));
+        builder_.CreateCall(runProgram, {module_->getFunction(abi::mainSymbol)});
+        builder_.CreateUnreachable();
+    }
+    else {
+        llvm::Function* entry = llvm::Function::Create(llvm::FunctionType::get(i32, {ptr, i32, ptr}, false), llvm::GlobalValue::ExternalLinkage,
+                                                       abi::sharedDllEntrySymbol, module_.get());
+        llvm::BasicBlock* body = llvm::BasicBlock::Create(context_, "entry", entry);
+        llvm::BasicBlock* attach = llvm::BasicBlock::Create(context_, "attach", entry);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "done", entry);
+        builder_.SetInsertPoint(body);
+        // DLL_PROCESS_ATTACH
+        builder_.CreateCondBr(builder_.CreateICmpEQ(entry->getArg(1), builder_.getInt32(1)), attach, done);
+        builder_.SetInsertPoint(attach);
+        builder_.CreateCall(registerClasses, {first, end, entry->getArg(0)});
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        builder_.CreateRet(builder_.getInt32(1));
+    }
+    builder_.restoreIP(saved);
+}
+
+// Symbols cross a DLL boundary by name (`bob.<unit>.…`, `class.<unit>.…`): a bob DLL
+// exports its own, and an image reaches another DLL's data through the import table.
+// Calls need nothing: the import library's thunks stand in for the functions.
+void Generator::applyDllStorage(const Unit* unit)
+{
+    auto ownedBy = [](llvm::StringRef name, const std::string& owner) {
+        return name.starts_with("bob." + owner + ".") || name.starts_with("class." + owner + ".");
+    };
+    for (llvm::GlobalValue& global : module_->global_values()) {
+        llvm::StringRef name = global.getName();
+        if (global.isDeclaration()) {
+            if (!llvm::isa<llvm::GlobalVariable>(global)) {
+                continue;
+            }
+            for (const std::string& owner : shared_.dllUnits) {
+                if (ownedBy(name, owner)) {
+                    global.setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+                }
+            }
+        }
+        else if (shared_.exportUnit && global.hasExternalLinkage() && ownedBy(name, unit->name)) {
+            global.setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -109,8 +191,13 @@ llvm::GlobalVariable* Generator::protocolGlobal(const sema::ClassInfo* protocol)
     llvm::Constant* text = llvm::ConstantDataArray::getString(context_, protocol->name);
     auto nameGlobal = new llvm::GlobalVariable(*module_, text->getType(), true, llvm::GlobalValue::LinkOnceODRLinkage, text, name + ".name");
     nameGlobal->setComdat(module_->getOrInsertComdat(name + ".name"));
-    llvm::StructType* type = llvm::StructType::get(context_, {builder_.getPtrTy(), builder_.getInt64Ty()});
-    llvm::Constant* value = llvm::ConstantStruct::get(type, {nameGlobal, builder_.getInt64(protocol->witnessSelectors().size())});
+    llvm::Constant* qualifiedText = llvm::ConstantDataArray::getString(context_, protocol->unitName + "." + protocol->name);
+    auto qualifiedGlobal =
+        new llvm::GlobalVariable(*module_, qualifiedText->getType(), true, llvm::GlobalValue::LinkOnceODRLinkage, qualifiedText, name + ".qualified");
+    qualifiedGlobal->setComdat(module_->getOrInsertComdat(name + ".qualified"));
+    llvm::StructType* type = llvm::StructType::get(context_, {builder_.getPtrTy(), builder_.getInt64Ty(), builder_.getPtrTy()});
+    llvm::Constant* value =
+        llvm::ConstantStruct::get(type, {nameGlobal, builder_.getInt64(protocol->witnessSelectors().size()), qualifiedGlobal});
     auto global = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::LinkOnceODRLinkage, value, name);
     global->setComdat(module_->getOrInsertComdat(name));
     protocolGlobals_[protocol] = global;
@@ -2474,9 +2561,10 @@ llvm::Value* Generator::shift(bool left, llvm::Value* value, llvm::Value* amount
 namespace bob::codegen {
 
 std::unique_ptr<llvm::Module> generateModule(const ast::Unit* unit, const sema::SemanticModel& model, llvm::LLVMContext& context,
-                                             const std::string& dataLayout)
+                                             const std::string& dataLayout, const GenerateOptions& options)
 {
     detail::Generator generator(model, context, dataLayout);
+    generator.shared_ = options;
     return generator.run(unit);
 }
 

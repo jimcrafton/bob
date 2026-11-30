@@ -538,7 +538,8 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
         links += (links.empty() ? "" : " ") + name;
     }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
-              (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") + "] " +
+              (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
+              (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";
     return header + body;

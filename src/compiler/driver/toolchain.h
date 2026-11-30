@@ -12,6 +12,11 @@ struct ToolchainPaths {
     std::string runtimeLibrary;
     std::string kernel32Library;
     bool kernel32FromSdk = false;
+    // Images that share the runtime (design §6.9): bobrt.dll's import library, the
+    // static pieces each image needs, and the DLL itself (copied next to the output).
+    std::string sharedRuntimeLibrary;
+    std::string imageRuntimeLibrary;
+    std::string sharedRuntimeDll;
 };
 
 class Toolchain {

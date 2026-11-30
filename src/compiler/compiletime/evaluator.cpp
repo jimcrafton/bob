@@ -394,7 +394,8 @@ private:
         }
         // Compile-time code may call into imported modules: load their code too.
         for (const auto& module : model_.modules) {
-            if (module->libraryPath.empty()) {
+            // A bob DLL's code runs against bobrt.dll, not the compiler's runtime.
+            if (module->libraryPath.empty() || !module->dll.empty()) {
                 continue;
             }
             if (llvm::StringRef(module->libraryPath).ends_with(".lib")) {

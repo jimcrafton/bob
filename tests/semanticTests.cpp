@@ -1900,6 +1900,19 @@ TEST(Semantic, BitFieldRules)
     EXPECT_EQ(fits->diagnostics.errorCount(), 0u) << fits->text();
 }
 
+TEST(Semantic, LibraryLoading)
+{
+    auto noReflector = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; return 0;");
+    EXPECT_TRUE(noReflector->hasCode("sema.reflectorRequired")) << noReflector->text();
+    auto unhandled = analyzeMain("lib := Library load: \"p.dll\"; return 0;");
+    EXPECT_TRUE(unhandled->hasCode("sema.unhandledFailure")) << unhandled->text();
+    auto notProtocol = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; c := lib classesImplementing: int32; return 0;");
+    EXPECT_TRUE(notProtocol->hasCode("sema.typeMismatch")) << notProtocol->text();
+    EXPECT_NE(notProtocol->text().find("takes a protocol's name"), std::string::npos) << notProtocol->text();
+    auto unknown = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; lib unload: 1; return 0;");
+    EXPECT_NE(unknown->text().find("'Library' doesn't understand 'unload:'"), std::string::npos) << unknown->text();
+}
+
 TEST(Semantic, VariadicImports)
 {
     struct Case {

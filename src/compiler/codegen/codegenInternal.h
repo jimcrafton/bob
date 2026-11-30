@@ -61,6 +61,9 @@ public:
     {
     }
 
+    // How the image shares the runtime (set before run).
+    GenerateOptions shared_;
+
     std::unique_ptr<llvm::Module> run(const Unit* unit);
 
     // Evaluation mode: build the module that runs one compile-time item (see
@@ -191,6 +194,8 @@ private:
     llvm::Value* emitAs(const Node* expression, const Type* target);
     llvm::Value* widen(llvm::Value* value, const Type* from, const Type* to);
     llvm::Value* emitAddress(const Node* expression);
+    void emitSharedEntry();
+    void applyDllStorage(const Unit* unit);
     // `@[bits: n]` fields: the value from its unit, and the unit with a new value put in.
     llvm::Value* extractBits(llvm::Value* unit, const sema::FieldInfo* field);
     llvm::Value* insertBits(llvm::Value* unit, const sema::FieldInfo* field, llvm::Value* value);

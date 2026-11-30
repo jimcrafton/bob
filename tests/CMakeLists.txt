@@ -49,7 +49,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
 )
-add_dependencies(bobTests bobrt bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
+add_dependencies(bobTests bobrt bobrtShared bobrtImage bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
 # Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.
 if(BOB_BUILD_PYTHON)
     target_compile_definitions(bobTests PRIVATE

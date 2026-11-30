@@ -3,6 +3,7 @@
 #include "semanticModel.h"
 
 #include <memory>
+#include <set>
 #include <string>
 
 namespace llvm {
@@ -12,11 +13,25 @@ class Module;
 
 namespace bob::codegen {
 
+// How the image this unit starts shares the runtime (design §6.9). With `none` it links
+// the static runtime, whose entry and class registry cover the whole image. Otherwise the
+// image links bobrt.dll and brings its own entry, which registers its classes: `program`
+// defines bobStart, `dll` the DLL entry (abi::sharedDllEntrySymbol).
+struct GenerateOptions {
+    enum class SharedEntry { none, program, dll };
+    SharedEntry sharedEntry = SharedEntry::none;
+    // Imported units whose code is in a DLL: their data (class objects) is reached
+    // through the import table.
+    std::set<std::string> dllUnits;
+    // A bob DLL: the unit's own symbols are exported.
+    bool exportUnit = false;
+};
+
 // Lowers an analyzed unit (no semantic errors) to an LLVM module. The module
 // defines `bobMain`, which the runtime's entry point calls. `dataLayout` is the
 // target's layout string (object sizes for class infos depend on it).
 std::unique_ptr<llvm::Module> generateModule(const ast::Unit* unit, const sema::SemanticModel& model, llvm::LLVMContext& context,
-                                             const std::string& dataLayout);
+                                             const std::string& dataLayout, const GenerateOptions& options = {});
 
 // The module that evaluates one compile-time item: the whole program (compile-time
 // messages included, no `bobMain`) plus `void thunk(ptr out)`, which runs the

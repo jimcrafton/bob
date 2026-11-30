@@ -35,7 +35,9 @@ llvm::Constant* Generator::heapStringLiteral(const std::string& text)
     if (it != stringLiterals_.end()) {
         return it->second;
     }
-    llvm::Constant* cls = module_->getOrInsertGlobal("bobStringClass", builder_.getInt8Ty());
+    // No class: nothing reads an immortal's (it's never freed), and a static pointer into
+    // the runtime's data couldn't reach a shared bobrt.dll (design §6.9).
+    llvm::Constant* cls = llvm::ConstantPointerNull::get(builder_.getPtrTy());
     llvm::Constant* bytes = llvm::ConstantDataArray::getString(context_, text, false);
     llvm::StructType* layout = llvm::StructType::get(context_, {builder_.getPtrTy(), builder_.getInt32Ty(), builder_.getInt32Ty(),
                                                                 builder_.getInt64Ty(), bytes->getType()});

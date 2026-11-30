@@ -41,7 +41,31 @@ set(BOB_RUNTIME_FREESTANDING_SOURCES
 
 add_library(bobrt STATIC
     ${BOB_RUNTIME_CORE_SOURCES} core/trap.cpp ${BOB_RUNTIME_CRT_SOURCES} ${BOB_RUNTIME_WIN64_ABI_SOURCES} ${BOB_RUNTIME_WIN64_SOURCES}
+    platform/win64/win64Start.cpp
 )
+
+# bobrt.dll (design §6.9): one runtime shared by a program and its bob DLLs, so they share
+# the heap, the class registry, the threads and the leak report. Its import library is
+# bobrtShared.lib. Each image also links bobrtImage.lib, what it needs of its own.
+add_library(bobrtShared SHARED
+    ${BOB_RUNTIME_CORE_SOURCES} core/trap.cpp ${BOB_RUNTIME_CRT_SOURCES} ${BOB_RUNTIME_WIN64_ABI_SOURCES} ${BOB_RUNTIME_WIN64_SOURCES}
+    platform/win64/win64RuntimeDll.cpp
+)
+target_include_directories(bobrtShared
+    PUBLIC include
+    PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform platform/win64
+)
+set_target_properties(bobrtShared PROPERTIES
+    OUTPUT_NAME bobrt
+    ARCHIVE_OUTPUT_NAME bobrtShared
+    PDB_NAME bobrtShared
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+)
+target_link_options(bobrtShared PRIVATE /NODEFAULTLIB /ENTRY:bobRuntimeDllMain /INCREMENTAL:NO)
+target_link_libraries(bobrtShared PRIVATE "${BOB_KERNEL32_LIB}")
+
+add_library(bobrtImage STATIC ${BOB_RUNTIME_CRT_SOURCES} platform/win64/chkstk.asm)
+target_include_directories(bobrtImage PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform)
 target_include_directories(bobrt
     PUBLIC include
     PRIVATE "${PROJECT_SOURCE_DIR}/src/shared" core platform platform/win64
@@ -57,7 +81,7 @@ target_include_directories(bobrtFreestanding
 
 # No CRT, no security cookies, no RTTI/EH, no runtime checks,
 # no thread-safe statics (those call CRT helpers).
-foreach(runtime bobrt bobrtFreestanding)
+foreach(runtime bobrt bobrtFreestanding bobrtShared bobrtImage)
     set_target_properties(${runtime} PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded"
         MSVC_RUNTIME_CHECKS ""
@@ -89,6 +113,7 @@ else()
     add_custom_target(bobImportLibs)
 endif()
 add_dependencies(bobrt bobImportLibs)
+add_dependencies(bobrtShared bobImportLibs)
 
 # The runtime built for the compiler's own process: compile-time code is JIT
 # compiled and runs against it (design §8.2). Same core and the host's memory;

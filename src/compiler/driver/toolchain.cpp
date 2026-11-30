@@ -139,6 +139,9 @@ std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const
 
     bool freestanding = isFreestanding(options_);
     paths.runtimeLibrary = joinPath(options_.runtimeDir, freestanding ? abi::freestandingRuntimeLibraryName : abi::runtimeLibraryName);
+    paths.sharedRuntimeLibrary = joinPath(options_.runtimeDir, abi::sharedRuntimeLibraryName);
+    paths.imageRuntimeLibrary = joinPath(options_.runtimeDir, abi::imageRuntimeLibraryName);
+    paths.sharedRuntimeDll = joinPath(options_.runtimeDir, abi::sharedRuntimeDllName);
     if (!isFile(paths.runtimeLibrary)) {
         return "runtime library not found at '" + paths.runtimeLibrary + "' (use --runtime-dir=<dir>)";
     }
