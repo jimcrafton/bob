@@ -1,0 +1,55 @@
+# EndToEnd.ProvenRangesDropChecks: which messages keep their range and overflow checks at -O0.
+program provenRanges, 0.1.0
+{
+    type Small := 0 to: 4;
+    type Slot := 0 to: 10;
+    @[constant] LAST := 3;
+
+    extends provenRanges {
+        # proven: a loop variable over 0 to: 3, and 1 to: LAST plus one
+        @[static] msg loopIndex -> int32 {
+            total := 0;
+            for i in 0 to: 3 {
+                s: Small := i;
+                total := total + s;
+            }
+            for j in 1 to: LAST {
+                t: Small := j + 1;
+                total := total + t;
+            }
+            return total;
+        }
+
+        # proven: twice a Small plus one is at most 9, inside Slot
+        @[static] msg doubled: s:Small -> int32 {
+            d: Slot := s * 2 + 1;
+            return d;
+        }
+
+        # proven: a Small plus one can't overflow; not proven: that it stays in Small
+        @[static] msg increment: s:Small -> int32 {
+            next: Small := s + 1;
+            return next;
+        }
+
+        # not proven: an int32 parameter could be anything
+        @[static] msg anything: n:int32 -> int32 {
+            s: Small := n;
+            return n + 1 + s;
+        }
+
+        # proven: a lane index from a loop over 0 to: 1
+        @[static] msg lanes -> real64 {
+            v := real64x2 x: 1.0 y: 2.0;
+            sum := 0.0;
+            for lane in 0 to: 1 {
+                sum := sum + (v at: lane);
+            }
+            return sum;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            return self loopIndex + (self doubled: 2) + (self increment: 3) + (self anything: 1) + (self lanes) asInt32;
+        }
+    }
+}

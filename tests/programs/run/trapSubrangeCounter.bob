@@ -1,0 +1,18 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: value out of range
+program trapSubrangeCounter, 0.1.0
+{
+    type Slot := 0 to: 3;
+
+    extends trapSubrangeCounter {
+        @[static] msg main: args:array -> int32 {
+            # k + 1 can't overflow (so it has no overflow test), but it can leave 0 to: 3:
+            # the fourth pass of the loop stores 4 and traps
+            k: Slot := 0;
+            for i in 1 to: 4 {
+                k := k + 1;
+            }
+            return k;
+        }
+    }
+}

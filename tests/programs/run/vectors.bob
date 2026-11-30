@@ -1,0 +1,92 @@
+# expect-exit: 0
+program vectors, 0.1.0
+{
+    record Particle {
+        mass: real64;
+        position: real64x4;
+        velocity: real64x4;
+    }
+
+    class Cloud {
+        private { particles: array; }
+
+        msg add: p:Particle { particles add: p; }
+
+        msg step: dt:real64 {
+            for i in 0 to: particles count - 1 {
+                p := particles at: i;
+                p.position := p.position + p.velocity * dt;
+                particles at: i put: p;
+            }
+        }
+
+        msg centre -> real64x4 {
+            total: real64x4;
+            for p in particles {
+                total := total + p.position;
+            }
+            return total / particles count asReal64;
+        }
+    }
+
+    extends vectors {
+        @[static] msg near: a:real64 to: b:real64 -> bool {
+            return (a - b) abs < 0.002 * b abs;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            a := real64x2 x: 1.0 y: 2.0;
+            b := real64x2 all: 3.0;
+            c := a + b;
+            check that: (c x = 4.0) and (c y = 5.0);
+            check that: (a * b) y = 6.0;
+            check that: (b - a) x = 2.0;
+            check that: (a / b) y = 2.0 / 3.0;
+            check that: (a * 2.0) y = 4.0;
+            check that: (2.0 * a) y = 4.0;
+            check that: (1.0 - a) y = -1.0;
+            check that: a negated x = -1.0;
+            check that: (a - b) abs x = 2.0;
+            check that: (real64x2 x: 9.0 y: 16.0) sqrt y = 4.0;
+            check that: (a min: (real64x2 x: 0.5 y: 5.0)) x = 0.5;
+            check that: (a max: (real64x2 x: 0.5 y: 5.0)) y = 5.0;
+            check that: a sum = 3.0;
+            check that: (a at: 1) = 2.0;
+            i := 0;
+            check that: (a at: i) = 1.0;
+
+            zero: real64x2;
+            check that: zero sum = 0.0;
+
+            f := real32x4 x: 1.0 y: 2.0 z: 3.0 w: 4.0;
+            half := f * 0.5;
+            check that: half w = 2.0r32;
+            check that: f sum = 10.0r32;
+            wide := f asReal64x4;
+            check that: wide z = 3.0;
+            check that: wide asReal32x4 y = 2.0r32;
+
+            q := real64x4 low: a high: b;
+            check that: q w = 3.0;
+            check that: q high x = 3.0;
+            check that: q low y = 2.0;
+            eight := real32x8 low: f high: half;
+            check that: eight sum = 15.0r32;
+            check that: (eight at: 7) = 2.0r32;
+
+            estimate := (real64x2 x: 4.0 y: 0.25) reciprocalSqrtEstimate;
+            check that: (self near: estimate x to: 0.5) and (self near: estimate y to: 2.0);
+            estimate8 := (real32x8 all: 16.0r32) reciprocalSqrtEstimate;
+            check that: (self near: (estimate8 at: 6) asReal64 to: 0.25);
+
+            cloud: Cloud;
+            for n in 1 to: 5 {
+                cloud add: (Particle mass: 1.0 position: (real64x4 all: n asReal64) velocity: (real64x4 x: 1.0 y: 0.0 z: -1.0 w: 0.0));
+            }
+            cloud step: 0.5;
+            centre := cloud centre;
+            check that: (centre x = 3.5) and (centre y = 3.0) and (centre z = 2.5);
+            return 0;
+        }
+    }
+}

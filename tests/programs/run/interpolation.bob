@@ -1,0 +1,47 @@
+# expect-exit: 0
+program interpolation, 0.1.0
+{
+    enum Color { red; green; }
+
+    class Point {
+        public {
+            x: int32;
+            y: int32;
+        }
+        msg describe -> string { return "(\(x), \(y))"; }
+    }
+
+    extends interpolation {
+        @[static] msg twice: n:int32 -> int32 { return n * 2; }
+
+        @[static] msg main: args:array -> int32 {
+            n := 42;
+            name := "world";
+            check that: "hello, \(name)!" = "hello, world!";
+            check that: "n = \(n)" = "n = 42";
+            check that: "\(n)" = "42";
+            check that: "\(name)" = "world";
+            check that: "\(n)\(n)" = "4242";
+            check that: "sum \(n + 1) twice \(self twice: n) neg \(0 - n)" = "sum 43 twice 84 neg -42";
+            check that: "\(true) \('é') \(Color green) \(2.5) \(255u8)" = "true é green 2.5 255";
+            check that: "nested \("inner \(n)")" = "nested inner 42";
+            check that: "parens \((n + 1) * 2)" = "parens 86";
+            check that: "escapes \\(n) \"\(n)\"" = "escapes \\(n) \"42\"";
+            check that: "\u{E9}\(n)\n" = "é42\n";
+
+            p := Point x: 3 y: -4;
+            check that: p describe = "(3, -4)" and "\(p x + p y)" = "-1";
+
+            # Long results go to the heap; appending in a loop keeps working.
+            s := "";
+            for i in 0 to: 9 {
+                s := s + "[\(i):\(name)]";
+            }
+            check that: s bytes count = 90 and (s startsWith: "[0:world][1:world]");
+
+            longer := "a fairly long prefix \(name) and a long suffix \(n)";
+            check that: longer = "a fairly long prefix world and a long suffix 42";
+            return 0;
+        }
+    }
+}

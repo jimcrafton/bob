@@ -1,0 +1,13 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: index out of range
+program trapVectorLane, 0.1.0
+{
+    extends trapVectorLane {
+        @[static] msg main: args:array -> int32 {
+            v := real64x2 x: 1.0 y: 2.0;
+            lane := args count + 2;
+            # a vector has lanes 0 and 1: lane 2 traps
+            return (v at: lane) asInt32;
+        }
+    }
+}
