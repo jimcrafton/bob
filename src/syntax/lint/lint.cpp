@@ -17,8 +17,8 @@ namespace {
 // that change how its code is checked or compiled.
 constexpr std::string_view canonicalOrder[] = {
     "static", "compiletime", "constant", "async", "interrupt", "deferred", "protocol", "default", "private", "shareable",
-    "opaque", "alias", "extern", "symbol", "strings", "links", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
-    "heap", "initialized", "packed", "align", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "reflect",
+    "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
+    "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "reflect",
     "overflow", "contracts", "unsafe",
 };
 

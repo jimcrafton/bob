@@ -66,6 +66,12 @@ struct FieldInfo {
     bool required = false;
     // Record fields: `@[align: n]`, the least alignment of the field's offset (0 = its natural one).
     uint64_t align = 0;
+    // Record fields: `@[bits: n]`, a bit-field n bits wide (0 = an ordinary field). Bit-fields
+    // share a storage unit of their type's size, MSVC style: `bitOffset` is where this one starts
+    // in it, and `continuesUnit` says it's in the unit the previous field opened.
+    uint32_t bitWidth = 0;
+    uint32_t bitOffset = 0;
+    bool continuesUnit = false;
     // Class fields (design §10.4 decision 7): `@[atomic]` (every access is atomic, plus
     // add:/subtract:/exchange:/compare:swap:) and `@[mutex]` (a lock stored before the
     // value, which is reached only inside `use:` / `waitUntil:then:`).
@@ -84,6 +90,8 @@ struct RecordInfo {
     std::string name;
     std::vector<FieldInfo> fields;
     bool packed = false;
+    // `@[union]`: every field starts at offset 0 (C's union); reading one needs unsafe.
+    bool isUnion = false;
     // `@[align: n]` on the record: its least alignment (0 = the natural one); the size rounds up to it.
     uint64_t align = 0;
     const ast::RecordDecl* decl = nullptr;
@@ -177,6 +185,9 @@ struct MessageInfo {
     // An import's `string`/`string?` parameters reach C as NUL-terminated temporaries in
     // this encoding (`@[strings: utf16]`; UTF-8 otherwise), nil as null (design §6.9 step 2).
     bool cStringsUtf16 = false;
+    // `@[extern: "C", variadic: n]`: an import of a C variadic function; the first n
+    // parameters are its fixed ones, the rest go as variadic arguments (-1: not variadic).
+    int cVariadicFixed = -1;
     // `@[interrupt]` / `@[interrupt: n]` (design §6.8): class-side, entered only through
     // its compiler-generated stub; params are `frame:` and, when vector n pushes one, `errorCode:`.
     bool isInterrupt = false;
@@ -655,6 +666,8 @@ struct ModuleInfo {
     std::string fingerprint;
     // Its interface says it acts through reflection (`@[reflector: "needed"]`).
     bool needsReflector = false;
+    // The import libraries it needs (`@[links: "user32 gdi32"]` in its interface).
+    std::vector<std::string> links;
     std::string interfacePath;
     // The compiled code next to the interface (`.lib`, else `.obj`); empty if missing.
     std::string libraryPath;
@@ -676,6 +689,9 @@ public:
     // enums `IoError` and `FileMode` (design §10.3), created on first use unless the
     // unit declares those names itself.
     ClassInfo* fileClass = nullptr;
+    // The built-in `Library` (design §6.9): a loaded bob DLL, one private `handle: int64`
+    // (its image). A unit that uses it loads DLLs at run time, so it shares the runtime.
+    ClassInfo* libraryClass = nullptr;
     EnumInfo* ioErrorEnum = nullptr;
     EnumInfo* fileModeEnum = nullptr;
     // `extends Platform { … }`: the freestanding runtime's hooks (no `main`, not sendable).
@@ -730,6 +746,9 @@ public:
     // The unit, or a module it imports, acts through reflection (`perform:`,
     // `set:of:to:`, `new`, `Class named:`), so its program's main needs a Reflector.
     bool needsReflector = false;
+    // The unit's own `@[links: "user32 gdi32"]` (and, for a module, the `.def` files it was
+    // built with): import libraries its code needs. Interfaces write them back.
+    std::vector<std::string> links;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.
     std::unordered_set<const LocalInfo*> stackOnlyLocals;
     // Block functions whose environment lives in the creating frame, because the

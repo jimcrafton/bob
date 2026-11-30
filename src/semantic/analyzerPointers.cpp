@@ -50,6 +50,13 @@ const Type* Analyzer::checkAddress(const UnarySend* send, const Type* receiver)
     }
     bool isVolatile = false;
     bool frameBound = true;
+    if (auto access = nodeCast<FieldAccess>(place)) {
+        const FieldInfo* field = model_.fieldOf(access);
+        if (field != nullptr && field->bitWidth != 0) {
+            error(send, "sema.bitFieldAddress", "'" + field->name + "' is a bit-field, part of a byte, so it has no address");
+            return types_.error();
+        }
+    }
     for (const Node* node = place; auto access = nodeCast<FieldAccess>(node); node = access->receiver) {
         const Type* base = canonical(model_.typeOf(access->receiver));
         if (isPointer(base)) {

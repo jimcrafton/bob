@@ -55,7 +55,7 @@ program externC, 0.1.0
                     i := i + 1;
                 }
                 written: uint32 := 0;
-                stderr := Kernel GetStdHandle: 4294967284u32;
+                stderr := Kernel GetStdHandle: 4294967284;
                 ok := Kernel WriteFile: stderr bytes: text address asPointer count: 6 written: written address overlapped: nil;
                 check that: ok <> 0 and written = 6;
             }

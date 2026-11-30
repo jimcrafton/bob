@@ -5,6 +5,8 @@
 namespace bob::abi {
 
 inline constexpr const char* entrySymbol = "bobStart";
+// A DLL's entry (`bobc --dll`): DllMain's signature, no bobMain.
+inline constexpr const char* dllEntrySymbol = "bobDllMain";
 inline constexpr const char* mainSymbol = "bobMain";
 inline constexpr const char* runtimeLibraryName = "bobrt.lib";
 inline constexpr const char* kernel32LibraryName = "kernel32.lib";

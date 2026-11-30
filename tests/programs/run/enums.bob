@@ -46,11 +46,11 @@ program enums, 0.1.0
             check that: Color red < Color blue and c <> Color red;
 
             k: PciClass := PciClass network;
-            check that: k value = 2u8;
+            check that: k value = 2;
             (PciClass fromValue: 3u8) ifNil: { check that: false because: "3 is a PciClass"; } ifNotNil: { [p]
                 check that: p = PciClass display;
             };
-            check that: (PciClass fromValue: 9u8) = nil;
+            check that: (PciClass fromValue: 9) = nil;
 
             # sparse values: ordinal and value differ
             s := Sparse high;
@@ -85,11 +85,11 @@ program enums, 0.1.0
             check that: (p includes: Perm write) and (p includes: Perm exec) not;
             p := p + [Perm exec];
             p := p - [Perm write];
-            check that: p value = 5u32 and p count = 2;
+            check that: p value = 5 and p count = 2;
             p remove: Perm read;
             p add: Perm write;
             check that: p = [Perm write, Perm exec] and p isEmpty not;
-            q := (set of: Perm) fromValue: 8u32;
+            q := (set of: Perm) fromValue: 8;
             check that: q = nil;
             bits := 0;
             for m in p {

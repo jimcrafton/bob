@@ -41,7 +41,7 @@ program loops, 0.1.0
 
         @[static] msg fullRange -> int32 {
             count := 0;
-            for b: uint8 in 250u8 to: 255u8 {
+            for b: uint8 in 250 to: 255 {
                 count := count + 1;
             }
             for e in 5 to: 1 {

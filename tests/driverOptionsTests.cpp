@@ -27,6 +27,30 @@ TEST(DriverOptions, ParsesInputAndOutput)
     EXPECT_FALSE(options.compileOnly);
 }
 
+TEST(DriverOptions, Subsystem)
+{
+    DriverOptions console;
+    EXPECT_FALSE(parse({"a.bob"}, console));
+    EXPECT_FALSE(console.windowsSubsystem);
+    DriverOptions gui;
+    EXPECT_FALSE(parse({"--subsystem=windows", "a.bob"}, gui));
+    EXPECT_TRUE(gui.windowsSubsystem);
+    DriverOptions bad;
+    EXPECT_EQ(parse({"--subsystem=posix", "a.bob"}, bad), "--subsystem takes console or windows, not 'posix'");
+    DriverOptions freestanding;
+    EXPECT_TRUE(parse({"--subsystem=windows", "--profile=uefi", "a.bob"}, freestanding).has_value());
+}
+
+TEST(DriverOptions, Dll)
+{
+    DriverOptions dll;
+    EXPECT_FALSE(parse({"--dll", "mathlib.bob"}, dll));
+    EXPECT_TRUE(dll.dll);
+    EXPECT_EQ(bob::driver::defaultOutputPath(dll), "mathlib.dll");
+    DriverOptions compileOnly;
+    EXPECT_EQ(parse({"--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
+}
+
 TEST(DriverOptions, Lint)
 {
     DriverOptions off;
@@ -43,9 +67,10 @@ TEST(DriverOptions, Lint)
 TEST(DriverOptions, ObjectsAndLibrariesAreLinkInputs)
 {
     DriverOptions options;
-    EXPECT_FALSE(parse({"switch.OBJ", "kernel.bob", "user32.lib"}, options));
+    EXPECT_FALSE(parse({"switch.OBJ", "kernel.bob", "user32.lib", "gdi32.def"}, options));
     EXPECT_EQ(options.inputPath, "kernel.bob");
     EXPECT_EQ(options.linkInputs, (std::vector<std::string>{"switch.OBJ", "user32.lib"}));
+    EXPECT_EQ(options.defInputs, (std::vector<std::string>{"gdi32.def"}));
 
     DriverOptions compileOnly;
     std::optional<std::string> error = parse({"-c", "kernel.bob", "switch.obj"}, compileOnly);

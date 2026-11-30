@@ -34,9 +34,17 @@ struct DriverOptions {
     Profile profile = Profile::hosted;
     // `--entry=`: the C symbol a freestanding image starts at (uefi: efi_main).
     std::string entrySymbol;
+    // `--subsystem=windows`: a hosted GUI program, linked /subsystem:windows so Windows
+    // opens no console for it. The entry stays the runtime's bobStart.
+    bool windowsSubsystem = false;
+    // `--dll`: a lib or module unit linked as a DLL with C exports (design §6.9).
+    bool dll = false;
     // `.obj` and `.lib` inputs (assembled code, import libraries): linked into a
     // program, or (objects only) added to a module's static library.
     std::vector<std::string> linkInputs;
+    // `.def` inputs (module-definition files, as bobimport writes): each becomes an import
+    // library next to the output, linked into a program or recorded in a module's interface.
+    std::vector<std::string> defInputs;
     AstDumpFormat dumpAst = AstDumpFormat::none;
     bool dumpTokens = false;
     bool dumpLlvm = false;

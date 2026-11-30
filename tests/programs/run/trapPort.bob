@@ -7,7 +7,7 @@ program trapPort, 0.1.0
             n: int32 := 70000;
             # a port number is 0 to: 65535, so making this port traps before any access
             p: port of: uint8 := @[unsafe] (n asPort);
-            return p asUInt16 asInt32;
+            return p asUInt16;
         }
     }
 }

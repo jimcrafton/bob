@@ -85,12 +85,15 @@ void Analyzer::run(const Unit* unit)
     model_.freestanding = options_.freestanding;
     model_.errorTraces = options_.errorTraces;
     model_.platform.name = "Platform";
-    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts"});
+    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts", "links"});
     bool contracts = true;
     contractsSetting(unit, contracts);
     for (const Attribute* attribute : unit->attributes) {
         if (attribute->name == "reflect") {
             reflectAttribute(attribute, unitReflect_);
+        }
+        else if (attribute->name == "links") {
+            linksAttribute(attribute, model_.links);
         }
     }
     // Imported modules' declarations first (they come from their interfaces),
@@ -263,6 +266,9 @@ void Analyzer::declareRecord(const RecordDecl* decl)
         if (attribute->name == "packed" && attribute->value == nullptr) {
             record->packed = true;
         }
+        else if (attribute->name == "union" && attribute->value == nullptr) {
+            record->isUnion = true;
+        }
         else if (attribute->name == "align") {
             alignAttribute(attribute, record->align);
         }
@@ -287,7 +293,12 @@ void Analyzer::resolveRecord(RecordInfo* record)
     const RecordDecl* decl = record->decl;
     if (decl->base != nullptr) {
         const Type* base = resolveType(decl->base);
-        if (base->kind == TypeKind::record) {
+        if (base->kind == TypeKind::record && (record->isUnion || base->record->isUnion)) {
+            error(decl->base, "sema.invalidBase",
+                  record->isUnion ? "a @[union] record's fields all start at offset 0, so it can't inherit another record's fields"
+                                  : "'" + base->record->name + "' is a @[union], so it can't be inherited; embed it as a field instead");
+        }
+        else if (base->kind == TypeKind::record) {
             resolveRecord(base->record);
             record->fields = base->record->fields;
         }
@@ -295,6 +306,7 @@ void Analyzer::resolveRecord(RecordInfo* record)
             error(decl->base, "sema.invalidBase", "a record can only inherit another record, not '" + typeName(base) + "'");
         }
     }
+    size_t ownFields = 0;
     for (const Node* node : decl->fields) {
         auto field = nodeCast<FieldDecl>(node);
         if (field == nullptr) {
@@ -305,9 +317,14 @@ void Analyzer::resolveRecord(RecordInfo* record)
             continue;
         }
         uint64_t fieldAlign = 0;
+        const Attribute* bitsAttribute = nullptr;
         for (const Attribute* attribute : field->attributes) {
             if (attribute->name == "align") {
                 alignAttribute(attribute, fieldAlign);
+                continue;
+            }
+            if (attribute->name == "bits") {
+                bitsAttribute = attribute;
                 continue;
             }
             if (isLockAttribute(attribute)) {
@@ -359,7 +376,23 @@ void Analyzer::resolveRecord(RecordInfo* record)
             error(field->nameRange, "sema.invalidAttribute", "'@[align:]' on a field of a @[packed] record isn't supported yet");
             info.align = 0;
         }
+        if (record->isUnion && fieldAlign != 0) {
+            error(field->nameRange, "sema.invalidAttribute",
+                  "every field of a @[union] starts at offset 0; put '@[align:]' on the union itself");
+            info.align = 0;
+        }
+        if (bitsAttribute != nullptr) {
+            assignBitField(bitsAttribute, record, info, ownFields);
+        }
         record->fields.push_back(info);
+        ++ownFields;
+    }
+    if (record->isUnion && record->packed) {
+        error(decl->nameRange, "sema.invalidAttribute", "a @[union] has no padding between fields to drop, so it can't be @[packed]");
+        record->packed = false;
+    }
+    if (record->isUnion && record->fields.empty()) {
+        error(decl->nameRange, "sema.invalidAttribute", "a @[union] needs at least one field");
     }
     if (record->packed && record->align != 0) {
         error(decl->nameRange, "sema.invalidAttribute", "'@[align:]' together with '@[packed]' isn't supported yet");
@@ -408,6 +441,62 @@ bool Analyzer::fitsHeapAlignment(const Node* site, const Type* type, const std::
 }
 
 // `@[align: n]`: a power of two from 1 to 4096 (a page); false (with an error) otherwise.
+void Analyzer::checkBitFieldLiteral(const Node* value, const FieldInfo* field)
+{
+    auto literal = nodeCast<IntegerLiteral>(value);
+    if (field == nullptr || field->bitWidth == 0 || literal == nullptr) {
+        return;
+    }
+    bool isSigned = canonical(field->type)->isSigned;
+    uint32_t width = field->bitWidth;
+    uint64_t limit = isSigned ? (uint64_t{1} << (width - 1)) : (width == 64 ? 0 : uint64_t{1} << width);
+    bool fits = isSigned ? (literal->negative ? literal->value <= limit : literal->value < limit) : (width == 64 || literal->value < limit);
+    if (!fits) {
+        error(value, "sema.literalOutOfRange",
+              "'" + field->name + "' is a " + std::to_string(width) + "-bit field, so it holds " +
+                  (isSigned ? std::to_string(-static_cast<int64_t>(limit)) + " to " + std::to_string(limit - 1)
+                            : "0 to " + std::to_string(limit - 1)));
+    }
+}
+
+void Analyzer::assignBitField(const Attribute* attribute, const RecordInfo* record, FieldInfo& info, size_t ownFields)
+{
+    const Type* type = canonical(info.type);
+    if (type == types_.error()) {
+        return;
+    }
+    if (type->kind != TypeKind::integer) {
+        error(attribute, "sema.invalidAttribute",
+              "a bit-field holds an integer (as C's 'unsigned x : 3;' does), so '" + typeName(info.type) + "' can't be one");
+        return;
+    }
+    auto value = nodeCast<IntegerLiteral>(attribute->value);
+    uint64_t width = value != nullptr && !value->negative ? value->value : 0;
+    if (width == 0 || width > type->bits) {
+        error(attribute, "sema.invalidAttribute",
+              "'@[bits: n]' takes a width from 1 to " + std::to_string(type->bits) + " for a '" + typeName(info.type) + "'");
+        return;
+    }
+    if (record->isUnion) {
+        error(attribute, "sema.invalidAttribute", "bit-fields in a @[union] aren't supported; put them in a record that the union holds");
+        return;
+    }
+    if (info.align != 0) {
+        error(attribute, "sema.invalidAttribute", "'@[align:]' and '@[bits:]' can't be combined on one field");
+        return;
+    }
+    info.bitWidth = static_cast<uint32_t>(width);
+    // MSVC's rule: a bit-field shares the previous one's unit while the types have the same
+    // size and the bits fit; otherwise it opens a unit of its own type.
+    if (ownFields > 0) {
+        const FieldInfo& previous = record->fields.back();
+        if (previous.bitWidth != 0 && canonical(previous.type)->bits == type->bits && previous.bitOffset + previous.bitWidth + width <= type->bits) {
+            info.continuesUnit = true;
+            info.bitOffset = previous.bitOffset + previous.bitWidth;
+        }
+    }
+}
+
 bool Analyzer::alignAttribute(const Attribute* attribute, uint64_t& align)
 {
     auto value = nodeCast<IntegerLiteral>(attribute->value);
@@ -695,6 +784,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         error(decl->selectorRange, "sema.redeclared", "'" + info->name + "' already declares '" + decl->selector + "'");
         return nullptr;
     }
+    warnIfFailedSelector(decl);
     if (info->isProtocol && isStatic) {
         unsupported(decl, "class-side messages in protocols", "a later phase");
         return nullptr;
@@ -717,7 +807,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "strings", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1288,6 +1378,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
               std::string("a Platform hook is called by the runtime; it can't be ") + (isExtern ? "a C function" : "compile-time code"));
         return;
     }
+    warnIfFailedSelector(decl);
     if (!hasAttribute(decl, "static") && !isExtern && !platformHook) {
         error(decl->selectorRange, "sema.programMessageNotStatic",
               "messages on the program are class-side; mark '" + decl->selector + "' with @[static]");
@@ -1305,7 +1396,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "strings", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
                                                                           "contracts"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
@@ -1538,6 +1629,7 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
     const Attribute* externAttribute = nullptr;
     const Attribute* symbolAttribute = nullptr;
     const Attribute* stringsAttribute = nullptr;
+    const Attribute* variadicAttribute = nullptr;
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "extern") {
             externAttribute = attribute;
@@ -1548,6 +1640,9 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         else if (attribute->name == "strings") {
             stringsAttribute = attribute;
         }
+        else if (attribute->name == "variadic") {
+            variadicAttribute = attribute;
+        }
     }
     if (externAttribute == nullptr) {
         if (symbolAttribute != nullptr) {
@@ -1556,7 +1651,25 @@ bool Analyzer::applyExtern(MessageInfo* message, const MessageDecl* decl)
         if (stringsAttribute != nullptr) {
             error(stringsAttribute, "sema.invalidAttribute", "'@[strings: …]' says how strings reach a C function, so it goes with '@[extern: \"C\"]'");
         }
+        if (variadicAttribute != nullptr) {
+            error(variadicAttribute, "sema.invalidAttribute", "'@[variadic: n]' describes a C function, so it goes with '@[extern: \"C\"]'");
+        }
         return true;
+    }
+    if (variadicAttribute != nullptr) {
+        auto count = nodeCast<IntegerLiteral>(variadicAttribute->value);
+        if (decl->body != nullptr) {
+            error(variadicAttribute, "sema.invalidAttribute",
+                  "'@[variadic: n]' declares how bob calls a C variadic function; a bob message with a body can't take variadic arguments");
+            return false;
+        }
+        if (count == nullptr || count->negative || count->value > message->params.size()) {
+            error(variadicAttribute, "sema.invalidAttribute",
+                  "'@[variadic: n]' takes how many parameters are C's fixed ones, from 0 to " + std::to_string(message->params.size()) +
+                      " here; the ones after them are passed as variadic arguments");
+            return false;
+        }
+        message->cVariadicFixed = static_cast<int>(count->value);
     }
     if (stringsAttribute != nullptr) {
         auto encoding = nodeCast<Identifier>(stringsAttribute->value);
@@ -2147,7 +2260,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
         return;
     }
 
+    const Node* savedWriteTarget = unionWriteTarget_;
+    unionWriteTarget_ = assignment->target;
     const Type* targetType = check(assignment->target, nullptr);
+    unionWriteTarget_ = savedWriteTarget;
     auto access = nodeCast<FieldAccess>(assignment->target);
     bool objectField = access != nullptr && isClass(model_.typeOf(access->receiver));
     if (access != nullptr && !objectField && !reachesThroughPointer(assignment->target)) {
@@ -2161,6 +2277,9 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     }
     const Type* valueType = check(assignment->value, targetType);
     requireAssignable(assignment->value, valueType, targetType, "assign");
+    if (access != nullptr) {
+        checkBitFieldLiteral(assignment->value, model_.fieldOf(access));
+    }
     if (objectField) {
         if (const FieldInfo* field = model_.fieldOf(access)) {
             checkAtomicUpdate(assignment->value, field);
@@ -2799,7 +2918,10 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
             return types_.error();
         }
     }
+    bool writing = unionWriteTarget_ == access;
+    unionWriteTarget_ = writing && access->receiver->kind == NodeKind::fieldAccess ? access->receiver : nullptr;
     const Type* receiver = check(access->receiver, nullptr);
+    unionWriteTarget_ = nullptr;
     if (receiver == types_.error()) {
         return types_.error();
     }
@@ -2847,8 +2969,32 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
         error(access->fieldRange, "sema.unknownField", "record '" + receiver->name + "' has no field '" + access->field + "'");
         return types_.error();
     }
+    if (receiver->record->isUnion && !writing &&
+        !requireUnsafe(access, "reading '." + access->field + "' of the @[union] '" + receiver->name + "'",
+                       "reinterprets bytes that any of its fields may have written")) {
+        return types_.error();
+    }
     model_.fieldRefs[access->id] = field;
     return field->type;
+}
+
+const Type* Analyzer::checkUnionConstructor(const KeywordSend* send, const RecordInfo* record, SourceRange selectorRange)
+{
+    const std::string& selector = send->selector;
+    const FieldInfo* field = send->arguments.size() == 1 ? record->field(selector.substr(0, selector.size() - 1)) : nullptr;
+    if (field == nullptr) {
+        for (const Node* argument : send->arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.unknownMessage",
+              "a @[union] is created from one of its fields, the rest of its bytes zero: '" + record->name + " " + record->fields[0].name + ": …'");
+        return types_.error();
+    }
+    checkArgument(send->arguments[0], field->type);
+    addSend(send, SendKind::recordConstructor, selector, nullptr, record->type);
+    model_.sends[send->id].record = record;
+    model_.sends[send->id].field = field;
+    return record->type;
 }
 
 const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
@@ -3319,6 +3465,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
 
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && receiver->instance->kind == TypeKind::record) {
         const RecordInfo* record = receiver->instance->record;
+        if (record->isUnion) {
+            return checkUnionConstructor(send, record, selectorRange);
+        }
         if (selector != record->constructorSelector()) {
             for (const Node* argument : send->arguments) {
                 check(argument, nullptr);
@@ -3329,6 +3478,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         }
         for (size_t i = 0; i < send->arguments.size(); ++i) {
             checkArgument(send->arguments[i], record->fields[i].type);
+            checkBitFieldLiteral(send->arguments[i], &record->fields[i]);
         }
         addSend(send, SendKind::recordConstructor, selector, nullptr, record->type);
         model_.sends[send->id].record = record;

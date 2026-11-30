@@ -7,7 +7,9 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 using bob::import::ImportManifest;
@@ -119,7 +121,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     manifest.arguments = {"-I" + programsDir() + "/import"};
     manifest.libraries = {{"sample", {"Sample*"}}};
     manifest.constants = {"SAMPLE_*", "COLOR_*"};
-    manifest.types = {"PACKED", "FLAGS"};
+    manifest.types = {"PACKED", "FLAGS", "QUAD"};
     manifest.rawStrings = {"SampleLoad"};
     ImportResult result = bob::import::importHeaders(manifest, "sample.bobimport");
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
@@ -141,6 +143,12 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
                          "title: array of: WCHAR by: [0 to: 31]; lpszName: [pointer to: WCHAR]?; }"))
         << bob;
     EXPECT_TRUE(has(bob, "@[packed] record PACKED { tag: uint8; value: DWORD; }")) << bob;
+    // Unions: every field at offset 0; a nameless member is left out when a named one covers it,
+    // and an unnamed struct type is named after where it sits.
+    EXPECT_TRUE(has(bob, "@[union] record VALUE { integer: int64; real: real64; }")) << bob;
+    EXPECT_TRUE(has(bob, "@[union] record QUAD { u: QUAD_u; quadPart: int64; }")) << bob;
+    EXPECT_TRUE(has(bob, "record QUAD_u { lowPart: DWORD; highPart: int32; }")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleStore: value:VALUE -> int64;")) << bob;
     // Constants: clang's values, untyped so they adapt where used as C's do; pointers as
     // addresses; function-like macros aren't constants.
     EXPECT_TRUE(has(bob, "@[constant] SAMPLE_COUNT := 42;")) << bob;
@@ -168,18 +176,18 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "msg SampleColor: color:COLOR -> COLOR;")) << bob;
     // What's left out, and why.
     std::string notes = joined(result.notes);
-    EXPECT_TRUE(has(notes, "function 'SampleStore': 'VALUE' is a union")) << notes;
     EXPECT_TRUE(has(notes, "function 'SamplePrint' takes a variable number of arguments")) << notes;
-    EXPECT_TRUE(has(notes, "type 'FLAGS': 'FLAGS' has a bit-field ('ready')")) << notes;
-    EXPECT_FALSE(has(bob, "SampleStore")) << bob;
+    EXPECT_TRUE(has(bob, "record FLAGS { @[bits: 1] ready: uint32; @[bits: 7] count: uint32; }")) << bob;
     // The .def for llvm-dlltool.
     ASSERT_EQ(result.libraries.size(), 1u);
     EXPECT_EQ(result.libraries[0].className, "Sample");
     EXPECT_TRUE(has(result.libraries[0].defText, "LIBRARY sample.dll\nEXPORTS\n")) << result.libraries[0].defText;
     EXPECT_TRUE(has(result.libraries[0].defText, "    SampleMove\n")) << result.libraries[0].defText;
-    EXPECT_EQ(result.functionCount, 8);
+    EXPECT_EQ(result.functionCount, 9);
+    EXPECT_TRUE(has(bob, "@[links: \"sample\"] module sample, 1.0.0")) << bob;
 
     write("sample.bob", bob);
+    write("sample.def", result.libraries[0].defText);
     std::string output;
     EXPECT_EQ(build("sample.bob", output), 0) << output << bob;
 }
@@ -212,7 +220,8 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     manifest.module = "win32";
     manifest.headers = {"windows.h"};
     manifest.defines = {"UNICODE", "WIN32_LEAN_AND_MEAN"};
-    manifest.libraries = {{"kernel32", {"GetCurrentProcessId", "GetTickCount64", "GetModuleHandleW", "SetEnvironmentVariableW", "GetEnvironmentVariableW"}},
+    manifest.libraries = {{"kernel32", {"GetCurrentProcessId", "GetTickCount64", "GetModuleHandleW", "SetEnvironmentVariableW", "GetEnvironmentVariableW",
+                                        "QueryPerformanceFrequency"}},
                           {"user32", {"GetSystemMetrics"}}};
     manifest.constants = {"SM_CXSCREEN", "SM_CYSCREEN"};
     ImportResult result = bob::import::importHeaders(manifest, "win32.bobimport");
@@ -222,22 +231,20 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
     EXPECT_TRUE(has(result.moduleSource, "@[alias] type HMODULE := HINSTANCE;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[constant] SM_CXSCREEN := 0;")) << result.moduleSource;
+    EXPECT_TRUE(has(result.moduleSource, "@[union] record LARGE_INTEGER { u: LARGE_INTEGER_u; quadPart: LONGLONG; }")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: name:[string?] value: value:[string?] -> BOOL;"))
         << result.moduleSource;
 
+    // The module says what it links; bobc makes each import library from the .def beside it,
+    // and the program links them through the interface, with no libraries named.
+    EXPECT_TRUE(has(result.moduleSource, "@[links: \"kernel32, user32\"] module win32, 1.0.0")) << result.moduleSource;
     write("win32.bob", result.moduleSource);
-    std::string output;
-    ASSERT_EQ(build("win32.bob", output), 0) << output << result.moduleSource;
-    std::vector<std::string> libraries;
     for (const auto& library : result.libraries) {
         write(library.name + ".def", library.defText);
-        std::string lib = path(library.name + ".lib");
-        std::string def = path(library.name + ".def");
-        llvm::StringRef args[] = {BOB_TEST_DLLTOOL, "-m", "i386:x86-64", "-d", def, "-l", lib};
-        std::string error;
-        ASSERT_EQ(llvm::sys::ExecuteAndWait(BOB_TEST_DLLTOOL, args, std::nullopt, {}, 30, 0, &error), 0) << error;
-        libraries.push_back(lib);
     }
+    std::string output;
+    ASSERT_EQ(build("win32.bob", output), 0) << output << result.moduleSource;
+    EXPECT_TRUE(llvm::sys::fs::exists(path("user32.lib")));
     write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array -> int32 {\n"
                         "            @[unsafe] {\n"
                         "                width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
@@ -251,11 +258,65 @@ TEST_F(Import, WindowsHeadersEndToEnd)
                         "                n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
                         "                back := string fromUtf16: units count: n;\n"
                         "                same := stored <> 0 and n = text utf16Count and back = text;\n"
+                        "                frequency: LARGE_INTEGER;\n"
+                        "                counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
+                        "                same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
                         "                return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "            }\n        }\n    }\n}\n");
-    ASSERT_EQ(build("caller.bob", output, libraries), 0) << output;
+    ASSERT_EQ(build("caller.bob", output), 0) << output;
     std::string exe = path("caller.exe");
     llvm::StringRef runArgs[] = {exe};
     std::string error;
     EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 30, 0, &error), 0) << error;
+}
+
+// Phase 12's exit criterion (design §6.9): examples/win32, from its own manifest, is a GUI
+// program (a window, a message loop, GDI text) built from the generated module alone, with
+// the import libraries bobc makes, linked for the Windows subsystem. It closes itself.
+TEST_F(Import, Win32WindowProgram)
+{
+    std::string examples = programsDir() + "/../../examples/win32";
+    std::ifstream manifestFile(examples + "/win32.bobimport", std::ios::binary);
+    ASSERT_TRUE(manifestFile.good()) << examples;
+    std::string manifestText((std::istreambuf_iterator<char>(manifestFile)), std::istreambuf_iterator<char>());
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest(manifestText, problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    ImportResult result = bob::import::importHeaders(manifest, "win32.bobimport");
+    if (!result.errors.empty() && has(joined(result.errors), "'windows.h' file not found")) {
+        GTEST_SKIP() << "no Windows SDK headers on this machine";
+    }
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    write("win32.bob", result.moduleSource);
+    for (const auto& library : result.libraries) {
+        write(library.name + ".def", library.defText);
+    }
+    std::string output;
+    ASSERT_EQ(build("win32.bob", output), 0) << output;
+
+    std::ifstream helloFile(examples + "/hello.bob", std::ios::binary);
+    write("hello.bob", std::string((std::istreambuf_iterator<char>(helloFile)), std::istreambuf_iterator<char>()));
+    bob::driver::DriverOptions options;
+    options.inputPath = path("hello.bob");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.windowsSubsystem = true;
+    llvm::raw_string_ostream out(output);
+    bob::driver::Driver driver(out, out);
+    ASSERT_EQ(driver.run(options), 0) << output;
+
+    // The PE optional header's Subsystem field: 2 is IMAGE_SUBSYSTEM_WINDOWS_GUI.
+    std::string exe = path("hello.exe");
+    std::ifstream image(exe, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(image)), std::istreambuf_iterator<char>());
+    ASSERT_GT(bytes.size(), 0x40u);
+    uint32_t peOffset = 0;
+    std::memcpy(&peOffset, bytes.data() + 0x3C, 4);
+    uint16_t subsystem = 0;
+    ASSERT_GT(bytes.size(), peOffset + 24u + 70u);
+    std::memcpy(&subsystem, bytes.data() + peOffset + 24 + 68, 2);
+    EXPECT_EQ(subsystem, 2u);
+
+    llvm::StringRef runArgs[] = {exe};
+    std::string error;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
 }

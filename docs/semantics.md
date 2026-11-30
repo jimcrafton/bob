@@ -412,6 +412,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 
 ## Compile time (phase 6)
 Compile-time code is ordinary bob, type checked like everything else. `bobc` compiles it with the same code generator and runs it inside the compiler (an LLVM ORC JIT) against a build of the runtime linked into the compiler (`bobrtHosted`). Its results are embedded in the program.
+- Each item gets its own JIT, which compiles the whole unit, so it costs a fraction of a second. A constant or `@[compiletime] (…)` that is a bare literal (a number, `bool`, `char` or string, of a number, `bool`, `char` or string type) skips that: its value is the literal's, converted to the constant's type, with nothing run. This keeps generated bindings with hundreds of constants (`WM_*`) fast to compile.
 
 **Constants**
 - `@[constant] NAME := expr;` or `@[constant] name: T := expr;` at unit level declares an immutable constant, computed during compilation.
@@ -511,6 +512,19 @@ The model is Object Pascal's units (design §11.5).
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
 - Selectors are emitted once per module and merged by the linker, so protocol sends work across modules.
 
+**Import libraries** (phase 12, design §6.9)
+- `@[links: "user32, gdi32"] module win32, 1.0.0` (on any unit) names the DLLs' import libraries its C imports need. Names are separated by commas or spaces, with no directory or `.lib` (`sema.invalidAttribute`).
+- **A `.def` input** (`bobc win32.bob user32.def`) is a module-definition file, as `bobimport` writes. `bobc` makes `user32.lib` from it, in process with LLVM's COFF writer (what `llvm-dlltool -d` does), next to the output. A program links it; a module adds `user32` to its links.
+- **Finding a link `N`**, for the unit's own links:
+  1. a library made from a `.def` input this run;
+  2. `N.def` next to the source, made into `N.lib` next to the output each build;
+  3. `N.lib` in the source directory or a `--module-path=` directory;
+  4. `N.lib` in `--sdk-lib-path=` or the newest Windows SDK's `um\x64`.
+
+  Missing everywhere is an error that lists where it looked. A module checks (and makes) its links but doesn't link them.
+- **Interfaces** keep a module's links (`@[interface: "…", links: "user32 gdi32"]`). A program links every imported module's libraries, looked for in the module's own directory first (where its build made them), then as above.
+- So a generated binding builds in two steps: `bobc win32.bob` makes the import libraries from the `.def` files beside it, and `bobc hello.bob`, which imports `win32`, links them unasked.
+
 ## Pointers and slices (phase 9a, design §6.5)
 **Types**
 - `pointer to: T` points at exactly one `T` and is never null. `volatilePointer to: T` is the same, except every access through it is volatile. `[pointer to: T]?` is the nullable pointer: one word, with nil as address 0, unwrapped with `ifNil:`/`ifNotNil:` like any optional.
@@ -578,12 +592,80 @@ The model is Object Pascal's units (design §11.5).
   Up to 16-byte alignment works everywhere.
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
+## Unions (phase 12, design §6.9 step 3)
+A `@[union] record` is C's union: every field starts at offset 0, so the fields are different views of the same bytes.
+```
+record Parts { low: uint32; high: int32; }
+@[union] record Quad { parts: Parts; whole: int64; }       # LARGE_INTEGER
+
+q: Quad;                                  # zeroed, like every record
+q.whole := 0x0000000500000007;
+q.parts.high := -1;                       # writing a field needs no unsafe
+x := @[unsafe] (q.parts.low);             # reading one does
+r := Quad whole: 42;                      # created from one field, the rest zero
+```
+- **Fields** are plain data, as in every record. So reading the wrong one gives meaningless bits but can't break memory safety: no reference count, no pointer the program trusts.
+- **Reading a field needs unsafe** (`sema.unsafeRequired`): `u.f`, including as the receiver of a further access (`u.parts.low`, `u.bytes at: 0`), because it reinterprets bytes another field may have written.
+- **Writing needs no unsafe**, at any depth (`u.whole := 5`, `u.parts.high := -1`): the target of `:=` is only stored to. Reading on the right (`u.a := u.a + 1`) still needs unsafe.
+- **Creating one:** `U field: value` names exactly one field; the rest of the bytes are zero. Any other selector is `sema.unknownMessage`, which shows the form. `U meta size` and `meta alignment` work as for records.
+- **Layout:** the size is the largest field's, rounded up to the largest alignment. `@[align: n]` on the union raises its alignment (`@[union, align: 16]`).
+- **Not allowed** (each is `sema.invalidAttribute` unless noted):
+  - `@[packed]`, and `@[align:]` on a field;
+  - no fields;
+  - `inherits`, either way (`sema.invalidBase`); embed the union as a field instead;
+  - `extends` on it (`sema.cannotExtend`), since its messages would read its fields;
+  - a compile-time constant of it, or of a record that holds one (`sema.notEmbeddable`): its bytes have no one meaning to write down.
+- **Everything else** works as for records: passing and returning by value, fields of records, optionals, fixed arrays, pointers (`p.whole` through a pointer is unsafe anyway), C functions (an 8-byte union travels as an integer, a larger one by reference).
+- **Interfaces** write `@[union]` back (`@[union, align: 8] record Word { … }`). `bobimport` binds C unions this way (docs/bobimport.md).
+- **Code generation:** the LLVM struct is the most-aligned field followed by padding to the union's size, plus the alignment marker. Every field is reached at offset 0 through the union's address. A field read from a union value goes through a stack copy, and the constructor stores zero and then the one field.
+
+## Bit-fields (phase 12, design §6.9 step 6)
+`@[bits: n]` on a record field makes it a bit-field n bits wide, as C's `unsigned ready : 3;` is. The field's type is the storage unit the bits live in.
+```
+record Flags {
+    @[bits: 3] ready: uint32;     # bits 0-2: 0..7
+    @[bits: 7] count: uint32;     # bits 3-9
+    @[bits: 2] mode: uint32;      # bits 10-11; all three in one uint32, so Flags is 4 bytes
+}
+f.ready := 5;                     # replaces only those 3 bits
+x := f.count;                     # a uint32, 0..127
+```
+- **Types and widths:** the type is an integer and `n` goes from 1 to its width (`sema.invalidAttribute` otherwise). Signed fields hold `-2^(n-1)` to `2^(n-1) - 1` and sign-extend when read.
+- **Layout, MSVC's rules** (what Windows headers assume): a bit-field shares the previous field's unit when that one is also a bit-field, both types are the same size, and the bits still fit. Otherwise it opens a unit of its own type at that type's alignment. Bits fill a unit from the lowest up. An ordinary field ends the unit. In a `@[packed]` record, units are packed like any field.
+- **Reading** gives the field's type. **Writing** replaces only its bits and leaves its neighbours alone. A literal that doesn't fit is `sema.literalOutOfRange` ("'ready' is a 3-bit field, so it holds 0 to 7"); any other value that doesn't fit traps with `integerOverflow`. That holds whatever the overflow mode, since an assignment isn't arithmetic, so mask the value (`and 7`) to keep only its low bits.
+- **Constructors** (`Flags ready: 5 count: 100 mode: 2`), constants and compile-time values work as for other records.
+- **Not allowed:** `x address` on a bit-field (`sema.bitFieldAddress`: it's part of a byte); bit-fields in a `@[union]`; `@[bits:]` with `@[align:]`.
+- Interfaces write `@[bits: n]` back, the DLL header writes `T name : n;`, and bobimport binds C bit-fields this way after checking clang's bit offsets.
+- **Code generation:** each unit is one integer member of the LLVM struct, and its bit-fields share that slot (`FieldInfo::bitOffset`, `continuesUnit`). A read shifts the field to the top and back down; a write loads the unit, masks, ORs and stores, volatile through a volatile pointer.
+
 ## C functions (phase 9c, design §6.6)
 **Declaring**
 - `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
+
+**Variadic C functions (design §6.9 step 6)**
+- `@[extern: "C", variadic: n]` on an import calls a C variadic function: its first `n` parameters are the C function's fixed ones, and the rest are passed as its variadic arguments. Each binding declares the arguments one use passes, so several can share a C symbol through `@[symbol:]`:
+  ```
+  @[extern: "C", variadic: 2] msg sprintf: buffer:[pointer to: uint8] format:string n:int32 x:real64 -> int32;
+  @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: buffer:[pointer to: uint8] format:string s:string -> int32;
+  ```
+- **C's default promotions** apply to the variadic arguments: integers narrower than 32 bits (and `bool`) widen to `int`, sign-extended when signed; `real32` becomes `double`. On Windows x64 a variadic real also goes in the matching integer register, which LLVM's varargs call does.
+- Strings convert as for any import argument, in the message's encoding.
+- `n` runs from 0 to the parameter count (`sema.invalidAttribute` otherwise). Only imports can be variadic: a message with a body can't take variadic arguments. Interfaces keep `variadic: n`.
+- bobimport doesn't bind variadic functions, since the arguments differ per call; its note shows the binding form.
+
+**DLLs with C exports (`bobc --dll`, design §6.9)**
+- `bobc --dll mathlib.bob` builds a `lib` or `module` unit as `mathlib.dll`, exporting each of its own `@[extern: "C"]` messages that has a body, under its C name. It also writes `mathlib.lib`, the import library to link C code against, and `mathlib.h`. A program unit, or a unit with no such message, is an error; `--dll` doesn't combine with `-c` or a freestanding profile. No `.bobi` is written: other bob code can't import a DLL yet.
+- **The header** (`sema::writeCHeader`) declares each export as `MATHLIB_API R name(params);` (`MATHLIB_API` defaults to `__declspec(dllimport)`) and, before them, the C types they use, laid out as bob lays them out:
+  - integers as `intN_t`/`uintN_t`, `bool`, `char` as `uint32_t`, `real32`/`real64` as `float`/`double`;
+  - an enum as its storage type plus `enum { Mode_add = 0, … }`;
+  - records as `typedef struct`, `@[union]` ones as `typedef union`, `@[packed]` inside `#pragma pack(push, 1)`, and `@[align: n]` as `BOB_ALIGN(n)` (`_Alignas`/`alignas`) on the first or the aligned member;
+  - fixed arrays as C arrays, pointers as `T*`, optional pointers and handles the same, opaque handles as `void*` typedefs, `cFunction`s as function-pointer typedefs (the bob type's name when it has one);
+  - distinct named types as typedefs; C keywords used as names get a trailing `_`.
+- **The runtime is linked into the DLL**, entered at `bobDllMain` (it sets up output on attach). The DLL has its own heap, classes and leak-free rules; only C types cross the boundary, so nothing bob-managed is shared. A trap inside it ends the host process with exit code 101, as in a program. Leaks aren't reported (the process outlives the DLL's own view of it).
+- `Modules.DllWithCExports` checks the header with clang (`_Static_assert` on the layouts) and calls the exports from the test process.
 
 **Strings into C (design §6.9 step 2)**
 - An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.
@@ -875,6 +957,14 @@ class Stats {                                    # shareable: every field is @[a
     They work on a bare field, on `o.f`, and through a public accessor (`stats hits add: 1`).
   - **A two-step update** (`hits := hits + 1`, `s hits: s hits + 1`, anything that reads the field it assigns) is `sema.atomicUpdate`, pointing to `add:`.
   - Other messages see the loaded value.
+  - **Reading gives a value, not the cell.** The field is a cell only while it's the receiver of one of the four updates above. Anywhere else, naming it loads it once:
+    ```
+    x := stats hits;        # x is an ordinary int64: the value at this moment
+    x add: 1;               # sema.unknownMessage: x is a copy, not the field
+    stats hits add: 1;      # the field itself, one atomic step
+    return hits;            # a load
+    ```
+    So a local, a parameter or a result never aliases an atomic field. Only the generated accessor (`stats hits`) passes the cell through. A message you write that returns the field (`msg count -> int64 { return hits; }`) returns a loaded value, and `stats count add: 1` is `sema.unknownMessage`.
 - **`@[mutex]`** holds values only (anything shareable: numbers, strings, containers, records, optionals, shareable objects; `sema.invalidMutex` otherwise). Whatever leaves the lock is a copy.
   - **Reached only through its lock:** naming the field anywhere but as the receiver of `use:` or `waitUntil:then:` is `sema.mutexOutsideUse`, including assigning it.
   - **`f use: { [v] … }`** is inlined. It holds the lock while the block runs. `v` is the value, changed in place: `v add: x`, `v at:put:`, `v := new`, and field assignment for a record. The block's value is the send's value.
@@ -1061,6 +1151,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 **A send that can fail must be handled** (`sema.unhandledFailure`). There are two ways:
 - **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
   - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
+  - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
   - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.

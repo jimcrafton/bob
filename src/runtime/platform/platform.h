@@ -42,6 +42,9 @@ int64_t platformFileSize(int64_t handle, int32_t* error);
 void platformFileClose(int64_t handle);
 // Standard input, as UTF-8 bytes (a console's input converted); 0 at the end.
 int64_t platformReadInput(uint8_t* bytes, uint64_t count);
+// `Library load:` (design §6.9): maps a DLL into the process (running its entry, which
+// registers its classes) and answers its image handle, or null with `error` set.
+void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* error);
 
 // Threads (Task, design §10.4). Start `entry(argument)` on a new thread; false when
 // the platform has none (the runtime then runs it in place).

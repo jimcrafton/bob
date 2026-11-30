@@ -73,11 +73,21 @@ llvm::Constant* Generator::constantOf(const sema::ConstValue& value, const Type*
             fields.push_back(llvm::Constant::getNullValue(element));
         }
         for (size_t i = 0; i < type->record->fields.size(); ++i) {
-            llvm::Constant* field = constantOf(value.elements[i], type->record->fields[i].type);
+            const sema::FieldInfo& info = type->record->fields[i];
+            llvm::Constant* field = constantOf(value.elements[i], info.type);
             if (field == nullptr) {
                 return nullptr;
             }
-            fields[recordSlot(type->record, i)] = field;
+            unsigned slot = recordSlot(type->record, i);
+            if (info.bitWidth != 0) {
+                // Merged into the unit: the field's bits at its offset.
+                unsigned total = field->getType()->getIntegerBitWidth();
+                llvm::APInt bits = llvm::cast<llvm::ConstantInt>(field)->getValue().zextOrTrunc(total);
+                bits = bits.trunc(info.bitWidth).zext(total).shl(info.bitOffset);
+                llvm::APInt unit = llvm::cast<llvm::ConstantInt>(fields[slot])->getValue();
+                field = llvm::ConstantInt::get(field->getType(), unit | bits);
+            }
+            fields[slot] = field;
         }
         return llvm::ConstantStruct::get(structure, fields);
     }

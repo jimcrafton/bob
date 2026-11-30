@@ -209,6 +209,9 @@ private:
     std::map<std::string, std::string> recordTypedefs_;  // record USR -> the typedef that names it
     std::set<std::string> functionAliases_;
     std::set<std::string> handles_;  // used as `H?`
+    // While a field's type is mapped: the name an unnamed struct or union there gets
+    // (`LARGE_INTEGER_u` for LARGE_INTEGER's `struct { … } u;`).
+    std::string anonymousName_;
 
     std::map<std::string, std::vector<std::string>> messages_;  // library -> message declarations
     std::map<std::string, std::vector<std::string>> bound_;     // library -> functions bound
@@ -594,9 +597,10 @@ bool Importer::mapRecord(CXCursor decl, const std::string& preferred, std::strin
     std::string name = startsUpper(preferred) && recordTypedefs_.count(key) == 0 ? preferred
                        : typedefName != recordTypedefs_.end()                      ? typedefName->second
                                                                                    : capitalized(tag);
-    if (clang_getCursorKind(record) == CXCursor_UnionDecl) {
-        why = "'" + (name.empty() ? std::string("a union") : name) + "' is a union, and unions aren't bound yet";
-        return false;
+    bool isUnion = clang_getCursorKind(record) == CXCursor_UnionDecl;
+    if (clang_Cursor_isAnonymous(record) != 0 && clang_Cursor_isAnonymousRecordDecl(record) == 0 && !anonymousName_.empty() &&
+        typedefName == recordTypedefs_.end()) {
+        name = anonymousName_;
     }
     if (name.empty() || clang_Cursor_isAnonymousRecordDecl(record) != 0) {
         why = "an anonymous struct";
@@ -625,13 +629,28 @@ bool Importer::mapRecord(CXCursor decl, const std::string& preferred, std::strin
     uint64_t largest = 1;
     bool naturalFits = true;
     bool packedFits = true;
+    // The open bit-field unit (MSVC: bit-fields share one while the type size matches and they fit).
+    bool unitOpen = false;
+    uint64_t unitStart = 0;
+    uint64_t unitSize = 0;
+    uint64_t unitUsed = 0;
     for (size_t i = 0; i < fields.size(); ++i) {
         CXCursor field = fields[i];
         std::string fieldName = spelling(field);
-        if (clang_Cursor_isBitField(field) != 0) {
-            why = "'" + name + "' has a bit-field ('" + fieldName + "'), and bit-fields aren't bound yet";
+        bool bitField = clang_Cursor_isBitField(field) != 0;
+        if (bitField && isUnion) {
+            why = "'" + name + "' is a union with a bit-field ('" + fieldName + "'), which bob doesn't spell";
             failed_[name] = why;
             return false;
+        }
+        CXCursor fieldTypeDecl = clang_getTypeDeclaration(clang_getCanonicalType(clang_getCursorType(field)));
+        if (clang_Cursor_isAnonymousRecordDecl(fieldTypeDecl) != 0) {
+            fieldName.clear();
+        }
+        if (fieldName.empty() && isUnion) {
+            // LARGE_INTEGER's nameless `struct { … };` beside its named twin `u`: left out,
+            // and the size check below catches a union it would have made larger.
+            continue;
         }
         if (fieldName.empty()) {
             why = "'" + name + "' has an anonymous member (a nested union or struct)";
@@ -640,29 +659,78 @@ bool Importer::mapRecord(CXCursor decl, const std::string& preferred, std::strin
         }
         CXType fieldType = clang_getCursorType(field);
         std::string mapped;
-        if (!mapType(fieldType, mapped, why)) {
+        std::string savedAnonymous = anonymousName_;
+        anonymousName_ = name + "_" + fieldName;
+        bool fieldMapped = mapType(fieldType, mapped, why);
+        anonymousName_ = savedAnonymous;
+        if (!fieldMapped) {
             why = "field '" + fieldName + "' of '" + name + "': " + why;
             failed_[name] = why;
             return false;
         }
         auto size = static_cast<uint64_t>(clang_Type_getSizeOf(fieldType));
         auto alignment = static_cast<uint64_t>(clang_Type_getAlignOf(fieldType));
-        auto offset = static_cast<uint64_t>(clang_Type_getOffsetOf(recordType, fieldName.c_str()) / 8);
-        natural = alignUp(natural, alignment);
-        naturalFits = naturalFits && natural == offset;
-        packedFits = packedFits && packed == offset;
-        natural = offset + size;
-        packed = offset + size;
+        auto bitPosition = static_cast<uint64_t>(clang_Type_getOffsetOf(recordType, fieldName.c_str()));
+        auto offset = bitPosition / 8;
         largest = alignment > largest ? alignment : largest;
         std::string bobField = bobName(fieldName, i);
         while (!fieldNames.insert(bobField).second) {
             bobField += "_";
+        }
+        if (bitField) {
+            auto width = static_cast<uint64_t>(clang_getFieldDeclBitWidth(field));
+            uint64_t expected = 0;
+            if (unitOpen && unitSize == size && unitUsed + width <= size * 8) {
+                expected = unitStart * 8 + unitUsed;
+                unitUsed += width;
+            }
+            else {
+                natural = alignUp(natural, alignment);
+                unitStart = natural;
+                unitSize = size;
+                unitUsed = width;
+                unitOpen = true;
+                expected = natural * 8;
+                natural += size;
+            }
+            naturalFits = naturalFits && width > 0 && expected == bitPosition;
+            packedFits = false;
+            body += " @[bits: " + std::to_string(width) + "] " + bobField + ": " + mapped + ";";
+            continue;
+        }
+        unitOpen = false;
+        if (isUnion) {
+            naturalFits = naturalFits && offset == 0;
+            natural = size > natural ? size : natural;
+        }
+        else {
+            natural = alignUp(natural, alignment);
+            naturalFits = naturalFits && natural == offset;
+            packedFits = packedFits && packed == offset;
+            natural = offset + size;
+            packed = offset + size;
         }
         body += " " + bobField + ": " + mapped + ";";
     }
     auto recordAlign = static_cast<uint64_t>(clang_Type_getAlignOf(recordType));
     auto recordSize = static_cast<uint64_t>(clang_Type_getSizeOf(recordType));
     std::string attributes;
+    if (isUnion) {
+        if (!naturalFits || recordAlign < largest || body.empty()) {
+            why = "'" + name + "' is a union bob can't spell (packed, or no named fields)";
+            failed_[name] = why;
+            return false;
+        }
+        attributes = recordAlign > largest ? "@[union, align: " + std::to_string(recordAlign) + "] " : "@[union] ";
+        uint64_t expected = alignUp(natural, recordAlign);
+        if (expected != recordSize) {
+            why = "'" + name + "' is " + std::to_string(recordSize) + " bytes in C, not the " + std::to_string(expected) + " its named fields need";
+            failed_[name] = why;
+            return false;
+        }
+        declare(name, attributes + "record " + name + " {" + body + " }", true);
+        return true;
+    }
     if (!naturalFits && packedFits) {
         attributes = "@[packed] ";
     }
@@ -772,7 +840,7 @@ void Importer::bindFunctions()
                 }
                 CXType type = clang_getCursorType(cursor);
                 if (clang_isFunctionTypeVariadic(type) != 0) {
-                    result_.notes.push_back("function '" + name + "' takes a variable number of arguments, which isn't bound yet");
+                    result_.notes.push_back("function '" + name + "' takes a variable number of arguments, so it isn't bound: declare one binding per use with the arguments it passes, as '@[extern: \"C\", symbol: \"" + name + "\", variadic: <fixed count>]'");
                     continue;
                 }
                 int count = clang_Cursor_getNumArguments(cursor);
@@ -887,6 +955,18 @@ void Importer::write()
 {
     std::ostringstream out;
     out << "# Generated by bobimport from " << manifestName_ << " (design §6.9). Don't edit it: change the manifest and run bobimport again.\n";
+    // bobc makes each import library from the .def beside the module, and programs that
+    // import the module link them through its interface.
+    std::string links;
+    for (const ImportLibrary& library : manifest_.libraries) {
+        auto bound = bound_.find(library.name);
+        if (bound != bound_.end() && !bound->second.empty()) {
+            links += (links.empty() ? "" : ", ") + library.name;
+        }
+    }
+    if (!links.empty()) {
+        out << "@[links: \"" << links << "\"] ";
+    }
     out << "module " << manifest_.module << ", " << manifest_.version << "\n{\n    interface {\n";
     for (const std::string& declaration : declarations_) {
         out << "        " << declaration << "\n";

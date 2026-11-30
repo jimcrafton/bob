@@ -114,6 +114,10 @@ private:
     bool reflectAttribute(const Attribute* attribute, ReflectLevel& level);
     // `@[align: n]`; false (with an error) if n isn't a power of two from 1 to 4096.
     bool alignAttribute(const Attribute* attribute, uint64_t& align);
+    // `@[bits: n]` on a record field: its width, and whether it shares the previous field's unit.
+    void assignBitField(const Attribute* attribute, const RecordInfo* record, FieldInfo& info, size_t ownFields);
+    // A literal stored in a bit-field must fit its width (other values are checked when stored).
+    void checkBitFieldLiteral(const Node* value, const FieldInfo* field);
     // Storage that is only 16-byte aligned (objects, container buffers, boxes) can't hold `type`
     // when it needs more; false (with an error at `site`).
     bool fitsHeapAlignment(const Node* site, const Type* type, const std::string& what);
@@ -254,6 +258,8 @@ private:
 
     // modules (analyzerModules.cpp)
     void loadImports(const std::vector<Import*>& imports, const std::string& directory, const ModuleInfo* importer);
+    // `@[links: "user32, gdi32"]` on the unit: the import libraries it needs linked.
+    void linksAttribute(const Attribute* attribute, std::vector<std::string>& links);
     ModuleInfo* loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer);
     // The unit's items with `interface { }` / `implementation { }` flattened out;
     // `second` is true for the interface section.
@@ -350,6 +356,9 @@ private:
     ReflectLevel unitReflect_ = ReflectLevel::introspect;
     // Inside `@[unsafe]` (a message, a `{ }` group or a parenthesised expression) when > 0.
     int unsafeDepth_ = 0;
+    // The field access an assignment writes (and, in `u.a.b := v`, each one under it): a
+    // @[union]'s field may be written there without unsafe, since nothing is read.
+    const Node* unionWriteTarget_ = nullptr;
     const Node* unsafeStatement_ = nullptr;
     // Raw pointer operations need an unsafe region (design §6.5); false (with an error) outside one.
     bool requireUnsafe(const Node* site, const std::string& what, const char* why = "works with raw memory");
@@ -466,6 +475,10 @@ private:
                                       const std::function<bool(const std::string&)>& understands,
                                       const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend);
     void checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result);
+    // `LargeInteger quad: 5`: a @[union] is created from one of its fields, the rest zero.
+    const Type* checkUnionConstructor(const ast::KeywordSend* send, const RecordInfo* record, SourceRange selectorRange);
+    // A declared selector ending in `ifFailed:` takes over sends that handle the shorter one's failure.
+    void warnIfFailedSelector(const ast::MessageDecl* decl);
     // Adds `type` to what something fails with; false (with an error at `site`) on a second type.
     bool mergeFailure(const Type*& accumulated, const ast::Node*& accumulatedSite, const Type* type, const Node* site, const std::string& what);
     // Where a failing message can't be used yet, overrides that fail differently, and
@@ -484,6 +497,7 @@ private:
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
+    const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);
     EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);
     const Type* checkIoUnary(const UnarySend* send, const Type* receiver);
     const Type* checkIoKeyword(const KeywordSend* send, const Type* receiver);

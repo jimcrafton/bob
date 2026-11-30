@@ -7,7 +7,7 @@ program trapSlice, 0.1.0
             word: uint32 := 0;
             bytes := @[unsafe] ((word address asPointer: uint8) slice: 4);
             # a slice is bounds-checked: byte 4 of a 4-byte slice traps
-            return (bytes at: 4) asInt32;
+            return bytes at: 4;
         }
     }
 }

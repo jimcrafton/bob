@@ -156,7 +156,7 @@ program kernel, 0.1.0
 
     extends kernel {
         @[static] msg check: ok:bool id:uint32 -> uint32 {
-            return ok ifTrue: { 0u32 } ifFalse: { id };
+            return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         @[extern: "C", unsafe] msg kernelStart: infoAddress:uint64 -> uint64 {

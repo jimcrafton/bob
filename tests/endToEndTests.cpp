@@ -6,12 +6,14 @@
 
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -451,13 +453,15 @@ protected:
         file << text;
     }
 
-    int build(const std::string& name, std::string& output, bool compileOnly = false, std::vector<std::string> linkInputs = {})
+    int build(const std::string& name, std::string& output, bool compileOnly = false, std::vector<std::string> linkInputs = {},
+              std::vector<std::string> defInputs = {})
     {
         bob::driver::DriverOptions options;
         options.inputPath = workPath(name.c_str());
         options.runtimeDir = BOB_TEST_RUNTIME_DIR;
         options.compileOnly = compileOnly;
         options.linkInputs = std::move(linkInputs);
+        options.defInputs = std::move(defInputs);
         output.clear();
         llvm::raw_string_ostream out(output);
         llvm::raw_string_ostream err(output);
@@ -557,6 +561,212 @@ TEST_F(Modules, ReflectionAcrossModules)
     ASSERT_EQ(build("host.bob", output), 0) << output;
     RunResult run = runExe(workPath("host.exe"));
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
+// `@[extern: "C", variadic: n]` (P12-09): msvcrt's sprintf, with C's default promotions
+// (int8/uint8 to int, real32 to double) and a string converted for a variadic argument.
+TEST_F(Modules, VariadicCFunction)
+{
+    write("msvcrt.def", "LIBRARY msvcrt.dll\nEXPORTS\n    sprintf\n");
+    write("formats.bob", "@[links: \"msvcrt\"] program formats, 1.0.0\n{\n"
+                         "    class Crt {\n"
+                         "        @[extern: \"C\", variadic: 2] msg sprintf: buffer:[pointer to: uint8] format:string a:int32 b:real64 c:string "
+                         "d:uint8 e:real32 f:int8 -> int32;\n"
+                         "        @[extern: \"C\", symbol: \"sprintf\", variadic: 2] msg sprintf2: buffer:[pointer to: uint8] format:string -> int32;\n"
+                         "    }\n"
+                         "    extends formats {\n        @[static] msg main: args:array -> int32 {\n"
+                         "            buffer: array of: uint8 by: [0 to: 127];\n"
+                         "            @[unsafe] {\n"
+                         "                p: pointer to: uint8 := (buffer address) asPointer;\n"
+                         "                n := Crt sprintf: p format: \"%d|%.2f|%s|%u|%.1f|%d\" a: -42 b: 3.14159 c: \"bob\" d: 200 e: 2.5 f: -7;\n"
+                         "                check that: (string fromCString: p count: n) = \"-42|3.14|bob|200|2.5|-7\";\n"
+                         "                m := Crt sprintf2: p format: \"plain\";\n"
+                         "                check that: (string fromCString: p count: m) = \"plain\";\n"
+                         "            }\n"
+                         "            return 0;\n        }\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(build("formats.bob", output), 0) << output;
+    RunResult run = runExe(workPath("formats.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
+// `bobc --dll` (P12-07): a lib's C exports in a DLL, its import library and a C header. The
+// test process is the C caller: it loads the DLL and calls through the exported symbols.
+TEST_F(Modules, DllWithCExports)
+{
+    write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface {\n"
+                         "        record Point { x: int32; y: int32; }\n"
+                         "        enum Mode : uint8 { add; multiply; }\n"
+                         "        @[union] record Bits { real: real64; integer: uint64; }\n"
+                         "        @[packed] record Tag { kind: uint8; size: uint32; }\n"
+                         "        @[align: 16] record Wide { a: uint8; b: array of: uint16 by: [0 to: 2]; }\n"
+                         "        type Op := cFunction { int32 -> int32 };\n"
+                         "        record Flags { @[bits: 3] ready: uint32; @[bits: 7] count: int32; @[bits: 2] mode: uint32; }\n"
+                         "        extends mathlib {\n"
+                         "            @[extern: \"C\"] msg mathFlags: f:Flags -> int32 { return f.count * 10 + f.ready asInt32 + f.mode asInt32 * 1000; }\n"
+                         "            @[extern: \"C\"] msg mathCombine: a:int32 b:int32 mode:Mode -> int32 {\n"
+                         "                return (mode = Mode multiply) ifTrue: { a * b } ifFalse: { a + b };\n"
+                         "            }\n"
+                         "            @[extern: \"C\"] msg mathLength: p:Point -> int32 { return p.x abs + p.y abs; }\n"
+                         "            @[extern: \"C\"] msg mathBits: b:Bits -> uint64 { return @[unsafe] (b.integer); }\n"
+                         "            @[extern: \"C\"] msg mathApply: f:Op x:int32 -> int32 { return @[unsafe] (f value: x); }\n"
+                         "            @[extern: \"C\"] msg mathTag: t:[pointer to: Tag]? w:Wide -> int32 { return w.a asInt32; }\n"
+                         "            @[extern: \"C\"] msg mathGreeting -> int32 { s := \"hello\" + \", \" + \"world\"; return s bytes count asInt32; }\n"
+                         "        }\n    }\n}\n");
+    bob::driver::DriverOptions options;
+    options.inputPath = workPath("mathlib.bob");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.dll = true;
+    std::string output;
+    {
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+    }
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("mathlib.lib")));
+
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("mathlib.h"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string header((*written)->getBuffer());
+    for (const char* part : {"MATHLIB_API int32_t mathCombine(int32_t a, int32_t b, Mode mode);", "typedef uint8_t Mode;",
+                             "enum { Mode_add = 0, Mode_multiply = 1 };", "typedef struct Point {\n    int32_t x;\n    int32_t y;\n} Point;",
+                             "typedef union Bits {", "typedef int32_t (*Op)(int32_t);", "MATHLIB_API int32_t mathApply(Op f, int32_t x);",
+                             "#pragma pack(push, 1)", "BOB_ALIGN(16) uint8_t a;", "uint16_t b[3];", "MATHLIB_API int32_t mathGreeting(void);"}) {
+        EXPECT_NE(header.find(part), std::string::npos) << part << "\n" << header;
+    }
+    // The header is C, and its layouts are bob's.
+    if (std::string(BOB_TEST_CLANG).empty()) {
+        GTEST_SKIP() << "no clang to compile the header with";
+    }
+    write("useMathlib.c", "#include \"mathlib.h\"\n"
+                          "_Static_assert(sizeof(Point) == 8, \"Point\");\n_Static_assert(sizeof(Tag) == 5, \"Tag\");\n"
+                          "_Static_assert(sizeof(Wide) == 16 && _Alignof(Wide) == 16, \"Wide\");\n_Static_assert(sizeof(Bits) == 8, \"Bits\");\n"
+                          "_Static_assert(sizeof(Flags) == 4, \"Flags\");\n"
+                          "int twice(int x) { return 2 * x; }\n"
+                          "int use(void) { Point p = {3, -4}; return mathCombine(2, 3, Mode_add) + mathLength(p) + mathApply(twice, 5); }\n");
+    std::string clang = BOB_TEST_CLANG;
+    std::string source = workPath("useMathlib.c");
+    llvm::StringRef clangArgs[] = {clang, "-fsyntax-only", "-std=c11", "--target=x86_64-pc-windows-msvc", source};
+    std::string clangError;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(clang, clangArgs, std::nullopt, {}, 60, 0, &clangError), 0) << clangError << header;
+
+    std::string loadError;
+    llvm::sys::DynamicLibrary library = llvm::sys::DynamicLibrary::getPermanentLibrary(workPath("mathlib.dll").c_str(), &loadError);
+    ASSERT_TRUE(library.isValid()) << loadError;
+    struct Point {
+        int32_t x;
+        int32_t y;
+    };
+    union Bits {
+        double real;
+        uint64_t integer;
+    };
+    auto combine = reinterpret_cast<int32_t (*)(int32_t, int32_t, uint8_t)>(library.getAddressOfSymbol("mathCombine"));
+    auto length = reinterpret_cast<int32_t (*)(Point)>(library.getAddressOfSymbol("mathLength"));
+    auto bits = reinterpret_cast<uint64_t (*)(Bits)>(library.getAddressOfSymbol("mathBits"));
+    auto apply = reinterpret_cast<int32_t (*)(int32_t (*)(int32_t), int32_t)>(library.getAddressOfSymbol("mathApply"));
+    auto greeting = reinterpret_cast<int32_t (*)()>(library.getAddressOfSymbol("mathGreeting"));
+    ASSERT_TRUE(combine != nullptr && length != nullptr && bits != nullptr && apply != nullptr && greeting != nullptr);
+    EXPECT_EQ(combine(2, 3, 0), 5);
+    EXPECT_EQ(combine(2, 3, 1), 6);
+    EXPECT_EQ(length(Point{3, -4}), 7);
+    Bits one;
+    one.real = 1.0;
+    EXPECT_EQ(bits(one), 0x3FF0000000000000ull);
+    EXPECT_EQ(apply([](int32_t x) { return x * 3; }, 7), 21);
+    EXPECT_EQ(greeting(), 12);
+    // C's own bit-field layout (MSVC rules), read by bob.
+    struct Flags {
+        uint32_t ready : 3;
+        int32_t count : 7;
+        uint32_t mode : 2;
+    };
+    auto flags = reinterpret_cast<int32_t (*)(Flags)>(library.getAddressOfSymbol("mathFlags"));
+    ASSERT_NE(flags, nullptr);
+    Flags f{};
+    f.ready = 5;
+    f.count = -20;
+    f.mode = 3;
+    EXPECT_EQ(flags(f), 3000 - 200 + 5);
+    EXPECT_EQ(library.getAddressOfSymbol("bobMain"), nullptr);
+}
+
+// Import libraries (P12-05): bobc makes them from .def files itself, for `@[links:]` on the
+// unit or a .def input, and a module's links reach the programs that import it.
+TEST_F(Modules, ImportLibrariesFromDefFiles)
+{
+    std::string output;
+    write("user32.def", "LIBRARY user32.dll\nEXPORTS\n    GetSystemMetrics\n");
+    const std::string user32 = "    class User32 { @[extern: \"C\"] msg GetSystemMetrics: index:int32 -> int32; }\n";
+    auto program = [&](const std::string& head, const std::string& call) {
+        return head + " program app, 1.0.0\n{\n" + user32 + "    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+               "            return " + call + " > 0 ifTrue: { 0 } ifFalse: { 1 };\n        }\n    }\n}\n";
+    };
+
+    // @[links:] with the .def next to the source.
+    write("app.bob", program("@[links: \"user32\"]", "(@[unsafe] (User32 GetSystemMetrics: 0))"));
+    ASSERT_EQ(build("app.bob", output), 0) << output;
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("user32.lib")));
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+
+    // A .def input instead.
+    write("app.bob", program("", "(@[unsafe] (User32 GetSystemMetrics: 0))"));
+    ASSERT_EQ(build("app.bob", output, false, {}, {workPath("user32.def")}), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+
+    // A module built with the .def records it; its importer links it unasked.
+    write("screen.bob", "module screen, 1.0.0\n{\n    interface {\n" + user32 +
+                            "        extends screen { @[static] msg width -> int32 { return @[unsafe] (User32 GetSystemMetrics: 0); } }\n"
+                            "    }\n}\n");
+    ASSERT_EQ(build("screen.bob", output, false, {}, {workPath("user32.def")}), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("screen.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    EXPECT_NE(std::string((*written)->getBuffer()).find(", links: \"user32\"]"), std::string::npos) << std::string((*written)->getBuffer());
+    write("viewer.bob", "program viewer, 1.0.0\nimport screen;\n{\n    extends viewer {\n        @[static] msg main: args:array -> int32 {\n"
+                        "            return screen width > 0 ifTrue: { 0 } ifFalse: { 1 };\n        }\n    }\n}\n");
+    ASSERT_EQ(build("viewer.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("viewer.exe")).exitCode, 0);
+
+    // A library that can't be found anywhere.
+    write("app.bob", program("@[links: \"bobNoSuchLibrary\"]", "1"));
+    EXPECT_NE(build("app.bob", output), 0);
+    EXPECT_NE(output.find("this unit links 'bobNoSuchLibrary', but there's no bobNoSuchLibrary.def next to"), std::string::npos) << output;
+    write("app.bob", program("@[links: \"user32.lib\"]", "1"));
+    EXPECT_NE(build("app.bob", output), 0);
+    EXPECT_NE(output.find("'user32.lib' isn't a library name; write the name alone"), std::string::npos) << output;
+}
+
+// A @[union] keeps its attribute through the interface, so an importer gets the same
+// layout and the same unsafe-read rule.
+TEST_F(Modules, UnionsInAnInterface)
+{
+    std::string output;
+    write("words.bob", "module words, 1.0.0\n{\n    interface {\n"
+                       "        record Halves { low: uint16; high: uint16; }\n"
+                       "        @[union, align: 8] record Word { halves: Halves; whole: uint32; }\n"
+                       "        extends words { @[static] msg swap: w:Word -> Word { @[unsafe] { return Word whole: (w.whole shr 16) + (w.whole shl 16); } } }\n"
+                       "    }\n}\n");
+    ASSERT_EQ(build("words.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("words.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string interface((*written)->getBuffer());
+    EXPECT_NE(interface.find("@[union, align: 8] record Word { halves: words.Halves; whole: uint32; }"), std::string::npos) << interface;
+
+    write("user.bob", "program user, 1.0.0\nimport words;\n{\n    extends user {\n        @[static] msg main: args:array -> int32 {\n"
+                      "            w: Word;\n"
+                      "            w.halves.low := 1;\n"
+                      "            s := words swap: w;\n"
+                      "            @[unsafe] { check that: s.halves.high = 1 and s.halves.low = 0 and Word meta size = 8; }\n"
+                      "            return 0;\n"
+                      "        }\n    }\n}\n");
+    ASSERT_EQ(build("user.bob", output), 0) << output;
+    RunResult run = runExe(workPath("user.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    write("user.bob", "program user, 1.0.0\nimport words;\n{\n    extends user {\n        @[static] msg main: args:array -> int32 {\n"
+                      "            w: Word;\n            return w.whole asInt32;\n        }\n    }\n}\n");
+    EXPECT_NE(build("user.bob", output), 0);
+    EXPECT_NE(output.find("reading '.whole' of the @[union] 'Word'"), std::string::npos) << output;
 }
 
 TEST_F(Modules, ContainersOfBlocksInAnInterface)

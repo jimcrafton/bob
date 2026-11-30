@@ -58,6 +58,58 @@ std::string stringAttribute(const Node* node, std::string_view name)
     return value != nullptr ? value->value : "";
 }
 
+// "user32, gdi32" or "user32 gdi32": the names, in order, without repeats.
+std::vector<std::string> splitLinks(const std::string& text)
+{
+    std::vector<std::string> names;
+    std::string name;
+    auto flush = [&]() {
+        if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(name);
+        }
+        name.clear();
+    };
+    for (char c : text) {
+        if (c == ',' || c == ' ' || c == '\t') {
+            flush();
+        }
+        else {
+            name += c;
+        }
+    }
+    flush();
+    return names;
+}
+
+bool validLibraryName(const std::string& name)
+{
+    for (char c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_' && c != '-' && c != '.') {
+            return false;
+        }
+    }
+    return !name.empty() && name.front() != '.' && !(name.size() > 4 && name.compare(name.size() - 4, 4, ".lib") == 0);
+}
+
+}
+
+void Analyzer::linksAttribute(const Attribute* attribute, std::vector<std::string>& links)
+{
+    auto value = nodeCast<StringLiteral>(attribute->value);
+    if (value == nullptr) {
+        error(attribute, "sema.invalidAttribute", "'@[links:]' takes the libraries as a string: '@[links: \"user32, gdi32\"]'");
+        return;
+    }
+    for (const std::string& name : splitLinks(value->value)) {
+        if (!validLibraryName(name)) {
+            error(attribute, "sema.invalidAttribute",
+                  "'" + name + "' isn't a library name; write the name alone, without a directory or '.lib' ('user32')");
+            continue;
+        }
+        if (std::find(links.begin(), links.end(), name) == links.end()) {
+            links.push_back(name);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +187,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     module->version = unit->version;
     module->fingerprint = stringAttribute(unit, "interface");
     module->needsReflector = attributeNamed(unit, "reflector") != nullptr;
+    module->links = splitLinks(stringAttribute(unit, "links"));
     std::stringstream depends(stringAttribute(unit, "depends"));
     std::string entry;
     while (std::getline(depends, entry, ';')) {

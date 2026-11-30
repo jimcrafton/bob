@@ -121,15 +121,6 @@ void* commandLineArguments()
 
 }
 
-namespace bob::runtime {
-
-void platformTrapExit(int32_t)
-{
-    ExitProcess(static_cast<UINT>(bob::abi::trapExitCode));
-}
-
-}
-
 extern "C" void bobStart()
 {
     bob::runtime::win64::consoleInit();

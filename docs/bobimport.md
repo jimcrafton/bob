@@ -61,14 +61,21 @@ module win32, 1.0.0
 - **Pointers** are nullable, `[pointer to: T]?`. A `void*` is a `uint64`, and so is a pointer to a struct that's only declared.
 - **Records** take the typedef that names the struct itself (`MSG`, not `tagMSG`). Fixed arrays become `array of: T by: [0 to: n-1]`. Field names start lower case.
   - **Layout:** each record is checked against clang's layout. Packed structs (`#pragma pack`) become `@[packed]`, over-aligned ones `@[align: n]`, and anything else that doesn't match is left out with a note.
+- **Unions** become `@[union] record`s (docs/semantics.md "Unions"), with `@[union, align: n]` when over-aligned. A nameless member (`struct { … };` inside the union) is left out when named fields cover its bytes, as in `LARGE_INTEGER`, whose `u` holds the same halves. A struct or union with no name of its own, reached through a field, is named after the record and field (`LARGE_INTEGER_u` for `LARGE_INTEGER`'s `u`). The size is checked against clang's, so a union whose nameless member is larger than its named ones is left out with a note.
 - **Constants** are evaluated by clang itself. Each selected macro is compiled as `static const __auto_type v = (NAME);`, so values are exact with no expression parser of bob's own; pointer values (`IDC_ARROW`) become their addresses. Enum constants come from their declarations. Function-like macros aren't constants.
   - They're written **untyped** (`@[constant] WM_PAINT := 15;`), so each use takes the type its context wants, as C's do: `message = WM_PAINT` with a `UINT`, `WS_OVERLAPPEDWINDOW or WS_VISIBLE` as a `DWORD`. The value is still checked against that type. Boolean ones stay `bool`.
 - **Functions** are class-side `@[extern: "C"]` messages of the DLL's class, called inside `@[unsafe]` (design §6.6).
   - **Labels:** the first keyword is the C name. The others are the parameter names without their Hungarian prefix (`lpClassName` becomes `className:`; `wParam`/`lParam` stay), unless that makes two alike. Names that are bob reserved words get `Value` appended.
-- **`.def` files:** one per library, listing the bound functions, for `llvm-dlltool -m i386:x86-64 -d user32.def -l user32.lib`. bobc will make these itself (tracker P12-05); until then, run the tool and pass the `.lib` to bobc.
+- **`.def` files:** one per library, listing the bound functions. The module starts `@[links: "user32, gdi32, kernel32"] module win32, 1.0.0`, so `bobc win32.bob` makes `user32.lib` and the rest from the `.def` files beside it (in process, as `llvm-dlltool` would), and a program that imports `win32` links them without naming them:
+  ```
+  bobimport win32.bobimport
+  bobc win32.bob
+  bobc --subsystem=windows hello.bob
+  ```
+  See docs/semantics.md "Import libraries".
 
 ## Left out, with a note
-- unions, and records with a union, bit-field or anonymous member (P12-04, P12-09);
+- records with a nameless member, packed unions, unions with bit-fields, and zero-width or unnamed bit-fields;
 - variadic functions (`wsprintfW`);
 - types with no bob equivalent yet (`__int128`, vectors);
 - records whose layout bob can't spell;
@@ -79,7 +86,6 @@ A function or record that needs something left out is left out too, and the note
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
 - `void*` (`LPVOID`) and pointers to structs that are only declared are `uint64` addresses.
-- Import libraries made by bobc, and modules that record which libraries they need (P12-05).
 - COM interfaces (P12-09).
 
 ## Code

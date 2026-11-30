@@ -1,10 +1,9 @@
 # A Win32 window from bob, through bindings bobimport generated (docs/bobimport.md).
 # It paints a line of text, then closes itself, so it also runs unattended.
 #
-#   bobimport win32.bobimport
-#   bobc win32.bob
-#   llvm-dlltool -m i386:x86-64 -d user32.def -l user32.lib     (and gdi32, kernel32)
-#   bobc hello.bob user32.lib gdi32.lib kernel32.lib
+#   bobimport win32.bobimport     (win32.bob, and user32.def, gdi32.def, kernel32.def)
+#   bobc win32.bob                (win32.lib, win32.bobi, and an import library per .def)
+#   bobc --subsystem=windows hello.bob   (a GUI program; links what win32's interface lists)
 program hello, 1.0.0
 import win32;
 {

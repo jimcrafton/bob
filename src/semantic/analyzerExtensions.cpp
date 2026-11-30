@@ -47,12 +47,17 @@ void Analyzer::declareExtensions()
 std::string Analyzer::extensionProblem(const Type* type) const
 {
     switch (type->kind) {
+    case TypeKind::record:
+        if (type->record->isUnion) {
+            return "'" + type->name + "' is a @[union], whose fields can only be read inside unsafe code, so it takes no messages; "
+                   "wrap it in a record and extend that";
+        }
+        return "";
     case TypeKind::boolType:
     case TypeKind::integer:
     case TypeKind::real:
     case TypeKind::character:
     case TypeKind::string:
-    case TypeKind::record:
     case TypeKind::enumType:
     case TypeKind::subrange:
         return "";

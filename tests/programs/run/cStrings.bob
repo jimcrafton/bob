@@ -4,7 +4,7 @@ program cStrings, 1.0.0
     extends cStrings {
         # The C side: exports that read what an import's string arguments became.
         @[extern: "C"] msg bobUnits16: p:[pointer to: uint16]? -> int64 {
-            return p ifNil: { -1i64 } ifNotNil: { [q] @[unsafe] ((string fromUtf16: q) utf16Count) };
+            return p ifNil: { -1 } ifNotNil: { [q] @[unsafe] ((string fromUtf16: q) utf16Count) };
         }
         @[extern: "C"] msg bobSame16: p:[pointer to: uint16]? expected:int32 -> bool {
             return p ifNil: { false } ifNotNil: { [q]
@@ -16,7 +16,7 @@ program cStrings, 1.0.0
             return p ifNil: { false } ifNotNil: { [q] @[unsafe] ((string fromCString: q) = "naïve") };
         }
         @[extern: "C"] msg bobFirst8: p:[pointer to: uint8]? count:int64 -> int64 {
-            return p ifNil: { -1i64 } ifNotNil: { [q] @[unsafe] ((string fromCString: q count: count) bytes count) };
+            return p ifNil: { -1 } ifNotNil: { [q] @[unsafe] ((string fromCString: q count: count) bytes count) };
         }
 
         # The bob side: the same symbols imported with strings, converted at each call.

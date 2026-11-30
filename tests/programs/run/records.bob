@@ -42,11 +42,11 @@ program records, 0.1.0
             s.finish.y := -6;
 
             packet: Packet;
-            packet.kind := 7u16;
-            packet.target := 9u16;
+            packet.kind := 7;
+            packet.target := 9;
 
             total := r.x + r.y + (self length: s) + (self add: p to: p).x;
-            total := total + (packet.kind + packet.target) asInt32 - packet.source asInt32;
+            total := total + (packet.kind + packet.target) - packet.source;
             return total;
         }
     }

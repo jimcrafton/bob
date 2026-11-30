@@ -50,13 +50,13 @@ program subranges, 0.1.0
             }
             check that: total = 5050 and Percent count = 101;
 
-            phys := PhysAddr fromValue: 4096u64;
+            phys := PhysAddr fromValue: 4096;
             phys := phys + 4096;
-            virt := VirtAddr fromValue: 1u64;
-            check that: (self map: virt to: phys) = 8193u64;
-            h: Handle := 5u64;
+            virt := VirtAddr fromValue: 1;
+            check that: (self map: virt to: phys) = 8193;
+            h: Handle := 5;
             plain: uint64 := h;
-            check that: plain = 5u64;
+            check that: plain = 5;
             return 0;
         }
     }

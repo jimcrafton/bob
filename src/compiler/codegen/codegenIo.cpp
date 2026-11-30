@@ -49,7 +49,7 @@ llvm::Value* Generator::emitIoOutcome(const Node* node, const sema::SendInfo& se
 
     builder_.SetInsertPoint(failed);
     // The failure starts in the runtime, so its trace starts at the send.
-    recordTrace(node, static_cast<int32_t>(abi::TraceKind::fails), "File " + send.op);
+    recordTrace(node, static_cast<int32_t>(abi::TraceKind::fails), (model_.libraryClass != nullptr && send.operandType != nullptr && (send.operandType == model_.libraryClass->type || send.operandType->instance == model_.libraryClass->type) ? "Library " : "File ") + send.op);
     recordTrace(node);
     llvm::Value* error = builder_.CreateSub(code, builder_.getInt32(1), "error");
     llvm::Value* fallback = nullptr;
@@ -142,6 +142,27 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
             return builder_.getInt64(0);
         }
         return builder_.CreateSub(builder_.CreateCall(now, {}), start, "elapsed");
+    }
+
+    // `Library load:` and `classesImplementing:` (design §6.9): the handle is the image.
+    if (const sema::ClassInfo* library = model_.libraryClass;
+        library != nullptr && (operand == library->type || (operand->kind == TypeKind::meta && operand->instance == library->type))) {
+        const sema::FieldInfo* imageField = &library->fields[0];
+        if (op == "load:") {
+            llvm::AllocaInst* slot = errorSlot();
+            llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
+            llvm::Value* image = builder_.CreateCall(runtimeFunction("bobLibraryLoad", ptr, {ptr, ptr}), {path, slot}, "image");
+            return emitIoOutcome(node, send, slot, [&] {
+                llvm::Value* object = builder_.CreateCall(allocFunction_, {classGlobals_.at(library)}, "library");
+                builder_.CreateStore(builder_.CreatePtrToInt(image, i64), fieldAddress(object, imageField));
+                builder_.CreateCall(initFunctions_.at(library), {object, builder_.getInt64(1)});
+                builder_.CreateCall(initsFunctions_.at(library), {object});
+                return object;
+            });
+        }
+        llvm::Value* object = emitAs(receiver, library->type);
+        llvm::Value* image = builder_.CreateIntToPtr(builder_.CreateLoad(i64, fieldAddress(object, imageField)), ptr, "image");
+        return builder_.CreateCall(runtimeFunction("bobImageClassesImplementing", ptr, {ptr, ptr}), {image, protocolGlobal(send.classInfo)});
     }
 
     const sema::ClassInfo* file = model_.fileClass;

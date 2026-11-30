@@ -9,7 +9,7 @@ program trapOverflow, 0.1.0
 
         @[static] msg main: args:array -> int32 {
             v := self bump: 127;
-            return v asInt32;
+            return v;
         }
     }
 }

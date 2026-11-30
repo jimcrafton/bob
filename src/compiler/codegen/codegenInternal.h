@@ -46,6 +46,9 @@ struct CSignature {
     bool sret = false;
     std::vector<const sema::Type*> paramTypes;
     const sema::Type* resultType = nullptr;
+    // A C variadic function: how many parameters are fixed (-1: all of them). The others
+    // get C's default promotions (small integers and bool to int, real32 to double).
+    int fixed = -1;
 };
 
 // Stores of large aggregate values become memset/memcpy/memmove (codegenAggregates.cpp).
@@ -188,6 +191,9 @@ private:
     llvm::Value* emitAs(const Node* expression, const Type* target);
     llvm::Value* widen(llvm::Value* value, const Type* from, const Type* to);
     llvm::Value* emitAddress(const Node* expression);
+    // `@[bits: n]` fields: the value from its unit, and the unit with a new value put in.
+    llvm::Value* extractBits(llvm::Value* unit, const sema::FieldInfo* field);
+    llvm::Value* insertBits(llvm::Value* unit, const sema::FieldInfo* field, llvm::Value* value);
     llvm::Value* emitSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitLiteral(const Node* node);
 
@@ -277,7 +283,8 @@ private:
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----
     CPassing cPassing(const Type* type);
-    CSignature cSignature(const std::vector<const Type*>& params, const Type* result);
+    CSignature cSignature(const std::vector<const Type*>& params, const Type* result, int fixed = -1);
+    llvm::Value* promoteVariadic(llvm::Value* value, const Type* type);
     void applyCAttributes(llvm::Function* function, const CSignature& signature);
     void applyCAttributes(llvm::CallInst* call, const CSignature& signature);
     llvm::Value* toC(llvm::Value* value, const Type* type, const CPassing& passing);

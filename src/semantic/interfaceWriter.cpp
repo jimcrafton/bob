@@ -292,6 +292,9 @@ private:
             if (message.cStringsUtf16) {
                 attributes.push_back("strings: utf16");
             }
+            if (message.cVariadicFixed >= 0) {
+                attributes.push_back("variadic: " + std::to_string(message.cVariadicFixed));
+            }
         }
         std::string keeps;
         if (message.selfEscapes) {
@@ -369,10 +372,24 @@ private:
 
     void writeRecord(const RecordInfo& record)
     {
-        out_ << "    " << (record.packed ? "@[packed] " : "") << (record.align != 0 ? "@[align: " + std::to_string(record.align) + "] " : "")
-             << "record " << record.name << " {";
+        std::vector<std::string> attributes;
+        if (record.isUnion) {
+            attributes.push_back("union");
+        }
+        if (record.packed) {
+            attributes.push_back("packed");
+        }
+        if (record.align != 0) {
+            attributes.push_back("align: " + std::to_string(record.align));
+        }
+        std::string group;
+        for (const std::string& attribute : attributes) {
+            group += (group.empty() ? "@[" : ", ") + attribute;
+        }
+        out_ << "    " << (group.empty() ? "" : group + "] ") << "record " << record.name << " {";
         for (const FieldInfo& field : record.fields) {
-            out_ << " " << (field.align != 0 ? "@[align: " + std::to_string(field.align) + "] " : "") << field.name << ": " << spell(field.type, false)
+            out_ << " " << (field.align != 0 ? "@[align: " + std::to_string(field.align) + "] " : "")
+                 << (field.bitWidth != 0 ? "@[bits: " + std::to_string(field.bitWidth) + "] " : "") << field.name << ": " << spell(field.type, false)
                  << ";";
         }
         out_ << " }\n";
@@ -516,8 +533,12 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     }
     std::string header = "# The interface of " + std::string(unit->unitKind == ast::UnitKind::library ? "lib" : "module") + " '" + unit->name +
                          "', written by bobc. Don't edit it: recompile " + unit->name + " instead.\n";
+    std::string links;
+    for (const std::string& name : model.links) {
+        links += (links.empty() ? "" : " ") + name;
+    }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
-              (model.needsReflector ? ", reflector: \"needed\"" : "") + "] " +
+              (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";
     return header + body;

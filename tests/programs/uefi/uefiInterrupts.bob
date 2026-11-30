@@ -103,7 +103,7 @@ program uefiInterrupts, 0.1.0
 
     extends uefiInterrupts {
         @[static] msg check: ok:bool id:uint32 -> uint32 {
-            return ok ifTrue: { 0u32 } ifFalse: { id };
+            return ok ifTrue: { 0 } ifFalse: { id };
         }
 
         @[static, unsafe] msg raise: entry:uint64 code:uint64 -> bool {

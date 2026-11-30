@@ -31,7 +31,17 @@ bool embeddable(const Type* type)
     case TypeKind::subrange:
     case TypeKind::character:
     case TypeKind::string:
+        return true;
     case TypeKind::record:
+        // A union's bytes have no one meaning to write down as a constant.
+        if (type->record->isUnion) {
+            return false;
+        }
+        for (const FieldInfo& field : type->record->fields) {
+            if (canonical(field.type)->kind == TypeKind::record && !embeddable(field.type)) {
+                return false;
+            }
+        }
         return true;
     case TypeKind::fixedArray:
     case TypeKind::array:
@@ -206,6 +216,11 @@ bool Analyzer::requireEmbeddable(const Node* node, const Type* type, const char*
 {
     if (type == types_.error() || embeddable(type)) {
         return true;
+    }
+    if (canonical(type)->kind == TypeKind::record) {
+        error(node, "sema.notEmbeddable",
+              std::string("'") + typeName(type) + "' can't be " + what + ": it is or holds a @[union], whose bytes have no one meaning to embed");
+        return false;
     }
     error(node, "sema.notEmbeddable",
           std::string("'") + typeName(type) + "' can't be " + what +

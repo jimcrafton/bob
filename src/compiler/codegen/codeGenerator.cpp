@@ -1,4 +1,5 @@
 #include "codegenInternal.h"
+#include "layout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -845,7 +846,35 @@ llvm::StructType* Generator::structType(const sema::RecordInfo* record)
     auto marker = [&](uint64_t align) { return llvm::ArrayType::get(llvm::FixedVectorType::get(builder_.getInt8Ty(), static_cast<unsigned>(align)), 0); };
     std::vector<llvm::Type*> fields;
     std::vector<unsigned> slots;
+    // A union is its most aligned field padded to the union's size; every field is
+    // reached at offset 0 through the union's address (unionField).
+    if (record->isUnion && !record->fields.empty()) {
+        const sema::FieldInfo* widest = &record->fields[0];
+        for (const sema::FieldInfo& field : record->fields) {
+            uint64_t align = sema::alignmentOf(field.type);
+            uint64_t best = sema::alignmentOf(widest->type);
+            if (align > best || (align == best && sema::sizeOf(field.type) > sema::sizeOf(widest->type))) {
+                widest = &field;
+            }
+        }
+        fields.push_back(llvmType(widest->type));
+        uint64_t padding = sema::sizeOf(record->type) - sema::sizeOf(widest->type);
+        if (padding != 0) {
+            fields.push_back(llvm::ArrayType::get(builder_.getInt8Ty(), padding));
+        }
+        if (record->align > 1) {
+            fields.push_back(marker(record->align));
+        }
+        type->setBody(fields, false);
+        recordSlots_[record] = std::vector<unsigned>(record->fields.size(), 0);
+        return type;
+    }
     for (const sema::FieldInfo& field : record->fields) {
+        // A bit-field in the previous one's unit: the same member.
+        if (field.continuesUnit) {
+            slots.push_back(slots.back());
+            continue;
+        }
         if (field.align > 1) {
             fields.push_back(marker(field.align));
         }
@@ -1205,7 +1234,15 @@ void Generator::emitStatement(const Node* statement)
             const Type* type = model_.typeOf(assignment->target);
             llvm::Value* value = emitOwnedAs(assignment->value, type);
             const sema::FieldInfo* field = assignedField(assignment->target);
-            if (throughPointer(assignment->target)) {
+            if (field != nullptr && field->bitWidth != 0) {
+                // Read the unit, replace the field's bits, write it back.
+                llvm::Align align;
+                bool isVolatile = placeAccess(assignment->target, align);
+                llvm::Value* address = emitAddress(assignment->target);
+                llvm::Value* unit = builder_.CreateAlignedLoad(llvmType(type), address, align, isVolatile);
+                builder_.CreateAlignedStore(insertBits(unit, field, value), address, align, isVolatile);
+            }
+            else if (throughPointer(assignment->target)) {
                 // Through a pointer: plain data, so no ARC; volatile when the pointer is.
                 llvm::Align align;
                 bool isVolatile = placeAccess(assignment->target, align);
@@ -1476,6 +1513,33 @@ llvm::Value* Generator::widen(llvm::Value* value, const Type* from, const Type* 
     return value;
 }
 
+// A bit-field's value from its storage unit: shifted to the top, then back down, which
+// sign-extends a signed field and zero-extends an unsigned one.
+llvm::Value* Generator::extractBits(llvm::Value* unit, const sema::FieldInfo* field)
+{
+    unsigned total = unit->getType()->getIntegerBitWidth();
+    llvm::Value* top = builder_.CreateShl(unit, total - field->bitOffset - field->bitWidth);
+    llvm::Value* shift = llvm::ConstantInt::get(unit->getType(), total - field->bitWidth);
+    return sema::canonical(field->type)->isSigned ? builder_.CreateAShr(top, shift, field->name) : builder_.CreateLShr(top, shift, field->name);
+}
+
+// The unit with the field's bits replaced by `value`, which must fit (trap integerOverflow).
+llvm::Value* Generator::insertBits(llvm::Value* unit, const sema::FieldInfo* field, llvm::Value* value)
+{
+    llvm::Type* type = unit->getType();
+    unsigned total = type->getIntegerBitWidth();
+    if (field->bitWidth < total) {
+        llvm::Value* shift = llvm::ConstantInt::get(type, total - field->bitWidth);
+        llvm::Value* top = builder_.CreateShl(value, shift);
+        llvm::Value* back = sema::canonical(field->type)->isSigned ? builder_.CreateAShr(top, shift) : builder_.CreateLShr(top, shift);
+        trapIf(builder_.CreateICmpNE(back, value), abi::TrapReason::integerOverflow);
+    }
+    llvm::APInt mask = llvm::APInt::getBitsSet(total, field->bitOffset, field->bitOffset + field->bitWidth);
+    llvm::Value* cleared = builder_.CreateAnd(unit, llvm::ConstantInt::get(type, ~mask));
+    llvm::Value* placed = builder_.CreateAnd(builder_.CreateShl(value, field->bitOffset), llvm::ConstantInt::get(type, mask));
+    return builder_.CreateOr(cleared, placed);
+}
+
 llvm::Value* Generator::emitAddress(const Node* expression)
 {
     if (expression->kind == NodeKind::identifier) {
@@ -1590,6 +1654,9 @@ llvm::Value* Generator::emit(const Node* expression)
                 return atomicLoad(emitAddress(expression), type);
             }
             value = builder_.CreateLoad(llvmType(type), emitAddress(expression));
+            if (field->second->bitWidth != 0) {
+                return extractBits(value, field->second);
+            }
         }
         else {
             const sema::LocalInfo* local = model_.localOf(expression);
@@ -1632,13 +1699,23 @@ llvm::Value* Generator::emit(const Node* expression)
             llvm::Align align;
             bool isVolatile = placeAccess(access, align);
             llvm::Value* value = builder_.CreateAlignedLoad(llvmType(type), address, align, isVolatile, access->field);
+            if (field != nullptr && field->bitWidth != 0) {
+                return extractBits(value, field);
+            }
             if (sema::needsCleanup(type)) {
                 retainValue(value, type);
             }
             return value;
         }
         const sema::RecordInfo* record = sema::canonical(model_.typeOf(access->receiver))->record;
-        return builder_.CreateExtractValue(emit(access->receiver), {recordSlot(record, model_.fieldOf(access)->index)}, access->field);
+        if (record->isUnion) {
+            llvm::Value* spill = entryAlloca(structType(record), "union");
+            builder_.CreateStore(emit(access->receiver), spill);
+            return builder_.CreateLoad(llvmType(model_.fieldOf(access)->type), spill, access->field);
+        }
+        const sema::FieldInfo* field = model_.fieldOf(access);
+        llvm::Value* member = builder_.CreateExtractValue(emit(access->receiver), {recordSlot(record, field->index)}, access->field);
+        return field->bitWidth != 0 ? extractBits(member, field) : member;
     }
     case NodeKind::attributedExpr:
         if (auto item = model_.compileTimeNodes.find(expression->id); item != model_.compileTimeNodes.end()) {
@@ -1780,9 +1857,23 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitContractCheck(static_cast<const KeywordSend*>(node));
     case SendKind::recordConstructor: {
         auto keyword = static_cast<const KeywordSend*>(node);
-        llvm::Value* value = llvm::UndefValue::get(structType(send.record));
+        if (send.record->isUnion) {
+            llvm::StructType* type = structType(send.record);
+            llvm::Value* slot = entryAlloca(type, send.record->name);
+            builder_.CreateStore(llvm::Constant::getNullValue(type), slot);
+            builder_.CreateStore(emitAs(keyword->arguments[0], send.field->type), slot);
+            return builder_.CreateLoad(type, slot);
+        }
+        // Zero first: bit-fields are merged into their unit, and C leaves no bits undefined.
+        llvm::Value* value = llvm::Constant::getNullValue(structType(send.record));
         for (size_t i = 0; i < keyword->arguments.size(); ++i) {
-            value = builder_.CreateInsertValue(value, emitAs(keyword->arguments[i], send.record->fields[i].type), {recordSlot(send.record, i)});
+            const sema::FieldInfo& field = send.record->fields[i];
+            llvm::Value* argument = emitAs(keyword->arguments[i], field.type);
+            unsigned slot = recordSlot(send.record, i);
+            if (field.bitWidth != 0) {
+                argument = insertBits(builder_.CreateExtractValue(value, {slot}), &field, argument);
+            }
+            value = builder_.CreateInsertValue(value, argument, {slot});
         }
         return value;
     }

@@ -1,4 +1,6 @@
+#include "abi.h"
 #include "bobRuntime.h"
+#include "platform.h"
 #include "win64Platform.h"
 
 #include <Windows.h>
@@ -92,4 +94,14 @@ extern "C" void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t c
     else {
         writeBytes(state.handle, bytes, count);
     }
+}
+
+namespace bob::runtime {
+
+// Here rather than beside bobStart, so a DLL (bobDllMain) links without a bobMain.
+void platformTrapExit(int32_t)
+{
+    ExitProcess(static_cast<UINT>(bob::abi::trapExitCode));
+}
+
 }

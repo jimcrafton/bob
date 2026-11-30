@@ -95,8 +95,13 @@ std::optional<std::string> Toolchain::findLinker() const
 
 std::optional<std::string> Toolchain::findSdkKernel32(const std::string& sdkLibPath)
 {
+    return findSdkLibrary(abi::kernel32LibraryName, sdkLibPath);
+}
+
+std::optional<std::string> Toolchain::findSdkLibrary(const std::string& fileName, const std::string& sdkLibPath)
+{
     if (!sdkLibPath.empty()) {
-        std::string candidate = joinPath(sdkLibPath, abi::kernel32LibraryName);
+        std::string candidate = joinPath(sdkLibPath, fileName.c_str());
         if (isFile(candidate)) {
             return candidate;
         }
@@ -110,7 +115,7 @@ std::optional<std::string> Toolchain::findSdkKernel32(const std::string& sdkLibP
         if (!isVersionName(name)) {
             continue;
         }
-        std::string candidate = kitsLib + "/" + name + "/um/x64/kernel32.lib";
+        std::string candidate = kitsLib + "/" + name + "/um/x64/" + fileName;
         if (isFile(candidate) && (bestVersion.empty() || compareVersionNames(name, bestVersion) > 0)) {
             bestVersion = name;
         }
@@ -118,7 +123,7 @@ std::optional<std::string> Toolchain::findSdkKernel32(const std::string& sdkLibP
     if (bestVersion.empty()) {
         return std::nullopt;
     }
-    return kitsLib + "/" + bestVersion + "/um/x64/kernel32.lib";
+    return kitsLib + "/" + bestVersion + "/um/x64/" + fileName;
 }
 
 std::optional<std::string> Toolchain::resolve(ToolchainPaths& paths) const

@@ -32,6 +32,9 @@ llvm::Constant* Generator::defaultValue(const Type* type)
         return llvm::ConstantInt::get(llvm, static_cast<uint64_t>(type->low), type->isSigned);
     case TypeKind::record: {
         auto structure = llvm::cast<llvm::StructType>(llvm);
+        if (type->record->isUnion) {
+            return llvm::Constant::getNullValue(structure);
+        }
         std::vector<llvm::Constant*> fields;
         for (llvm::Type* element : structure->elements()) {
             fields.push_back(llvm::Constant::getNullValue(element));

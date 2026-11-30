@@ -15,6 +15,13 @@ struct LinkJob {
     // Otherwise a freestanding image entered at this symbol.
     std::string entrySymbol;
     bool uefi = false;
+    // A hosted program for the GUI subsystem (no console window).
+    bool windowsSubsystem = false;
+    // `bobc --dll`: a DLL entered at bobDllMain, exporting these C symbols, with its
+    // import library written to `importLibrary`.
+    bool dll = false;
+    std::vector<std::string> exports;
+    std::string importLibrary;
 
     std::vector<std::string> buildArguments(const ToolchainPaths& paths) const;
 };

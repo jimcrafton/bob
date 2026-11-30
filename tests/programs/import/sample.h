@@ -49,6 +49,19 @@ typedef union tagVALUE {
     double real;
 } VALUE;
 
+/* Shaped like LARGE_INTEGER: a nameless struct, its named twin, and the whole. */
+typedef union _QUAD {
+    struct {
+        DWORD LowPart;
+        long HighPart;
+    };
+    struct {
+        DWORD LowPart;
+        long HighPart;
+    } u;
+    long long QuadPart;
+} QUAD;
+
 typedef struct tagFLAGS {
     unsigned int ready : 1;
     unsigned int count : 7;

@@ -8,7 +8,7 @@ program largeArrays, 0.1.0
     class Holder {
         private { data: array of: uint8 by: [0 to: 65535]; }
         msg poke { data at: 65535 put: 5; }
-        msg peek -> int32 { return (data at: 65535) asInt32; }
+        msg peek -> int32 { return data at: 65535; }
     }
 
     extends largeArrays {

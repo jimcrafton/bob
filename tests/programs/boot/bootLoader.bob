@@ -197,7 +197,7 @@ program bootLoader, 0.1.0
             using.allocatePages ifNotNil: { [allocate]
                 status := allocate value: (at = 0 ifTrue: { anyPages } ifFalse: { atAddress }) value: loaderData value: count value: found address;
             };
-            return status = 0 ifTrue: { found } ifFalse: { 0u64 };
+            return status = 0 ifTrue: { found } ifFalse: { 0 };
         }
 
         @[static, unsafe] msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] -> uint64 {
@@ -207,7 +207,7 @@ program bootLoader, 0.1.0
             using.handleProtocol ifNotNil: { [handle]
                 status := handle value: on value: id address value: found address;
             };
-            return status = 0 ifTrue: { found } ifFalse: { 0u64 };
+            return status = 0 ifTrue: { found } ifFalse: { 0 };
         }
 
         # Reads the whole file `name` from the root of the device the loader came from
@@ -229,7 +229,7 @@ program bootLoader, 0.1.0
             text := self pages: 1 at: 0 using: using;
             index: uint64 := 0;
             for b in name bytes {
-                Bytes at: text + index * 2 put: b asUInt64 width: 2;
+                Bytes at: text + index * 2 put: b width: 2;
                 index := index + 1;
             }
             Bytes at: text + index * 2 put: 0 width: 2;
@@ -253,7 +253,7 @@ program bootLoader, 0.1.0
             handle.read ifNotNil: { [read] status := read value: file value: got address value: buffer; };
             handle.close ifNotNil: { [close] status := close value: file; };
             size contents: got;
-            return got = length ifTrue: { buffer } ifFalse: { 0u64 };
+            return got = length ifTrue: { buffer } ifFalse: { 0 };
         }
 
         # Lays the PE image in `file` out in fresh pages and relocates it there: answers

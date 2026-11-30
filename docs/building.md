@@ -54,6 +54,10 @@ bobc --explain-dispatch prog.bob   # also report how each send and block is comp
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
 bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)
+bobc win32.bob                     # → win32.lib + win32.bobi, and user32.lib … from the .def files it links
+bobc app.bob user32.def           # make user32.lib from a .def and link it
+bobc --subsystem=windows hello.bob # a GUI program: no console window (examples/win32)
+bobc --dll mathlib.bob             # a lib as mathlib.dll + mathlib.lib + mathlib.h (C exports)
 bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on at -O0, off otherwise)
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native

@@ -21,6 +21,8 @@ public:
     std::optional<std::string> resolve(ToolchainPaths& paths) const;
 
     static std::optional<std::string> findSdkKernel32(const std::string& sdkLibPath);
+    // `user32.lib` …: in --sdk-lib-path, else the newest Windows SDK's um/x64.
+    static std::optional<std::string> findSdkLibrary(const std::string& fileName, const std::string& sdkLibPath);
 
 private:
     std::optional<std::string> findLinker() const;

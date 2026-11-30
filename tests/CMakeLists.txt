@@ -37,12 +37,17 @@ target_compile_options(bobTests PRIVATE /wd4702)
 add_library(bobTestAsm OBJECT programs/asm/addTwo.asm)
 # Enters @[interrupt] stubs from user mode with a fake CPU frame (design §6.8).
 add_library(bobTestInterruptAsm OBJECT programs/asm/raiseInterrupt.asm)
+# Checks that a DLL's generated C header compiles (optional: empty when there's no clang).
+find_program(BOB_TEST_CLANG clang HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+if(NOT BOB_TEST_CLANG)
+    set(BOB_TEST_CLANG "")
+endif()
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
     BOB_TEST_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
-    BOB_TEST_DLLTOOL="${BOB_LLVM_DLLTOOL}"
+    BOB_TEST_CLANG="${BOB_TEST_CLANG}"
 )
 add_dependencies(bobTests bobrt bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
 # Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.

@@ -37,11 +37,33 @@ struct Aggregate {
 Aggregate recordLayout(const RecordInfo* record, size_t upTo, uint64_t* offset)
 {
     Aggregate layout;
+    if (record->isUnion) {
+        for (const FieldInfo& field : record->fields) {
+            layout.size = std::max(layout.size, sizeOf(field.type));
+            layout.alignment = std::max(layout.alignment, alignmentOf(field.type));
+        }
+        layout.alignment = std::max(layout.alignment, record->align);
+        if (offset != nullptr) {
+            *offset = 0;
+        }
+        return layout;
+    }
+    uint64_t unitOffset = 0;
     for (size_t i = 0; i < record->fields.size(); ++i) {
         const FieldInfo& field = record->fields[i];
+        // A bit-field in the previous one's unit takes no space of its own (MSVC layout).
+        if (field.continuesUnit) {
+            if (i == upTo && offset != nullptr) {
+                *offset = unitOffset;
+            }
+            continue;
+        }
         uint64_t natural = record->packed ? 1 : alignmentOf(field.type);
         uint64_t alignment = std::max(natural, field.align);
-        layout.add(sizeOf(field.type), alignment, alignment == 1, i == upTo ? offset : nullptr);
+        layout.add(sizeOf(field.type), alignment, alignment == 1, &unitOffset);
+        if (i == upTo && offset != nullptr) {
+            *offset = unitOffset;
+        }
     }
     layout.alignment = std::max(layout.alignment, record->align);
     return layout;

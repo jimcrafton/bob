@@ -38,11 +38,14 @@ struct BobMethodEntry {
 struct BobMethodCache;
 
 // One per protocol, emitted by every module that uses it as a link-once global,
-// so its address is its identity program-wide (like selectors).
+// so its address is its identity within an image (like selectors). Images that share
+// a runtime (bob DLLs) each have a copy, which `qualifiedName` matches up.
 struct BobProtocol {
     const char* name;
     // Witness slots: refined protocols' messages first, then the protocol's own.
     uint64_t messageCount;
+    // "unit.Name".
+    const char* qualifiedName;
 };
 
 // A class's witness table for one protocol it conforms to (directly, through

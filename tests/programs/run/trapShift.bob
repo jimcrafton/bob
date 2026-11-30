@@ -8,7 +8,7 @@ program trapShift, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            v := self shift: 1u32 by: 32;
+            v := self shift: 1 by: 32;
             return v asInt32;
         }
     }

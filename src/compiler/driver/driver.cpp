@@ -6,6 +6,7 @@
 #include "compiletime/evaluator.h"
 #include "explainDispatch.h"
 #include "lint/lint.h"
+#include "driver/importLibrary.h"
 #include "driver/linker.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
@@ -21,9 +22,120 @@
 #include <llvm/Support/Path.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <functional>
+#include <map>
 
 namespace bob::driver {
+
+namespace {
+
+std::string directoryOf(const std::string& path)
+{
+    llvm::SmallString<260> directory(path);
+    llvm::sys::path::remove_filename(directory);
+    return directory.empty() ? "." : std::string(directory);
+}
+
+std::string joined(const std::string& directory, const std::string& file)
+{
+    llvm::SmallString<260> path(directory);
+    llvm::sys::path::append(path, file);
+    return std::string(path);
+}
+
+}
+
+std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, const std::string& outputPath, bool isModule,
+                                                sema::SemanticModel* model, std::vector<std::string>& libraries)
+{
+    std::string outputDirectory = directoryOf(outputPath);
+    std::string sourceDirectory = directoryOf(options.inputPath);
+    std::map<std::string, std::string> made;  // library name -> the .lib made this run
+    auto make = [&](const std::string& def, const std::string& name) -> std::optional<std::string> {
+        std::string lib = joined(outputDirectory, name + ".lib");
+        if (std::optional<std::string> error = writeImportLibrary(def, lib)) {
+            return error;
+        }
+        if (options.verbose) {
+            err_ << "bobc: wrote the import library " << lib << " from " << def << "\n";
+        }
+        made[name] = lib;
+        return std::nullopt;
+    };
+    auto add = [&](const std::string& lib) {
+        if (std::find(libraries.begin(), libraries.end(), lib) == libraries.end()) {
+            libraries.push_back(lib);
+        }
+    };
+
+    for (const std::string& def : options.defInputs) {
+        std::string name = std::string(llvm::sys::path::stem(def));
+        if (std::optional<std::string> error = make(def, name)) {
+            return error;
+        }
+        add(made[name]);
+        if (isModule && model != nullptr && std::find(model->links.begin(), model->links.end(), name) == model->links.end()) {
+            model->links.push_back(name);
+        }
+    }
+    if (model == nullptr) {
+        return std::nullopt;
+    }
+
+    // A name's library: made this run; a .def beside the source, made fresh; else a .lib in
+    // `directories` (an imported module's own directory first), then the Windows SDK.
+    auto find = [&](const std::string& name, const std::vector<std::string>& directories, const std::string& who) -> std::optional<std::string> {
+        if (auto it = made.find(name); it != made.end()) {
+            add(it->second);
+            return std::nullopt;
+        }
+        std::string def = joined(sourceDirectory, name + ".def");
+        if (who.empty() && llvm::sys::fs::exists(def)) {
+            if (std::optional<std::string> error = make(def, name)) {
+                return error;
+            }
+            add(made[name]);
+            return std::nullopt;
+        }
+        std::string searched;
+        for (const std::string& directory : directories) {
+            std::string lib = joined(directory, name + ".lib");
+            if (llvm::sys::fs::exists(lib)) {
+                add(lib);
+                return std::nullopt;
+            }
+            searched += (searched.empty() ? "" : ", ") + directory;
+        }
+        if (std::optional<std::string> sdk = Toolchain::findSdkLibrary(name + ".lib", options.sdkLibPath)) {
+            add(*sdk);
+            return std::nullopt;
+        }
+        return (who.empty() ? std::string("this unit") : "module '" + who + "'") + " links '" + name + "', but there's no " + name + ".def next to " +
+               (who.empty() ? options.inputPath : "it") + ", no " + name + ".lib in " + searched +
+               ", and none in the Windows SDK (pass the .def or .lib, or --sdk-lib-path=)";
+    };
+    std::vector<std::string> directories = {sourceDirectory};
+    directories.insert(directories.end(), options.modulePaths.begin(), options.modulePaths.end());
+    for (const std::string& name : model->links) {
+        if (std::optional<std::string> error = find(name, directories, "")) {
+            return error;
+        }
+    }
+    if (isModule) {
+        return std::nullopt;
+    }
+    for (const auto& imported : model->modules) {
+        std::vector<std::string> moduleDirectories = {directoryOf(imported->interfacePath)};
+        moduleDirectories.insert(moduleDirectories.end(), directories.begin(), directories.end());
+        for (const std::string& name : imported->links) {
+            if (std::optional<std::string> error = find(name, moduleDirectories, imported->name)) {
+                return error;
+            }
+        }
+    }
+    return std::nullopt;
+}
 
 Driver::Driver(llvm::raw_ostream& out, llvm::raw_ostream& err) : out_(out), err_(err)
 {
@@ -59,7 +171,14 @@ int Driver::run(const DriverOptions& options)
     if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch) {
         return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch and --syntax-only apply to .bob input only");
     }
-    return produceOutput(options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, objectPath, options.optLevel); });
+    std::vector<std::string> libraries;
+    if (!options.compileOnly) {
+        if (std::optional<std::string> error = resolveLinks(options, defaultOutputPath(options), false, nullptr, libraries)) {
+            return fail(*error);
+        }
+    }
+    return produceOutput(
+        options, [&](const std::string& objectPath) { return emitObjectFromIrFile(options.inputPath, objectPath, options.optLevel); }, libraries);
 }
 
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
@@ -157,6 +276,20 @@ int Driver::runBobSource(const DriverOptions& options)
     if (!isModule && parsed.unit->unitKind != ast::UnitKind::program && !options.compileOnly && !options.dumpLlvm) {
         return fail("only a 'program', 'module' or 'lib' unit can be built; compile fragments with -c");
     }
+    if (options.dll && !isModule) {
+        return fail("--dll builds a 'lib' or 'module' unit into a DLL; '" + parsed.unit->name + "' is a program");
+    }
+    // A DLL links like a program: its own libraries and its imports' (design §6.9).
+    bool linksLikeProgram = !isModule || options.dll;
+    std::vector<std::string> linkLibraries;
+    if (!options.dumpLlvm && (isModule || !options.compileOnly)) {
+        std::string outputPath = linksLikeProgram             ? defaultOutputPath(options)
+                                 : !options.outputPath.empty() ? options.outputPath
+                                                               : replaceExtension(options.inputPath, options.compileOnly ? ".obj" : ".lib");
+        if (std::optional<std::string> error = resolveLinks(options, outputPath, !linksLikeProgram, &model, linkLibraries)) {
+            return fail(*error);
+        }
+    }
 
     std::string layoutError;
     std::string dataLayout = targetDataLayout(layoutError);
@@ -173,10 +306,10 @@ int Driver::runBobSource(const DriverOptions& options)
         return 0;
     }
     auto emit = [&](const std::string& objectPath) { return emitObjectFile(*module, objectPath, options.optLevel); };
-    if (isModule) {
+    if (isModule && !options.dll) {
         return buildModule(options, parsed.unit, model, emit);
     }
-    // A program links the code of every module it imported (directly or not).
+    // A program (or DLL) links the code of every module it imported (directly or not).
     std::vector<std::string> libraries;
     for (const auto& imported : model.modules) {
         if (imported->libraryPath.empty()) {
@@ -185,7 +318,34 @@ int Driver::runBobSource(const DriverOptions& options)
         }
         libraries.push_back(imported->libraryPath);
     }
-    return produceOutput(options, emit, libraries);
+    libraries.insert(libraries.end(), linkLibraries.begin(), linkLibraries.end());
+    if (!options.dll) {
+        return produceOutput(options, emit, libraries);
+    }
+
+    std::vector<std::string> exports = sema::cExports(model);
+    if (exports.empty()) {
+        return fail("a DLL exports its @[extern: \"C\"] messages that have bodies, and '" + parsed.unit->name + "' has none");
+    }
+    std::string dllPath = defaultOutputPath(options);
+    std::string headerPath = replaceExtension(dllPath, ".h");
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream header(headerPath, ec);
+        if (ec) {
+            return fail("cannot write '" + headerPath + "': " + ec.message());
+        }
+        header << sema::writeCHeader(parsed.unit, model);
+    }
+    int result = produceOutput(options, emit, libraries, [&](LinkJob& job) {
+        job.dll = true;
+        job.exports = exports;
+        job.importLibrary = replaceExtension(dllPath, ".lib");
+    });
+    if (result == 0 && options.verbose) {
+        err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
+    }
+    return result;
 }
 
 // A module or lib: its code as a static library (or, with -c, an object file),
@@ -240,7 +400,7 @@ int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, con
 }
 
 int Driver::produceOutput(const DriverOptions& options, const std::function<std::optional<std::string>(const std::string&)>& emitObject,
-                          const std::vector<std::string>& libraries)
+                          const std::vector<std::string>& libraries, const std::function<void(LinkJob&)>& configure)
 {
     std::string outputPath = defaultOutputPath(options);
     if (options.compileOnly) {
@@ -277,6 +437,10 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         job.outputPath = outputPath;
         job.entrySymbol = isFreestanding(options) ? options.entrySymbol : "";
         job.uefi = options.profile == Profile::uefi;
+        job.windowsSubsystem = options.windowsSubsystem;
+        if (configure) {
+            configure(job);
+        }
         std::string commandLine;
         std::optional<std::string> linkError = runLink(job, paths, &commandLine);
         if (options.verbose) {

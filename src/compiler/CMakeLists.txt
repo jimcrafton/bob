@@ -22,6 +22,7 @@ add_library(bobCompiler STATIC
     compiletime/evaluator.cpp
     driver/driver.cpp
     driver/driverOptions.cpp
+    driver/importLibrary.cpp
     driver/linker.cpp
     driver/objectEmitter.cpp
     driver/toolchain.cpp

@@ -94,9 +94,9 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
 1. role: `static compiletime constant async interrupt deferred protocol default private shareable opaque alias`;
-2. C: `extern symbol strings links`;
+2. C: `extern symbol strings variadic links`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
-4. layout: `packed align volatile`;
+4. layout: `union packed align bits volatile`;
 5. checking and compiling: `keeps fails abiFails contract contractFrame reflect overflow contracts unsafe`.
 
 Unknown names go last, in the order written.

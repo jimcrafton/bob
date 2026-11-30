@@ -27,9 +27,10 @@ CPassing Generator::cPassing(const Type* type)
     return {CPassing::Kind::direct, llvmType(type)};
 }
 
-CSignature Generator::cSignature(const std::vector<const Type*>& params, const Type* result)
+CSignature Generator::cSignature(const std::vector<const Type*>& params, const Type* result, int fixed)
 {
     CSignature signature;
+    signature.fixed = fixed;
     signature.paramTypes = params;
     signature.resultType = result;
     std::vector<llvm::Type*> types;
@@ -44,11 +45,13 @@ CSignature Generator::cSignature(const std::vector<const Type*>& params, const T
             returnType = signature.result.type;
         }
     }
-    for (const Type* param : params) {
-        signature.params.push_back(cPassing(param));
-        types.push_back(signature.params.back().type);
+    for (size_t i = 0; i < params.size(); ++i) {
+        signature.params.push_back(cPassing(params[i]));
+        if (fixed < 0 || i < static_cast<size_t>(fixed)) {
+            types.push_back(signature.params.back().type);
+        }
     }
-    signature.type = llvm::FunctionType::get(returnType, types, false);
+    signature.type = llvm::FunctionType::get(returnType, types, fixed >= 0);
     return signature;
 }
 
@@ -66,7 +69,8 @@ void addCAttributes(Target* target, const CSignature& signature, llvm::LLVMConte
     else if (signature.resultType->kind == TypeKind::boolType) {
         target->addRetAttr(llvm::Attribute::ZExt);
     }
-    for (size_t i = 0; i < signature.paramTypes.size(); ++i) {
+    size_t named = signature.fixed < 0 ? signature.paramTypes.size() : static_cast<size_t>(signature.fixed);
+    for (size_t i = 0; i < named; ++i) {
         if (sema::canonical(signature.paramTypes[i])->kind == TypeKind::boolType) {
             target->addParamAttr(static_cast<unsigned>(i) + offset, llvm::Attribute::ZExt);
         }
@@ -116,6 +120,20 @@ llvm::Value* Generator::fromC(llvm::Value* value, const Type* type, const CPassi
     return value;
 }
 
+// C's default argument promotions, for a variadic argument.
+llvm::Value* Generator::promoteVariadic(llvm::Value* value, const Type* type)
+{
+    const Type* t = sema::canonical(type);
+    if (t->kind == TypeKind::real && t->bits == 32) {
+        return builder_.CreateFPExt(value, builder_.getDoubleTy());
+    }
+    if (value->getType()->isIntegerTy() && value->getType()->getIntegerBitWidth() < 32) {
+        bool isSigned = (t->kind == TypeKind::integer || t->kind == TypeKind::enumType) && t->isSigned;
+        return builder_.CreateIntCast(value, builder_.getInt32Ty(), isSigned);
+    }
+    return value;
+}
+
 llvm::Value* Generator::emitCCall(llvm::Value* callee, const CSignature& signature, const std::vector<llvm::Value*>& args)
 {
     std::vector<llvm::Value*> cArgs;
@@ -125,7 +143,11 @@ llvm::Value* Generator::emitCCall(llvm::Value* callee, const CSignature& signatu
         cArgs.push_back(result);
     }
     for (size_t i = 0; i < args.size(); ++i) {
-        cArgs.push_back(toC(args[i], signature.paramTypes[i], signature.params[i]));
+        llvm::Value* argument = toC(args[i], signature.paramTypes[i], signature.params[i]);
+        if (signature.fixed >= 0 && i >= static_cast<size_t>(signature.fixed)) {
+            argument = promoteVariadic(argument, signature.paramTypes[i]);
+        }
+        cArgs.push_back(argument);
     }
     llvm::CallInst* call = builder_.CreateCall(signature.type, callee, cArgs);
     applyCAttributes(call, signature);
@@ -215,7 +237,7 @@ void Generator::emitExternImport(const sema::MessageInfo* message)
     wrapper->addFnAttr(llvm::Attribute::AlwaysInline);
     function_ = wrapper;
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", wrapper));
-    CSignature signature = cSignature(paramTypesOf(message), message->returnType);
+    CSignature signature = cSignature(paramTypesOf(message), message->returnType, message->cVariadicFixed);
     std::vector<llvm::Value*> args;
     std::vector<std::pair<llvm::Value*, llvm::Value*>> temporaries;
     for (size_t i = 0; i < message->params.size(); ++i) {

@@ -20,6 +20,7 @@
 
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace bob::compiletime {
@@ -106,6 +107,53 @@ private:
     std::set<std::string> imports_;
 };
 
+// A bare literal (`@[constant] WM_PAINT := 15;`) is its own value, so it needs no JIT
+// run. Generated bindings have hundreds of these, and each run compiles the whole unit.
+// The bits are laid out as readValue would read them back.
+std::optional<ConstValue> literalValue(const ast::Node* node, const Type* type)
+{
+    if (node == nullptr || type == nullptr) {
+        return std::nullopt;
+    }
+    const Type* target = sema::canonical(type);
+    ConstValue value;
+    value.type = target;
+    if (auto integer = ast::nodeCast<ast::IntegerLiteral>(node)) {
+        if (target->kind == TypeKind::integer) {
+            value.bits = integer->negative ? 0 - integer->value : integer->value;
+            if (target->bits < 64) {
+                value.bits &= (uint64_t{1} << target->bits) - 1;
+            }
+            return value;
+        }
+        if (target->kind == TypeKind::real) {
+            value.real = integer->negative ? -static_cast<double>(integer->value) : static_cast<double>(integer->value);
+            if (target->bits == 32) {
+                value.real = static_cast<float>(value.real);
+            }
+            return value;
+        }
+        return std::nullopt;
+    }
+    if (auto real = ast::nodeCast<ast::RealLiteral>(node); real != nullptr && target->kind == TypeKind::real) {
+        value.real = target->bits == 32 ? static_cast<double>(static_cast<float>(real->value)) : real->value;
+        return value;
+    }
+    if (auto boolean = ast::nodeCast<ast::BoolLiteral>(node); boolean != nullptr && target->kind == TypeKind::boolType) {
+        value.bits = boolean->value ? 1 : 0;
+        return value;
+    }
+    if (auto character = ast::nodeCast<ast::CharLiteral>(node); character != nullptr && target->kind == TypeKind::character) {
+        value.bits = character->codepoint;
+        return value;
+    }
+    if (auto text = ast::nodeCast<ast::StringLiteral>(node); text != nullptr && target->kind == TypeKind::string) {
+        value.text = text->value;
+        return value;
+    }
+    return std::nullopt;
+}
+
 // Reads a value of `type` that generated code stored at `address` (host memory,
 // laid out as on the target: both are x64 Windows).
 ConstValue readValue(const uint8_t* address, const Type* type)
@@ -142,7 +190,17 @@ ConstValue readValue(const uint8_t* address, const Type* type)
     }
     case TypeKind::record:
         for (size_t i = 0; i < type->record->fields.size(); ++i) {
-            value.elements.push_back(readValue(address + sema::fieldOffset(type->record, i), type->record->fields[i].type));
+            const sema::FieldInfo& field = type->record->fields[i];
+            ConstValue element = readValue(address + sema::fieldOffset(type->record, i), field.type);
+            if (field.bitWidth != 0) {
+                // The unit's bits for this field, sign-extended as the type says, kept to its width.
+                unsigned total = sema::canonical(field.type)->bits;
+                uint64_t up = element.bits << (64 - field.bitOffset - field.bitWidth);
+                uint64_t down = sema::canonical(field.type)->isSigned ? static_cast<uint64_t>(static_cast<int64_t>(up) >> (64 - field.bitWidth))
+                                                                       : up >> (64 - field.bitWidth);
+                element.bits = total < 64 ? down & ((uint64_t{1} << total) - 1) : down;
+            }
+            value.elements.push_back(std::move(element));
         }
         break;
     case TypeKind::fixedArray:
@@ -316,6 +374,13 @@ private:
 
     bool execute(CompileTimeItem* item)
     {
+        if (item->kind != CompileTimeItem::Kind::block) {
+            if (std::optional<ConstValue> literal = literalValue(item->code, item->type)) {
+                model_.constValues.push_back(std::make_unique<ConstValue>(std::move(*literal)));
+                item->value = model_.constValues.back().get();
+                return true;
+            }
+        }
         auto jit = llvm::orc::LLJITBuilder().create();
         if (!jit) {
             return fail(item, llvm::toString(jit.takeError()));

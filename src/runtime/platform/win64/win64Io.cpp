@@ -186,6 +186,34 @@ int64_t platformMonotonicNanoseconds()
     return (ticks / perSecond) * 1000000000 + (ticks % perSecond) * 1000000000 / perSecond;
 }
 
+void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* error)
+{
+    wchar_t stackPath[MAX_PATH + 1];
+    int wideCount = pathCount > 32767 ? 0
+                                      : MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, reinterpret_cast<const char*>(path),
+                                                            static_cast<int>(pathCount), nullptr, 0);
+    if (wideCount <= 0) {
+        fail(error, IoError::notFound);
+        return nullptr;
+    }
+    wchar_t* wide = wideCount < MAX_PATH ? stackPath : static_cast<wchar_t*>(platformAllocate((static_cast<uint64_t>(wideCount) + 1) * sizeof(wchar_t)));
+    if (wide == nullptr) {
+        fail(error, IoError::other);
+        return nullptr;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(path), static_cast<int>(pathCount), wide, wideCount);
+    wide[wideCount] = 0;
+    HMODULE module = LoadLibraryW(wide);
+    if (module == nullptr) {
+        DWORD code = GetLastError();
+        fail(error, code == ERROR_MOD_NOT_FOUND || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? IoError::notFound : IoError::other);
+    }
+    if (wide != stackPath) {
+        platformFree(wide);
+    }
+    return module;
+}
+
 int64_t platformWallNanoseconds()
 {
     FILETIME time;

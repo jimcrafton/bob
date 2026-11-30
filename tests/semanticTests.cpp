@@ -1823,12 +1823,102 @@ TEST(Semantic, FailureRules)
          "only protocol messages declare '@[fails: T]'"},
         {"return 0;", "", "@[protocol] class P { @[fails: [array of: int32]] msg m; }", "sema.invalidAttribute", "names the error type"},
         {"return self f: 1 ifFailed: { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
+        {"return 0;", "", "class A { msg load: n:int32 ifFailed: b:{ -> int32 } -> int32 { return n; } }", "sema.ifFailedSelector",
+         "sends this message instead of handling the failure of 'load:'"},
+        {"s: S; x := s hits; x add: 1; return 0;", "", "class S { public { @[atomic] hits: int64 := 0; } }", "sema.unknownMessage",
+         "'int64' doesn't understand 'add:'"},
     };
     for (const Case& c : cases) {
         auto a = analyzeMain(c.body, c.messages, c.items);
         EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
     }
+}
+
+TEST(Semantic, UnionRules)
+{
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const char* quad = "record Parts { low: uint32; high: int32; }\n@[union] record Quad { parts: Parts; whole: int64; }\n";
+    const Case cases[] = {
+        {"q: Quad; x := q.whole; return 0;", quad, "sema.unsafeRequired", "reading '.whole' of the @[union] 'Quad'"},
+        {"q: Quad; x := q.parts.low; return 0;", quad, "sema.unsafeRequired", "reading '.parts' of the @[union] 'Quad'"},
+        {"q: Quad; q.parts.low := q.parts.low + 1; return 0;", quad, "sema.unsafeRequired", "reading '.parts'"},
+        {"q := Quad parts: (Parts low: 1 high: 2) whole: 3; return 0;", quad, "sema.unknownMessage",
+         "created from one of its fields, the rest of its bytes zero: 'Quad parts: …'"},
+        {"return 0;", "@[union, packed] record U { a: int32; }", "sema.invalidAttribute", "can't be @[packed]"},
+        {"return 0;", "@[union] record U { @[align: 8] a: int32; }", "sema.invalidAttribute", "put '@[align:]' on the union itself"},
+        {"return 0;", "@[union] record U { }", "sema.invalidAttribute", "needs at least one field"},
+        {"return 0;", "record P { a: int32; }\n@[union] record U inherits P { b: int64; }", "sema.invalidBase", "can't inherit"},
+        {"return 0;", "@[union] record U { a: int32; }\nrecord R inherits U { b: int64; }", "sema.invalidBase", "embed it as a field"},
+        {"return 0;", "@[union] record U { a: int32; }\nextends U { msg f -> int32 { return 1; } }", "sema.cannotExtend", "takes no messages"},
+        {"return 0;", "@[union] record U { a: int32; }\n@[constant] K := U a: 1;", "sema.notEmbeddable", "is or holds a @[union]"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+
+    // Writing needs no unsafe, at any depth, and neither does creating one.
+    auto writes = analyzeMain("q: Quad; q.whole := 5; q.parts.high := -1; r := Quad whole: 7; return 0;", "", quad);
+    EXPECT_EQ(writes->diagnostics.errorCount(), 0u) << writes->text();
+    auto unsafeRead = analyzeMain("q: Quad; x := @[unsafe] (q.parts.low); return 0;", "", quad);
+    EXPECT_EQ(unsafeRead->diagnostics.errorCount(), 0u) << unsafeRead->text();
+}
+
+TEST(Semantic, BitFieldRules)
+{
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const char* flags = "record Flags { @[bits: 3] ready: uint32; @[bits: 5] mode: int8; }\n";
+    const Case cases[] = {
+        {"f: Flags; f.ready := 8; return 0;", flags, "sema.literalOutOfRange", "'ready' is a 3-bit field, so it holds 0 to 7"},
+        {"f: Flags; f.mode := -17; return 0;", flags, "sema.literalOutOfRange", "holds -16 to 15"},
+        {"f := Flags ready: 9 mode: 0; return 0;", flags, "sema.literalOutOfRange", "holds 0 to 7"},
+        {"f: Flags; p := @[unsafe] (f.ready address); return 0;", flags, "sema.bitFieldAddress", "is a bit-field, part of a byte"},
+        {"return 0;", "record R { @[bits: 3] b: bool; }", "sema.invalidAttribute", "a bit-field holds an integer"},
+        {"return 0;", "record R { @[bits: 33] b: uint32; }", "sema.invalidAttribute", "takes a width from 1 to 32"},
+        {"return 0;", "record R { @[bits: 0] b: uint32; }", "sema.invalidAttribute", "takes a width from 1 to 32"},
+        {"return 0;", "@[union] record U { @[bits: 3] b: uint32; }", "sema.invalidAttribute", "bit-fields in a @[union]"},
+        {"return 0;", "record R { @[bits: 3, align: 4] b: uint32; }", "sema.invalidAttribute", "can't be combined"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+    auto fits = analyzeMain("f: Flags; f.ready := 7; f.mode := -16; g := Flags ready: 0 mode: 15; return 0;", "", flags);
+    EXPECT_EQ(fits->diagnostics.errorCount(), 0u) << fits->text();
+}
+
+TEST(Semantic, VariadicImports)
+{
+    struct Case {
+        const char* items;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"class C { @[extern: \"C\", variadic: 3] msg f: a:int32 b:int32 -> int32; }", "from 0 to 2 here"},
+        {"class C { @[extern: \"C\", variadic: x] msg f: a:int32 -> int32; }", "from 0 to 1 here"},
+        {"class C { @[extern: \"C\", variadic: 1] msg f: a:int32 -> int32 { return a; } }", "can't take variadic arguments"},
+        {"class C { @[static, variadic: 1] msg f: a:int32 -> int32 { return a; } }", "goes with '@[extern: \"C\"]'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", "", c.items);
+        EXPECT_TRUE(a->hasCode("sema.invalidAttribute")) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+    }
+    auto ok = analyzeMain("return 0;", "", "class C { @[extern: \"C\", variadic: 1] msg f: a:int32 b:real32 -> int32; }");
+    EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << ok->text();
 }
 
 TEST(Semantic, ContractRules)

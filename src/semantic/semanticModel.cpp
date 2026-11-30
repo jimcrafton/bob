@@ -80,6 +80,9 @@ std::string RecordInfo::constructorSelector() const
     std::string selector;
     for (const FieldInfo& info : fields) {
         selector += info.name + ":";
+        if (isUnion) {
+            break;
+        }
     }
     return selector;
 }

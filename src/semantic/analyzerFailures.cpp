@@ -328,6 +328,18 @@ const Type* Analyzer::checkCombinedIfFailed(const Node* send, const std::string&
     return checkHandledSend(send, arguments.back(), prefix, [&]() { return checkSend(prefix, head); });
 }
 
+void Analyzer::warnIfFailedSelector(const MessageDecl* decl)
+{
+    if (importing() || !endsWithIfFailed(decl->selector)) {
+        return;
+    }
+    std::string prefix = decl->selector.substr(0, decl->selector.size() - std::string("ifFailed:").size());
+    diagnostics_.warning(decl->selectorRange, "sema.ifFailedSelector",
+                         "'" + decl->selector + "' ends in 'ifFailed:', so 'x " + prefix + " … ifFailed: { … }' sends this message instead of "
+                         "handling the failure of '" + prefix + "', and adding it changes what such sends already mean; pick a selector "
+                         "that doesn't end in 'ifFailed:'");
+}
+
 void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result)
 {
     auto literal = nodeCast<BlockLiteral>(argument);

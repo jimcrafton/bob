@@ -13,6 +13,8 @@ const char* const consoleMessages = "print:, printLine:, error:, readLine, write
 const char* const clockMessages = "nanoseconds, wallNanoseconds and nanosecondsToRun:";
 const char* const fileClassMessages = "readText:, readBytes:, write:to: and open:mode:";
 const char* const fileMessages = "readInto:, write:, seek:, size, isOpen and close";
+const char* const libraryClassMessages = "load:";
+const char* const libraryMessages = "classesImplementing:";
 
 bool endsWithIfFailed(const std::string& selector)
 {
@@ -52,7 +54,11 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
     bool isFile = name == "File";
     bool isError = name == "IoError";
     bool isMode = name == "FileMode";
-    if (!isFile && !isError && !isMode) {
+    bool isLibrary = name == "Library";
+    if (!isFile && !isError && !isMode && !isLibrary) {
+        return;
+    }
+    if (isLibrary && model_.libraryClass != nullptr) {
         return;
     }
     if ((isFile && model_.fileClass != nullptr) || (isError && model_.ioErrorEnum != nullptr) || (isMode && model_.fileModeEnum != nullptr)) {
@@ -68,6 +74,17 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
     }
     if (isMode) {
         model_.fileModeEnum = builtinEnum("FileMode", abi::fileModeNames, std::size(abi::fileModeNames));
+        return;
+    }
+    if (isLibrary) {
+        if (options_.freestanding && where != nullptr) {
+            error(where, "sema.platformHosted", "'Library' loads DLLs through the operating system; a freestanding program has none");
+        }
+        ClassInfo* library = synthesizeMetaClass("Library", {{"handle", types_.int64()}});
+        library->fields[0].isPublic = false;
+        library->reflectLevel = ReflectLevel::none;
+        model_.libraryClass = library;
+        ensureIoType("IoError", nullptr);
         return;
     }
     if (options_.freestanding && where != nullptr) {
@@ -157,6 +174,64 @@ const Type* Analyzer::checkFileKeyword(const KeywordSend* send, const Type* oper
     return result;
 }
 
+// `Library load: "plugin.dll"` and `library classesImplementing: Plugin` (design §6.9):
+// loading a bob DLL at run time and finding its classes through a protocol. Loading
+// acts through reflection (the classes are only known by what they conform to).
+const Type* Analyzer::checkLibraryKeyword(const KeywordSend* send, const Type* receiver)
+{
+    if (model_.libraryClass == nullptr) {
+        return nullptr;
+    }
+    const Type* library = model_.libraryClass->type;
+    bool classSide = receiver->kind == TypeKind::meta && receiver->instance == library;
+    bool instance = canonical(receiver) == library;
+    if (!classSide && !instance) {
+        return nullptr;
+    }
+    std::string selector = send->selector;
+    std::vector<Node*> args = send->arguments;
+    const Node* handler = nullptr;
+    if (classSide && selector == "load:ifFailed:") {
+        selector = "load:";
+        handler = args.back();
+        args.pop_back();
+    }
+    SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
+    if (classSide && selector == "load:") {
+        auto checkLoad = [&]() -> const Type* {
+            checkArgument(args[0], types_.string());
+            if (!noteInvokeUse(send, "'Library load:'")) {
+                return types_.error();
+            }
+            addSend(send, SendKind::ioOperation, "load:", receiver, library);
+            noteFailure(send, "load:", model_.ioErrorEnum->type);
+            return library;
+        };
+        return handler != nullptr ? checkHandledSend(send, handler, "load:", checkLoad) : checkLoad();
+    }
+    if (instance && selector == "classesImplementing:") {
+        const Type* argument = check(args[0], nullptr);
+        if (argument == types_.error()) {
+            return types_.error();
+        }
+        if (argument->kind != TypeKind::meta || argument->instance == nullptr || !isClass(argument->instance) ||
+            !argument->instance->classInfo->isProtocol) {
+            error(args[0], "sema.typeMismatch", "'classesImplementing:' takes a protocol's name, such as 'classesImplementing: Plugin'");
+            return types_.error();
+        }
+        const Type* result = types_.arrayOf(types_.classObject());
+        addSend(send, SendKind::ioOperation, "classesImplementing:", library, result);
+        model_.sends[send->id].classInfo = argument->instance->classInfo;
+        return result;
+    }
+    for (const Node* argument : args) {
+        check(argument, nullptr);
+    }
+    error(selectorRange, "sema.unknownMessage",
+          "'Library' doesn't understand '" + send->selector + "'; it understands " + (classSide ? libraryClassMessages : libraryMessages));
+    return types_.error();
+}
+
 const Type* Analyzer::checkIoUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
@@ -219,6 +294,9 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
     bool isClock = receiver->kind == TypeKind::meta && receiver->instance == types_.clock();
     bool isFileClass = receiver->kind == TypeKind::meta && model_.fileClass != nullptr && receiver->instance == model_.fileClass->type;
     bool isFile = model_.fileClass != nullptr && canonical(receiver) == model_.fileClass->type;
+    if (const Type* result = checkLibraryKeyword(send, receiver)) {
+        return result;
+    }
     if (!isConsole && !isClock && !isFileClass && !isFile) {
         return nullptr;
     }

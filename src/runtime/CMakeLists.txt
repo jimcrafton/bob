@@ -26,6 +26,7 @@ set(BOB_RUNTIME_WIN64_ABI_SOURCES
 set(BOB_RUNTIME_WIN64_SOURCES
     platform/common/pageHeap.cpp
     platform/win64/win64Console.cpp
+    platform/win64/win64Dll.cpp
     platform/win64/win64Entry.cpp
     platform/win64/win64Io.cpp
     platform/win64/win64Memory.cpp

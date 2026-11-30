@@ -72,6 +72,12 @@ int64_t platformFileOpen(const uint8_t*, uint64_t, int32_t, int32_t* error)
     return 0;
 }
 
+void* platformLoadLibrary(const uint8_t*, uint64_t, int32_t* error)
+{
+    *error = static_cast<int32_t>(abi::IoError::other);
+    return nullptr;
+}
+
 int64_t platformFileRead(int64_t, uint8_t*, uint64_t, int32_t* error)
 {
     *error = static_cast<int32_t>(abi::IoError::other);

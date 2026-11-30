@@ -55,6 +55,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "-c") {
             options.compileOnly = true;
         }
+        else if (arg == "--dll") {
+            options.dll = true;
+        }
         else if (arg == "-v" || arg == "--verbose") {
             options.verbose = true;
         }
@@ -120,6 +123,13 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
                 return std::string("--entry needs a symbol, as in --entry=kernelStart");
             }
         }
+        else if (arg.starts_with("--subsystem=")) {
+            std::string_view name = arg.substr(std::string_view("--subsystem=").size());
+            if (name != "console" && name != "windows") {
+                return "--subsystem takes console or windows, not '" + std::string(name) + "'";
+            }
+            options.windowsSubsystem = name == "windows";
+        }
         else if (takeValue(arg, "--reflect-max=", options.reflectMax)) {
             if (options.reflectMax != "none" && options.reflectMax != "identity" && options.reflectMax != "introspect" &&
                 options.reflectMax != "invoke") {
@@ -146,6 +156,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (hasExtension(arg, ".obj") || hasExtension(arg, ".lib")) {
             options.linkInputs.push_back(std::string(arg));
         }
+        else if (hasExtension(arg, ".def")) {
+            options.defInputs.push_back(std::string(arg));
+        }
         else if (options.inputPath.empty()) {
             options.inputPath = std::string(arg);
         }
@@ -158,10 +171,18 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         return std::nullopt;
     }
     if (options.inputPath.empty()) {
-        return std::string(options.linkInputs.empty() ? "no input file" : "no .bob or .ll input file to go with the .obj/.lib inputs");
+        return std::string(options.linkInputs.empty() && options.defInputs.empty() ? "no input file"
+                                                                                 : "no .bob or .ll input file to go with the .obj/.lib/.def inputs");
     }
     if (options.compileOnly && !options.linkInputs.empty()) {
         return "-c doesn't link, so it takes no .obj or .lib inputs (got '" + options.linkInputs.front() + "')";
+    }
+    if (options.dll && (options.profile != Profile::hosted || options.compileOnly)) {
+        return std::string(options.compileOnly ? "--dll links a DLL, so it can't be combined with -c"
+                                               : "--dll is for hosted code; a freestanding image isn't a Windows DLL");
+    }
+    if (options.profile != Profile::hosted && options.windowsSubsystem) {
+        return std::string("--subsystem=windows is for hosted programs; a freestanding image has no Windows subsystem");
     }
     if (options.profile == Profile::hosted && !options.entrySymbol.empty()) {
         return std::string("--entry is for --profile=freestanding; a hosted program starts at its 'main'");
@@ -188,12 +209,12 @@ std::string defaultOutputPath(const DriverOptions& options)
     if (options.compileOnly) {
         return replaceExtension(options.inputPath, ".obj");
     }
-    return replaceExtension(options.inputPath, options.profile == Profile::uefi ? ".efi" : ".exe");
+    return replaceExtension(options.inputPath, options.dll ? ".dll" : options.profile == Profile::uefi ? ".efi" : ".exe");
 }
 
 const char* driverUsage()
 {
-    return "usage: bobc [options] <input> [<file>.obj|<file>.lib ...]\n"
+    return "usage: bobc [options] <input> [<file>.obj|<file>.lib|<file>.def ...]\n"
            "\n"
            "inputs:\n"
            "  <file>.bob              bob source: a 'program' is compiled and linked into an executable;\n"
@@ -201,14 +222,19 @@ const char* driverUsage()
            "  <file>.ll               LLVM IR, compiled and linked against the bob runtime\n"
            "  <file>.obj, <file>.lib  more code to link into a program (assembled .asm, import libraries);\n"
            "                          a module's static library takes .obj files only\n"
+           "  <file>.def              a DLL's exports (bobimport writes these): bobc makes <file>.lib from it next to the\n"
+           "                          output, and links it into a program or records it in a module's interface\n"
            "\n"
            "options:\n"
            "  -o <path>               output file (default: input name with .exe/.efi/.obj)\n"
            "  -c                      compile to an object file only, do not link\n"
+           "  --dll                   build a 'lib' or 'module' as a DLL: <name>.dll exporting its @[extern: \"C\"]\n"
+           "                          messages, <name>.lib to link against it, and <name>.h declaring them for C\n"
            "  --profile=<profile>     hosted (default): a Windows console program;\n"
            "                          freestanding: no OS, the program supplies 'extends Platform' hooks;\n"
            "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"
            "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
+           "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
            "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"

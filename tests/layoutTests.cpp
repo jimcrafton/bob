@@ -49,6 +49,11 @@ TEST(Layout, MatchesTheCodeGenerator)
     record Contains { s: uint8; line: Line; spaced: Spaced; maybe: Spaced?; }
     @[align: 4096] record Page { bytes: array of: uint8 by: [0 to: 99]; }
     record Pages { first: uint8; page: Page; lines: array of: Line by: [0 to: 2]; }
+    @[union] record Overlay { mixed: Mixed; bytes: array of: uint8 by: [0 to: 30]; word: uint32; }
+    @[union, align: 32] record Wide32 { a: uint8; b: uint16; }
+    record HoldsUnions { tag: uint8; overlay: Overlay; wide: Wide32; maybe: Overlay?; }
+    record Bits { @[bits: 3] a: uint32; @[bits: 30] b: uint32; c: uint8; @[bits: 4] d: uint16; @[bits: 4] e: uint8; @[bits: 60] f: int64; }
+    @[packed] record PackedBits { a: uint8; @[bits: 12] b: uint16; @[bits: 4] c: uint16; }
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
     extends layout {
