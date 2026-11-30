@@ -1372,7 +1372,7 @@ Where it's used:
 - **Checked `+ - *`:** no `integer overflow` test when the result's range fits the operand type (`sema::cannotOverflow`). This also opens the way for LLVM: in `k := k + 1` on a `k: 0 to: 10` inside loops with constant bounds, once the addition can't overflow, LLVM counts the loops' passes and removes the remaining range check itself (nbody: the SIMD version went from 215 to 201 ms).
 - **A vector's `at:`:** no lane check when the index's range is inside the lanes.
 
-`EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, ranges learned from `if` conditions, and dropping the zeroing of locals that are written before they're read.
+`EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:
