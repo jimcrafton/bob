@@ -1,6 +1,6 @@
 # The Book of Bob — Outline
 
-Nov 29, 2026 · @Dude
+Nov 29, 2026
 
 A list of topics for a programmer's guide to bob. Each part names the docs in the bob repo (`docs/`) that already cover it.
 
