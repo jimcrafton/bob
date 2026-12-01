@@ -333,7 +333,7 @@ msg readHeader: p:Port [Header] throws ParseError {
 
 **Rules.**
 - `throws` is part of a message's signature: required messages in protocols and overrides must match exactly (`sema.overrideMismatch`).
-- `try`, `fail` or a handler's `return` inside a non-inlined block is `sema.tryInBlock`, for the same reason as `sema.returnInBlock` (it would have to unwind through the block's caller). Use a `for` loop. **[Open]** `throws` on a block type, which is now written `{ T -> R }` (see §1.9 for the same spelling question).
+- `try`, `fail` or a handler's `return` inside a non-inlined block is `sema.tryInBlock`, because it would have to unwind through the block's caller. (A plain `return` there now leaves the block, design §5.5.) Use a `for` loop. **[Open]** `throws` on a block type, which is now written `{ T -> R }` (see §1.9 for the same spelling question).
 - `init` can't throw. Construction that can fail stays an ordinary `@[static]` message returning `T throws E` (as `design.md` §4.3a already prescribes).
 - `main` can't throw in v1. **[Open]** whether an error enum maps to an exit code.
 

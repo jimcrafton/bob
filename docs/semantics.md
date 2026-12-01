@@ -96,7 +96,11 @@ An untyped literal takes its type from context: the declared type, the parameter
   - `n timesRepeat: { … }`.
 
   Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them, and inside the `ifTrue:` family they apply to the surrounding loop.
-- **`return`** is allowed only in code that runs in the message's own frame: its body and inlined blocks. Inside any other block it's `sema.returnInBlock`, because it would have to unwind through whoever called the block. Make the value the block's last expression instead. Likewise, `break`/`continue` can't leave a block function.
+- **`return`** (design §5.5, 2026-11-30) leaves the function it's in. In the message body and inlined blocks that's the message. In any other block it's the block, like a C++ lambda, and nothing ever unwinds the stack.
+  - With a known block type, `return x;` must be assignable to its result (`sema.typeMismatch`). A bare `return;` is only for a block with no result (`sema.missingReturnValue`). A value in a block with no result is `sema.unexpectedReturnValue`, and the message says the `return` leaves the block, not the message.
+  - An inferred block's result is the common type of its returns' values and its last expression. The last expression only counts when the end can be reached (`alwaysReturns`). Mixing `return;` with `return x;` is `sema.missingReturnValue`. A block that returns a value but can also end without one is `sema.missingBlockValue`, and so is a typed block whose end is reachable without a value.
+  - Codegen: a block's `return` converts the value to the block's result type, releases the block function's temporaries and locals, and leaves any task group or lock opened in it. An end that every path has already returned from is `unreachable`.
+  - `return` in a compile-time block or a field initializer is `sema.returnOutsideMessage`. `break`/`continue` still can't leave a block function.
 - **Code generation.** A non-inlined block becomes an internal function `bob.<program>.<message>.blockN(env, args…)`, and calling a block value is an indirect call. An environment is `{class*, refCount, flags, captures…}`: each capture is the variable's address (in its box, for a boxed variable) or, for a copied capture, the value. A heap closure's class releases its captures when it's destroyed. `bobc --explain-dispatch` lists every send and block with how it was compiled, including whether a block's environment is on the stack or a heap closure, and why.
 
 ## Classes, protocols and ARC (phase 4)

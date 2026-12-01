@@ -1354,7 +1354,8 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::returnStmt: {
         auto ret = static_cast<const ReturnStmt*>(statement);
-        emitReturn(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], message_->returnType));
+        const Type* resultType = block_ != nullptr ? block_->type->result : message_->returnType;
+        emitReturn(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], resultType));
         break;
     }
     case NodeKind::failStmt:
@@ -2226,7 +2227,16 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
 
     llvm::Value* result = emitInlinedBody(info->node, blockType->result);
     if (!blockTerminated()) {
-        emitReturn(blockType->result->kind == TypeKind::voidType ? nullptr : result);
+        if (blockType->result->kind == TypeKind::voidType) {
+            emitReturn(nullptr);
+        }
+        else if (result != nullptr) {
+            emitReturn(result);
+        }
+        else {
+            // Every path returned (the analyzer checked), so this end can't be reached.
+            builder_.CreateUnreachable();
+        }
     }
 
     llvm::Function* function = function_;

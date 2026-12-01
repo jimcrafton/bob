@@ -782,8 +782,27 @@ A block **escapes** when it outlives the message that made it: returned, stored,
 blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', captures n (copied) -> heap closure (returned)
 ```
 
-### Why can't I `return` from inside a block?
-In Smalltalk, `^` inside a block returns from the method that created it, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so `return` is only allowed in code that runs in the message's own frame: its body and the inlined blocks below. In any other block it's `sema.returnInBlock`. Make the value the block's last expression instead. `break` and `continue` follow the same rule.
+### What does `return` do inside a block?
+It depends on whether the block is inlined.
+- **In an inlined block** (`ifTrue:`, `to:do:`, `timesRepeat:` and the others listed below), `return` leaves the message, because the block is the message's own code.
+- **In any other block**, `return` leaves the block, the way it leaves a C++ lambda or a Swift closure. That's how you exit early from a loop inside a block:
+
+```
+root := { [n: int32]
+    for i in 0 to: n {
+        if i * i >= n {
+            return i;
+        }
+    }
+    n
+};
+```
+
+`return x;` gives the block's result, so it has to match the block's type. When the type is inferred, as here, the returns and the last expression must agree. A block with no result can still use `return;` to stop early.
+
+Watch for one thing. If you write your own looping message, `tree each: { [n] if n = target { return n; } }` doesn't leave the message that wrote it. It only ends that one call of the block. The compiler catches this when the block has no result: the error says `return` leaves the block, not your message.
+
+Smalltalk's `^` is different. It returns from the method that *created* the block, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so it has no equivalent. `break` and `continue` can't leave a block either, but they work in a loop inside one.
 
 ### Which messages compile to plain loops and branches?
 With literal blocks, these never create a closure:
@@ -1528,7 +1547,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Statements end with `;`**, not `.`; `.` is field access and qualification. There are no cascades.
 - **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`. `ifTrue:ifFalse:` and friends remain for values, inlined.
 - **Blocks** write their parameters in brackets, `{ [a, b] … }`, not `[:a :b | … ]`, and use `{ }`, since `[ ]` makes arrays.
-- **`return`, not `^`.** It returns from the message, and isn't allowed in a block that could outlive it: no non-local returns.
+- **`return`, not `^`.** In a message body or an inlined block it returns from the message. In any other block it returns from that block, like a lambda. There are no non-local returns.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
 - **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`. Reflection exists but is gated by levels.
 - **Memory is reference counted**, not garbage collected: break cycles with `@[weak]`.

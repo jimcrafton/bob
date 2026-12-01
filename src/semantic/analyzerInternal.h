@@ -41,6 +41,11 @@ struct FunctionContext {
     std::vector<LocalInfo*>* locals = nullptr;
     bool allowReturn = true;
     int loopDepth = 0;
+    // In a block function `return` leaves the block: blockResult is its result type, or
+    // null while that's inferred, and then blockReturns collects what each return gives.
+    bool returnsFromBlock = false;
+    const Type* blockResult = nullptr;
+    std::vector<std::pair<const Node*, const Type*>>* blockReturns = nullptr;
     // Compile-time code: @[compiletime] messages, expressions and blocks, constants.
     bool compileTime = false;
     // Checking the message's `error { }` section (design §5.6 item 4).
@@ -178,6 +183,9 @@ private:
     void checkStatement(const Node* statement);
     void checkAssignment(const Assignment* assignment);
     void checkReturn(const ReturnStmt* statement);
+    void checkBlockReturn(const ReturnStmt* statement);
+    const Type* inferBlockResult(const BlockLiteral* block, const Type* lastValue,
+                                 const std::vector<std::pair<const Node*, const Type*>>& returns);
     void checkFor(const ForStmt* statement);
     void checkCase(const CaseStmt* statement);
     void checkCondition(const Node* condition, const char* statement);

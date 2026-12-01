@@ -2315,6 +2315,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 
 void Analyzer::checkReturn(const ReturnStmt* statement)
 {
+    if (context_.returnsFromBlock) {
+        checkBlockReturn(statement);
+        return;
+    }
     if (inPlainContract()) {
         error(statement, "sema.returnInContract",
               "a 'pre' or 'post' only checks; to answer a stand-in result when a check is false, return from its 'error { }' block");
@@ -2324,9 +2328,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
         return;
     }
     if (!context_.allowReturn) {
-        error(statement, "sema.returnInBlock",
-              "'return' inside a block that isn't inlined would have to unwind the stack; make the value the block's last "
-              "expression instead (only blocks given directly to ifTrue:, to:do:, timesRepeat: ... may return)");
+        error(statement, "sema.returnOutsideMessage", "'return' belongs in a message or a block; there's nothing here to return from");
         for (const Node* value : statement->values) {
             check(value, nullptr);
         }
@@ -2352,6 +2354,74 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
     }
     const Type* valueType = check(statement->values[0], returnType);
     requireAssignable(statement->values[0], valueType, returnType, "return");
+}
+
+// `return` in a block that runs as its own function leaves that block, like a C++ lambda.
+void Analyzer::checkBlockReturn(const ReturnStmt* statement)
+{
+    if (statement->values.size() > 1) {
+        unsupported(statement, "returning several values", "a later phase");
+        return;
+    }
+    const Type* result = context_.blockResult;
+    if (result == nullptr) {
+        const Type* type = statement->values.empty() ? types_.voidType() : check(statement->values[0], nullptr);
+        context_.blockReturns->push_back({statement, type});
+        return;
+    }
+    if (statement->values.empty()) {
+        if (result != types_.voidType() && result != types_.error()) {
+            error(statement, "sema.missingReturnValue", "this block must produce a '" + typeName(result) + "'; write 'return value;'");
+        }
+        return;
+    }
+    if (result == types_.voidType()) {
+        error(statement->values[0], "sema.unexpectedReturnValue",
+              "this block has no result, so its 'return' can't carry a value; 'return' in a block leaves the block, not '" +
+                  context_.message->selector + "'");
+        check(statement->values[0], nullptr);
+        return;
+    }
+    const Type* valueType = check(statement->values[0], result);
+    requireAssignable(statement->values[0], valueType, result, "return");
+}
+
+// An inferred block's result: the returns and the last expression (when the end is reachable) must agree.
+const Type* Analyzer::inferBlockResult(const BlockLiteral* block, const Type* lastValue,
+                                       const std::vector<std::pair<const Node*, const Type*>>& returns)
+{
+    const Node* bare = nullptr;
+    const Node* valued = nullptr;
+    for (const auto& [node, type] : returns) {
+        if (type == types_.error()) {
+            return types_.error();
+        }
+        (type == types_.voidType() ? bare : valued) = node;
+    }
+    if (bare != nullptr && valued != nullptr) {
+        error(bare, "sema.missingReturnValue", "another 'return' in this block gives a value, so this one must too");
+        return types_.error();
+    }
+    if (valued == nullptr) {
+        return types_.voidType();
+    }
+    bool fallsThrough = !alwaysReturns(block->statements);
+    if (fallsThrough && lastValue == types_.voidType()) {
+        error(block->statements.empty() ? static_cast<const Node*>(block) : block->statements.back(), "sema.missingBlockValue",
+              "this block returns a value, so it must also end with one; end it with an expression or a 'return'");
+        return types_.error();
+    }
+    const Type* common = fallsThrough ? decay(lastValue) : nullptr;
+    for (const auto& [node, type] : returns) {
+        const Type* joined = common == nullptr ? decay(type) : commonType(common, decay(type));
+        if (joined == nullptr) {
+            error(node, "sema.typeMismatch",
+                  "this 'return' gives '" + typeName(type) + "' but the block's other results are '" + typeName(common) + "'");
+            return types_.error();
+        }
+        common = joined;
+    }
+    return common;
 }
 
 void Analyzer::checkFor(const ForStmt* statement)
@@ -3633,9 +3703,9 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
     auto last = nodeCast<ExpressionStmt>(statements.back());
     if (last == nullptr) {
         checkStatement(statements.back());
-        if (hasExpectation && expected != nullptr && expected != types_.voidType()) {
+        if (hasExpectation && expected != nullptr && expected != types_.voidType() && !alwaysReturns(statements)) {
             error(statements.back(), "sema.missingBlockValue",
-                  "this block must produce a '" + typeName(expected) + "'; end it with an expression");
+                  "this block must produce a '" + typeName(expected) + "'; end it with an expression or a 'return'");
         }
         return types_.voidType();
     }
@@ -3670,7 +3740,10 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     auto savedScopes = scopes_.size();
     context_.block = info;
     context_.locals = &info->locals;
-    context_.allowReturn = false;
+    std::vector<std::pair<const Node*, const Type*>> returns;
+    context_.returnsFromBlock = true;
+    context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
+    context_.blockReturns = &returns;
     context_.loopDepth = 0;
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
@@ -3704,6 +3777,9 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     }
 
     const Type* result = checkBlockValue(block->statements, expected != nullptr ? expected->result : nullptr, expected != nullptr);
+    if (expected == nullptr && !returns.empty() && result != types_.error()) {
+        result = inferBlockResult(block, result, returns);
+    }
 
     popScope();
     scopes_.resize(savedScopes);

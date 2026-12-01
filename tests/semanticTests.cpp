@@ -342,11 +342,34 @@ TEST(Semantic, BlockParameterTypeNeedsContextOrAnnotation)
     EXPECT_TRUE(a->hasCode("sema.cannotInferBlock")) << a->text();
 }
 
-TEST(Semantic, ReturnOnlyInsideInlinedBlocks)
+TEST(Semantic, ReturnInABlockLeavesTheBlock)
 {
-    auto a = analyzeMain("b := { return 1; };\nx := 1;\n(x > 0) ifTrue: { return 2; };\nreturn 0;");
-    EXPECT_TRUE(a->hasCode("sema.returnInBlock")) << a->text();
-    EXPECT_EQ(a->diagnostics.errorCount(), 1u) << a->text();
+    auto a = analyzeMain("b := { return 1; };\n"
+                         "c := { [n: int32] for i in 0 to: n { if i * i > n { return i; } } n };\n"
+                         "d: { int32 -> int32 } := { [n] if n > 0 { return 1; } else { return 2; } };\n"
+                         "x := 1;\n(x > 0) ifTrue: { return 2; };\nreturn b value + (c value: 10) + (d value: 3);");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    const bob::sema::LocalInfo* b = localNamed(*a, "b");
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(b->type->name, "{ -> int32 }");
+    const bob::sema::LocalInfo* c = localNamed(*a, "c");
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->type->name, "{ int32 -> int32 }");
+}
+
+TEST(Semantic, BlockReturnsMustMatchTheBlock)
+{
+    auto a = analyzeMain("e: { int32 } := { [n] return n; };\nreturn 0;");
+    EXPECT_TRUE(a->hasCode("sema.unexpectedReturnValue")) << a->text();
+    EXPECT_NE(a->text().find("leaves the block, not 'main:'"), std::string::npos) << a->text();
+    auto b = analyzeMain("f := { [n: int32] if n > 0 { return 1; } };\nreturn 0;");
+    EXPECT_TRUE(b->hasCode("sema.missingBlockValue")) << b->text();
+    auto c = analyzeMain("g := { [n: int32] if n > 0 { return 1; } return; };\nreturn 0;");
+    EXPECT_TRUE(c->hasCode("sema.missingReturnValue")) << c->text();
+    auto d = analyzeMain("h := { [n: int32] if n > 0 { return 'x'; } 2 };\nreturn 0;");
+    EXPECT_TRUE(d->hasCode("sema.typeMismatch")) << d->text();
+    auto e = analyzeMain("k: { int32 -> int32 } := { [n] if n > 0 { return 1; } };\nreturn 0;");
+    EXPECT_TRUE(e->hasCode("sema.missingBlockValue")) << e->text();
 }
 
 TEST(Semantic, BreakDoesNotCrossABlockFunction)

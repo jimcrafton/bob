@@ -174,7 +174,7 @@ case c of {                    # Pascal case, see 4.6
 - **Value-producing conditionals**: `m := (a > b) ifTrue: { a } ifFalse: { b };` is an ordinary message on `bool`.
 - **User-defined control abstractions**: error blocks (`onError:`), thread blocks (`fork`) and the like (§5.6).
 - `whileTrue:` and `caseOf:` are no longer part of the language. `while` and `case` replace them.
-- `return expr;` inside a *block* returns from the enclosing message (Smalltalk `^` semantics). That's only allowed for non-escaping blocks.
+- `return expr;` inside an inlined block (`ifTrue:`, `to:do:` …) returns from the enclosing message. Inside any other block it returns from that block, like a C++ lambda (§5.5, **[Decided 2026-11-30]**). There's no Smalltalk-style non-local `^`.
 
 ### 3.6 Classes, records, extensions
 ```
@@ -671,7 +671,9 @@ Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`seal
 - **[Decided, built in phase 3]**
   - **Block types** are written in braces, like the blocks they describe, with the result after `->` as in a message declaration: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither). **[Decided 2026-11-27]**, replacing `[block takes: [T, …] returns: R]`; the old form is `sema.invalidBlockType` with the new spelling. The result was first written in brackets (`{ int32 [bool] }`), with `|` and `->` ruled out; **[Decided 2026-11-29]** it moves to `->` with message results (§3.6). A shape can be named, `type Transform := { int32 -> int32 };`, and a named block type is always an alias because blocks match by shape.
   - **Bare `block` parameters are inferred from how the message body uses them**, and the message is compiled once. That's option A, chosen over per-call-site specialisation, which would be generics in disguise. The annotation is only needed when the body doesn't pin the type down.
-  - **`return` is allowed only inside inlined blocks**, so nothing ever unwinds the stack.
+  - **`return` never unwinds the stack.** In an inlined block it leaves the message, since the block is the message's own code. **[Decided 2026-11-30, the user's call]** In any other block it leaves that block, like a C++ lambda or a Swift closure. `return x;` gives the block's result, so it must match the block's result type, and an inferred block's result is the common type of its returns and its last expression. This replaces "`return` only in inlined blocks" (`sema.returnInBlock`), which made an early exit from a loop inside a block need a flag.
+    - **The trap it brings** is Swift's `forEach` one: `tree each: { [n] if n = target { return n; } }` written to leave the message only leaves one call of the block. A block with no result rejects `return n;` with a message saying `return` leaves the block, not the message. A bare `return;` there acts like `continue`.
+    - **Rejected:** Smalltalk non-local return (needs unwinding, and means nothing once the creating message has returned); a separate keyword or label for leaving a block (Kotlin's `return@forEach`), which adds syntax for what the plain word does.
 - **[Built in phase 8] Escaping closures.**
   - Escape is **inferred**, not annotated: the escape analysis that places objects (§4.3a) treats a block literal like an allocation. This replaces the Swift-style `@[escaping]` planned above.
   - A block that stays in its frame keeps a stack environment with no allocation. Any other block is an ARC heap closure.
