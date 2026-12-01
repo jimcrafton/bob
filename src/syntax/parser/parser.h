@@ -65,6 +65,7 @@ private:
     std::string parseQualifiedName(SourceRange* range);
     std::string parseVersion();
     ast::Import* parseImport();
+    ast::Use* parseUse();
 
     ast::Node* parseUnitItem();
     ast::Node* parseNamespace();

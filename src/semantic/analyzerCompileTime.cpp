@@ -120,6 +120,7 @@ void Analyzer::declareUnitBlock(const StatementGroup* group)
     item->kind = CompileTimeItem::Kind::block;
     item->node = group;
     item->code = group;
+    item->origin = currentOrigin();
     model_.compileTimeNodes[group->id] = item.get();
     model_.compileTimeItems.push_back(std::move(item));
 }
@@ -173,6 +174,7 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
 
 void Analyzer::checkConstant(ConstantInfo* constant)
 {
+    LookupScope scope(*this, constant->origin);
     if (constant->state == 2) {
         return;
     }
@@ -262,6 +264,7 @@ void Analyzer::checkCompileTimeBlock(const StatementGroup* group)
     item->kind = CompileTimeItem::Kind::block;
     item->node = group;
     item->code = group;
+    item->origin = currentOrigin();
     CompileTimeItem* raw = item.get();
     model_.compileTimeItems.push_back(std::move(item));
     model_.compileTimeNodes[group->id] = raw;

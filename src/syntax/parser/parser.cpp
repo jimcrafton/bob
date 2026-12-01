@@ -333,6 +333,32 @@ Import* Parser::parseImport()
     return import;
 }
 
+// `use a.b;`, `use a.b { X, Y };` or `use name := a.b;` (design §11.5a).
+Use* Parser::parseUse()
+{
+    uint32_t begin = advance().range.begin;
+    Use* use = make<Use>(begin);
+    if (at(TokenKind::identifier) && at(TokenKind::assign, 1)) {
+        const Token& alias = advance();
+        use->alias = std::string(alias.text);
+        use->aliasRange = alias.range;
+        advance();
+    }
+    use->path = parseQualifiedName(&use->pathRange);
+    if (use->alias.empty() && accept(TokenKind::leftBrace)) {
+        use->selective = true;
+        do {
+            const Token& name = expect(TokenKind::identifier, "a name to use");
+            use->names.push_back(std::string(name.text));
+            use->nameRanges.push_back(name.range);
+        } while (accept(TokenKind::comma));
+        expect(TokenKind::rightBrace, "'}' to close the list of names");
+    }
+    expectTerminator();
+    use->range = rangeFrom(begin);
+    return use;
+}
+
 Unit* Parser::parseUnit()
 {
     Unit* unit = make<Unit>(0);
@@ -347,9 +373,14 @@ Unit* Parser::parseUnit()
             if (accept(TokenKind::comma)) {
                 unit->version = parseVersion();
             }
-            while (atWord("import")) {
+            while (atWord("import") || (atWord("use") && at(TokenKind::identifier, 1))) {
                 try {
-                    unit->imports.push_back(parseImport());
+                    if (atWord("import")) {
+                        unit->imports.push_back(parseImport());
+                    }
+                    else {
+                        unit->uses.push_back(parseUse());
+                    }
                 }
                 catch (const ParseAbort&) {
                     synchronize();

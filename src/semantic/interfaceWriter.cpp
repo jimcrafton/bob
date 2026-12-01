@@ -32,27 +32,27 @@ public:
         out_ << "{\n";
         for (const auto& record : model_.records) {
             if (record->origin.exported) {
-                writeRecord(*record);
+                inSpace(record->origin, [&]() { writeRecord(*record); });
             }
         }
         for (const auto& info : model_.enums) {
             if (info->origin.exported) {
-                writeEnum(*info);
+                inSpace(info->origin, [&]() { writeEnum(*info); });
             }
         }
         for (const auto& named : model_.namedTypes) {
             if (named->origin.exported) {
-                writeNamedType(*named);
+                inSpace(named->origin, [&]() { writeNamedType(*named); });
             }
         }
         for (const auto& info : model_.classes) {
             if (info->origin.exported) {
-                writeClass(*info);
+                inSpace(info->origin, [&]() { writeClass(*info); });
             }
         }
         for (const auto& constant : model_.constants) {
             if (constant->origin.exported) {
-                writeConstant(*constant);
+                inSpace(constant->origin, [&]() { writeConstant(*constant); });
             }
         }
         std::ostringstream messages;
@@ -82,6 +82,31 @@ public:
 private:
     std::string moduleOf(const Origin& origin) const { return origin.module != nullptr ? origin.module->name : unit_->name; }
 
+    // `geometry.Point`, `io.net.Socket` (design §11.5a).
+    std::string qualified(const Origin& origin, const std::string& name) const
+    {
+        return moduleOf(origin) + (origin.space.empty() ? "" : "." + origin.space) + "." + name;
+    }
+
+    // A declaration of a namespace goes in a block of its own: blocks may repeat.
+    void inSpace(const Origin& origin, const std::function<void()>& write)
+    {
+        if (origin.space.empty()) {
+            write();
+            return;
+        }
+        std::ostringstream inner;
+        std::swap(out_, inner);
+        write();
+        std::swap(out_, inner);
+        out_ << "    namespace " << origin.space << " {\n";
+        std::istringstream lines(inner.str());
+        for (std::string line; std::getline(lines, line);) {
+            out_ << "    " << line << "\n";
+        }
+        out_ << "    }\n";
+    }
+
     std::string spell(const Type* type, bool grouped) const
     {
         type = canonical(type);
@@ -103,18 +128,18 @@ private:
     std::string spellBare(const Type* type) const
     {
         if (const NamedTypeInfo* named = (type->distinctOf != nullptr || isSubrange(type) || type->kind == TypeKind::opaque) ? namedFor(type) : nullptr) {
-            return moduleOf(named->origin) + "." + named->name;
+            return qualified(named->origin, named->name);
         }
         switch (type->kind) {
         case TypeKind::record:
             if (type->record == model_.interruptFrameRecord.get()) {
                 return type->record->name;
             }
-            return moduleOf(type->record->origin) + "." + type->record->name;
+            return qualified(type->record->origin, type->record->name);
         case TypeKind::classType:
-            return moduleOf(type->classInfo->origin) + "." + type->classInfo->name;
+            return qualified(type->classInfo->origin, type->classInfo->name);
         case TypeKind::enumType:
-            return moduleOf(type->enumInfo->origin) + "." + type->enumInfo->name;
+            return qualified(type->enumInfo->origin, type->enumInfo->name);
         case TypeKind::optional:
             return spell(type->inner, true) + "?";
         case TypeKind::array:

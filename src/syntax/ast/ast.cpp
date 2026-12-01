@@ -72,6 +72,8 @@ const char* nodeKindName(NodeKind kind)
         return "Unit";
     case NodeKind::import:
         return "Import";
+    case NodeKind::use:
+        return "Use";
     case NodeKind::namespaceDecl:
         return "Namespace";
     case NodeKind::unitSection:
@@ -198,6 +200,9 @@ std::vector<ChildRef> childrenOf(const Node* node)
         auto n = static_cast<const Unit*>(node);
         for (Import* import : n->imports) {
             out.push_back({"import", import});
+        }
+        for (Use* use : n->uses) {
+            out.push_back({"use", use});
         }
         addAll(out, "item", n->items);
         break;
@@ -391,6 +396,7 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addAll(out, "part", static_cast<const InterpolatedString*>(node)->parts);
         break;
     case NodeKind::import:
+    case NodeKind::use:
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
     case NodeKind::stringLiteral:
@@ -432,6 +438,21 @@ std::vector<Property> propertiesOf(const Node* node)
         out.push_back({"name", n->name});
         if (!n->version.empty()) {
             out.push_back({"version", n->version});
+        }
+        break;
+    }
+    case NodeKind::use: {
+        auto n = static_cast<const Use*>(node);
+        out.push_back({"path", n->path});
+        if (!n->alias.empty()) {
+            out.push_back({"alias", n->alias});
+        }
+        if (n->selective) {
+            std::string names;
+            for (const std::string& name : n->names) {
+                names += (names.empty() ? "" : " ") + name;
+            }
+            out.push_back({"names", names});
         }
         break;
     }

@@ -1167,6 +1167,110 @@ TEST_F(Modules, InterfaceRules)
     EXPECT_NE(output.find("a program's declarations are all its own"), std::string::npos) << output;
 }
 
+// Namespaces across modules (design §11.5a): the interface keeps the blocks and qualifies
+// every reference; importers qualify, or open them with `use`; dotted module names qualify.
+TEST_F(Modules, NamespacesAcrossModules)
+{
+    std::string output;
+    write("io.bob", R"bob(module io, 1.0.0
+{
+    interface {
+        namespace net {
+            @[constant] PORT := 80;
+            enum Mode { plain; secure; }
+            class Socket {
+                public { port: int32 := PORT; mode: Mode; }
+                msg describe -> string { return "\(port) \(mode name)"; }
+            }
+            namespace http {
+                class Request {
+                    public { path: string; }
+                    msg open -> Socket { return Socket port: 8080 mode: Mode secure; }
+                }
+            }
+        }
+        namespace files {
+            class Socket { public { path: string; } }
+        }
+    }
+    implementation {
+        namespace net {
+            record Hidden { v: int32; }
+        }
+    }
+}
+)bob");
+    ASSERT_EQ(build("io.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("io.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("namespace net.http {"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg open -> io.net.Socket;"), std::string::npos) << bobi;
+    EXPECT_EQ(bobi.find("Hidden"), std::string::npos) << bobi;
+
+    write("kernel.mm.bob", "module kernel.mm, 1.0.0\n{\n    interface {\n        record Page { base: uint64; }\n"
+                           "        extends kernel.mm { @[static] msg size -> int64 { return 4096; } }\n    }\n}\n");
+    ASSERT_EQ(build("kernel.mm.bob", output), 0) << output;
+
+    write("app.bob", R"bob(program app, 1.0.0
+import io;
+import kernel.mm;
+use io.net;
+use io.net.http { Request };
+use f := io.files;
+{
+    extends app {
+        @[static] msg main: args:array -> int32 {
+            s := Socket port: PORT;
+            r := Request path: "/";
+            t := io.net.Socket mode: io.net.Mode secure;
+            g := f.Socket path: "a.txt";
+            p := kernel.mm.Page base: 1;
+            ok := s describe = "80 plain" and r open describe = "8080 secure" and t port = 80 and g path = "a.txt" and
+                  p.base = 1 and kernel.mm size = 4096;
+            return ok ifTrue: { 0 } ifFalse: { 1 };
+        }
+    }
+}
+)bob");
+    ASSERT_EQ(build("app.bob", output), 0) << output;
+    RunResult run = runExe(workPath("app.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    // Qualified by default; two opened names clash; bad paths and names; misplaced items.
+    write("rules.bob", R"bob(program rules, 1.0.0
+import io;
+use io.net;
+use io.files;
+use io.nowhere;
+use io.net.http { Response };
+{
+    namespace inner {
+        interface { record R { v: int32; } }
+        extends rules { @[static] msg other -> int32 { return 1; } }
+    }
+    extends rules {
+        @[static] msg main: args:array -> int32 {
+            a := Request path: "/";
+            b := Socket port: 1;
+            c := io.net.Missing new;
+            d := io;
+            return 0;
+        }
+    }
+}
+)bob");
+    EXPECT_NE(build("rules.bob", output), 0);
+    EXPECT_NE(output.find("undeclared identifier 'Request'"), std::string::npos) << output;
+    EXPECT_NE(output.find("'Socket' is declared in both 'io.net' and 'io.files'; write 'io.net.Socket' or 'io.files.Socket'"), std::string::npos)
+        << output;
+    EXPECT_NE(output.find("no namespace 'io.nowhere'"), std::string::npos) << output;
+    EXPECT_NE(output.find("namespace 'io.net.http' has no 'Response'"), std::string::npos) << output;
+    EXPECT_NE(output.find("namespace 'io.net' has no 'Missing'"), std::string::npos) << output;
+    EXPECT_NE(output.find("a section can't be inside a namespace"), std::string::npos) << output;
+    EXPECT_NE(output.find("'extends rules' belongs at unit level"), std::string::npos) << output;
+}
+
 // An exported @[async] message: the interface says so, and importers' sends call
 // the module's `.start` wrapper, so they get a Task.
 TEST_F(Modules, AsyncMessagesAcrossModules)

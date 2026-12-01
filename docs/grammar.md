@@ -21,19 +21,23 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 
 **Reserved words** (never identifiers): `return fail self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
-**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import namespace class record enum type extends inherits implements public private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
+**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
 ## Units
 ```
 unit        = [attributes] [header] '{' {item} '}'
-header      = ('program' | 'lib' | 'module') qualifiedName [',' version] {import}
+header      = ('program' | 'lib' | 'module') qualifiedName [',' version] {import | use}
 import      = 'import' qualifiedName [',' version] ';'
+use         = 'use' [identifier ':='] qualifiedName ['{' identifier {',' identifier} '}'] ';'
+                                                       # use io.net;  use io.net { Socket };  use n := io.net;
 version     = versionLiteral | realLiteral | integerLiteral
 qualifiedName = identifier {'.' identifier}
 ```
 A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
+
+`use` lines (design §11.5a) are `Use` nodes in the unit's `uses` list, after its `imports`: `path`, and either `alias` (`use n := a.b;`) or `selective` with `names` (`use a.b { X, Y };`). A name list isn't allowed with an alias. `use` is only special in the header, followed by a name.
 
 ## Items (unit and namespace level)
 ```

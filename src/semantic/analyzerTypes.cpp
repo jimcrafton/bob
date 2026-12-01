@@ -47,6 +47,7 @@ void Analyzer::declareEnum(const EnumDecl* decl)
 
 void Analyzer::resolveEnum(EnumInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     if (info->type != nullptr) {
         return;
     }
@@ -151,6 +152,7 @@ void Analyzer::declareNamedType(const TypeAliasDecl* decl)
 
 const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     if (info->type != nullptr) {
         return info->type;
     }
@@ -170,7 +172,7 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
         }
     }
     else if (auto name = nodeCast<TypeName>(decl->type);
-             name != nullptr && name->name == "opaque" && model_.namedType("opaque") == nullptr && model_.recordNamed("opaque") == nullptr) {
+             name != nullptr && name->name == "opaque" && !lookupName("opaque")) {
         // `type HWND := opaque;`: a handle from C, its own type (design §6.9 step 1).
         type = types_.opaque(info->name);
         if (info->isAlias) {
@@ -220,8 +222,8 @@ bool Analyzer::typeConstant(const Node* node, const Type*& type, int64_t& value)
         return true;
     }
     if (auto send = nodeCast<UnarySend>(node)) {
-        auto receiver = nodeCast<Identifier>(send->receiver);
-        EnumInfo* info = receiver != nullptr ? model_.enumNamed(receiver->name) : nullptr;
+        std::string receiverName = dottedName(send->receiver);
+        EnumInfo* info = !receiverName.empty() ? lookupName(receiverName).enumInfo : nullptr;
         if (info != nullptr) {
             resolveEnum(info);
             const EnumMemberInfo* member = info->member(send->selector);

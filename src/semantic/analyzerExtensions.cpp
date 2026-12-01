@@ -31,9 +31,10 @@ void Analyzer::declareExtensions()
         unitModule_ = pending.module;
         unitProgram_ = unitModule_ != nullptr ? &unitModule_->program : &model_.program;
         exporting_ = pending.exporting;
+        LookupScope scope(*this, Origin{pending.module, false, pending.space});
         const ExtendsDecl* decl = pending.decl;
         auto target = nodeCast<TypeName>(decl->target);
-        ClassInfo* info = target != nullptr ? model_.classNamed(target->name) : nullptr;
+        ClassInfo* info = target != nullptr ? lookupName(target->name).classInfo : nullptr;
         if (info != nullptr && info->origin.module == unitModule_) {
             addProtocols(info, decl->protocols);
             declareClassMembers(info, decl->members);
@@ -153,6 +154,13 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isInstance = !isStatic;
     message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async", "fails", "abiFails", "contracts"});
     std::string typePart = type->name;
+    const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
+                               : type->kind == TypeKind::record  ? &type->record->origin
+                               : type->kind == TypeKind::enumType ? &type->enumInfo->origin
+                                                                  : nullptr;
+    if (typeOrigin != nullptr && !typeOrigin->space.empty()) {
+        typePart = typeOrigin->space + "." + typePart;
+    }
     for (char& c : typePart) {
         if (c == ' ' || c == ':') {
             c = '_';

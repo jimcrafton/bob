@@ -28,6 +28,8 @@ struct ModuleInfo;
 struct Origin {
     const ModuleInfo* module = nullptr;
     bool exported = false;
+    // The namespace path inside the unit ("net.http"), empty at unit level (design §11.5a).
+    std::string space;
 };
 
 // How a field or variable holds a class reference (design §6.1).
@@ -248,7 +250,8 @@ struct MessageInfo {
 
 struct ClassInfo {
     Origin origin;
-    // The unit that declares it (its symbols are `bob.<unit>.<Class>...`).
+    // The unit that declares it, and its namespace path if any: symbols are
+    // `bob.<unit>[.<namespace>].<Class>...`, reflection's qualifiedName is `<unitName>.<Class>`.
     std::string unitName;
     std::string name;
     const ast::ClassDecl* decl = nullptr;
@@ -372,6 +375,8 @@ struct CompileTimeItem {
     const Type* type = nullptr;
     const ConstValue* value = nullptr;
     bool evaluated = false;
+    // Where a unit-level block is declared (its namespace), for looking up its names.
+    Origin origin;
 };
 
 // `@[constant] NAME := expr;` or `@[constant] name: T := expr;` at unit level: an

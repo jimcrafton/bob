@@ -261,6 +261,7 @@ PYBIND11_MODULE(bob, m)
 
     py::class_<Class>(m, "Class", "A class or protocol the unit declares")
         .def_property_readonly("name", [](const Class& c) { return c.info->name; })
+        .def_property_readonly("namespace", [](const Class& c) { return c.info->origin.space; }, "Its namespace path ('net.http'), '' at unit level")
         .def_property_readonly("is_protocol", [](const Class& c) { return c.info->isProtocol; })
         .def_property_readonly("is_shareable", [](const Class& c) { return c.info->isShareable; }, "@[shareable], written or inherited")
         .def_property_readonly("is_synchronized", [](const Class& c) { return c.info->isSynchronized; },
@@ -319,6 +320,7 @@ PYBIND11_MODULE(bob, m)
 
     py::class_<Record>(m, "Record", "A record the unit declares")
         .def_property_readonly("name", [](const Record& r) { return r.info->name; })
+        .def_property_readonly("namespace", [](const Record& r) { return r.info->origin.space; }, "Its namespace path, '' at unit level")
         .def_property_readonly("fields", [](const Record& r) {
             std::vector<Parameter> result;
             for (const sema::FieldInfo& field : r.info->fields) {
@@ -331,6 +333,7 @@ PYBIND11_MODULE(bob, m)
 
     py::class_<Enum>(m, "Enum", "An enum the unit declares")
         .def_property_readonly("name", [](const Enum& e) { return e.info->name; })
+        .def_property_readonly("namespace", [](const Enum& e) { return e.info->origin.space; }, "Its namespace path, '' at unit level")
         .def_property_readonly("members", [](const Enum& e) {
             std::vector<std::string> result;
             for (const sema::EnumMemberInfo& member : e.info->members) {

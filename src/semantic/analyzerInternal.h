@@ -9,6 +9,8 @@
 
 #include <functional>
 #include <initializer_list>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -98,6 +100,7 @@ private:
         const ExtendsDecl* decl = nullptr;
         ModuleInfo* module = nullptr;
         bool exporting = false;
+        std::string space;
     };
     void declareExtensions();
     void declareExtension(const ExtendsDecl* decl);
@@ -261,13 +264,73 @@ private:
     // `@[links: "user32, gdi32"]` on the unit: the import libraries it needs linked.
     void linksAttribute(const Attribute* attribute, std::vector<std::string>& links);
     ModuleInfo* loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer);
-    // The unit's items with `interface { }` / `implementation { }` flattened out;
-    // `second` is true for the interface section.
-    std::vector<std::pair<const Node*, bool>> unitItems(const Unit* unit);
-    // A declaration of `name` already in the unit being declared (imports don't count).
+    // The unit's items with `interface { }` / `implementation { }` sections and
+    // namespaces flattened out (design §11.5a).
+    struct UnitItem {
+        const Node* node = nullptr;
+        bool inInterface = false;
+        std::string space;
+    };
+    std::vector<UnitItem> unitItems(const Unit* unit);
+    void flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
+                      std::vector<UnitItem>& out);
+    // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
-    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_}; }
-    void checkUnambiguous(const std::string& name, SourceRange range);
+    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_}; }
+
+    // Names (design §11.5a): what a plain or dotted name means where the code is.
+    struct Declaration {
+        RecordInfo* record = nullptr;
+        ClassInfo* classInfo = nullptr;
+        EnumInfo* enumInfo = nullptr;
+        NamedTypeInfo* named = nullptr;
+        ConstantInfo* constant = nullptr;
+        const Origin* origin = nullptr;
+        explicit operator bool() const { return origin != nullptr; }
+    };
+    // A namespace a dotted prefix or a `use` path names: a module (null: the unit) and a path in it.
+    struct SpaceTarget {
+        const ModuleInfo* module = nullptr;
+        std::string space;
+    };
+    struct UseInfo {
+        const Use* node = nullptr;
+        SpaceTarget target;
+    };
+    // Reports an ambiguous name at `range` unless it's empty; null when nothing matches.
+    Declaration lookupName(const std::string& name, SourceRange range);
+    Declaration lookupName(const std::string& name) { return lookupName(name, SourceRange{}); }
+    std::vector<Declaration> declarationsNamed(const std::string& name) const;
+    const Type* declarationValue(const Declaration& declared, const Node* node);
+    // `a`, `a.b.c` written as an identifier or a chain of field accesses on one; else "".
+    static std::string dottedName(const Node* node);
+    std::optional<SpaceTarget> resolveSpacePath(const std::string& path) const;
+    bool namespaceExists(const ModuleInfo* module, const std::string& space) const;
+    void resolveUses(const Unit* unit);
+    void checkUseNames();
+    std::string qualifiedSpelling(const Declaration& declaration) const;
+    // While code of a declaration is checked, names resolve from where it's declared.
+    class LookupScope {
+    public:
+        LookupScope(Analyzer& analyzer, const Origin& origin)
+            : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_))
+        {
+            analyzer.lookupModule_ = origin.module;
+            analyzer.space_ = origin.space;
+        }
+        ~LookupScope()
+        {
+            analyzer_.lookupModule_ = module_;
+            analyzer_.space_ = std::move(space_);
+        }
+        LookupScope(const LookupScope&) = delete;
+        LookupScope& operator=(const LookupScope&) = delete;
+
+    private:
+        Analyzer& analyzer_;
+        const ModuleInfo* module_;
+        std::string space_;
+    };
     // Interface attributes on an imported message: @[keeps:], @[default].
     void applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl);
     void checkExports(const Unit* unit);
@@ -535,6 +598,12 @@ private:
     std::vector<PendingExtension> pendingExtensions_;
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
+    // Where names are looked up from: a module (null: the compiled unit) and a namespace path.
+    const ModuleInfo* lookupModule_ = nullptr;
+    std::string space_;
+    // Every namespace path (and each prefix of it) declared by each unit.
+    std::set<std::pair<const ModuleInfo*, std::string>> namespaces_;
+    std::vector<UseInfo> uses_;
 };
 
 }

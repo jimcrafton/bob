@@ -100,6 +100,7 @@ void Analyzer::run(const Unit* unit)
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
     collect(unit);
+    checkUseNames();
     exporting_ = false;
     for (const auto& info : model_.enums) {
         resolveEnum(info.get());
@@ -135,6 +136,7 @@ void Analyzer::run(const Unit* unit)
     }
     for (const auto& item : model_.compileTimeItems) {
         if (item->kind == CompileTimeItem::Kind::block && item->context == nullptr) {
+            LookupScope scope(*this, item->origin);
             checkCompileTimeItem(item.get(), nullptr);
         }
     }
@@ -182,9 +184,15 @@ void Analyzer::run(const Unit* unit)
 
 void Analyzer::collect(const Unit* unit)
 {
-    std::vector<std::pair<const Node*, bool>> items = unitItems(unit);
-    for (const auto& [item, inInterface] : items) {
-        exporting_ = inInterface;
+    std::vector<UnitItem> items = unitItems(unit);
+    if (!importing()) {
+        resolveUses(unit);
+    }
+    LookupScope scope(*this, Origin{unitModule_, false, ""});
+    for (const UnitItem& unitItem : items) {
+        const Node* item = unitItem.node;
+        exporting_ = unitItem.inInterface;
+        space_ = unitItem.space;
         if (auto record = nodeCast<RecordDecl>(item)) {
             declareRecord(record);
         }
@@ -198,8 +206,10 @@ void Analyzer::collect(const Unit* unit)
             declareNamedType(typeDecl);
         }
     }
-    for (const auto& [item, inInterface] : items) {
-        exporting_ = inInterface;
+    for (const UnitItem& unitItem : items) {
+        const Node* item = unitItem.node;
+        exporting_ = unitItem.inInterface;
+        space_ = unitItem.space;
         switch (item->kind) {
         case NodeKind::recordDecl:
         case NodeKind::classDecl:
@@ -210,23 +220,27 @@ void Analyzer::collect(const Unit* unit)
             auto decl = static_cast<const ExtendsDecl*>(item);
             auto target = nodeCast<TypeName>(decl->target);
             std::string name = target != nullptr ? target->name : "";
-            if (!unitProgram_->name.empty() && name == unitProgram_->name) {
+            bool unitMessages = !unitProgram_->name.empty() && name == unitProgram_->name;
+            bool platform = name == "Platform" && !lookupName(name);
+            if ((unitMessages || platform) && !space_.empty()) {
+                error(decl->target, "sema.invalidNamespace",
+                      "'extends " + name + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
+                break;
+            }
+            if (unitMessages) {
                 declareProgramMessages(decl);
             }
-            else if (name == "Platform" && model_.recordNamed(name) == nullptr && model_.classNamed(name) == nullptr) {
+            else if (platform) {
                 declarePlatformHooks(decl);
             }
             else {
                 // Declared once every type is resolved.
-                pendingExtensions_.push_back({decl, unitModule_, exporting_});
+                pendingExtensions_.push_back({decl, unitModule_, exporting_, space_});
             }
             break;
         }
         case NodeKind::enumDecl:
         case NodeKind::typeAliasDecl:
-            break;
-        case NodeKind::namespaceDecl:
-            unsupported(item, "namespaces", "phase 7");
             break;
         case NodeKind::assignment:
         case NodeKind::variableDecl:
@@ -282,6 +296,7 @@ void Analyzer::declareRecord(const RecordDecl* decl)
 
 void Analyzer::resolveRecord(RecordInfo* record)
 {
+    LookupScope scope(*this, record->origin);
     if (record->resolved) {
         return;
     }
@@ -521,7 +536,7 @@ void Analyzer::declareClass(const ClassDecl* decl)
     auto info = std::make_unique<ClassInfo>();
     info->name = decl->name;
     info->origin = currentOrigin();
-    info->unitName = unitProgram_->name;
+    info->unitName = space_.empty() ? unitProgram_->name : unitProgram_->name + "." + space_;
     info->decl = decl;
     info->reflectLevel = unitReflect_;
     const Attribute* reflect = nullptr;
@@ -592,6 +607,7 @@ void Analyzer::addProtocols(ClassInfo* info, const std::vector<Node*>& names)
 
 void Analyzer::resolveClass(ClassInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     if (info->resolved) {
         return;
     }
@@ -847,6 +863,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 
 void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& members)
 {
+    LookupScope scope(*this, info->origin);
     for (const Node* member : members) {
         if (auto message = nodeCast<MessageDecl>(member)) {
             declareMethod(info, message);
@@ -991,6 +1008,7 @@ void Analyzer::completeClass(ClassInfo* info)
 // declaring class; each class's generated `init` runs its own fields' ones.
 void Analyzer::checkFieldInitializers(ClassInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     if (info->initializer == nullptr || info->origin.module != nullptr) {
         return;
     }
@@ -1485,8 +1503,8 @@ const Type* Analyzer::resolveType(const Node* node)
         return types_.voidType();
     }
     if (auto name = nodeCast<TypeName>(node)) {
-        checkUnambiguous(name->name, name->range);
-        if (const Type* builtin = types_.builtin(name->name)) {
+        Declaration declared = lookupName(name->name, name->range);
+        if (const Type* builtin = declared ? nullptr : types_.builtin(name->name)) {
             // The bare container names infer their element types from first use.
             if ((isDynamicContainer(builtin) || builtin->kind == TypeKind::set) && builtin->inner == nullptr) {
                 return types_.pendingContainer(builtin->kind);
@@ -1498,19 +1516,26 @@ const Type* Analyzer::resolveType(const Node* node)
             }
             return builtin;
         }
-        ensureIoType(name->name, name);
-        if (const RecordInfo* record = model_.recordNamed(name->name)) {
-            return record->type;
+        if (!declared) {
+            ensureIoType(name->name, name);
+            declared = lookupName(name->name);
         }
-        if (const ClassInfo* info = model_.classNamed(name->name)) {
-            return info->type;
+        if (declared.record != nullptr) {
+            return declared.record->type;
         }
-        if (EnumInfo* info = model_.enumNamed(name->name)) {
-            resolveEnum(info);
-            return info->type;
+        if (declared.classInfo != nullptr) {
+            return declared.classInfo->type;
         }
-        if (const NamedTypeInfo* info = model_.namedType(name->name)) {
-            return resolveNamedType(const_cast<NamedTypeInfo*>(info));
+        if (declared.enumInfo != nullptr) {
+            resolveEnum(declared.enumInfo);
+            return declared.enumInfo->type;
+        }
+        if (declared.named != nullptr) {
+            return resolveNamedType(declared.named);
+        }
+        if (declared.constant != nullptr) {
+            error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
+            return types_.error();
         }
         if (name->name == "Task") {
             return types_.taskOf(types_.voidType());
@@ -1852,6 +1877,7 @@ void Analyzer::ensureChecked(MessageInfo* message)
     overflow_.clear();
     unsafeDepth_ = message->decl != nullptr && hasAttribute(message->decl, "unsafe") ? 1 : 0;
 
+    LookupScope scope(*this, message->origin);
     checkMessage(message);
 
     context_ = savedContext;
@@ -2219,7 +2245,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             checkAtomicUpdate(assignment->value, field);
             return;
         }
-        if (model_.constantNamed(identifier->name) != nullptr) {
+        if (lookupName(identifier->name).constant != nullptr) {
             error(identifier, "sema.assignToConstant", "'" + identifier->name + "' is a constant and can't be assigned");
             check(assignment->value, nullptr);
             return;
@@ -2558,16 +2584,18 @@ const Type* Analyzer::literalConstantType(const Node* value)
 // The bare-literal constant an identifier names, if a local or field doesn't shadow it.
 const ConstantInfo* Analyzer::literalConstantRef(const Node* node) const
 {
-    auto identifier = nodeCast<Identifier>(node);
-    if (identifier == nullptr) {
+    std::string name = dottedName(node);
+    if (name.empty()) {
         return nullptr;
     }
+    std::string root = name.substr(0, name.find('.'));
     for (const auto& scope : scopes_) {
-        if (scope.count(identifier->name) != 0) {
+        if (scope.count(root) != 0) {
             return nullptr;
         }
     }
-    const ConstantInfo* constant = model_.constantNamed(identifier->name);
+    // Looking a name up only reports when given a range, so this changes nothing.
+    const ConstantInfo* constant = const_cast<Analyzer*>(this)->lookupName(name).constant;
     return literalConstantValue(constant) != nullptr ? constant : nullptr;
 }
 
@@ -2850,14 +2878,9 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
     if (const ModuleInfo* module = model_.moduleNamed(identifier->name)) {
         return module->type;
     }
-    checkUnambiguous(identifier->name, identifier->range);
-    if (ConstantInfo* constant = model_.constantNamed(identifier->name)) {
-        checkConstant(constant);
-        model_.constantRefs[identifier->id] = constant;
-        if (context_.message != nullptr) {
-            context_.message->constantsUsed.push_back(constant);
-        }
-        return constant->type;
+    Declaration declared = lookupName(identifier->name, identifier->range);
+    if (declared.constant != nullptr) {
+        return declarationValue(declared, identifier);
     }
     if (identifier->name == "compiler") {
         if (!context_.compileTime) {
@@ -2866,58 +2889,72 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         }
         return types_.compilerObject();
     }
-    ensureIoType(identifier->name, identifier);
-    if (const RecordInfo* record = model_.recordNamed(identifier->name)) {
-        return types_.metaOf(record->type);
+    if (!declared) {
+        ensureIoType(identifier->name, identifier);
+        declared = lookupName(identifier->name);
     }
-    if (const ClassInfo* info = model_.classNamed(identifier->name)) {
-        return types_.metaOf(info->type);
-    }
-    if (EnumInfo* info = model_.enumNamed(identifier->name)) {
-        resolveEnum(info);
-        return types_.metaOf(info->type);
-    }
-    if (const NamedTypeInfo* info = model_.namedType(identifier->name)) {
-        const Type* type = resolveNamedType(const_cast<NamedTypeInfo*>(info));
-        return type == types_.error() ? type : types_.metaOf(type);
+    if (declared) {
+        return declarationValue(declared, identifier);
     }
     if (const Type* builtin = types_.builtin(identifier->name)) {
         return types_.metaOf(builtin);
+    }
+    if (resolveSpacePath(identifier->name)) {
+        error(identifier, "sema.undeclared", "'" + identifier->name + "' is a namespace, not a value: name something in it, as in '" + identifier->name + ".Name'");
+        return types_.error();
     }
     error(identifier, "sema.undeclared", "undeclared identifier '" + identifier->name + "'");
     return types_.error();
 }
 
+// A declaration used as a value: a constant's value, or a type as the receiver of
+// class-side sends (`Point x: 1 y: 2`, `Color red`).
+const Type* Analyzer::declarationValue(const Declaration& declared, const Node* node)
+{
+    if (ConstantInfo* constant = declared.constant) {
+        checkConstant(constant);
+        model_.constantRefs[node->id] = constant;
+        if (context_.message != nullptr) {
+            context_.message->constantsUsed.push_back(constant);
+        }
+        return constant->type;
+    }
+    if (declared.record != nullptr) {
+        return types_.metaOf(declared.record->type);
+    }
+    if (declared.classInfo != nullptr) {
+        return types_.metaOf(declared.classInfo->type);
+    }
+    if (declared.enumInfo != nullptr) {
+        resolveEnum(declared.enumInfo);
+        return types_.metaOf(declared.enumInfo->type);
+    }
+    const Type* type = resolveNamedType(declared.named);
+    return type == types_.error() ? type : types_.metaOf(type);
+}
+
 const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
 {
-    // `geometry.Point`, `geometry.ORIGIN`: a name qualified by an imported module.
-    if (auto prefix = nodeCast<Identifier>(access->receiver); prefix != nullptr && lookupLocal(prefix->name) == nullptr) {
-        if (const ModuleInfo* module = model_.moduleNamed(prefix->name)) {
-            remember(prefix, module->type);
-            std::string qualified = module->name + "." + access->field;
-            if (ConstantInfo* constant = model_.constantNamed(qualified)) {
-                checkConstant(constant);
-                model_.constantRefs[access->id] = constant;
-                if (context_.message != nullptr) {
-                    context_.message->constantsUsed.push_back(constant);
-                }
-                return constant->type;
+    // `geometry.Point`, `net.Socket`, `io.net.LIMIT`, `kernel.mm`: a name qualified by a
+    // module or a namespace (design §11.5a), unless the chain starts at a variable or field.
+    std::string prefix = dottedName(access->receiver);
+    std::string root = prefix.substr(0, prefix.find('.'));
+    if (!prefix.empty() && lookupLocal(root) == nullptr && selfField(root) == nullptr &&
+        (model_.program.name.empty() || root != model_.program.name)) {
+        std::string path = prefix + "." + access->field;
+        if (const ModuleInfo* module = model_.moduleNamed(path)) {
+            return module->type;
+        }
+        if (std::optional<SpaceTarget> target = resolveSpacePath(prefix)) {
+            if (auto identifier = nodeCast<Identifier>(access->receiver); identifier != nullptr && target->space.empty() && target->module != nullptr) {
+                remember(identifier, target->module->type);
             }
-            if (const RecordInfo* record = model_.recordNamed(qualified)) {
-                return types_.metaOf(record->type);
+            if (Declaration declared = lookupName(path)) {
+                return declarationValue(declared, access);
             }
-            if (const ClassInfo* info = model_.classNamed(qualified)) {
-                return types_.metaOf(info->type);
-            }
-            if (EnumInfo* info = model_.enumNamed(qualified)) {
-                resolveEnum(info);
-                return types_.metaOf(info->type);
-            }
-            if (const NamedTypeInfo* info = model_.namedType(qualified)) {
-                const Type* type = resolveNamedType(const_cast<NamedTypeInfo*>(info));
-                return type == types_.error() ? type : types_.metaOf(type);
-            }
-            error(access->fieldRange, "sema.unknownMember", "module '" + module->name + "' has no '" + access->field + "' in its interface");
+            std::string owner = target->module != nullptr && target->space.empty() ? "module '" + target->module->name + "'" : "namespace '" + prefix + "'";
+            error(access->fieldRange, "sema.unknownMember",
+                  owner + " has no '" + access->field + "'" + (target->module != nullptr ? " in its interface" : ""));
             return types_.error();
         }
     }
@@ -3946,8 +3983,12 @@ const LocalInfo* Analyzer::rootLocal(const Node* node) const
 
 bool Analyzer::isTypeName(const std::string& name) const
 {
-    return types_.builtin(name) != nullptr || model_.recordNamed(name) != nullptr || model_.classNamed(name) != nullptr ||
-           model_.enumNamed(name) != nullptr || model_.namedType(name) != nullptr;
+    if (types_.builtin(name) != nullptr) {
+        return true;
+    }
+    // Looking a name up only reports when given a range, so this changes nothing.
+    Declaration declared = const_cast<Analyzer*>(this)->lookupName(name);
+    return declared && declared.constant == nullptr;
 }
 
 bool Analyzer::alwaysReturns(const std::vector<Node*>& statements) const

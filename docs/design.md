@@ -1619,6 +1619,43 @@ import core, 1.0;
   - `extends` on an imported class adds statically dispatched messages (§4.8). An extension in a module's interface section reaches every importer; one in its implementation section stays private.
   - Selectors are merged across modules at link time, so protocol sends work across the boundary.
 - Compile-time code may use imported declarations. The JIT loads the imported libraries.
+
+### 11.5a Namespaces **[Decided 2026-11-30, the user's call: blocks, qualified by default, opened with `use`]**
+A unit can divide its declarations into named namespaces. Outside a namespace its names are written qualified, unless a `use` line opens them, as in C++ (`using namespace`, `using std::string`, `namespace fs = …`) and Python (`from x import a, b`, `import x as y`).
+```
+module io, 1.0.0
+{
+    interface {
+        namespace net {
+            class Socket { … }
+            namespace http {
+                class Request { … }
+            }
+        }
+    }
+}
+
+program app, 1.0.0
+import io, 1.0;
+use io.net;                         # open all of net:        Socket
+use io.net.http { Request };        # open only these names:  Request
+use rpc := io.net.rpc;              # an alias:               rpc.Call
+{ … }
+```
+- **Inside its unit.** A namespace belongs to the unit that declares it: `namespace net` in module `io` is `io.net`. Units never add to each other's namespaces, so there's no question of who owns one.
+- **Blocks.** `namespace a { … }` and `namespace a.b { … }` at unit level, in an `interface` or `implementation` section, or inside another namespace. The same namespace may be opened several times in a unit (for example in both sections). A section can't be inside a namespace.
+- **What goes in one:** classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and nested namespaces. The program's and module's own messages (`extends <unit>`) and `extends Platform` stay at unit level: a namespace isn't a value you send to.
+- **Qualified by default.** Code inside a namespace sees its own names, then those of the namespaces around it, then the unit's top level, inner names shadowing outer ones. Anything else is written qualified: `net.Socket` (relative to where the code is, so `http.Request` inside `net` works), `io.net.Socket` through the module, `kernel.mm.Page` through a dotted module name. An imported module's top-level names stay unqualified as before, so existing code is unchanged.
+- **`use` lines** follow the imports in the unit header, and apply to the whole unit:
+  - `use io.net;` opens every name of the namespace;
+  - `use io.net.http { Request, Response };` opens just those names;
+  - `use rpc := io.net.rpc;` makes `rpc` stand for the namespace.
+
+  A path starts with an imported module's name (the longest that matches, for dotted module names) or one of the unit's own namespaces. `use` is a contextual word, like `import`.
+- **Clashes.** After the code's own namespaces and the unit's top level, names chosen by `use … { … }` come first, then names opened by `use x;` together with imported modules' top-level names. Two different declarations at the same step are `sema.ambiguousName`, which shows the qualified spellings. So naming the one you want in a `use … { … }` list settles a clash.
+- **Names are distinct per namespace.** The same name can be declared in two namespaces of one unit. Symbols, reflection's `qualifiedName` and `Class named:` use the full path: `class.io.net.Socket`, `"io.net.Socket"`.
+- **Interfaces** write each exported declaration inside its namespace block, and every reference fully qualified (`io.net.Socket`).
+- **Rejected:** opening a namespace for one message or block (C++'s block-scoped `using`): lookup that changes from message to message makes it hard to tell where a name comes from, and it can be added later without breaking anything. Reusing `import` to open a namespace: one statement would both load a module and change lookup, and `import kernel.mm` would be ambiguous between a dotted module and a namespace. Open by default (option (b)), which is how imports work: the user preferred C++'s explicit opening.
 ### 11.6 Repository layout
 As built through phase 1 (build instructions: `docs/building.md`):
 ```

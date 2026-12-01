@@ -295,11 +295,27 @@ TEST(Semantic, MainIsRequiredAndMessagesAreStatic)
 
 TEST(Semantic, UnsupportedFeaturesNameTheirPhase)
 {
-    auto a = analyzeMain("p: pointer;\nreturn 0;", "", "class Widget { }\nnamespace n { }");
+    auto a = analyzeMain("p: pointer;\nreturn 0;", "", "class Widget { }");
     EXPECT_TRUE(a->hasCode("sema.unsupported")) << a->text();
     std::string text = a->text();
     EXPECT_NE(text.find("the type 'pointer' isn't supported yet (planned for phase 9)"), std::string::npos) << text;
-    EXPECT_NE(text.find("namespaces isn't supported yet (planned for phase 7)"), std::string::npos) << text;
+}
+
+// Design §11.5a: inner names shadow outer ones, other namespaces need qualifying, the
+// same name may live in two namespaces, and a namespace alone isn't a value.
+TEST(Semantic, NamespacesScopeTheirNames)
+{
+    auto ok = analyzeMain("a := outer.Item n: 1;\nb := outer.inner.Item n: 2 more: 3;\nc := outer.inner.LIMIT;\nreturn a.n + b.more + c;", "",
+                          "namespace outer {\n    record Item { n: int32; }\n    @[constant] LIMIT := 5;\n"
+                          "    namespace inner {\n        record Item { n: int32; more: int32; }\n        @[constant] LIMIT := 7;\n"
+                          "        record Uses { here: Item; up: outer.Item; }\n    }\n}");
+    EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << ok->text();
+
+    auto bad = analyzeMain("x := Item n: 1;\ny := outer;\nreturn 0;", "",
+                           "namespace outer {\n    record Item { n: int32; }\n    record Item { n: int64; }\n}");
+    EXPECT_TRUE(bad->hasCode("sema.redeclared")) << bad->text();
+    EXPECT_NE(bad->text().find("undeclared identifier 'Item'"), std::string::npos) << bad->text();
+    EXPECT_NE(bad->text().find("'outer' is a namespace, not a value"), std::string::npos) << bad->text();
 }
 
 TEST(Semantic, BareBlockParameterIsInferredFromTheBody)

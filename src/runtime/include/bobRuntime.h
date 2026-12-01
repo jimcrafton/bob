@@ -92,6 +92,14 @@ void bobFileWriteAll(const BobStr* path, const uint8_t* bytes, uint64_t count, i
 int64_t bobClockNanoseconds();
 int64_t bobClockWallNanoseconds();
 
+// Error-return traces (design §5.6 item 4): `site` is a TraceStep constant. Fail starts
+// a new trace, step adds to it; `Console trace` reads it, `Console writeTrace` prints it.
+void bobTraceFail(const void* site);
+void bobTraceStep(const void* site);
+uint32_t bobTraceCount();
+const void* bobTraceAt(uint32_t index);
+void bobTraceWrite(int32_t enabled);
+
 // Tasks (design §10.4). Results are owned; the block value is borrowed.
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 // `startOnNewThread`: the same, on a thread of its own instead of the default pool.

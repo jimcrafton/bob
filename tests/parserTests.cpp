@@ -552,6 +552,23 @@ TEST(Parser, UnitHeader)
               "  import: Import name=core.x version=2.0\n");
 }
 
+TEST(Parser, UseLines)
+{
+    auto parsed = parse("program app, 1.0.0\nimport io;\nuse io.net;\nuse io.net.http { Request, Response };\nuse w := io.tcp;\n"
+                        "{\n    namespace net.http { record R { v: int32; } }\n}");
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    EXPECT_EQ(bob::ast::dumpAstText(parsed->unit.unit),
+              "Unit kind=program name=app version=1.0.0\n"
+              "  import: Import name=io\n"
+              "  use: Use path=io.net\n"
+              "  use: Use path=io.net.http names=\"Request Response\"\n"
+              "  use: Use path=io.tcp alias=w\n"
+              "  item: Namespace name=net.http\n"
+              "    item: Record name=R\n"
+              "      field: Field name=v\n"
+              "        type: Type name=int32\n");
+}
+
 TEST(Parser, MissingSemicolonIsReportedButParsingContinues)
 {
     auto parsed = parse("{ a := 1\nb := 2; }");

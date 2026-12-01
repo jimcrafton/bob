@@ -14,6 +14,7 @@ using NodeId = uint32_t;
 enum class NodeKind : uint8_t {
     unit,
     import,
+    use,
     namespaceDecl,
     unitSection,
     classDecl,
@@ -121,12 +122,25 @@ struct Import : NodeOf<NodeKind::import> {
     SourceRange nameRange;
 };
 
+// `use io.net;` opens a namespace, `use io.net { Socket, Request };` some of its
+// names, `use rpc := io.net.rpc;` names it (design §11.5a).
+struct Use : NodeOf<NodeKind::use> {
+    std::string path;
+    SourceRange pathRange;
+    std::string alias;
+    SourceRange aliasRange;
+    bool selective = false;
+    std::vector<std::string> names;
+    std::vector<SourceRange> nameRanges;
+};
+
 struct Unit : NodeOf<NodeKind::unit> {
     UnitKind unitKind = UnitKind::fragment;
     std::string name;
     std::string version;
     SourceRange nameRange;
     std::vector<Import*> imports;
+    std::vector<Use*> uses;
     std::vector<Node*> items;
 };
 

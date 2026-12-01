@@ -64,8 +64,7 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
     if ((isFile && model_.fileClass != nullptr) || (isError && model_.ioErrorEnum != nullptr) || (isMode && model_.fileModeEnum != nullptr)) {
         return;
     }
-    if (model_.recordNamed(name) != nullptr || model_.classNamed(name) != nullptr || model_.enumNamed(name) != nullptr ||
-        model_.namedType(name) != nullptr) {
+    if (Declaration declared = lookupName(name); declared && declared.constant == nullptr) {
         return;
     }
     if (isError) {

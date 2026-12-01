@@ -243,35 +243,337 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
 // ---------------------------------------------------------------------------
 // sections, names
 
-std::vector<std::pair<const Node*, bool>> Analyzer::unitItems(const Unit* unit)
+namespace {
+
+std::string joinSpace(const std::string& outer, const std::string& inner)
 {
-    std::vector<std::pair<const Node*, bool>> items;
-    bool sectionsAllowed = unit->unitKind == UnitKind::module || unit->unitKind == UnitKind::library;
-    for (const Node* item : unit->items) {
-        auto section = nodeCast<UnitSection>(item);
-        if (section == nullptr) {
-            items.push_back({item, false});
-            continue;
+    if (outer.empty()) {
+        return inner;
+    }
+    return inner.empty() ? outer : outer + "." + inner;
+}
+
+// `a.b.c`, then `a.b`, `a` and the unit level: where code in `a.b.c` looks for a name.
+std::vector<std::string> spaceChain(const std::string& space)
+{
+    std::vector<std::string> chain{space};
+    std::string rest = space;
+    while (!rest.empty()) {
+        size_t dot = rest.rfind('.');
+        rest = dot == std::string::npos ? std::string() : rest.substr(0, dot);
+        chain.push_back(rest);
+    }
+    return chain;
+}
+
+std::vector<std::string> splitPath(const std::string& path)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        size_t dot = path.find('.', start);
+        parts.push_back(path.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos) {
+            return parts;
         }
-        if (!sectionsAllowed && !importing()) {
-            error(section->range.begin == section->range.end ? section->range : SourceRange{section->range.begin, section->range.begin + 9},
-                  "sema.sectionInProgram",
-                  "only 'module' and 'lib' units have an interface; a program's declarations are all its own, so it has no sections");
-        }
-        for (const Node* inner : section->items) {
-            if (inner->kind == NodeKind::unitSection) {
-                error(inner, "sema.nestedSection", "sections can't be nested");
+        start = dot + 1;
+    }
+}
+
+std::string joinParts(const std::vector<std::string>& parts, size_t begin, size_t end)
+{
+    std::string out;
+    for (size_t i = begin; i < end; ++i) {
+        out = joinSpace(out, parts[i]);
+    }
+    return out;
+}
+
+SourceRange keywordRange(const Node* node, uint32_t length)
+{
+    return node->range.begin == node->range.end ? node->range : SourceRange{node->range.begin, node->range.begin + length};
+}
+
+}
+
+std::vector<Analyzer::UnitItem> Analyzer::unitItems(const Unit* unit)
+{
+    std::vector<UnitItem> items;
+    bool moduleUnit = unit->unitKind == UnitKind::module || unit->unitKind == UnitKind::library;
+    flattenItems(unit->items, false, "", true, moduleUnit, items);
+    return items;
+}
+
+// `sectionsAllowed` is true at unit level only: sections can't nest, or sit in a namespace.
+void Analyzer::flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
+                            std::vector<UnitItem>& out)
+{
+    for (const Node* item : nodes) {
+        if (auto section = nodeCast<UnitSection>(item)) {
+            if (!space.empty()) {
+                error(keywordRange(section, section->isInterface ? 9 : 14), "sema.sectionInNamespace",
+                      "a section can't be inside a namespace; put the namespace inside the section instead");
                 continue;
             }
-            items.push_back({inner, section->isInterface});
+            if (!sectionsAllowed) {
+                error(item, "sema.nestedSection", "sections can't be nested");
+                continue;
+            }
+            if (!moduleUnit && !importing()) {
+                error(keywordRange(section, 9), "sema.sectionInProgram",
+                      "only 'module' and 'lib' units have an interface; a program's declarations are all its own, so it has no sections");
+            }
+            flattenItems(section->items, section->isInterface, space, false, moduleUnit, out);
+            continue;
+        }
+        if (auto declared = nodeCast<NamespaceDecl>(item)) {
+            std::string inner = joinSpace(space, declared->name);
+            for (size_t dot = inner.find('.'); dot != std::string::npos; dot = inner.find('.', dot + 1)) {
+                namespaces_.insert({unitModule_, inner.substr(0, dot)});
+            }
+            namespaces_.insert({unitModule_, inner});
+            flattenItems(declared->items, inInterface, inner, false, moduleUnit, out);
+            continue;
+        }
+        out.push_back({item, inInterface, space});
+    }
+}
+
+std::string Analyzer::dottedName(const Node* node)
+{
+    if (auto identifier = nodeCast<Identifier>(node)) {
+        return identifier->name;
+    }
+    if (auto access = nodeCast<FieldAccess>(node)) {
+        std::string prefix = dottedName(access->receiver);
+        return prefix.empty() ? prefix : prefix + "." + access->field;
+    }
+    return "";
+}
+
+bool Analyzer::namespaceExists(const ModuleInfo* module, const std::string& space) const
+{
+    return space.empty() || namespaces_.count({module, space}) != 0;
+}
+
+std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string& name) const
+{
+    std::vector<Declaration> found;
+    for (const auto& r : model_.records) {
+        if (r->name == name) {
+            found.push_back({.record = r.get(), .origin = &r->origin});
         }
     }
-    return items;
+    for (const auto& c : model_.classes) {
+        if (c->name == name) {
+            found.push_back({.classInfo = c.get(), .origin = &c->origin});
+        }
+    }
+    for (const auto& e : model_.enums) {
+        if (e->name == name) {
+            found.push_back({.enumInfo = e.get(), .origin = &e->origin});
+        }
+    }
+    for (const auto& n : model_.namedTypes) {
+        if (n->name == name) {
+            found.push_back({.named = n.get(), .origin = &n->origin});
+        }
+    }
+    for (const auto& k : model_.constants) {
+        if (k->name == name) {
+            found.push_back({.constant = k.get(), .origin = &k->origin});
+        }
+    }
+    return found;
+}
+
+// The namespace a dotted prefix names, from where the code is: a `use` alias, one of
+// the code's own namespaces (innermost first), or a module (the longest name that
+// matches) and a namespace in it.
+std::optional<Analyzer::SpaceTarget> Analyzer::resolveSpacePath(const std::string& path) const
+{
+    std::vector<std::string> parts = splitPath(path);
+    if (lookupModule_ == nullptr) {
+        for (const UseInfo& use : uses_) {
+            if (!use.node->alias.empty() && use.node->alias == parts.front()) {
+                SpaceTarget target{use.target.module, joinSpace(use.target.space, joinParts(parts, 1, parts.size()))};
+                return namespaceExists(target.module, target.space) ? std::optional(target) : std::nullopt;
+            }
+        }
+    }
+    for (const std::string& outer : spaceChain(space_)) {
+        std::string candidate = joinSpace(outer, path);
+        if (namespaces_.count({lookupModule_, candidate}) != 0) {
+            return SpaceTarget{lookupModule_, candidate};
+        }
+    }
+    for (size_t count = parts.size(); count > 0; --count) {
+        if (const ModuleInfo* module = model_.moduleNamed(joinParts(parts, 0, count))) {
+            SpaceTarget target{module, joinParts(parts, count, parts.size())};
+            return namespaceExists(module, target.space) ? std::optional(target) : std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
+{
+    std::string name = declaration.record != nullptr      ? declaration.record->name
+                       : declaration.classInfo != nullptr ? declaration.classInfo->name
+                       : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
+                       : declaration.named != nullptr     ? declaration.named->name
+                                                          : declaration.constant->name;
+    const Origin& origin = *declaration.origin;
+    return joinSpace(joinSpace(origin.module != nullptr ? origin.module->name : std::string(), origin.space), name);
+}
+
+// What `name` (plain or dotted) means where the code is (design §11.5a). A plain name is
+// looked for in the code's own namespace and those around it, then among the names a
+// `use … { … }` line chose, then among the names `use x;` lines open together with
+// imported modules' top levels. Two at the same step are ambiguous.
+Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange range)
+{
+    size_t dot = name.rfind('.');
+    if (dot != std::string::npos) {
+        std::optional<SpaceTarget> target = resolveSpacePath(name.substr(0, dot));
+        if (!target) {
+            return {};
+        }
+        for (const Declaration& declaration : declarationsNamed(name.substr(dot + 1))) {
+            if (declaration.origin->module == target->module && declaration.origin->space == target->space) {
+                return declaration;
+            }
+        }
+        return {};
+    }
+    std::vector<Declaration> all = declarationsNamed(name);
+    if (all.empty()) {
+        return {};
+    }
+    for (const std::string& space : spaceChain(space_)) {
+        for (const Declaration& declaration : all) {
+            if (declaration.origin->module == lookupModule_ && declaration.origin->space == space) {
+                return declaration;
+            }
+        }
+    }
+    // An imported module's code sees the compiled unit's top level as before: that's
+    // where the built-in declarations made on first use (IoError, TraceStep …) live.
+    if (lookupModule_ != nullptr) {
+        for (const Declaration& declaration : all) {
+            if (declaration.origin->module == nullptr && declaration.origin->space.empty()) {
+                return declaration;
+            }
+        }
+    }
+    std::vector<Declaration> found;
+    auto add = [&](const Declaration& declaration) {
+        for (const Declaration& seen : found) {
+            if (seen.origin == declaration.origin) {
+                return;
+            }
+        }
+        found.push_back(declaration);
+    };
+    auto pick = [&]() -> Declaration {
+        if (found.size() > 1 && range.begin != range.end && lookupModule_ == nullptr) {
+            std::string first = qualifiedSpelling(found[0]);
+            std::string second = qualifiedSpelling(found[1]);
+            error(range, "sema.ambiguousName",
+                  "'" + name + "' is declared in both '" + first.substr(0, first.size() - name.size() - 1) + "' and '" +
+                      second.substr(0, second.size() - name.size() - 1) + "'; write '" + first + "' or '" + second + "'");
+        }
+        return found.empty() ? Declaration{} : found.front();
+    };
+    auto matches = [](const Declaration& declaration, const SpaceTarget& target) {
+        return declaration.origin->module == target.module && declaration.origin->space == target.space;
+    };
+    if (lookupModule_ == nullptr) {
+        for (const UseInfo& use : uses_) {
+            if (use.node->selective && std::find(use.node->names.begin(), use.node->names.end(), name) != use.node->names.end()) {
+                for (const Declaration& declaration : all) {
+                    if (matches(declaration, use.target)) {
+                        add(declaration);
+                    }
+                }
+            }
+        }
+        if (!found.empty()) {
+            return pick();
+        }
+        for (const UseInfo& use : uses_) {
+            if (!use.node->selective && use.node->alias.empty()) {
+                for (const Declaration& declaration : all) {
+                    if (matches(declaration, use.target)) {
+                        add(declaration);
+                    }
+                }
+            }
+        }
+    }
+    for (const Declaration& declaration : all) {
+        const ModuleInfo* module = declaration.origin->module;
+        if (module != nullptr && module != lookupModule_ && declaration.origin->space.empty()) {
+            add(declaration);
+        }
+    }
+    return pick();
+}
+
+// The unit's `use` lines: each path must name a namespace. Runs once the namespaces are
+// known and before anything is declared, since declaring resolves types.
+void Analyzer::resolveUses(const Unit* unit)
+{
+    for (const Use* use : unit->uses) {
+        std::optional<SpaceTarget> target;
+        if (namespaces_.count({nullptr, use->path}) != 0) {
+            target = SpaceTarget{nullptr, use->path};
+        }
+        std::vector<std::string> parts = splitPath(use->path);
+        for (size_t count = parts.size(); !target && count > 0; --count) {
+            if (const ModuleInfo* module = model_.moduleNamed(joinParts(parts, 0, count))) {
+                std::string space = joinParts(parts, count, parts.size());
+                if (namespaceExists(module, space)) {
+                    target = SpaceTarget{module, space};
+                }
+                break;
+            }
+        }
+        if (!target) {
+            error(use->pathRange, "sema.unknownNamespace",
+                  "no namespace '" + use->path + "': a 'use' path starts with an imported module or one of this unit's namespaces");
+            continue;
+        }
+        if (!use->alias.empty()) {
+            for (const UseInfo& other : uses_) {
+                if (other.node->alias == use->alias) {
+                    error(use->aliasRange, "sema.redeclared", "'" + use->alias + "' already names a namespace");
+                }
+            }
+        }
+        uses_.push_back({use, *target});
+    }
+}
+
+// Each name a `use … { … }` line chooses must be in its namespace.
+void Analyzer::checkUseNames()
+{
+    for (const UseInfo& use : uses_) {
+        for (size_t i = 0; i < use.node->names.size(); ++i) {
+            bool present = false;
+            for (const Declaration& declaration : declarationsNamed(use.node->names[i])) {
+                present = present || (declaration.origin->module == use.target.module && declaration.origin->space == use.target.space);
+            }
+            if (!present) {
+                error(use.node->nameRanges[i], "sema.unknownMember", "namespace '" + use.node->path + "' has no '" + use.node->names[i] + "'");
+            }
+        }
+    }
 }
 
 bool Analyzer::declaredHere(const std::string& name) const
 {
-    auto here = [&](const Origin& origin) { return origin.module == unitModule_; };
+    auto here = [&](const Origin& origin) { return origin.module == unitModule_ && origin.space == space_; };
     for (const auto& r : model_.records) {
         if (r->name == name && here(r->origin)) {
             return true;
@@ -298,48 +600,6 @@ bool Analyzer::declaredHere(const std::string& name) const
         }
     }
     return types_.builtin(name) != nullptr || name == unitProgram_->name;
-}
-
-// An unqualified name the unit doesn't declare itself, declared by two imports.
-void Analyzer::checkUnambiguous(const std::string& name, SourceRange range)
-{
-    if (name.find('.') != std::string::npos || model_.modules.size() < 2) {
-        return;
-    }
-    std::vector<std::string> modules;
-    auto consider = [&](const std::string& itemName, const Origin& origin) {
-        if (itemName != name) {
-            return false;
-        }
-        if (origin.module == nullptr) {
-            return true;
-        }
-        if (std::find(modules.begin(), modules.end(), origin.module->name) == modules.end()) {
-            modules.push_back(origin.module->name);
-        }
-        return false;
-    };
-    bool own = false;
-    for (const auto& r : model_.records) {
-        own = consider(r->name, r->origin) || own;
-    }
-    for (const auto& c : model_.classes) {
-        own = consider(c->name, c->origin) || own;
-    }
-    for (const auto& e : model_.enums) {
-        own = consider(e->name, e->origin) || own;
-    }
-    for (const auto& n : model_.namedTypes) {
-        own = consider(n->name, n->origin) || own;
-    }
-    for (const auto& k : model_.constants) {
-        own = consider(k->name, k->origin) || own;
-    }
-    if (!own && modules.size() > 1 && !importing()) {
-        error(range, "sema.ambiguousName",
-              "'" + name + "' is declared in both '" + modules[0] + "' and '" + modules[1] + "'; write '" + modules[0] + "." + name + "' or '" +
-                  modules[1] + "." + name + "'");
-    }
 }
 
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)

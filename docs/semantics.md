@@ -236,7 +236,7 @@ There's no `new` (design §4.3a).
 - `c get: "name" of: obj` reads a public field. The result type comes from context: the declared variable, the parameter it's passed to, or the other operand. Without one it's `sema.reflectNeedsType`. `obj` must be an object (`sema.typeMismatch`).
   - At runtime (`bobClassFieldOffset`) it traps with `reflection mismatch` unless `obj` is a `c` (or a subclass), the field exists in `c` or a superclass at `introspect` or above, its type matches the result type exactly (no widening; class types match by unit and name), and it is held strongly (weak and unowned fields can't be read this way). A successful read is a load at the found offset plus a retain.
   - When the class is named statically and the field name is a literal (`Rect class get: "w" of: r`), the same checks happen at compile time: `sema.unknownField` (no public field), `sema.reflectLevel` (the declaring class is below `introspect`) and `sema.typeMismatch`. The runtime lookup still runs, because `obj` might not be a `Rect`.
-- `c qualifiedName` is `"unit.Class"`: the declaring unit's dotted name, then the class name. It's `""` below `introspect`. Namespaces aren't analysed yet; when they are, they'll sit between the two.
+- `c qualifiedName` is `"unit.Class"`: the declaring unit's dotted name, then its namespace path if any (`"io.net.Socket"`), then the class name. It's `""` below `introspect`.
 - **Invoke-level operations** need the class at `invoke`, and the program needs a `Reflector`:
   - `msg main: r:Reflector -> int32` or `msg main: args:array reflector: r:Reflector -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
   - When a program uses any of them, or imports a module whose interface says `reflector: "needed"`, and its main has no Reflector, that's `sema.reflectorRequired`. It's reported at the first such send, or at main when only a module needs it. A module or lib that uses them, or imports one that does, writes `reflector: "needed"` in its interface header.
@@ -500,10 +500,52 @@ The model is Object Pascal's units (design §11.5).
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling.
 
 **Names**
-- Imported names are used unqualified.
+- An imported module's top-level names are used unqualified.
 - A unit's own declarations shadow imported ones.
 - When two imports declare the same name, unqualified use is `sema.ambiguousName`. Write `a.Point` (types and constants, in type positions and expressions).
-- A module's messages are sent to the module (`geometry quadrantOf: p`).
+- A module's messages are sent to the module (`geometry quadrantOf: p`). A dotted module name qualifies the same way: `kernel.mm.Page`, `kernel.mm size`.
+- Names inside a module's namespaces follow the rules below.
+
+## Namespaces (design §11.5a, 2026-11-30)
+```
+program app, 1.0.0
+import io, 1.0;
+use io.net;                     # open a namespace
+use io.net.http { Request };    # open some of its names
+use wire := io.net.tcp;         # name it
+{
+    namespace geo {
+        record Point { x: int32; y: int32; }
+        namespace grid { record Cell { p: Point; } }    # sees geo's names
+    }
+    namespace geo.grid { … }                            # reopened, by its path
+}
+```
+**Declaring**
+- `namespace a { … }` or `namespace a.b { … }` at unit level, inside an `interface`/`implementation` section, or inside another namespace. A namespace belongs to its unit: `net` in module `io` is `io.net`. The same path may be opened again anywhere in the unit.
+- Inside: classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and namespaces. A section inside a namespace is `sema.sectionInNamespace`; `extends <unit>` (the program's or module's own messages) and `extends Platform` are `sema.invalidNamespace`.
+- The same name may be declared in different namespaces of one unit; within one namespace it's `sema.redeclared`, as at unit level.
+
+**Looking a name up.** A plain name is looked for, in order:
+1. in the namespace the code is in (its declaration's namespace: a class's messages, a constant's value, a type's fields), then each enclosing namespace, then the unit's top level. The first one wins, so inner names shadow outer ones;
+2. among the names a `use … { … }` line chose;
+3. among the names `use x;` lines open, together with the imported modules' top-level names.
+
+Two different declarations found at step 2 or 3 are `sema.ambiguousName` (`'Socket' is declared in both 'io.net' and 'io.files'; write 'io.net.Socket' or 'io.files.Socket'`). Nothing in another namespace is found without qualifying or a `use`.
+
+A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in order, as: a `use` alias (then the rest of the path inside it); a namespace relative to where the code is (innermost first, so `http.Request` inside `net` works); an imported module, the longest name that matches, then a namespace in it. A prefix that resolves but has no such name is `sema.unknownMember`. In an expression the chain is only read this way when its first name isn't a local variable or a field of `self`. A namespace alone isn't a value (`sema.undeclared`, saying it's a namespace).
+
+**`use` lines** follow the imports in the header and apply to the whole unit, not to its imports. The path starts with one of the unit's own namespaces or an imported module (`sema.unknownNamespace` otherwise). Each name in a `{ … }` list must be in that namespace (`sema.unknownMember`). Two aliases with one name are `sema.redeclared`. Paths are resolved before any declaration (declaring resolves types), and the names checked once everything is declared.
+
+**What carries the path**
+- Symbols: a class's `unitName` is `<unit>.<path>`, so its symbols are `class.io.net.Socket`, `bob.io.net.Socket.describe`, and two `Socket`s in one unit don't clash. Extension messages on a namespaced type put the path in their symbol (`bob.app.ext.net.Socket.isWeb`).
+- Reflection: `qualifiedName` is `"io.net.Socket"`, and `Class named:` takes that (a bare name works when only one class has it).
+- Interfaces: each exported declaration is written in a `namespace <path> { … }` block, and every reference is fully qualified (`io.net.Socket`). Private namespaces' declarations stay out, as any implementation declaration does.
+- The model: `Origin::space` on every declaration; Python's `Class`, `Record` and `Enum` have `namespace`.
+
+**Code inside an imported module** (its interface) sees its own namespaces and the compiled unit's top level (where built-ins such as `IoError` are made), as before; interfaces qualify everything else.
+
+**Not yet:** opening a namespace for one message or block, and re-exporting another module's names.
 
 **Across the boundary**
 - Imported classes, records, enums, named types, constants, protocols and module messages work as if declared locally.
