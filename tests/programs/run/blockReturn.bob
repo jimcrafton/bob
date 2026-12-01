@@ -1,0 +1,88 @@
+# expect-exit: 0
+# `return` in a block that isn't inlined leaves that block, like a C++ lambda;
+# in an inlined block (ifTrue:, to:do: ...) it still leaves the message.
+program blockReturn, 0.1.0
+{
+    class Finder {
+        public { names: array of: string; }
+        # A stored, escaping block that returns early from a loop.
+        msg matcher -> { string -> int64 } {
+            return { [wanted: string]
+                for i in 0 to: names count - 1 {
+                    if (names at: i) = wanted {
+                        return i;
+                    }
+                }
+                -1
+            };
+        }
+    }
+
+    extends blockReturn {
+        @[static] msg apply: f:{ int32 -> string } to: n:int32 -> string { return f value: n; }
+
+        # The inlined block's return leaves the message; the block function's doesn't.
+        @[static] msg firstOver: limit:int32 among: values:[array of: int32] -> int32 {
+            check := { [v: int32] if v > limit { return true; } false };
+            for v in values {
+                (check value: v) ifTrue: { return v; };
+            }
+            return 0;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            # Inferred result from the returns and the last expression.
+            root := { [n: int32]
+                for i in 0 to: n {
+                    if i * i >= n {
+                        return i;
+                    }
+                }
+                n
+            };
+            if (root value: 49) <> 7 or (root value: 50) <> 8 {
+                return 1;
+            }
+
+            # A declared block type, every path ending in a return, owned string results.
+            sign := self apply: { [n]
+                if n < 0 {
+                    return "negative";
+                }
+                else {
+                    return "non-negative " + "\(n)";
+                }
+            } to: 5;
+            if sign <> "non-negative 5" {
+                return 2;
+            }
+
+            # A block with no result: `return;` leaves it early.
+            total := 0;
+            add := { [n: int32]
+                if n < 0 {
+                    return;
+                }
+                total := total + n;
+            };
+            add value: 3;
+            add value: -10;
+            add value: 4;
+            if total <> 7 {
+                return 3;
+            }
+
+            finder := Finder names: ["ada", "bob", "cy"];
+            find := finder matcher;
+            if (find value: "bob") <> 1 or (find value: "zed") <> -1 {
+                return 4;
+            }
+
+            if (self firstOver: 4 among: [1, 3, 9, 12]) <> 9 {
+                return 5;
+            }
+            Console printLine: "block returns ok";
+            return 0;
+        }
+    }
+}
