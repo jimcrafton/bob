@@ -1,0 +1,88 @@
+# expect-exit: 0
+# Namespaces (design §11.5a): blocks, nesting, reopening, the same name in two
+# namespaces, qualified names, `use` lines, and namespaced symbols and reflection.
+program namespaces, 0.1.0
+use geo;
+use net.http { Request };
+use wire := net.tcp;
+{
+    namespace geo {
+        record Point { x: int32; y: int32; }
+        enum Axis { horizontal; vertical; }
+        @[constant] ORIGIN := Point x: 0 y: 0;
+    }
+
+    namespace net {
+        @[constant] PORT := 80;
+        @[reflect: invoke] class Socket {
+            public { port: int32 := PORT; }           # net's own constant, unqualified
+            msg describe -> string { return "socket \(port)"; }
+        }
+        namespace http {
+            class Request {
+                public { path: string; }
+                # http sees net's names: Socket without qualifying
+                msg open -> Socket { return Socket port: 8080; }
+            }
+        }
+    }
+
+    # Reopened, and a nested path written at once.
+    namespace net.tcp {
+        @[reflect: invoke] class Socket {                # the same name as net.Socket
+            public { window: int32 := 64; }
+        }
+        record Header { length: uint16; }
+    }
+
+    namespace net {
+        extends Socket {
+            msg isWeb -> bool { return port = PORT; }
+        }
+    }
+
+    extends namespaces {
+        @[static] msg distance: a:Point to: b:geo.Point -> int32 {
+            dx := a.x - b.x;
+            dy := a.y - b.y;
+            return dx * dx + dy * dy;
+        }
+
+        @[static] msg main: args:array reflector: r:Reflector -> int32 {
+            # opened by `use geo;`
+            p := Point x: 3 y: 4;
+            check that: (self distance: p to: ORIGIN) = 25;
+            check that: Axis vertical ordinal = 1;
+            check that: geo.Axis horizontal = Axis horizontal;
+
+            # qualified
+            s := net.Socket port: net.PORT;
+            check that: s isWeb;
+            check that: s describe = "socket 80";
+            t := net.tcp.Socket window: 128;
+            check that: t window = 128;
+
+            # chosen by `use net.http { Request };`
+            q := Request path: "/";
+            check that: q open port = 8080;
+
+            # through the alias
+            h := wire.Header length: 20;
+            check that: h.length = 20;
+            u := wire.Socket window: 1;
+            check that: u window = 1;
+
+            # symbols and reflection carry the path
+            check that: s class qualifiedName = "namespaces.net.Socket";
+            check that: t class qualifiedName = "namespaces.net.tcp.Socket";
+            check that: s class name = "Socket";
+            found := Class named: "namespaces.net.tcp.Socket";
+            check that: found <> nil;
+            if found <> nil {
+                check that: found = t class;
+            }
+            check that: (Class named: "Socket") = nil;      # two classes have that bare name
+            return 0;
+        }
+    }
+}

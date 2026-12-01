@@ -1,0 +1,46 @@
+# expect-exit: 0
+# The JIT compiles the whole unit for each constant, so every runtime function the
+# unit uses anywhere has to resolve there, even when the constant's code never calls it:
+# traces (a failing message at -O0, writeTrace, trace), turns (@[shareable]) and
+# Class named:.
+program compileTimeRuntime, 0.1.0
+{
+    @[shareable] class Account {
+        public { balance: int64; }
+        msg deposit: n:int64 { balance := balance + n; }
+        @[async] msg later -> int64 { return balance; }
+    }
+
+    @[reflect: invoke] class Probe {
+        public { n: int32 := 3; }
+    }
+
+    extends compileTimeRuntime {
+        @[static] msg half: n:int32 -> int32 {
+            if n % 2 = 1 {
+                fail n;
+            }
+            return n / 2;
+        }
+    }
+
+    @[constant] THREE := compileTimeRuntime half: 6 ifFailed: { 0 };
+
+    extends compileTimeRuntime {
+        @[static] msg main: args:array reflector: r:Reflector -> int32 {
+            check that: THREE = 3;
+            odd := self half: 7 ifFailed: { [e] e };
+            check that: odd = 7;
+            steps := Console trace;
+            check that: steps count >= 0;
+
+            account := Account balance: 1;
+            account deposit: 2;
+            check that: account later wait = 3;
+
+            found := Class named: "Probe";
+            check that: found <> nil;
+            return 0;
+        }
+    }
+}
