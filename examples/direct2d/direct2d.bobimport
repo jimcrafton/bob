@@ -1,0 +1,37 @@
+# What text.bob needs from Windows, read from Microsoft's Win32 metadata rather than
+# the headers: a window, Direct2D to draw into it and DirectWrite for the text.
+# `bobimport direct2d.bobimport` writes direct2d.bob and one .def per DLL
+# (docs/bobimport.md). CMake fetches the metadata into 3rdparty/win32metadata.
+module direct2d, 1.0.0
+metadata ../../3rdparty/win32metadata/Windows.Win32.winmd
+
+library user32
+    function RegisterClassExW
+    function CreateWindowExW
+    function DefWindowProcW
+    function DestroyWindow
+    function GetMessageW
+    function TranslateMessage
+    function DispatchMessageW
+    function PostQuitMessage
+    function ValidateRect
+    function GetClientRect
+library kernel32
+    function GetModuleHandleW
+library d2d1
+    function D2D1CreateFactory
+library dwrite
+    function DWriteCreateFactory
+
+# COM interfaces: each named one comes with its bases and a message per method.
+type ID2D1Factory
+type ID2D1HwndRenderTarget
+type ID2D1SolidColorBrush
+type IDWriteFactory
+type IDWriteTextFormat
+
+constant WS_OVERLAPPEDWINDOW
+constant WS_VISIBLE
+constant CW_USEDEFAULT
+constant WM_PAINT
+constant WM_DESTROY

@@ -1,0 +1,114 @@
+# A window drawn with Direct2D, its text laid out by DirectWrite: COM from bob, through
+# bindings bobimport generated from the Win32 metadata (docs/bobimport.md). It draws
+# once, then closes itself, so it also runs unattended.
+#
+#   bobimport direct2d.bobimport   (direct2d.bob, and a .def per DLL)
+#   bobc direct2d.bob              (direct2d.lib, direct2d.bobi, and an import library per .def)
+#   bobc --subsystem=windows text.bob
+program text, 1.0.0
+import direct2d;
+{
+    extends text {
+        @[static, unsafe] msg wide: text:string into: target:[pointer to: uint16] {
+            i := 0;
+            for b in text bytes {
+                (target advancedBy: i) contents: b asUInt16;
+                i := i + 1;
+            }
+            (target advancedBy: i) contents: 0u16;
+        }
+
+        # Draws a frame and a centred line of text; answers the first failing HRESULT, or 0.
+        @[static, unsafe] msg draw: window:HWND -> int32 {
+            factoryBits: uint64 := 0;
+            factoryId := ID2D1Factory iid;
+            status := D2d1 D2D1CreateFactory: D2D1_FACTORY_TYPE_SINGLE_THREADED riid: factoryId address factoryOptions: nil ppIFactory: factoryBits address;
+            if status < 0 {
+                return status;
+            }
+            writeBits: uint64 := 0;
+            writeId := IDWriteFactory iid;
+            status := Dwrite DWriteCreateFactory: DWRITE_FACTORY_TYPE_SHARED iid: writeId address factory: writeBits address;
+            if status < 0 {
+                return status;
+            }
+            factory := ID2D1Factory fromValue: factoryBits;
+            writer := IDWriteFactory fromValue: writeBits;
+            if factory = nil {
+                return -2147467261;
+            }
+            if writer = nil {
+                return -2147467261;
+            }
+
+            properties: D2D1_RENDER_TARGET_PROPERTIES;
+            windowProperties: D2D1_HWND_RENDER_TARGET_PROPERTIES;
+            windowProperties.hwnd := window;
+            client: RECT;
+            User32 GetClientRect: window rect: client address;
+            windowProperties.pixelSize := D2D_SIZE_U width: (client.right - client.left) asUInt32 height: (client.bottom - client.top) asUInt32;
+            target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties;
+            ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil;
+            format := writer createTextFormat: "Segoe UI" fontCollection: nil fontWeight: DWRITE_FONT_WEIGHT_NORMAL
+                fontStyle: DWRITE_FONT_STYLE_NORMAL fontStretch: DWRITE_FONT_STRETCH_NORMAL fontSize: 28.0 localeName: "en-us";
+            format setTextAlignment: DWRITE_TEXT_ALIGNMENT_CENTER;
+            format setParagraphAlignment: DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
+
+            size := target getSize;
+            area := D2D_RECT_F left: 0.0 top: 0.0 right: size.width bottom: size.height;
+            frame := D2D_RECT_F left: 10.0 top: 10.0 right: size.width - 10.0 bottom: size.height - 10.0;
+            paper := D2D1_COLOR_F r: 0.97 g: 0.95 b: 0.9 a: 1.0;
+            message := "Direct2D and DirectWrite, from bob \u{1F642}";
+            target beginDraw;
+            target clear: paper address;
+            target drawRectangle: frame brush: ink strokeWidth: 3.0 strokeStyle: nil;
+            target drawText: message stringLength: message utf16Count asUInt32 textFormat: format layoutRect: area
+                defaultFillBrush: ink options: D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT measuringMode: DWRITE_MEASURING_MODE_NATURAL;
+            status := target endDraw: nil tag2: nil;
+
+            format release;
+            ink release;
+            target release;
+            writer release;
+            factory release;
+            return status;
+
+            error { [e] return e; }
+        }
+
+        @[static] msg main: args:array -> int32 {
+            nameBuffer: array of: uint16 by: [0 to: 63];
+            drawn := -1;
+            @[unsafe] {
+                className: pointer to: uint16 := (nameBuffer address) asPointer;
+                text wide: "BobDirect2D" into: className;
+                instance := Kernel32 GetModuleHandleW: nil;
+                windowClass: WNDCLASSEXW;
+                windowClass.cbSize := 80;
+                windowClass.lpfnWndProc := { [window, message, wParam, lParam]
+                    (message = WM_DESTROY) ifTrue: {
+                        @[unsafe] (User32 PostQuitMessage: 0);
+                        0i64
+                    } ifFalse: { @[unsafe] (User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam) }
+                };
+                windowClass.hInstance := instance;
+                windowClass.lpszClassName := className;
+                User32 RegisterClassExW: windowClass address;
+                window := User32 CreateWindowExW: 0 className: "BobDirect2D" windowName: "Direct2D from bob"
+                    style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 560 height: 200
+                    wndParent: nil menu: nil instance: instance param: 0;
+                window ifNotNil: { [w]
+                    drawn := text draw: w;
+                    User32 ValidateRect: w rect: nil;
+                    User32 DestroyWindow: w;
+                };
+                message: MSG;
+                while (User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0) > 0 {
+                    User32 TranslateMessage: message address;
+                    User32 DispatchMessageW: message address;
+                }
+            }
+            return drawn;
+        }
+    }
+}

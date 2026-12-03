@@ -1,0 +1,67 @@
+# expect-exit: 101
+# expect-stderr: invalid pointer
+program handleBases, 0.1.0
+{
+    # Handles that name a base convert to it, and take its extension messages (design §6.9 step 6).
+    type HGDIOBJ := opaque;
+    type HBRUSH := opaque inherits HGDIOBJ;
+    type HSOLID := opaque inherits HBRUSH;
+
+    type Twice := cFunction { int32 -> int32 };
+    type Measure := cFunction { [pointer to: uint16]?, [pointer to: uint8]? -> int64 };
+    record Table { twice: [Twice]?; measure: [Measure]?; missing: [Twice]?; }
+
+    extends HGDIOBJ {
+        msg bits -> uint64 { return self value; }
+        @[static] msg none -> HGDIOBJ? { return nil; }
+    }
+    extends HBRUSH {
+        msg doubled -> uint64 { return self bits * 2; }
+    }
+
+    extends handleBases {
+        @[static] msg bitsOf: o:HGDIOBJ? -> uint64 {
+            return o ifNil: { 0 } ifNotNil: { [h] h bits };
+        }
+
+        @[static] msg main: args:array -> int32 {
+            brush := @[unsafe] (HSOLID fromValue: 21);
+            check that: (self bitsOf: brush) = 21;
+            check that: (self bitsOf: nil) = 0;
+            check that: HGDIOBJ none = nil;
+            brush ifNotNil: { [b]
+                plain: HGDIOBJ := b;
+                check that: plain bits = 21;
+                check that: b doubled = 42;
+            };
+
+            # Calls through optional C function fields, and strings converted for C at the call.
+            table := Table twice: { [n] n * 2 } measure: { [wide, narrow]
+                count: int64 := 0;
+                @[unsafe] {
+                    wide ifNotNil: { [p]
+                        while (p advancedBy: count) contents <> 0 {
+                            count := count + 1;
+                        }
+                    };
+                    narrow ifNotNil: { [p]
+                        n: int64 := 0;
+                        while (p advancedBy: n) contents <> 0 {
+                            n := n + 1;
+                        }
+                        count := count * 1000 + n;
+                    };
+                }
+                return count;
+            } missing: nil;
+            @[unsafe] {
+                check that: (table.twice value: 21) = 42;
+                check that: (table.measure value: "héllo" value: "héllo") = 5006;
+                maybe: string? := nil;
+                check that: (table.measure value: maybe value: "ab") = 2;
+                table.missing value: 1;
+            }
+            return 1;
+        }
+    }
+}

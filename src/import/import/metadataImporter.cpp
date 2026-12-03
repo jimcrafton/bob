@@ -1,0 +1,1425 @@
+#include "import/metadataImporter.h"
+
+#include "import/importNames.h"
+
+// microsoft/winmd includes <windows.h>, whose min and max macros std::min and std::max can't share.
+#define NOMINMAX
+#include <winmd_reader.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+
+namespace bob::import {
+
+namespace {
+
+using namespace winmd::reader;
+
+constexpr uint16_t paramIn = 0x1;
+constexpr uint16_t paramOut = 0x2;
+constexpr uint16_t paramOptional = 0x10;
+constexpr uint32_t typeInterface = 0x20;
+constexpr uint32_t typeLayoutMask = 0x18;
+constexpr uint32_t typeExplicitLayout = 0x10;
+// What a wrapper fails with when a method succeeds but hands back no object.
+constexpr const char* pointerError = "-2147467261";
+
+// microsoft/winmd has no accessors for the ImplMap and ModuleRef tables.
+struct ModuleRow : ModuleRef {
+    explicit ModuleRow(const ModuleRef& row) : ModuleRef(row) {}
+    std::string name() const { return std::string(get_string(0)); }
+};
+
+struct ImplRow : ImplMap {
+    explicit ImplRow(const ImplMap& row) : ImplMap(row) {}
+    // The MethodDef row this P/Invoke entry is for, or UINT32_MAX.
+    uint32_t method() const
+    {
+        uint32_t value = get_value<uint32_t>(1);
+        return (value & 1) == 1 ? (value >> 1) - 1 : UINT32_MAX;
+    }
+    std::string entry() const { return std::string(get_string(2)); }
+    std::string module() const { return ModuleRow(get_database().ModuleRef[get_value<uint32_t>(3) - 1]).name(); }
+};
+
+std::string lowered(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+bool anyMatch(const std::vector<std::string>& patterns, const std::string& name)
+{
+    return std::any_of(patterns.begin(), patterns.end(), [&](const std::string& pattern) { return matchesPattern(pattern, name); });
+}
+
+template <typename Range>
+bool hasAttribute(const Range& attributes, std::string_view name)
+{
+    for (const CustomAttribute& attribute : attributes) {
+        if (attribute.TypeNamespaceAndName().second == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The fixed arguments of each `name` attribute (most appear once; NativeBitfield repeats).
+template <typename Range>
+std::vector<std::vector<FixedArgSig>> attributeArguments(const Range& attributes, std::string_view name)
+{
+    std::vector<std::vector<FixedArgSig>> found;
+    for (const CustomAttribute& attribute : attributes) {
+        if (attribute.TypeNamespaceAndName().second != name) {
+            continue;
+        }
+        try {
+            found.push_back(attribute.Value().FixedArgs());
+        }
+        catch (...) {
+        }
+    }
+    return found;
+}
+
+const ElemSig* element(const FixedArgSig& argument)
+{
+    return std::get_if<ElemSig>(&argument.value);
+}
+
+std::string stringArgument(const FixedArgSig& argument)
+{
+    const ElemSig* value = element(argument);
+    if (value == nullptr) {
+        return {};
+    }
+    if (auto text = std::get_if<std::string_view>(&value->value)) {
+        return std::string(*text);
+    }
+    return {};
+}
+
+bool integerArgument(const FixedArgSig& argument, int64_t& out)
+{
+    const ElemSig* value = element(argument);
+    if (value == nullptr) {
+        return false;
+    }
+    return std::visit(
+        [&](auto&& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+                out = static_cast<int64_t>(v);
+                return true;
+            }
+            else {
+                return false;
+            }
+        },
+        value->value);
+}
+
+std::string refName(const coded_index<TypeDefOrRef>& type)
+{
+    if (type.type() == TypeDefOrRef::TypeDef) {
+        return std::string(type.TypeDef().TypeNamespace()) + "." + std::string(type.TypeDef().TypeName());
+    }
+    if (type.type() == TypeDefOrRef::TypeRef) {
+        return std::string(type.TypeRef().TypeNamespace()) + "." + std::string(type.TypeRef().TypeName());
+    }
+    return {};
+}
+
+std::string extendsName(const TypeDef& type)
+{
+    auto base = type.Extends();
+    return base ? refName(base) : std::string();
+}
+
+// COM interfaces inherit one base (IUnknown at the root).
+TypeDef baseInterface(const TypeDef& type)
+{
+    auto implemented = type.InterfaceImpl();
+    return implemented.first != implemented.second ? find(implemented.first.Interface()) : TypeDef{};
+}
+
+std::string typeKey(const TypeDef& type)
+{
+    if (is_nested(type)) {
+        return typeKey(type.EnclosingType()) + "/" + std::string(type.TypeName());
+    }
+    return std::string(type.TypeNamespace()) + "." + std::string(type.TypeName());
+}
+
+const char* primitiveName(ElementType type)
+{
+    switch (type) {
+    case ElementType::Boolean:
+        return "bool";
+    case ElementType::Char:
+        return "uint16";
+    case ElementType::I1:
+        return "int8";
+    case ElementType::U1:
+        return "uint8";
+    case ElementType::I2:
+        return "int16";
+    case ElementType::U2:
+        return "uint16";
+    case ElementType::I4:
+        return "int32";
+    case ElementType::U4:
+        return "uint32";
+    case ElementType::I8:
+    case ElementType::I:
+        return "int64";
+    case ElementType::U8:
+    case ElementType::U:
+        return "uint64";
+    case ElementType::R4:
+        return "real32";
+    case ElementType::R8:
+        return "real64";
+    default:
+        return nullptr;
+    }
+}
+
+uint64_t primitiveSize(ElementType type)
+{
+    switch (type) {
+    case ElementType::Boolean:
+    case ElementType::I1:
+    case ElementType::U1:
+        return 1;
+    case ElementType::Char:
+    case ElementType::I2:
+    case ElementType::U2:
+        return 2;
+    case ElementType::I4:
+    case ElementType::U4:
+    case ElementType::R4:
+        return 4;
+    default:
+        return 8;
+    }
+}
+
+uint64_t alignUp(uint64_t value, uint64_t alignment)
+{
+    return alignment <= 1 ? value : (value + alignment - 1) / alignment * alignment;
+}
+
+bool isGuidRef(const TypeSig::value_type& type)
+{
+    auto index = std::get_if<coded_index<TypeDefOrRef>>(&type);
+    return index != nullptr && refName(*index) == "System.Guid";
+}
+
+std::string numberText(const Constant::constant_type& value, bool& ok)
+{
+    ok = true;
+    return std::visit(
+        [&](auto&& v) -> std::string {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, bool>) {
+                ok = false;
+                return {};
+            }
+            else if constexpr (std::is_same_v<T, char16_t>) {
+                return std::to_string(static_cast<uint32_t>(v));
+            }
+            else if constexpr (std::is_integral_v<T>) {
+                return std::to_string(v);
+            }
+            else if constexpr (std::is_floating_point_v<T>) {
+                char text[48];
+                std::snprintf(text, sizeof(text), "%.17g", static_cast<double>(v));
+                std::string number = text;
+                if (number.find_first_of(".en") == std::string::npos) {
+                    number += ".0";
+                }
+                return number;
+            }
+            else {
+                ok = false;
+                return {};
+            }
+        },
+        value);
+}
+
+enum class Kind { handle, text, alias, enumType, record, interfaceType, delegate, guid };
+
+// A metadata type as the module spells it.
+struct Bound {
+    Kind kind = Kind::alias;
+    std::string name;
+    int textUnits = 0;  // text: 16 (PWSTR) or 8 (PSTR)
+    uint64_t size = 8;
+    uint64_t align = 8;
+    bool done = false;
+    bool failed = false;
+    std::string why;
+};
+
+enum class Use { field, pointee, param, callback, result };
+
+// Where a type is spelled: a parameter's flags, and which text a string converts to
+// there (16 and/or 8 as a mask; 0 keeps text as pointers).
+struct Spot {
+    Use use = Use::field;
+    uint16_t flags = 0;
+    bool isConst = false;
+    int convertText = 0;
+};
+
+struct MethodParam {
+    std::string name;
+    uint16_t flags = 0;
+    bool isConst = false;
+    bool comOut = false;
+    bool retVal = false;
+    bool sized = false;  // NativeArrayInfo or MemorySize: a buffer, not one value
+    const TypeSig* sig = nullptr;
+};
+
+class Importer {
+public:
+    Importer(const ImportManifest& manifest, const std::string& manifestName, ImportResult& result)
+        : manifest_(manifest), manifestName_(manifestName), result_(result)
+    {
+    }
+
+    void run();
+
+private:
+    void index();
+    void bindFunctions();
+    void bindTypes();
+    void bindConstants();
+    void write();
+
+    Bound& bind(const TypeDef& type);
+    void bindTypedef(const TypeDef& type, Bound& bound);
+    void bindEnum(const TypeDef& type, Bound& bound);
+    void bindDelegate(const TypeDef& type, Bound& bound);
+    void bindRecord(const TypeDef& type, Bound& bound);
+    void bindInterface(const TypeDef& type, Bound& bound);
+    void bindInterfaceMethods(const TypeDef& type);
+    void bindGuid();
+
+    bool spell(const TypeSig& sig, const Spot& spot, std::string& out, std::string& why, int* text = nullptr);
+    bool spellElement(const TypeSig::value_type& type, int pointers, const Spot& spot, std::string& out, std::string& why, int* text);
+    bool pointsAtHandle(const TypeSig::value_type& type);
+    bool measure(const TypeSig& sig, uint64_t& size, uint64_t& align);
+    TypeDef resolve(const TypeSig::value_type& type) const;
+    TypeDef findShort(const std::string& name, std::string_view preferredNamespace) const;
+    std::vector<MethodParam> paramsOf(const MethodDef& method, const MethodDefSig& signature) const;
+    bool spellCFunction(const MethodDef& method, const std::string& self, std::string& out, std::string& why);
+    std::string guidText(const std::vector<FixedArgSig>& arguments) const;
+    std::string uniqueName(const std::string& wanted, const std::string& key);
+    void declare(const std::string& text, bool isRecord);
+
+    const ImportManifest& manifest_;
+    const std::string& manifestName_;
+    ImportResult& result_;
+    std::unique_ptr<cache> cache_;
+
+    std::map<std::string, std::vector<TypeDef>> byShortName_;
+    struct Function {
+        MethodDef method;
+        std::string dll;
+        std::string entry;
+    };
+    std::map<std::string, Function> functions_;
+    std::map<std::string, Field> apisConstants_;
+    std::map<std::string, std::string> enumMembers_;  // name -> value, every enum in the metadata
+
+    std::map<std::string, Bound> bound_;              // type key -> how it's spelled
+    std::map<std::string, std::string> nestedNames_;  // nested type key -> `Parent_field`
+    std::map<std::string, std::string> nameOwners_;   // bob name -> type key
+    std::set<std::string> fullInterfaces_;
+    std::set<std::string> mutualHandles_;  // handles whose AlsoUsableFor names one that names them back
+    std::map<std::string, std::set<std::string>> slots_;  // interface key -> vtable slot names, inherited ones too
+    bool guidBound_ = false;
+
+    std::vector<std::string> declarations_;
+    std::vector<std::pair<std::string, std::string>> constants_;  // name, ` := value`
+    std::set<std::string> constantNames_;
+    std::vector<std::string> vtables_;
+    std::vector<std::pair<std::string, std::vector<std::string>>> extensions_;  // interface -> messages
+    std::map<std::string, std::vector<std::string>> messages_;  // library -> imports
+    std::map<std::string, std::vector<std::string>> bound_functions_;
+};
+
+void Importer::declare(const std::string& text, bool isRecord)
+{
+    declarations_.push_back(text);
+    ++(isRecord ? result_.recordCount : result_.typeCount);
+}
+
+std::string Importer::uniqueName(const std::string& wanted, const std::string& key)
+{
+    auto owner = nameOwners_.find(wanted);
+    if (owner == nameOwners_.end() || owner->second == key) {
+        nameOwners_[wanted] = key;
+        return wanted;
+    }
+    std::string space = key.substr(0, key.rfind('.'));
+    std::string tail = space.substr(space.rfind('.') + 1);
+    std::string name = wanted + "_" + tail;
+    result_.notes.push_back("'" + key + "' is named '" + name + "': '" + wanted + "' is already '" + owner->second + "'");
+    nameOwners_[name] = key;
+    return name;
+}
+
+void Importer::index()
+{
+    std::map<uint32_t, ImplRow> imports;
+    for (const auto& database : cache_->databases()) {
+        for (const ImplMap& row : database.ImplMap) {
+            ImplRow impl(row);
+            if (impl.method() != UINT32_MAX) {
+                imports.emplace(impl.method(), impl);
+            }
+        }
+    }
+    for (const auto& [space, members] : cache_->namespaces()) {
+        for (const auto& [name, type] : members.types) {
+            if (name == "Apis") {
+                for (const MethodDef& method : type.MethodList()) {
+                    auto impl = imports.find(method.index());
+                    if (impl != imports.end()) {
+                        functions_.emplace(std::string(method.Name()), Function{method, impl->second.module(), impl->second.entry()});
+                    }
+                }
+                for (const Field& field : type.FieldList()) {
+                    if (field.Constant() || hasAttribute(field.CustomAttribute(), "GuidAttribute")) {
+                        apisConstants_.emplace(std::string(field.Name()), field);
+                    }
+                }
+                continue;
+            }
+            byShortName_[std::string(name)].push_back(type);
+            // Not TypeDef::is_enum: it reads the base without checking there is one, and interfaces have none.
+            if (extendsName(type) == "System.Enum") {
+                for (const Field& field : type.FieldList()) {
+                    if (field.Flags().Literal() && field.Constant()) {
+                        bool ok = false;
+                        std::string value = numberText(field.Constant().Value(), ok);
+                        if (ok) {
+                            enumMembers_.emplace(std::string(field.Name()), value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TypeDef Importer::resolve(const TypeSig::value_type& type) const
+{
+    auto index = std::get_if<coded_index<TypeDefOrRef>>(&type);
+    return index != nullptr ? find(*index) : TypeDef{};
+}
+
+TypeDef Importer::findShort(const std::string& name, std::string_view preferredNamespace) const
+{
+    auto found = byShortName_.find(name);
+    if (found == byShortName_.end()) {
+        return {};
+    }
+    for (const TypeDef& type : found->second) {
+        if (type.TypeNamespace() == preferredNamespace) {
+            return type;
+        }
+    }
+    return found->second.front();
+}
+
+void Importer::bindGuid()
+{
+    if (guidBound_) {
+        return;
+    }
+    guidBound_ = true;
+    nameOwners_["GUID"] = "System.Guid";
+    // C's GUID, with Data4's eight bytes as two little-endian words (the same layout and alignment).
+    declare("record GUID { data1: uint32; data2: uint16; data3: uint16; data4: uint32; data5: uint32; }", true);
+}
+
+std::string Importer::guidText(const std::vector<FixedArgSig>& arguments) const
+{
+    std::array<int64_t, 11> parts{};
+    if (arguments.size() != parts.size()) {
+        return {};
+    }
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (!integerArgument(arguments[i], parts[i])) {
+            return {};
+        }
+    }
+    auto word = [&](size_t first) {
+        uint64_t value = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            value |= (static_cast<uint64_t>(parts[first + i]) & 0xFF) << (8 * i);
+        }
+        return std::to_string(value);
+    };
+    return "GUID data1: " + std::to_string(static_cast<uint32_t>(parts[0])) + " data2: " + std::to_string(static_cast<uint16_t>(parts[1])) +
+           " data3: " + std::to_string(static_cast<uint16_t>(parts[2])) + " data4: " + word(3) + " data5: " + word(7);
+}
+
+Bound& Importer::bind(const TypeDef& type)
+{
+    std::string key = typeKey(type);
+    auto existing = bound_.find(key);
+    if (existing != bound_.end()) {
+        return existing->second;
+    }
+    Bound& bound = bound_[key];
+    auto nested = nestedNames_.find(key);
+    std::string wanted = nested != nestedNames_.end() ? nested->second : std::string(type.TypeName());
+    if (is_nested(type) && nested == nestedNames_.end()) {
+        wanted = bind(type.EnclosingType()).name + "_" + std::string(type.TypeName());
+    }
+    bound.name = uniqueName(wanted, key);
+    std::string base = extendsName(type);
+    if ((type.Flags().value & typeInterface) != 0) {
+        bindInterface(type, bound);
+    }
+    else if (base == "System.Enum") {
+        bindEnum(type, bound);
+    }
+    else if (base == "System.MulticastDelegate") {
+        bindDelegate(type, bound);
+    }
+    else if (base == "System.ValueType" && hasAttribute(type.CustomAttribute(), "NativeTypedefAttribute")) {
+        bindTypedef(type, bound);
+    }
+    else if (base == "System.ValueType") {
+        bindRecord(type, bound);
+    }
+    else {
+        bound.failed = true;
+        bound.why = "'" + bound.name + "' is a class, which has no C form";
+    }
+    bound.done = true;
+    return bound;
+}
+
+void Importer::bindTypedef(const TypeDef& type, Bound& bound)
+{
+    std::optional<Field> value;
+    for (const Field& field : type.FieldList()) {
+        if (!field.Flags().Static()) {
+            value = field;
+            break;
+        }
+    }
+    if (!value) {
+        bound.failed = true;
+        bound.why = "'" + bound.name + "' has no value";
+        return;
+    }
+    FieldSig signature = value->Signature();
+    const TypeSig& sig = signature.Type();
+    auto primitive = std::get_if<ElementType>(&sig.Type());
+    bool voidPointer = primitive != nullptr && *primitive == ElementType::Void && sig.ptr_count() == 1;
+    bool word = primitive != nullptr && (*primitive == ElementType::I || *primitive == ElementType::U) && sig.ptr_count() == 0;
+    bool released = hasAttribute(type.CustomAttribute(), "RAIIFreeAttribute") || hasAttribute(type.CustomAttribute(), "InvalidHandleValueAttribute");
+    if (voidPointer || (word && released)) {
+        // A handle: its own type, and also the handle it stands for (AlsoUsableFor).
+        bound.kind = Kind::handle;
+        bound.size = 8;
+        bound.align = 8;
+        std::string inherits;
+        auto alsoUsable = attributeArguments(type.CustomAttribute(), "AlsoUsableForAttribute");
+        if (!alsoUsable.empty() && !alsoUsable.front().empty()) {
+            TypeDef base = findShort(stringArgument(alsoUsable.front().front()), type.TypeNamespace());
+            if (base) {
+                std::string key = typeKey(type);
+                const Bound& baseBound = bind(base);
+                if (!baseBound.done) {
+                    // HMODULE and HINSTANCE name each other: in C they're one type, so in bob too.
+                    mutualHandles_.insert(typeKey(base));
+                }
+                else if (mutualHandles_.count(key) != 0 && !baseBound.failed && baseBound.kind == Kind::handle) {
+                    declare("@[alias] type " + bound.name + " := " + baseBound.name + ";", false);
+                    return;
+                }
+                else if (!baseBound.failed && baseBound.kind == Kind::handle) {
+                    inherits = " inherits " + baseBound.name;
+                }
+            }
+        }
+        declare("type " + bound.name + " := opaque" + inherits + ";", false);
+        return;
+    }
+    if (primitive != nullptr && sig.ptr_count() == 1 && (*primitive == ElementType::Char || *primitive == ElementType::U1)) {
+        bound.kind = Kind::text;
+        bound.textUnits = *primitive == ElementType::Char ? 16 : 8;
+        return;
+    }
+    std::string spelled;
+    std::string why;
+    if (!spell(sig, Spot{}, spelled, why) || !measure(sig, bound.size, bound.align)) {
+        bound.failed = true;
+        bound.why = "'" + bound.name + "': " + why;
+        return;
+    }
+    bound.kind = Kind::alias;
+    if (primitive != nullptr && sig.ptr_count() == 0) {
+        declare("@[alias] type " + bound.name + " := " + spelled + ";", false);
+        return;
+    }
+    // A pointer typedef (LPRECT and the like): spelled out where it's used.
+    bound.name = spelled;
+}
+
+void Importer::bindEnum(const TypeDef& type, Bound& bound)
+{
+    bound.kind = Kind::enumType;
+    std::string storage = "int32";
+    for (const Field& field : type.FieldList()) {
+        if (!field.Flags().Static()) {
+            FieldSig signature = field.Signature();
+            if (auto primitive = std::get_if<ElementType>(&signature.Type().Type())) {
+                if (const char* name = primitiveName(*primitive)) {
+                    storage = name;
+                    bound.size = primitiveSize(*primitive);
+                    bound.align = bound.size;
+                }
+            }
+            continue;
+        }
+        if (field.Constant()) {
+            bool ok = false;
+            std::string value = numberText(field.Constant().Value(), ok);
+            std::string name(field.Name());
+            if (ok && constantNames_.insert(name).second) {
+                constants_.push_back({name, " := " + value});
+            }
+        }
+    }
+    declare("@[alias] type " + bound.name + " := " + storage + ";", false);
+}
+
+std::vector<MethodParam> Importer::paramsOf(const MethodDef& method, const MethodDefSig& signature) const
+{
+    std::vector<MethodParam> params;
+    auto [first, last] = signature.Params();
+    for (auto it = first; it != last; ++it) {
+        MethodParam param;
+        param.sig = &it->Type();
+        param.name = "arg" + std::to_string(params.size());
+        params.push_back(param);
+    }
+    for (const Param& row : method.ParamList()) {
+        if (row.Sequence() == 0 || row.Sequence() > params.size()) {
+            continue;
+        }
+        MethodParam& param = params[row.Sequence() - 1];
+        param.name = std::string(row.Name());
+        param.flags = row.Flags().value;
+        param.isConst = hasAttribute(row.CustomAttribute(), "ConstAttribute");
+        param.comOut = hasAttribute(row.CustomAttribute(), "ComOutPtrAttribute");
+        param.retVal = hasAttribute(row.CustomAttribute(), "RetValAttribute");
+        param.sized = hasAttribute(row.CustomAttribute(), "NativeArrayInfoAttribute") || hasAttribute(row.CustomAttribute(), "MemorySizeAttribute");
+    }
+    return params;
+}
+
+bool Importer::spellCFunction(const MethodDef& method, const std::string& self, std::string& out, std::string& why)
+{
+    MethodDefSig signature = method.Signature();
+    std::vector<MethodParam> params = paramsOf(method, signature);
+    std::vector<std::string> types;
+    if (!self.empty()) {
+        types.push_back(self);
+    }
+    std::string result;
+    if (signature.ReturnType()) {
+        const TypeSig& returned = signature.ReturnType().Type();
+        if (!spell(returned, Spot{Use::result}, result, why)) {
+            return false;
+        }
+        // A COM method returns a struct through a pointer after `this` (MSVC's member ABI).
+        TypeDef target = resolve(returned.Type());
+        bool structResult = returned.ptr_count() == 0 && (isGuidRef(returned.Type()) || (target && bind(target).kind == Kind::record));
+        if (!self.empty() && structResult) {
+            types.push_back("[pointer to: " + result + "]?");
+            result = "[pointer to: " + result + "]?";
+        }
+    }
+    for (const MethodParam& param : params) {
+        std::string spelled;
+        if (!spell(*param.sig, Spot{Use::callback, param.flags, param.isConst, 0}, spelled, why)) {
+            why = "parameter '" + param.name + "': " + why;
+            return false;
+        }
+        types.push_back(spelled);
+    }
+    std::string text = "cFunction {";
+    for (size_t i = 0; i < types.size(); ++i) {
+        text += (i == 0 ? " " : ", ") + types[i];
+    }
+    if (!result.empty()) {
+        text += " -> " + result;
+    }
+    out = text + " }";
+    return true;
+}
+
+void Importer::bindDelegate(const TypeDef& type, Bound& bound)
+{
+    bound.kind = Kind::delegate;
+    for (const MethodDef& method : type.MethodList()) {
+        if (method.Name() != "Invoke") {
+            continue;
+        }
+        std::string function;
+        std::string why;
+        if (!spellCFunction(method, "", function, why)) {
+            bound.failed = true;
+            bound.why = "'" + bound.name + "': " + why;
+            return;
+        }
+        declare("@[alias] type " + bound.name + " := " + function + ";", false);
+        return;
+    }
+    bound.failed = true;
+    bound.why = "'" + bound.name + "' has no Invoke";
+}
+
+void Importer::bindRecord(const TypeDef& type, Bound& bound)
+{
+    bound.kind = Kind::record;
+    std::string key = typeKey(type);
+    bool isUnion = (type.Flags().value & typeLayoutMask) == typeExplicitLayout;
+    uint64_t pack = 0;
+    for (const auto& layout : type.get_database().ClassLayout) {
+        if (layout.Parent() == type) {
+            pack = layout.PackingSize();
+            break;
+        }
+    }
+    auto fail = [&](const std::string& why) {
+        bound.failed = true;
+        bound.why = why;
+    };
+    std::string body;
+    std::set<std::string> fieldNames;
+    struct Placed {
+        uint64_t size;
+        uint64_t align;
+    };
+    std::vector<Placed> placed;
+    size_t index = 0;
+    int gaps = 0;
+    for (const Field& field : type.FieldList()) {
+        if (field.Flags().Static()) {
+            continue;
+        }
+        std::string fieldName(field.Name());
+        FieldSig signature = field.Signature();
+        const TypeSig& sig = signature.Type();
+        TypeDef target = resolve(sig.Type());
+        if (target && is_nested(target) && typeKey(target.EnclosingType()) == key) {
+            nestedNames_.emplace(typeKey(target), bound.name + "_" + fieldName);
+        }
+        std::string spelled;
+        std::string why;
+        uint64_t size = 0;
+        uint64_t align = 1;
+        if (!spell(sig, Spot{}, spelled, why) || !measure(sig, size, align)) {
+            return fail("field '" + fieldName + "' of '" + bound.name + "': " + why);
+        }
+        auto bits = attributeArguments(field.CustomAttribute(), "NativeBitfieldAttribute");
+        if (!bits.empty()) {
+            if (isUnion) {
+                return fail("'" + bound.name + "' is a union with bit-fields, which bob doesn't spell");
+            }
+            // One storage unit, filled up so the next unit starts where C starts it.
+            std::vector<std::tuple<int64_t, int64_t, std::string>> parts;
+            for (const auto& arguments : bits) {
+                int64_t offset = 0;
+                int64_t length = 0;
+                if (arguments.size() != 3 || !integerArgument(arguments[1], offset) || !integerArgument(arguments[2], length)) {
+                    return fail("'" + bound.name + "' has a bit-field the metadata doesn't describe fully");
+                }
+                parts.emplace_back(offset, length, stringArgument(arguments[0]));
+            }
+            std::sort(parts.begin(), parts.end());
+            int64_t at = 0;
+            int64_t width = static_cast<int64_t>(size * 8);
+            for (const auto& [offset, length, name] : parts) {
+                if (offset > at) {
+                    body += " @[bits: " + std::to_string(offset - at) + "] gap" + std::to_string(++gaps) + ": " + spelled + ";";
+                }
+                std::string bitName = bobName(name, index);
+                while (!fieldNames.insert(bitName).second) {
+                    bitName += "_";
+                }
+                body += " @[bits: " + std::to_string(length) + "] " + bitName + ": " + spelled + ";";
+                at = offset + length;
+            }
+            if (at < width) {
+                body += " @[bits: " + std::to_string(width - at) + "] gap" + std::to_string(++gaps) + ": " + spelled + ";";
+            }
+            placed.push_back({size, align});
+            ++index;
+            continue;
+        }
+        std::string name = bobName(fieldName, index);
+        while (!fieldNames.insert(name).second) {
+            name += "_";
+        }
+        body += " " + name + ": " + spelled + ";";
+        placed.push_back({size, align});
+        ++index;
+    }
+    uint64_t largest = 1;
+    uint64_t natural = 0;
+    for (const Placed& p : placed) {
+        largest = std::max(largest, p.align);
+        natural = isUnion ? std::max(natural, p.size) : alignUp(natural, p.align) + p.size;
+    }
+    std::string attributes = isUnion ? "@[union] " : "";
+    bound.align = largest;
+    bound.size = alignUp(natural, largest);
+    if (pack != 0 && pack < largest) {
+        uint64_t packed = 0;
+        bool same = true;
+        uint64_t at = 0;
+        for (const Placed& p : placed) {
+            uint64_t naturalAt = alignUp(at, p.align);
+            uint64_t packedAt = alignUp(packed, std::min(p.align, pack));
+            same = same && naturalAt == packedAt;
+            at = naturalAt + p.size;
+            packed = packedAt + p.size;
+        }
+        same = same && alignUp(packed, pack) == bound.size;
+        if (isUnion && pack == 1) {
+            return fail("'" + bound.name + "' is a packed union, which bob doesn't spell");
+        }
+        if (pack == 1 && !same) {
+            attributes = "@[packed] ";
+            bound.align = 1;
+            bound.size = packed;
+        }
+        else if (!same) {
+            return fail("'" + bound.name + "' is packed to " + std::to_string(pack) + " bytes, which bob can't spell");
+        }
+    }
+    if (body.empty()) {
+        return fail("'" + bound.name + "' has no fields");
+    }
+    declare(attributes + "record " + bound.name + " {" + body + " }", true);
+}
+
+void Importer::bindInterface(const TypeDef& type, Bound& bound)
+{
+    bound.kind = Kind::interfaceType;
+    std::string inherits;
+    if (TypeDef base = baseInterface(type)) {
+        const Bound& baseBound = bind(base);
+        if (!baseBound.failed) {
+            inherits = " inherits " + baseBound.name;
+        }
+    }
+    declare("type " + bound.name + " := opaque" + inherits + ";", false);
+    auto guid = attributeArguments(type.CustomAttribute(), "GuidAttribute");
+    std::vector<std::string> messages;
+    if (!guid.empty()) {
+        std::string value = guidText(guid.front());
+        if (!value.empty()) {
+            bindGuid();
+            messages.push_back("@[static] msg iid -> GUID { return " + value + "; }");
+        }
+    }
+    extensions_.push_back({bound.name, messages});
+    ++result_.interfaceCount;
+}
+
+// The interface's own methods as vtable slots after its base's, and a wrapper message for each.
+void Importer::bindInterfaceMethods(const TypeDef& type)
+{
+    std::string key = typeKey(type);
+    if (!fullInterfaces_.insert(key).second) {
+        return;
+    }
+    Bound& self = bind(type);
+    if (self.failed) {
+        return;
+    }
+    std::string baseTable;
+    std::set<std::string> slots;
+    if (TypeDef base = baseInterface(type)) {
+        bindInterfaceMethods(base);
+        baseTable = bind(base).name + "Vtbl";
+        slots = slots_[typeKey(base)];
+    }
+    std::string table = self.name + "Vtbl";
+    std::string body;
+    std::set<std::string> selectors;
+    std::vector<std::string> wrappers;
+    for (const MethodDef& method : type.MethodList()) {
+        std::string methodName(method.Name());
+        std::string slot = bobName(lowerFirst(methodName), 0);
+        while (!slots.insert(slot).second) {
+            slot += "_";
+        }
+        std::string function;
+        std::string why;
+        if (!spellCFunction(method, self.name, function, why)) {
+            body += " " + slot + ": uint64;";
+            result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' isn't bound: " + why);
+            continue;
+        }
+        body += " " + slot + ": [" + function + "]?;";
+
+        MethodDefSig signature = method.Signature();
+        std::vector<MethodParam> params = paramsOf(method, signature);
+        std::string resultType;
+        bool hresult = false;
+        bool structResult = false;
+        if (signature.ReturnType()) {
+            const TypeSig& returned = signature.ReturnType().Type();
+            spell(returned, Spot{Use::result}, resultType, why);
+            TypeDef target = resolve(returned.Type());
+            hresult = target && returned.ptr_count() == 0 && target.TypeName() == "HRESULT";
+            structResult = returned.ptr_count() == 0 && (isGuidRef(returned.Type()) || (target && bind(target).kind == Kind::record));
+        }
+        // The last parameter is the answer when C hands back one thing through it.
+        bool answers = false;
+        std::string answerType;
+        bool answerIsHandle = false;
+        if (hresult && !params.empty()) {
+            const MethodParam& last = params.back();
+            TypeDef target = resolve(last.sig->Type());
+            bool isInterface = target && (target.Flags().value & typeInterface) != 0;
+            if ((last.flags & paramOut) != 0 && (last.flags & paramOptional) == 0 && last.sig->ptr_count() == 1 && !last.sized &&
+                ((last.comOut && isInterface) || last.retVal)) {
+                const auto& pointee = last.sig->Type();
+                answers = spellElement(pointee, 0, Spot{Use::pointee}, answerType, why, nullptr);
+                answerIsHandle = isInterface || (target && bind(target).kind == Kind::handle);
+            }
+        }
+        size_t taken = answers ? params.size() - 1 : params.size();
+        std::vector<std::string> names;
+        for (size_t i = 0; i < taken; ++i) {
+            names.push_back(params[i].name);
+        }
+        std::vector<std::string> labels = parameterLabels(names);
+        std::string selector = bobName(lowerFirst(methodName), 0);
+        static const std::set<std::string> builtin = {"value", "meta", "printString", "address", "iid", "class", "copy"};
+        if (builtin.count(selector) != 0) {
+            selector += "Method";
+        }
+        std::string head = selector;
+        for (int n = 2; !selectors.insert(head + (taken == 0 ? "" : ":")).second; ++n) {
+            head = selector + std::to_string(n);
+        }
+        std::string declaration = "@[unsafe] msg " + head;
+        std::string prelude;
+        std::vector<std::string> arguments = {"self"};
+        bool ok = true;
+        for (size_t i = 0; i < taken && ok; ++i) {
+            const MethodParam& param = params[i];
+            TypeDef target = resolve(param.sig->Type());
+            bool byValue = (param.flags & paramIn) != 0 && (param.flags & (paramOut | paramOptional)) == 0 && param.isConst &&
+                           param.sig->ptr_count() == 1 && !param.sized &&
+                           (isGuidRef(param.sig->Type()) || (target && bind(target).kind == Kind::record));
+            std::string spelled;
+            if (byValue) {
+                ok = spellElement(param.sig->Type(), 0, Spot{Use::field}, spelled, why, nullptr);
+                prelude += "        " + labels[i] + "Copy := " + labels[i] + ";\n";
+                arguments.push_back(labels[i] + "Copy address");
+            }
+            else {
+                ok = spell(*param.sig, Spot{Use::param, param.flags, param.isConst, 24}, spelled, why);
+                arguments.push_back(labels[i]);
+            }
+            declaration += (i == 0 ? ": " : " " + labels[i] + ": ") + labels[i] + ":" + grouped(spelled);
+        }
+        if (!ok) {
+            result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' has no wrapper: " + why);
+            continue;
+        }
+        std::string call = "comTable." + slot;
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            call += " value: " + arguments[i];
+        }
+        std::string text;
+        if (answers) {
+            std::string answered = answerIsHandle ? answerType.substr(0, answerType.size() - 1) : answerType;
+            declaration += " -> " + answered;
+            text += prelude;
+            text += answerIsHandle ? "        comResult: uint64 := 0;\n" : "        comResult: " + answerType + ";\n";
+            text += "        comStatus := " + call + " value: comResult address;\n";
+            text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
+            if (answerIsHandle) {
+                text += "        (" + answered + " fromValue: comResult) ifNotNil: { [made] return made; };\n";
+                text += "        fail " + std::string(pointerError) + ";\n";
+            }
+            else {
+                text += "        return comResult;\n";
+            }
+        }
+        else if (structResult) {
+            std::string value = resultType;
+            declaration += " -> " + value;
+            text += prelude;
+            text += "        comResult: " + value + ";\n";
+            text += "        " + call + " value: comResult address;\n";
+            text += "        return comResult;\n";
+        }
+        else if (!resultType.empty()) {
+            declaration += " -> " + resultType;
+            text += prelude + "        return " + call + ";\n";
+        }
+        else {
+            text += prelude + "        " + call + ";\n";
+        }
+        wrappers.push_back(declaration + " {\n        comObject: pointer to: uint64 := self value asPointer;\n        comTable: pointer to: " + table +
+                           " := comObject contents asPointer;\n" + text + "    }");
+    }
+    slots_[key] = slots;
+    vtables_.push_back("record " + table + (baseTable.empty() ? "" : " inherits " + baseTable) + " {" + body + " }");
+    for (auto& [name, messages] : extensions_) {
+        if (name == self.name) {
+            messages.insert(messages.end(), wrappers.begin(), wrappers.end());
+        }
+    }
+}
+
+bool Importer::measure(const TypeSig& sig, uint64_t& size, uint64_t& align)
+{
+    uint64_t count = 1;
+    if (sig.is_array()) {
+        for (uint32_t n : sig.array_sizes()) {
+            count *= n;
+        }
+    }
+    if (sig.ptr_count() > 0) {
+        size = 8 * count;
+        align = 8;
+        return true;
+    }
+    const auto& type = sig.Type();
+    if (auto primitive = std::get_if<ElementType>(&type)) {
+        size = primitiveSize(*primitive) * count;
+        align = primitiveSize(*primitive);
+        return primitiveName(*primitive) != nullptr;
+    }
+    if (isGuidRef(type)) {
+        size = 16 * count;
+        align = 4;
+        return true;
+    }
+    TypeDef target = resolve(type);
+    if (!target) {
+        return false;
+    }
+    const Bound& bound = bind(target);
+    if (bound.failed) {
+        return false;
+    }
+    size = bound.size * count;
+    align = bound.align;
+    return true;
+}
+
+bool Importer::spell(const TypeSig& sig, const Spot& spot, std::string& out, std::string& why, int* text)
+{
+    if (sig.is_szarray()) {
+        why = "a managed array";
+        return false;
+    }
+    if (sig.is_array()) {
+        std::string inner;
+        if (!spellElement(sig.Type(), sig.ptr_count(), Spot{Use::field}, inner, why, nullptr)) {
+            return false;
+        }
+        uint64_t count = 1;
+        for (uint32_t n : sig.array_sizes()) {
+            count *= n;
+        }
+        if (count == 0) {
+            why = "an empty array";
+            return false;
+        }
+        // A C array parameter is a pointer to its first element.
+        out = spot.use == Use::field || spot.use == Use::pointee ? "array of: " + grouped(inner) + " by: [0 to: " + std::to_string(count - 1) + "]"
+                                                                 : "[pointer to: " + grouped(inner) + "]?";
+        return true;
+    }
+    return spellElement(sig.Type(), sig.ptr_count(), spot, out, why, text);
+}
+
+bool Importer::pointsAtHandle(const TypeSig::value_type& type)
+{
+    TypeDef target = resolve(type);
+    if (!target) {
+        return false;
+    }
+    const Bound& bound = bind(target);
+    return !bound.failed && (bound.kind == Kind::handle || bound.kind == Kind::interfaceType);
+}
+
+bool Importer::spellElement(const TypeSig::value_type& type, int pointers, const Spot& spot, std::string& out, std::string& why, int* text)
+{
+    if (pointers > 0) {
+        auto primitive = std::get_if<ElementType>(&type);
+        std::string inner;
+        if (primitive != nullptr && *primitive == ElementType::Void) {
+            // A `void*` is an address, as bobimport binds it from headers.
+            inner = "uint64";
+            --pointers;
+        }
+        else if (pointsAtHandle(type) && (spot.use == Use::param || spot.use == Use::callback)) {
+            // A handle C writes through a pointer is stored as its bits: bob has no address of an optional.
+            inner = "uint64";
+        }
+        else if (!spellElement(type, 0, Spot{Use::pointee}, inner, why, nullptr)) {
+            return false;
+        }
+        for (int i = 0; i < pointers; ++i) {
+            inner = "[pointer to: " + grouped(inner) + "]?";
+        }
+        out = inner;
+        return true;
+    }
+    if (auto primitive = std::get_if<ElementType>(&type)) {
+        if (*primitive == ElementType::Void && spot.use == Use::result) {
+            out.clear();
+            return true;
+        }
+        const char* name = primitiveName(*primitive);
+        if (name == nullptr) {
+            why = "a type with no C form (element type " + std::to_string(static_cast<int>(*primitive)) + ")";
+            return false;
+        }
+        out = name;
+        return true;
+    }
+    if (isGuidRef(type)) {
+        bindGuid();
+        out = "GUID";
+        return true;
+    }
+    TypeDef target = resolve(type);
+    if (!target) {
+        auto index = std::get_if<coded_index<TypeDefOrRef>>(&type);
+        why = "'" + (index != nullptr ? refName(*index) : std::string("?")) + "' isn't in the metadata";
+        return false;
+    }
+    Bound& bound = bind(target);
+    if (bound.failed) {
+        why = bound.why;
+        return false;
+    }
+    bool parameter = spot.use == Use::param || spot.use == Use::callback;
+    switch (bound.kind) {
+    case Kind::handle:
+    case Kind::interfaceType: {
+        bool required = parameter && (spot.flags & paramIn) != 0 && (spot.flags & (paramOptional | paramOut)) == 0;
+        out = required ? bound.name : bound.name + "?";
+        return true;
+    }
+    case Kind::text:
+        if (spot.use == Use::param && spot.isConst && (spot.convertText & bound.textUnits) != 0) {
+            out = (spot.flags & paramOptional) != 0 ? "string?" : "string";
+            if (text != nullptr) {
+                *text = bound.textUnits;
+            }
+            return true;
+        }
+        out = bound.textUnits == 16 ? "[pointer to: uint16]?" : "[pointer to: uint8]?";
+        return true;
+    case Kind::delegate:
+        out = "[" + bound.name + "]?";
+        return true;
+    case Kind::record:
+        if (!bound.done && spot.use != Use::pointee) {
+            why = "'" + bound.name + "' contains itself";
+            return false;
+        }
+        out = bound.name;
+        return true;
+    default:
+        out = bound.name;
+        return true;
+    }
+}
+
+void Importer::bindFunctions()
+{
+    for (const ImportLibrary& library : manifest_.libraries) {
+        std::string dll = lowered(library.name);
+        for (const std::string& pattern : library.functions) {
+            bool matched = false;
+            std::string elsewhere;
+            for (const auto& [name, function] : functions_) {
+                if (!matchesPattern(pattern, name)) {
+                    continue;
+                }
+                std::string module = lowered(function.dll);
+                if (module.size() > 4 && module.compare(module.size() - 4, 4, ".dll") == 0) {
+                    module.resize(module.size() - 4);
+                }
+                if (module != dll) {
+                    elsewhere = "'" + name + "' is in " + function.dll;
+                    continue;
+                }
+                matched = true;
+                auto& bound = bound_functions_[library.name];
+                if (std::find(bound.begin(), bound.end(), function.entry) != bound.end()) {
+                    continue;
+                }
+                MethodDefSig signature = function.method.Signature();
+                if (enum_mask(signature.CallConvention(), CallingConvention::VarArg) == CallingConvention::VarArg) {
+                    result_.notes.push_back("function '" + name + "' takes a variable number of arguments, so it isn't bound: declare one binding per use, as '@[extern: \"C\", symbol: \"" + name + "\", variadic: <fixed count>]'");
+                    continue;
+                }
+                std::vector<MethodParam> params = paramsOf(function.method, signature);
+                bool keepPointers = anyMatch(manifest_.rawStrings, name);
+                // A message has one string encoding: UTF-16 when any parameter is wide text.
+                int encoding = 0;
+                if (!keepPointers) {
+                    for (const MethodParam& param : params) {
+                        std::string ignored;
+                        std::string why;
+                        int units = 0;
+                        if (param.isConst && spell(*param.sig, Spot{Use::param, param.flags, true, 24}, ignored, why, &units) && units != 0) {
+                            encoding = encoding == 16 || units == 16 ? 16 : 8;
+                        }
+                    }
+                }
+                std::vector<std::string> types;
+                std::vector<std::string> names;
+                std::string why;
+                bool ok = true;
+                for (const MethodParam& param : params) {
+                    std::string spelled;
+                    ok = ok && spell(*param.sig, Spot{Use::param, param.flags, param.isConst, encoding}, spelled, why);
+                    types.push_back(spelled);
+                    names.push_back(param.name);
+                }
+                std::string resultType;
+                if (ok && signature.ReturnType()) {
+                    ok = spell(signature.ReturnType().Type(), Spot{Use::result}, resultType, why);
+                }
+                if (!ok) {
+                    result_.notes.push_back("function '" + name + "': " + why);
+                    continue;
+                }
+                std::vector<std::string> labels = parameterLabels(names);
+                std::string message = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg " + name;
+                for (size_t i = 0; i < types.size(); ++i) {
+                    message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
+                }
+                if (!resultType.empty()) {
+                    message += " -> " + resultType;
+                }
+                messages_[library.name].push_back(message + ";");
+                bound.push_back(function.entry);
+                ++result_.functionCount;
+            }
+            if (!matched) {
+                result_.errors.push_back("library '" + library.name + "': no function in the metadata matches '" + pattern + "'" +
+                                         (elsewhere.empty() ? "" : " (" + elsewhere + ")"));
+            }
+        }
+    }
+}
+
+void Importer::bindTypes()
+{
+    for (const std::string& pattern : manifest_.types) {
+        bool matched = false;
+        for (const auto& [name, types] : byShortName_) {
+            if (!matchesPattern(pattern, name)) {
+                continue;
+            }
+            for (const TypeDef& type : types) {
+                if (is_nested(type)) {
+                    continue;
+                }
+                matched = true;
+                const Bound& bound = bind(type);
+                if (bound.failed) {
+                    result_.notes.push_back("type '" + name + "': " + bound.why);
+                }
+                else if (bound.kind == Kind::interfaceType) {
+                    bindInterfaceMethods(type);
+                }
+            }
+        }
+        if (!matched) {
+            result_.errors.push_back("no type in the metadata matches '" + pattern + "'");
+        }
+    }
+}
+
+void Importer::bindConstants()
+{
+    for (const std::string& pattern : manifest_.constants) {
+        bool matched = false;
+        for (const auto& [name, field] : apisConstants_) {
+            if (!matchesPattern(pattern, name)) {
+                continue;
+            }
+            matched = true;
+            if (constantNames_.count(name) != 0) {
+                continue;
+            }
+            auto guid = attributeArguments(field.CustomAttribute(), "GuidAttribute");
+            if (!guid.empty()) {
+                std::string value = guidText(guid.front());
+                if (!value.empty()) {
+                    bindGuid();
+                    constantNames_.insert(name);
+                    constants_.push_back({name, " := " + value});
+                }
+                continue;
+            }
+            bool ok = false;
+            std::string value = numberText(field.Constant().Value(), ok);
+            if (!ok) {
+                result_.notes.push_back("constant '" + name + "' isn't a number");
+                continue;
+            }
+            constantNames_.insert(name);
+            constants_.push_back({name, " := " + value});
+        }
+        for (const auto& [name, value] : enumMembers_) {
+            if (!matchesPattern(pattern, name)) {
+                continue;
+            }
+            matched = true;
+            if (constantNames_.insert(name).second) {
+                constants_.push_back({name, " := " + value});
+            }
+        }
+        if (!matched) {
+            result_.errors.push_back("no constant in the metadata matches '" + pattern + "'");
+        }
+    }
+}
+
+void Importer::write()
+{
+    result_.constantCount = static_cast<int>(constants_.size());
+    std::ostringstream out;
+    out << "# Generated by bobimport from " << manifestName_ << " and the Win32 metadata (design §6.9). Don't edit it: change the manifest and run bobimport again.\n";
+    std::string links;
+    for (const ImportLibrary& library : manifest_.libraries) {
+        auto bound = bound_functions_.find(library.name);
+        if (bound != bound_functions_.end() && !bound->second.empty()) {
+            links += (links.empty() ? "" : ", ") + library.name;
+        }
+    }
+    if (!links.empty()) {
+        out << "@[links: \"" << links << "\"] ";
+    }
+    out << "module " << manifest_.module << ", " << manifest_.version << "\n{\n    interface {\n";
+    for (const std::string& declaration : declarations_) {
+        out << "        " << declaration << "\n";
+    }
+    for (const auto& [name, value] : constants_) {
+        out << "        @[constant] " << name << value << ";\n";
+    }
+    for (const ImportLibrary& library : manifest_.libraries) {
+        ImportedLibrary imported;
+        imported.name = library.name;
+        imported.className = capitalized(library.name);
+        imported.functions = bound_functions_[library.name];
+        imported.defText = "LIBRARY " + library.name + ".dll\nEXPORTS\n";
+        for (const std::string& function : imported.functions) {
+            imported.defText += "    " + function + "\n";
+        }
+        result_.libraries.push_back(imported);
+        auto messages = messages_.find(library.name);
+        if (messages == messages_.end()) {
+            continue;
+        }
+        out << "        class " << imported.className << " {\n";
+        for (const std::string& message : messages->second) {
+            out << "            " << message << "\n";
+        }
+        out << "        }\n";
+    }
+    for (const auto& [name, messages] : extensions_) {
+        if (messages.empty()) {
+            continue;
+        }
+        out << "        extends " << name << " {\n";
+        for (const std::string& message : messages) {
+            std::istringstream lines(message);
+            std::string line;
+            while (std::getline(lines, line)) {
+                // Wrapper bodies are written one level deeper than they print.
+                if (line.compare(0, 4, "    ") == 0) {
+                    line.erase(0, 4);
+                }
+                out << "            " << line << "\n";
+            }
+        }
+        out << "        }\n";
+    }
+    out << "    }\n";
+    if (!vtables_.empty()) {
+        out << "\n    # Each COM interface's function table, as the C form of its header lays it out.\n    implementation {\n";
+        for (const std::string& table : vtables_) {
+            out << "        " << table << "\n";
+        }
+        out << "    }\n";
+    }
+    out << "}\n";
+    result_.moduleSource = out.str();
+}
+
+void Importer::run()
+{
+    try {
+        cache_ = std::make_unique<cache>(manifest_.metadata);
+    }
+    catch (const std::exception& e) {
+        result_.errors.push_back("can't read the metadata '" + manifest_.metadata + "': " + e.what());
+        return;
+    }
+    const char* phase = "indexing it";
+    try {
+        index();
+        phase = "binding functions";
+        bindFunctions();
+        phase = "binding types";
+        bindTypes();
+        phase = "binding constants";
+        bindConstants();
+        write();
+    }
+    catch (const std::exception& e) {
+        result_.errors.push_back(std::string("the metadata isn't what bobimport expects (") + phase + "): " + e.what());
+    }
+}
+
+}
+
+ImportResult importMetadata(const ImportManifest& manifest, const std::string& manifestName)
+{
+    ImportResult result;
+    Importer importer(manifest, manifestName, result);
+    importer.run();
+    return result;
+}
+
+}
