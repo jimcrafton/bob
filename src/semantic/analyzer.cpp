@@ -3149,6 +3149,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (const Type* result = checkPointerUnary(send, receiver, expected)) {
         return result;
     }
+    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && selector == "value") {
+        return checkCFunctionInvoke(send, canonical(canonical(receiver)->inner), {});
+    }
     if (isClass(receiver) || isOptional(receiver)) {
         return checkInstanceSend(send, send->receiver, receiver, selector, {}, send->selectorRange);
     }
@@ -3508,6 +3511,10 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
                                  selector == "ifNotNil:ifNil:")) {
         return checkInlinedIfNil(send, receiver, expected);
     }
+    // `table.draw value: …` on a `[cFunction { … }]?` field: called directly, trapping on nil.
+    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && valueSelectorArity(selector) > 0) {
+        return checkCFunctionInvoke(send, canonical(canonical(receiver)->inner), send->arguments);
+    }
     if (isClass(receiver) || isOptional(receiver)) {
         return checkInstanceSend(send, send->receiver, receiver, selector, send->arguments, selectorRange);
     }
@@ -3826,7 +3833,22 @@ const Type* Analyzer::checkCFunctionInvoke(const Node* send, const Type* cFuncti
         return types_.error();
     }
     for (size_t i = 0; i < arguments.size(); ++i) {
-        checkArgument(arguments[i], cFunction->params[i]);
+        // A string for a `pointer to: uint16` (or uint8) parameter is converted at the call,
+        // as for an import's string parameter: UTF-16 (or UTF-8), NUL-terminated.
+        const Type* parameter = cFunction->params[i];
+        if (cTextUnits(parameter) != 0) {
+            const Type* type = check(arguments[i], parameter);
+            bool optionalString = isOptional(type) && isString(canonical(type)->inner);
+            if (isString(type) || optionalString) {
+                if (optionalString && !isOptional(parameter)) {
+                    error(arguments[i], "sema.typeMismatch", "this parameter is never null, so pass a 'string', not a 'string?'");
+                }
+                continue;
+            }
+            requireAssignable(arguments[i], type, parameter, "pass");
+            continue;
+        }
+        checkArgument(arguments[i], parameter);
     }
     if (unsafeDepth_ == 0) {
         error(send, "sema.unsafeRequired",

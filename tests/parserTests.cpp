@@ -529,7 +529,8 @@ TEST(Parser, EnumsAndTypeAliases)
     auto parsed = parse("{ enum Color { red; green := 5; blue; }\n"
                         "enum PciClass: uint8 { storage := 0x01; }\n"
                         "type Port : uint16 := 1 to: 65535;\n"
-                        "@[alias] type Handle := uint64; }");
+                        "@[alias] type Handle := uint64;\n"
+                        "type HBRUSH := opaque inherits HGDIOBJ; }");
     EXPECT_EQ(parsed->diagnosticsText(), "");
     std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
     EXPECT_NE(dump.find("Enum name=Color\n    member: EnumMember name=red\n    member: EnumMember name=green\n      value: Int value=5"),
@@ -538,6 +539,7 @@ TEST(Parser, EnumsAndTypeAliases)
     EXPECT_NE(dump.find("Enum name=PciClass\n    storage: Type name=uint8"), std::string::npos) << dump;
     EXPECT_NE(dump.find("TypeAlias name=Port\n    storage: Type name=uint16\n    type: TypeMessage selector=to:"), std::string::npos) << dump;
     EXPECT_NE(dump.find("TypeAlias name=Handle\n    attribute: Attribute name=alias"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("TypeAlias name=HBRUSH\n    type: Type name=opaque\n    inherits: Type name=HGDIOBJ"), std::string::npos) << dump;
 }
 
 TEST(Parser, UnitHeader)

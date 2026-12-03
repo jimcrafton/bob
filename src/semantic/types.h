@@ -169,7 +169,8 @@ public:
     Type* addEnum(EnumInfo* info, const Type* storage);
     const Type* subrange(const Type* base, int64_t low, int64_t high, const std::string& name);
     const Type* distinct(const Type* base, const std::string& name);
-    const Type* opaque(const std::string& name);
+    // `base`: the handle it converts to implicitly (`opaque inherits HGDIOBJ`), or nullptr.
+    const Type* opaque(const std::string& name, const Type* base = nullptr);
 
     const Type* arrayOf(const Type* element);
     const Type* dictionaryOf(const Type* value);
@@ -287,6 +288,9 @@ const char* nonNullWordName(const Type* type);
 bool isCType(const Type* type);
 // An optional held as one nullable word (nil = null): optionals of classes and of pointers.
 bool isWordOptional(const Type* type);
+// 16 for `pointer to: uint16` (or its optional), 8 for `pointer to: uint8`, else 0: the C
+// parameters a string converts to when a C function pointer is called.
+int cTextUnits(const Type* type);
 // What a pointer or slice may point at: plain data, never anything reference counted.
 bool isPointee(const Type* type);
 bool isValueType(const Type* type);

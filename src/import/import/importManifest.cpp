@@ -49,6 +49,9 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
         else if (keyword == "header") {
             manifest.headers.push_back(value);
         }
+        else if (keyword == "metadata") {
+            manifest.metadata = value;
+        }
         else if (keyword == "define") {
             manifest.defines.push_back(value);
         }
@@ -75,14 +78,17 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
             manifest.rawStrings.push_back(value);
         }
         else {
-            problem("unknown directive '" + keyword + "'; one of module, header, define, argument, library, function, constant, type");
+            problem("unknown directive '" + keyword + "'; one of module, header, metadata, define, argument, library, function, constant, type, rawStrings");
         }
     }
     if (manifest.module.empty()) {
         problems.push_back({0, "no 'module name, version' line: the module the bindings go into"});
     }
-    if (manifest.headers.empty()) {
-        problems.push_back({0, "no 'header' line: nothing to read"});
+    if (manifest.headers.empty() && manifest.metadata.empty()) {
+        problems.push_back({0, "no 'header' or 'metadata' line: nothing to read"});
+    }
+    if (!manifest.headers.empty() && !manifest.metadata.empty()) {
+        problems.push_back({0, "both 'header' and 'metadata' lines: a manifest reads C headers or the Win32 metadata, not both"});
     }
     return manifest;
 }

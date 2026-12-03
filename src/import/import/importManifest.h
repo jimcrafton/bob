@@ -17,6 +17,9 @@ struct ImportManifest {
     std::string module;
     std::string version = "1.0.0";
     std::vector<std::string> headers;    // `#include <…>`, in order
+    // Windows.Win32.winmd: bind from Microsoft's Win32 metadata instead of headers.
+    // Relative paths are relative to the manifest (bobimport resolves them).
+    std::string metadata;
     std::vector<std::string> defines;    // NAME or NAME=VALUE
     std::vector<std::string> arguments;  // extra clang arguments, as written
     std::vector<ImportLibrary> libraries;

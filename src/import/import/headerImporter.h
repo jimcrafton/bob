@@ -30,6 +30,7 @@ struct ImportResult {
     int recordCount = 0;
     int typeCount = 0;
     int constantCount = 0;
+    int interfaceCount = 0;  // COM interfaces (the metadata front end)
 };
 
 // `manifestName` appears in the generated file's header comment.

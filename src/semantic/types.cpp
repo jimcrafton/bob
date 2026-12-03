@@ -130,9 +130,11 @@ const Type* TypeTable::distinct(const Type* base, const std::string& name)
     return own(std::move(copy));
 }
 
-const Type* TypeTable::opaque(const std::string& name)
+const Type* TypeTable::opaque(const std::string& name, const Type* base)
 {
-    return own({TypeKind::opaque, name, 64, false});
+    Type type{TypeKind::opaque, name, 64, false};
+    type.inner = base;
+    return own(std::move(type));
 }
 
 namespace {
@@ -627,6 +629,22 @@ bool isCType(const Type* type)
     }
 }
 
+int cTextUnits(const Type* type)
+{
+    type = canonical(type);
+    if (isOptional(type)) {
+        type = canonical(type->inner);
+    }
+    if (!isPointer(type) || type->isVolatile) {
+        return 0;
+    }
+    const Type* unit = canonical(type->inner);
+    if (unit->kind != TypeKind::integer || unit->isSigned || unit->distinctOf != nullptr) {
+        return 0;
+    }
+    return unit->bits == 16 || unit->bits == 8 ? static_cast<int>(unit->bits) : 0;
+}
+
 bool isPointer(const Type* type)
 {
     type = canonical(type);
@@ -774,9 +792,19 @@ bool canWiden(const Type* from, const Type* to)
     if (isClass(from) && isClass(to)) {
         return from->classInfo->isKindOf(to->classInfo);
     }
+    // A handle converts to the handles it inherits (`HBRUSH` is an `HGDIOBJ`).
+    if (isOpaque(from) && isOpaque(to)) {
+        for (const Type* base = from->inner; base != nullptr; base = base->inner) {
+            if (canonical(base) == to) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (isOptional(to)) {
         if (isOptional(from)) {
-            return isReference(from) && isReference(to) ? canWiden(from->inner, to->inner) : canonical(from->inner) == canonical(to->inner);
+            bool covariant = (isReference(from) && isReference(to)) || (isOpaque(from->inner) && isOpaque(to->inner));
+            return covariant ? canWiden(from->inner, to->inner) : canonical(from->inner) == canonical(to->inner);
         }
         return canWiden(from, to->inner);
     }

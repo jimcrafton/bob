@@ -196,6 +196,8 @@ struct TypeAliasDecl : NodeOf<NodeKind::typeAliasDecl> {
     SourceRange nameRange;
     Node* storageType = nullptr;
     Node* type = nullptr;
+    // `type HBRUSH := opaque inherits HGDIOBJ;`: the handle it converts to.
+    Node* base = nullptr;
 };
 
 struct FieldDecl : NodeOf<NodeKind::fieldDecl> {

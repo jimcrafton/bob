@@ -174,7 +174,18 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
     else if (auto name = nodeCast<TypeName>(decl->type);
              name != nullptr && name->name == "opaque" && !lookupName("opaque")) {
         // `type HWND := opaque;`: a handle from C, its own type (design §6.9 step 1).
-        type = types_.opaque(info->name);
+        const Type* base = nullptr;
+        if (decl->base != nullptr) {
+            base = resolveType(decl->base);
+            if (base != types_.error() && !isOpaque(base)) {
+                error(decl->base, "sema.invalidBase", "a handle can only inherit another handle, and '" + typeName(base) + "' isn't one");
+                base = nullptr;
+            }
+            else if (base == types_.error()) {
+                base = nullptr;
+            }
+        }
+        type = types_.opaque(info->name, base);
         if (info->isAlias) {
             error(decl->nameRange, "sema.invalidAttribute", "an opaque type is its own type, never another name for one; '@[alias]' doesn't apply");
         }
@@ -185,6 +196,9 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
     else {
         if (decl->storageType != nullptr) {
             error(decl->storageType, "sema.invalidStorage", "a storage type ('" + info->name + " : T') only applies to subranges");
+        }
+        if (decl->base != nullptr) {
+            error(decl->base, "sema.invalidBase", "only a handle ('opaque') names a base type in a 'type' declaration");
         }
         const Type* base = resolveType(decl->type);
         if (base == types_.error() || rejectBareBlock(decl->type, base, "a named type")) {

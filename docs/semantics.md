@@ -769,6 +769,8 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
 - `f value: a …` calls it, inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
+- An optional one (`[cFunction { … }]?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
+- A `string` or `string?` argument for a text-pointer parameter (`[pointer to: uint16]?` as UTF-16, `[pointer to: uint8]?` as UTF-8, optional or not) converts for the call, as an import's string parameter does: a NUL-terminated copy freed after the call, nil for a nil `string?`. A `string?` for a non-optional pointer is `sema.typeMismatch`. A `volatile` pointer never takes one.
 
 **Opaque handles (design §6.9 step 1)**
 - `type HWND := opaque;` declares a handle: one word that C hands out and bob only passes back. Each declaration is its own type, so an `HDC` where an `HWND` belongs is `sema.typeMismatch`; `@[alias] type HMODULE := HINSTANCE;` names the same one. `@[alias]` on `opaque` itself is `sema.invalidAttribute`.
@@ -776,6 +778,8 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - There are no literals, arithmetic, ordering or conversions: `=`/`<>` compare two of the same type (or an optional one with nil) by value.
 - `HWND fromValue: n` (an `uint64`) answers `HWND?`, nil for 0, and needs an unsafe region (`sema.unsafeRequired`): it can forge a handle (`HWND_BROADCAST`, `INVALID_HANDLE_VALUE`). `h value` is its bits as a `uint64`.
 - Not reference counted, plain data (records may hold them), shareable between tasks, and in interfaces as `type HWND := opaque;`. Reflection's `typeName` is the handle's name.
+- **Bases (P12-19):** `type HBRUSH := opaque inherits HGDIOBJ;` makes a handle that also stands for another, as C's AlsoUsableFor handles and COM interfaces do (`ID2D1SolidColorBrush` inherits `ID2D1Brush`). It converts implicitly to every ancestor, and an `HBRUSH?` to an `HGDIOBJ?`; never the other way. A base that isn't a handle is `sema.invalidBase`, and so is `inherits` after any type but `opaque`. Interfaces write the `inherits` too.
+- **Messages:** `extends HGDIOBJ { … }` gives a handle messages (COM wrappers are these), and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.

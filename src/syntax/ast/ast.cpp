@@ -246,6 +246,7 @@ std::vector<ChildRef> childrenOf(const Node* node)
         auto n = static_cast<const TypeAliasDecl*>(node);
         addOne(out, "storage", n->storageType);
         addOne(out, "type", n->type);
+        addOne(out, "inherits", n->base);
         break;
     }
     case NodeKind::fieldGroup:

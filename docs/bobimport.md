@@ -9,7 +9,7 @@ bobimport win32.bobimport -o out     # … into out/
 
 It prints a note for each declaration it leaves out and why, then a summary (`13 functions, 5 records, 19 types, 267 constants`). It exits 1 on errors: a header clang can't parse, or a manifest name that matches nothing.
 
-`examples/win32/` is a complete program: a window, a message loop, GDI text and a window procedure written as a bob block, built from a generated `win32` module.
+`examples/win32/` is a complete program: a window, a message loop, GDI text and a window procedure written as a bob block, built from a generated `win32` module. `examples/direct2d/` does the same with Direct2D and DirectWrite, from the Win32 metadata (COM, below).
 
 ## The manifest
 One directive per line; `#` starts a comment. Names may use `*` to match any run of characters.
@@ -25,6 +25,7 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 | `constant WM_*` | Object-like macros and enum constants to bind. |
 | `type RECT` | A record or typedef to bind even if no bound function uses it. |
 | `rawStrings LoadCursorW` | Functions whose `const wchar_t*`/`const char*` parameters stay pointers, for APIs that pass numbers through them (`MAKEINTRESOURCE`). |
+| `metadata Windows.Win32.winmd` | Read Microsoft's Win32 metadata instead of headers (below). A relative path is from the manifest's directory. A manifest has `header` lines or a `metadata` line, not both. |
 
 Only what's named is bound, plus every type it needs, so a binding is the closure of what you asked for, not all of `windows.h`.
 
@@ -83,13 +84,52 @@ module win32, 1.0.0
 
 A function or record that needs something left out is left out too, and the note says why.
 
+## From the Win32 metadata: COM (P12-19)
+C headers don't say what COM needs: which parameter is the object a method hands back, which may be null, an interface's GUID. The Windows SDK's IDL for Direct2D and DirectWrite isn't shipped either, so midl can't make C headers for them. Microsoft's [win32metadata](https://github.com/microsoft/win32metadata) project does say all of it, for all of Win32, in one ECMA-335 file, `Windows.Win32.winmd` (the NuGet package `Microsoft.Windows.SDK.Win32Metadata`; Rust's `windows` crate and C#/Win32 are generated from it). With a `metadata` line bobimport reads that file with [microsoft/winmd](https://github.com/microsoft/winmd) (MIT, header-only, in `3rdparty/winmd`), and libclang isn't involved. CMake downloads the file into `3rdparty/win32metadata/` (untracked; `building.md`).
+
+```
+module direct2d, 1.0.0
+metadata ../../3rdparty/win32metadata/Windows.Win32.winmd
+library d2d1
+    function D2D1CreateFactory
+type ID2D1HwndRenderTarget      # a COM interface: its bases, GUID, function table and wrappers
+constant WS_OVERLAPPEDWINDOW    # enum members and Apis constants, by name
+```
+
+The directives mean what they mean for headers. A function is found in the metadata by name and must be in the `library` it's listed under (`'D2D1CreateFactory' is in d2d1.dll` otherwise). The output is the same kind of module, with these differences:
+
+| Metadata | bob |
+|---|---|
+| A handle (`HWND`: a `NativeTypedef` of `void*`, or an integer one with a release function) | `type HWND := opaque;` |
+| `AlsoUsableFor` (`HBRUSH` is usable as an `HGDIOBJ`) | `type HBRUSH := opaque inherits HGDIOBJ;`. Two that name each other (`HMODULE`, `HINSTANCE`) are one type, the second an `@[alias]` |
+| Other typedefs (`BOOL`, `LPARAM`, `HRESULT`) | `@[alias] type BOOL := int32;` |
+| `PWSTR`, `PSTR` | text pointers. A `Const` one in a function or method parameter is a `string` (`string?` when `Optional`) |
+| An enum | an `@[alias]` of its storage, and every member as a constant |
+| A struct; explicit layout; `NativeBitfield` | a record; `@[union]`; `@[bits: n]` fields with fillers. Pack 1 is `@[packed]`; another pack that changes the layout is left out. Nameless nested types are named `Parent_field` |
+| A delegate (`WNDPROC`) | `@[alias] type WNDPROC := cFunction { … };`, used as `[WNDPROC]?` |
+| `System.Guid` | `record GUID { data1: uint32; data2: uint16; data3: uint16; data4: uint32; data5: uint32; }` (C's layout, its last eight bytes as two little-endian words) |
+| A pointer `T*`; `void*`; a pointer to a handle or interface | `[pointer to: T]?`; `uint64`; `[pointer to: uint64]?` (bob has no address of an optional, so C writes the handle's bits into a `uint64`) |
+| An `In` handle or interface parameter that isn't `Optional` | the handle itself; otherwise, and in fields and results, `T?` |
+
+**COM interfaces.** Each is a handle that inherits its base interface, down to `IUnknown`. A `type` line binds one fully, with its bases. An interface that's only mentioned (a parameter's type) is a handle only. A fully bound interface gets:
+- its function table as a record in the module's `implementation`, `ID2D1BrushVtbl inherits ID2D1ResourceVtbl`, one `[cFunction { … }]?` field per method with `this` first. A method that can't be spelled keeps its slot as a `uint64`, with a note;
+- `@[static] msg iid -> GUID` in an `extends` (every interface, fully bound or not);
+- one `@[unsafe]` wrapper message per method, in the same `extends`, so it reaches the interfaces below too. It reads the table through the object and calls the slot:
+  - when the method returns `HRESULT` and its last parameter is the object it hands back (`ComOutPtr` to an interface, or `RetVal`), the wrapper answers that object and fails with the `HRESULT` when it's negative (with `E_POINTER` if it succeeds without one): `brush := target createSolidColorBrush: color brushProperties: nil;`;
+  - other methods answer what C does (`HRESULT` included, for the caller to check). A method that returns a struct gets it through a pointer after `this`, as MSVC's member ABI has it, and the wrapper answers the struct;
+  - a `Const` pointer to a struct that's `In`, not `Optional` and not an array is taken by value (`setColor: color:D2D1_COLOR_F`);
+  - labels come from the parameter names, as for functions. A duplicate selector gets a digit (`createBitmap2:`), and one that would hide a built-in gets `Method` (`valueMethod`).
+
+`release` is a message like any other: COM objects aren't reference counted by bob. Factory functions (`D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance`) take the GUID's address and write the object into a `uint64`, which `ID2D1Factory fromValue: bits` turns into an `ID2D1Factory?`. `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
+
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
 - `void*` (`LPVOID`) and pointers to structs that are only declared are `uint64` addresses.
-- COM interfaces (P12-09).
+- COM through headers: COM interfaces come from the metadata only. Implementing an interface in bob (a callback object with a table bob fills) isn't done.
 
 ## Code
 - `src/import/import/importManifest.{h,cpp}`: the manifest, as plain data (`ImportManifest`), and `matchesPattern`.
 - `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; `libclang.dll` comes from the same LLVM build bob uses and is copied next to `bobimport.exe`.
+- `src/import/import/metadataImporter.{h,cpp}`: `importMetadata(manifest, name)`, the same `ImportResult` from the metadata. `importNames.{h,cpp}`: the naming both front ends share (labels, Hungarian prefixes, reserved words).
 - `src/tools/bobimport/main.cpp`: the command line.
-- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program).
+- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, and `examples/direct2d` built and run.

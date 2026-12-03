@@ -450,7 +450,7 @@ private:
                  << " " << info->members[static_cast<size_t>(type->high)].name << ";\n";
         }
         else if (type->kind == TypeKind::opaque) {
-            out_ << "    type " << named.name << " := opaque;\n";
+            out_ << "    type " << named.name << " := opaque" << (type->inner != nullptr ? " inherits " + spell(type->inner, false) : std::string()) << ";\n";
         }
         else {
             out_ << "    type " << named.name << " := " << spell(type->distinctOf, false) << ";\n";

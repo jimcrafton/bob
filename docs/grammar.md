@@ -50,7 +50,7 @@ classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {identifier [':=' expression] ';'} '}'
-typeAlias   = 'type' declName ':=' type ';'
+typeAlias   = 'type' declName ':=' type ['inherits' typeName] ';'   # a handle's base: `opaque inherits HGDIOBJ`
 declName    = identifier [':' type] | keywordSelector type      # `PciClass : uint8` or `PciClass: uint8`
 field       = [attributes] keywordPart type [':=' expression] ';'
 keywordPart = keywordSelector | identifier ':'

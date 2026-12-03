@@ -179,6 +179,41 @@ TEST(Semantic, OpaqueHandlesAreTheirOwnNeverNullTypes)
     EXPECT_GE(a->diagnostics.errorCount(), 6u) << text;
 }
 
+// P12-19: a handle may name the handle it also stands for (HBRUSH is an HGDIOBJ), gets
+// messages through extends, and a C function pointer is called directly in unsafe code.
+TEST(Semantic, HandleBasesAndCFunctionCalls)
+{
+    const char* items = "type HGDIOBJ := opaque;\ntype HBRUSH := opaque inherits HGDIOBJ;\n"
+                        "extends HGDIOBJ { msg bits -> uint64 { return self value; } }\n"
+                        "@[alias] type Measure := cFunction { [pointer to: uint16]? -> int32 };\n"
+                        "@[alias] type Strict := cFunction { [pointer to: uint16] -> int32 };\n";
+    auto good = analyzeMain("b := @[unsafe] (HBRUSH fromValue: 8);\n"
+                            "b ifNotNil: { [h] o: HGDIOBJ := h; n := h bits; };\n"
+                            "general: HGDIOBJ? := b;\n"
+                            "m: [Measure]? := nil;\n"
+                            "s: string? := nil;\n"
+                            "@[unsafe] { m value: \"text\"; m value: s; m value: nil; }\n"
+                            "return 0;",
+                            "", items);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    auto bad = analyzeMain("g := @[unsafe] (HGDIOBJ fromValue: 8);\n"
+                           "g ifNotNil: { [h] b: HBRUSH := h; };\n"
+                           "m: [Measure]? := nil;\n"
+                           "m value: \"text\";\n"
+                           "t: [Strict]? := nil;\n"
+                           "s: string? := nil;\n"
+                           "@[unsafe] (t value: s);\n"
+                           "return 0;",
+                           "", std::string(items) + "record Rec { a: int32; }\ntype Odd := opaque inherits Rec;\ntype Count := [pointer to: int32]? inherits HGDIOBJ;\n");
+    std::string text = bad->text();
+    EXPECT_NE(text.find("can't initialize a value of type 'HGDIOBJ' as 'HBRUSH'"), std::string::npos) << text;
+    EXPECT_NE(text.find("a handle can only inherit another handle, and 'Rec' isn't one"), std::string::npos) << text;
+    EXPECT_NE(text.find("only a handle ('opaque') names a base type in a 'type' declaration"), std::string::npos) << text;
+    EXPECT_NE(text.find("this parameter is never null, so pass a 'string', not a 'string?'"), std::string::npos) << text;
+    EXPECT_TRUE(bad->hasCode("sema.unsafeRequired")) << text;
+}
+
 TEST(Semantic, StringsCrossToCOnlyIntoImports)
 {
     auto a = analyzeMain("units: [pointer to: uint16]? := nil;\n"

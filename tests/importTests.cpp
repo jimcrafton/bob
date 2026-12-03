@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "import/headerImporter.h"
+#include "import/metadataImporter.h"
 
 #include <gtest/gtest.h>
 #include <llvm/Support/FileSystem.h>
@@ -316,6 +317,114 @@ TEST_F(Import, Win32WindowProgram)
     std::memcpy(&subsystem, bytes.data() + peOffset + 24 + 68, 2);
     EXPECT_EQ(subsystem, 2u);
 
+    llvm::StringRef runArgs[] = {exe};
+    std::string error;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+}
+
+namespace {
+
+bool haveMetadata()
+{
+    return llvm::sys::fs::exists(BOB_TEST_WIN32_METADATA);
+}
+
+}
+
+// The metadata front end (P12-19): handles with their AlsoUsableFor bases, a COM interface
+// with its base chain, GUID, function table and wrappers, enum constants, and a function
+// matched to its DLL. The module compiles.
+TEST_F(Import, MetadataBindsComInterfaces)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest("module brushes, 1.0.0\n"
+                                                         "metadata x\n"
+                                                         "library gdi32\n"
+                                                         "    function CreateSolidBrush\n"
+                                                         "library kernel32\n"
+                                                         "    function GetModuleHandleW\n"
+                                                         "library d2d1\n"
+                                                         "    function D2D1CreateFactory\n"
+                                                         "type ID2D1SolidColorBrush\n"
+                                                         "constant D2D1_FACTORY_TYPE_*\n",
+                                                         problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult result = bob::import::importMetadata(manifest, "brushes.bobimport");
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    const std::string& text = result.moduleSource;
+    EXPECT_TRUE(has(text, "type HGDIOBJ := opaque;")) << text;
+    EXPECT_TRUE(has(text, "type HBRUSH := opaque inherits HGDIOBJ;")) << text;
+    EXPECT_TRUE(has(text, "msg CreateSolidBrush: color:COLORREF -> HBRUSH?;")) << text;
+    EXPECT_TRUE(has(text, "type ID2D1SolidColorBrush := opaque inherits ID2D1Brush;")) << text;
+    EXPECT_TRUE(has(text, "type ID2D1Brush := opaque inherits ID2D1Resource;")) << text;
+    EXPECT_TRUE(has(text, "type IUnknown := opaque;")) << text;
+    EXPECT_TRUE(has(text, "record ID2D1SolidColorBrushVtbl inherits ID2D1BrushVtbl { setColor:")) << text;
+    EXPECT_TRUE(has(text, "record IUnknownVtbl { queryInterface:")) << text;
+    // IUnknown is 00000000-0000-0000-C000-000000000046.
+    EXPECT_TRUE(has(text, "@[static] msg iid -> GUID { return GUID data1: 0 data2: 0 data3: 0 data4: 192 data5: 1174405120; }")) << text;
+    // A struct answer comes back through a pointer after `this`, as MSVC's member ABI has it.
+    EXPECT_TRUE(has(text, "getColor: [cFunction { ID2D1SolidColorBrush, [pointer to: D2D1_COLOR_F]? -> [pointer to: D2D1_COLOR_F]? }]?;")) << text;
+    EXPECT_TRUE(has(text, "@[unsafe] msg getColor -> D2D1_COLOR_F {")) << text;
+    // A const struct pointer is taken by value; the object C hands back is the answer.
+    EXPECT_TRUE(has(text, "@[unsafe] msg setColor: color:D2D1_COLOR_F {")) << text;
+    EXPECT_TRUE(has(text, "@[constant] D2D1_FACTORY_TYPE_MULTI_THREADED := 1;")) << text;
+    EXPECT_TRUE(has(text, "@[links: \"gdi32, kernel32, d2d1\"]")) << text;
+    // C's HMODULE and HINSTANCE are one type and name each other: the second bound is an alias.
+    EXPECT_TRUE(has(text, "type HINSTANCE := opaque;")) << text;
+    EXPECT_TRUE(has(text, "@[alias] type HMODULE := HINSTANCE;")) << text;
+    write("brushes.bob", text);
+    for (const auto& library : result.libraries) {
+        write(library.name + ".def", library.defText);
+    }
+    std::string output;
+    EXPECT_EQ(build("brushes.bob", output), 0) << output << text;
+
+    ImportManifest wrong = bob::import::parseManifest("module wrong, 1.0.0\nmetadata x\nlibrary user32\n    function D2D1CreateFactory\n", problems);
+    wrong.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult misplaced = bob::import::importMetadata(wrong, "wrong.bobimport");
+    EXPECT_TRUE(has(joined(misplaced.errors), "library 'user32': no function in the metadata matches 'D2D1CreateFactory' ('D2D1CreateFactory' is in d2d1.dll)"))
+        << joined(misplaced.errors);
+}
+
+// P12-19's exit criterion: examples/direct2d, a window drawn with Direct2D and text laid out
+// by DirectWrite, through COM bindings generated from the metadata. It answers EndDraw's HRESULT.
+TEST_F(Import, Direct2DWindowProgram)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::string examples = programsDir() + "/../../examples/direct2d";
+    std::ifstream manifestFile(examples + "/direct2d.bobimport", std::ios::binary);
+    ASSERT_TRUE(manifestFile.good()) << examples;
+    std::string manifestText((std::istreambuf_iterator<char>(manifestFile)), std::istreambuf_iterator<char>());
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest(manifestText, problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult result = bob::import::importMetadata(manifest, "direct2d.bobimport");
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    write("direct2d.bob", result.moduleSource);
+    for (const auto& library : result.libraries) {
+        write(library.name + ".def", library.defText);
+    }
+    std::string output;
+    ASSERT_EQ(build("direct2d.bob", output), 0) << output;
+
+    std::ifstream programFile(examples + "/text.bob", std::ios::binary);
+    write("text.bob", std::string((std::istreambuf_iterator<char>(programFile)), std::istreambuf_iterator<char>()));
+    bob::driver::DriverOptions options;
+    options.inputPath = path("text.bob");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.windowsSubsystem = true;
+    llvm::raw_string_ostream out(output);
+    bob::driver::Driver driver(out, out);
+    ASSERT_EQ(driver.run(options), 0) << output;
+
+    std::string exe = path("text.exe");
     llvm::StringRef runArgs[] = {exe};
     std::string error;
     EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;

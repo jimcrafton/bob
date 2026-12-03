@@ -703,6 +703,10 @@ Node* Parser::parseTypeAlias()
     parseDeclNameAndStorage(decl->name, decl->nameRange, decl->storageType, "a type name");
     expect(TokenKind::assign, "':=' in the type declaration");
     decl->type = parseType(true);
+    if (atWord("inherits")) {
+        advance();
+        decl->base = parseTypeNameNode();
+    }
     expectTerminator();
     decl->range = rangeFrom(begin);
     return decl;
@@ -1589,7 +1593,9 @@ Node* Parser::parseTypeTerm()
             block->range = rangeFrom(begin);
             return parseOptionalSuffix(block, begin);
         }
-        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1)) {
+        // `opaque inherits HGDIOBJ`: the base belongs to the type declaration (parseTypeAlias).
+        bool handleBase = name == "opaque" && atWord("inherits");
+        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1) && !handleBase) {
             Identifier* identifier = make<Identifier>(begin);
             identifier->name = name;
             identifier->range = rangeFrom(begin);

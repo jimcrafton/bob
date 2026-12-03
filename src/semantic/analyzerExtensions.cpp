@@ -61,6 +61,7 @@ std::string Analyzer::extensionProblem(const Type* type) const
     case TypeKind::string:
     case TypeKind::enumType:
     case TypeKind::subrange:
+    case TypeKind::opaque:
         return "";
     case TypeKind::classType:
         if (type->classInfo->isProtocol) {
@@ -229,7 +230,10 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
         if (isString(type)) {
             return selector == "fromUtf8:" || selector == "fromUtf8Lossy:";
         }
-        return selector == "fromValue:" && (type->kind == TypeKind::character || type->distinctOf != nullptr);
+        return selector == "fromValue:" && (type->kind == TypeKind::character || type->distinctOf != nullptr || isOpaque(type));
+    }
+    if (isOpaque(type) && selector == "value") {
+        return true;
     }
     if (selector == "printString" || selector == "address") {
         return true;
@@ -304,7 +308,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
             }
             return nullptr;
         }
-        // A subclass inherits its superclass's extension messages.
+        // A subclass inherits its superclass's extension messages, and a handle its base's.
         const ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
         for (const Type* candidate = type; candidate != nullptr;) {
             if (const ExtensionInfo* extension = model_.extensionOf(candidate)) {
@@ -312,6 +316,10 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
                 if (it != extension->methods.end()) {
                     return it->second;
                 }
+            }
+            if (isOpaque(candidate)) {
+                candidate = candidate->inner != nullptr ? canonical(candidate->inner) : nullptr;
+                continue;
             }
             info = info != nullptr ? info->superclass : nullptr;
             candidate = info != nullptr ? info->type : nullptr;

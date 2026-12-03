@@ -1,6 +1,6 @@
 #include "import/headerImporter.h"
 
-#include "lexer/lexer.h"
+#include "import/importNames.h"
 
 #include <clang-c/Index.h>
 
@@ -46,58 +46,6 @@ bool anyMatch(const std::vector<std::string>& patterns, const std::string& name)
         }
     }
     return false;
-}
-
-// As interfaces write it: a type with a space in it is grouped when nested.
-std::string grouped(const std::string& type)
-{
-    bool compound = type.find(' ') != std::string::npos || type.back() == '?';
-    return compound && type.front() != '{' ? "[" + type + "]" : type;
-}
-
-bool startsUpper(const std::string& name)
-{
-    return !name.empty() && std::isupper(static_cast<unsigned char>(name[0])) != 0;
-}
-
-std::string capitalized(std::string name)
-{
-    if (!name.empty()) {
-        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
-    }
-    return name;
-}
-
-// A field or parameter name bob accepts: starts lower case, isn't reserved.
-std::string bobName(std::string name, size_t index)
-{
-    while (!name.empty() && name.front() == '_') {
-        name.erase(name.begin());
-    }
-    if (name.empty()) {
-        return "arg" + std::to_string(index);
-    }
-    name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
-    if (lexer::isReservedWord(name)) {
-        name += "Value";
-    }
-    return name;
-}
-
-// Hungarian prefixes dropped from parameter labels (lpClassName -> className).
-std::string withoutPrefix(const std::string& name)
-{
-    static const char* const prefixes[] = {"lpsz", "lpfn", "lpcw", "lpc", "lp", "psz", "pfn", "cch", "dw", "cb", "sz", "h", "n", "u", "b", "w", "l", "p", "f", "i"};
-    if (name == "wParam" || name == "lParam") {
-        return name;
-    }
-    for (const char* prefix : prefixes) {
-        std::string p = prefix;
-        if (name.size() > p.size() + 1 && name.compare(0, p.size(), p) == 0 && std::isupper(static_cast<unsigned char>(name[p.size()])) != 0) {
-            return name.substr(p.size());
-        }
-    }
-    return name;
 }
 
 const char* builtinName(CXTypeKind kind)
@@ -881,23 +829,7 @@ void Importer::bindFunctions()
                 for (int i = 0; i < count; ++i) {
                     raw.push_back(spelling(clang_Cursor_getArgument(cursor, static_cast<unsigned>(i))));
                 }
-                std::vector<std::string> labels;
-                for (int pass = 0; pass < 2; ++pass) {
-                    labels.clear();
-                    std::set<std::string> seen;
-                    bool unique = true;
-                    for (size_t i = 0; i < raw.size(); ++i) {
-                        std::string label = bobName(pass == 0 ? withoutPrefix(raw[i]) : raw[i], i);
-                        while (!seen.insert(label).second) {
-                            unique = false;
-                            label += std::to_string(i);
-                        }
-                        labels.push_back(label);
-                    }
-                    if (unique) {
-                        break;
-                    }
-                }
+                std::vector<std::string> labels = parameterLabels(raw);
                 std::string message = "@[extern: \"C\", symbol: \"" + name + "\"" + (wide ? ", strings: utf16" : "") + "] msg " + name;
                 for (size_t i = 0; i < types.size(); ++i) {
                     message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);

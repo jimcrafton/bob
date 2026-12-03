@@ -322,11 +322,26 @@ llvm::Value* Generator::emitCFunctionInvoke(const Node* node, const sema::SendIn
     }
     const Type* type = sema::canonical(send.operandType);
     llvm::Value* callee = emitAs(receiver, nullptr);
+    if (sema::isOptional(model_.typeOf(receiver))) {
+        trapIf(builder_.CreateIsNull(callee), abi::TrapReason::invalidPointer);
+    }
     std::vector<llvm::Value*> args;
+    std::vector<std::pair<llvm::Value*, llvm::Value*>> temporaries;
     for (size_t i = 0; i < arguments.size(); ++i) {
+        const Type* argumentType = sema::canonical(model_.typeOf(arguments[i]));
+        bool isText = sema::isString(argumentType) || (sema::isOptional(argumentType) && sema::isString(argumentType->inner));
+        if (isText && sema::cTextUnits(type->params[i]) != 0) {
+            llvm::Value* string = emitAs(arguments[i], argumentType);
+            args.push_back(cStringArgument(string, argumentType, sema::cTextUnits(type->params[i]) == 16, temporaries));
+            continue;
+        }
         args.push_back(emitAs(arguments[i], type->params[i]));
     }
-    return emitCCall(callee, cSignature(type->params, type->result), args);
+    llvm::Value* result = emitCCall(callee, cSignature(type->params, type->result), args);
+    for (const auto& [converted, buffer] : temporaries) {
+        builder_.CreateCall(runtimeFunction("bobCStringFree", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy()}), {converted, buffer});
+    }
+    return result;
 }
 
 }
