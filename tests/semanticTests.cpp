@@ -2027,6 +2027,19 @@ TEST(Semantic, LibraryLoading)
     EXPECT_NE(notProtocol->text().find("takes a protocol's name"), std::string::npos) << notProtocol->text();
     auto unknown = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; lib unload: 1; return 0;");
     EXPECT_NE(unknown->text().find("'Library' doesn't understand 'unload:'"), std::string::npos) << unknown->text();
+
+    // A freestanding program maps a DLL's bytes itself (P12-20); each profile has its own message.
+    const std::string load = kernelEntry + std::string("\n@[static, unsafe] msg load: p:[pointer to: uint8] -> int32 { ");
+    auto fromBytes = analyzeFreestanding("", load + "lib := Library loadImage: (p slice: 4) ifFailed: { [e] return 1; }; return 0; }");
+    EXPECT_EQ(fromBytes->diagnostics.errorCount(), 0u) << fromBytes->text();
+    auto byPath = analyzeFreestanding("", load + "lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; return 0; }");
+    EXPECT_TRUE(byPath->hasCode("sema.platformHosted")) << byPath->text();
+    EXPECT_NE(byPath->text().find("use 'Library loadImage: bytes'"), std::string::npos) << byPath->text();
+    auto notBytes = analyzeFreestanding("", load + "lib := Library loadImage: \"p.dll\" ifFailed: { [e] return 1; }; return 0; }");
+    EXPECT_TRUE(notBytes->hasCode("sema.typeMismatch")) << notBytes->text();
+    auto hosted = analyzeMain("s: slice of: uint8; lib := Library loadImage: s ifFailed: { [e] return 1; }; return 0;");
+    EXPECT_TRUE(hosted->hasCode("sema.platformHosted")) << hosted->text();
+    EXPECT_NE(hosted->text().find("a hosted program uses 'Library load: path'"), std::string::npos) << hosted->text();
 }
 
 TEST(Semantic, VariadicImports)

@@ -13,7 +13,7 @@ const char* const consoleMessages = "print:, printLine:, error:, readLine, write
 const char* const clockMessages = "nanoseconds, wallNanoseconds and nanosecondsToRun:";
 const char* const fileClassMessages = "readText:, readBytes:, write:to: and open:mode:";
 const char* const fileMessages = "readInto:, write:, seek:, size, isOpen and close";
-const char* const libraryClassMessages = "load:";
+const char* const libraryClassMessages = "load: and loadImage:";
 const char* const libraryMessages = "classesImplementing:";
 
 bool endsWithIfFailed(const std::string& selector)
@@ -76,9 +76,6 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
         return;
     }
     if (isLibrary) {
-        if (options_.freestanding && where != nullptr) {
-            error(where, "sema.platformHosted", "'Library' loads DLLs through the operating system; a freestanding program has none");
-        }
         ClassInfo* library = synthesizeMetaClass("Library", {{"handle", types_.int64()}});
         library->fields[0].isPublic = false;
         library->reflectLevel = ReflectLevel::none;
@@ -190,23 +187,38 @@ const Type* Analyzer::checkLibraryKeyword(const KeywordSend* send, const Type* r
     std::string selector = send->selector;
     std::vector<Node*> args = send->arguments;
     const Node* handler = nullptr;
-    if (classSide && selector == "load:ifFailed:") {
-        selector = "load:";
+    if (classSide && (selector == "load:ifFailed:" || selector == "loadImage:ifFailed:")) {
+        selector = selector == "load:ifFailed:" ? "load:" : "loadImage:";
         handler = args.back();
         args.pop_back();
     }
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
-    if (classSide && selector == "load:") {
+    // A hosted program loads a DLL file through the OS; a freestanding one has no files,
+    // so it maps the DLL's bytes itself (design §6.9).
+    if (classSide && (selector == "load:" || selector == "loadImage:")) {
+        bool fromBytes = selector == "loadImage:";
         auto checkLoad = [&]() -> const Type* {
-            checkArgument(args[0], types_.string());
-            if (!noteInvokeUse(send, "'Library load:'")) {
+            if (fromBytes) {
+                checkArgument(args[0], types_.sliceOf(types_.uint8()));
+            }
+            else {
+                checkArgument(args[0], types_.string());
+            }
+            if (fromBytes != options_.freestanding) {
+                error(selectorRange, "sema.platformHosted",
+                      fromBytes ? "'Library loadImage:' is for freestanding programs, which have no files; a hosted program uses 'Library load: path'"
+                                : "'Library load:' reads a DLL through the operating system, and a freestanding program has none; "
+                                  "put the DLL file's bytes in memory and use 'Library loadImage: bytes'");
                 return types_.error();
             }
-            addSend(send, SendKind::ioOperation, "load:", receiver, library);
-            noteFailure(send, "load:", model_.ioErrorEnum->type);
+            if (!noteInvokeUse(send, "'Library " + selector + "'")) {
+                return types_.error();
+            }
+            addSend(send, SendKind::ioOperation, selector, receiver, library);
+            noteFailure(send, selector, model_.ioErrorEnum->type);
             return library;
         };
-        return handler != nullptr ? checkHandledSend(send, handler, "load:", checkLoad) : checkLoad();
+        return handler != nullptr ? checkHandledSend(send, handler, selector, checkLoad) : checkLoad();
     }
     if (instance && selector == "classesImplementing:") {
         const Type* argument = check(args[0], nullptr);

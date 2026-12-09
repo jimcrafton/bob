@@ -13,6 +13,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <regex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,10 +66,38 @@ protected:
         options.profile = kernel ? bob::driver::Profile::freestanding : bob::driver::Profile::uefi;
         options.entrySymbol = kernel ? "kernelStart" : "efi_main";
         options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
         llvm::raw_string_ostream out(output);
         llvm::raw_string_ostream err(output);
         bob::driver::Driver driver(out, err);
         return driver.run(options);
+    }
+
+    // The kernel's modules into <work>/modules: pluginApi (static) and the bob DLLs
+    // tally and doubler, built for Windows with `--dll=bob` like any other.
+    int buildBootModules(int optLevel, std::string& output)
+    {
+        std::string directory = workPath("modules");
+        llvm::sys::fs::create_directories(directory);
+        for (const char* name : {"pluginApi", "tally", "doubler"}) {
+            std::string source = directory + "/" + name + ".bob";
+            if (llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + name + ".bob", source)) {
+                output = std::string("can't copy ") + name + ".bob";
+                return 1;
+            }
+            bob::driver::DriverOptions options;
+            options.inputPath = source;
+            options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+            options.optLevel = optLevel;
+            options.dll = std::string(name) != "pluginApi";
+            options.bobDll = options.dll;
+            llvm::raw_string_ostream out(output);
+            bob::driver::Driver driver(out, out);
+            if (int result = driver.run(options); result != 0) {
+                return result;
+            }
+        }
+        return 0;
     }
 
     llvm::SmallString<260> workDir_;
@@ -110,6 +140,38 @@ int boot(const std::string& qemu, const std::string& firmware, const std::string
     return llvm::sys::ExecuteAndWait(qemu, args, std::nullopt, {}, 120, 0, &error);
 }
 
+}
+
+// A DLL a kernel loads (P12-20) imports runtime functions by name, and the kernel resolves
+// them from runtimeExports.inc. Every runtime name codegen uses must be listed there,
+// apart from those no DLL can import.
+TEST(RuntimeExports, ListEveryRuntimeFunctionCodegenCalls)
+{
+    std::string listText = readFile(std::string(BOB_TEST_SOURCE_DIR) + "/runtime/core/runtimeExports.inc");
+    ASSERT_FALSE(listText.empty());
+    std::set<std::string> listed;
+    std::regex entry(R"(BOB_RUNTIME_(?:FUNCTION|DATA)\((\w+)\))");
+    for (auto it = std::sregex_iterator(listText.begin(), listText.end(), entry); it != std::sregex_iterator(); ++it) {
+        listed.insert((*it)[1].str());
+    }
+    // The program entry's, compile-time code's, and the freestanding loader itself.
+    const std::set<std::string> notImported = {"bobRunProgram", "bobCompilerDiagnostic", "bobLibraryLoadImage"};
+    std::regex name(R"re("(bob[A-Z_]\w*)")re");
+    std::error_code ec;
+    size_t files = 0;
+    for (llvm::sys::fs::directory_iterator it(std::string(BOB_TEST_SOURCE_DIR) + "/compiler/codegen", ec), end; it != end && !ec; it.increment(ec)) {
+        if (llvm::sys::path::extension(it->path()) != ".cpp") {
+            continue;
+        }
+        ++files;
+        std::string text = readFile(it->path());
+        for (auto match = std::sregex_iterator(text.begin(), text.end(), name); match != std::sregex_iterator(); ++match) {
+            std::string symbol = (*match)[1].str();
+            EXPECT_TRUE(listed.count(symbol) != 0 || notImported.count(symbol) != 0)
+                << symbol << " (" << llvm::sys::path::filename(it->path()).str() << ") is missing from runtimeExports.inc";
+        }
+    }
+    EXPECT_GT(files, 5u);
 }
 
 // The image an EFI loader accepts: a PE32+ EFI application with no imports at all.
@@ -165,7 +227,9 @@ TEST_F(Freestanding, UefiHelloBootsUnderQemu)
 
 // The bootloader sketch (docs/boot.md): a bob UEFI loader reads a bob kernel off the
 // disk, relocates it, leaves boot services and jumps to it; the kernel installs its
-// own IDT and takes real local-APIC timer interrupts through a bound handler.
+// own IDT and takes real local-APIC timer interrupts through a bound handler. It also
+// loads two bob DLLs the loader read (`Library loadImage:`, P12-20): doubler.dll imports
+// tally.dll and the runtime, and its plugin class runs on the kernel's heap and Console.
 TEST_F(Freestanding, BootLoaderStartsTheKernel)
 {
     std::optional<std::string> qemu = findQemu();
@@ -181,6 +245,10 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         std::string esp = workPath("boot" + std::to_string(optLevel));
         ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
         std::string output;
+        ASSERT_EQ(buildBootModules(optLevel, output), 0) << output;
+        for (const char* dll : {"tally.dll", "doubler.dll"}) {
+            ASSERT_FALSE(llvm::sys::fs::copy_file(workPath("modules") + "/" + dll, esp + "/" + dll)) << dll;
+        }
         ASSERT_EQ(buildBoot("kernel", true, esp + "/kernel.efi", optLevel, output), 0) << output;
         ASSERT_EQ(buildBoot("bootLoader", false, esp + "/EFI/BOOT/BOOTX64.EFI", optLevel, output), 0) << output;
         std::string serial = workPath("bootSerial" + std::to_string(optLevel) + ".txt");
@@ -191,6 +259,8 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         EXPECT_EQ(exitCode, 1) << "-O" << optLevel << " " << error << "\n" << text;
         EXPECT_NE(text.find("loader: leaving boot services\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: started at "), std::string::npos) << text;
+        EXPECT_NE(text.find("plugin: doubling 21\n"), std::string::npos) << text;
+        EXPECT_NE(text.find("kernel: plugins said doubler, made in a DLL 42 242;\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: tick 5\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: boot ok\n"), std::string::npos) << text;
     }

@@ -299,14 +299,15 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     llvm::LLVMContext context;
     // Sharing bobrt.dll (design §6.9): a bob DLL does, and so does an image that imports one
-    // or loads DLLs at run time (`Library load:`).
+    // or loads DLLs at run time (`Library load:`). A freestanding image that loads DLLs
+    // (`Library loadImage:`) is the runtime they share.
     codegen::GenerateOptions generate;
     for (const auto& imported : model.modules) {
         if (!imported->dll.empty()) {
             generate.dllUnits.insert(imported->name);
         }
     }
-    bool sharesRuntime = options.bobDll || model.libraryClass != nullptr || !generate.dllUnits.empty();
+    bool sharesRuntime = options.bobDll || (model.libraryClass != nullptr && !isFreestanding(options)) || !generate.dllUnits.empty();
     if (options.bobDll) {
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::dll;
         generate.exportUnit = true;
@@ -315,7 +316,7 @@ int Driver::runBobSource(const DriverOptions& options)
         generate.sharedEntry = codegen::GenerateOptions::SharedEntry::program;
     }
     if (sharesRuntime && isFreestanding(options)) {
-        return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs or use 'Library load:'");
+        return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs; it loads them itself with 'Library loadImage:'");
     }
     std::unique_ptr<llvm::Module> module = codegen::generateModule(parsed.unit, model, context, dataLayout, generate);
     if (options.dumpLlvm) {

@@ -1295,7 +1295,7 @@ The parameter carries nothing at run time; declaring it is the permission. A mod
 ## Part 14: Systems programming
 
 ### Can I really write an operating system in bob?
-A small one exists: `tests/programs/boot` holds a UEFI bootloader and a kernel, both in bob (`boot.md`). The loader reads the kernel from disk, relocates it, leaves the firmware and jumps to it. The kernel builds its own interrupt table, starts the APIC timer and handles real interrupts in bob, then reports over the serial port. The test suite boots it under QEMU. It's a sketch, not an OS, but every piece is the language's own: no C, and no assembly outside what the compiler generates.
+A small one exists: `tests/programs/boot` holds a UEFI bootloader and a kernel, both in bob (`boot.md`). The loader reads the kernel from disk, relocates it, leaves the firmware and jumps to it. The kernel loads a plugin from a bob DLL, builds its own interrupt table, starts the APIC timer and handles real interrupts in bob, then reports over the serial port. The test suite boots it under QEMU. It's a sketch, not an OS, but every piece is the language's own: no C, and no assembly outside what the compiler generates.
 
 ### What is a freestanding program?
 A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
@@ -1308,6 +1308,18 @@ extends Platform {
 }
 ```
 The runtime's allocator asks `allocatePages:` for memory, console output and trap reports go to `write:stream:`, and a trap ends in `halt:`. Leave out `allocatePages:` and any allocation traps. Code that never allocates pulls in no heap at all, and a freestanding program that doesn't allocate is under 1 KB. The compiler checks that the hooks, and everything they call, never allocate or reference count, since the runtime calls them from inside its allocator. There are no threads and no `File` in a freestanding program.
+
+### Can a kernel load bob DLLs?
+Yes. A kernel has no file system, so it gets the DLL file into memory some other way (the test kernel's boot loader reads it from disk) and hands the bytes to `Library loadImage:`:
+```
+bytes: pointer to: uint8 := module.base asPointer;
+library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e] return 7; };
+for c in library classesImplementing: Plugin {
+    plugin: Plugin := c new;
+    …
+}
+```
+The DLL is an ordinary `bobc --dll=bob` file, the same file a Windows program loads with `Library load:`. The kernel's runtime maps it, relocates it, and fills in its imports from the runtime functions the kernel carries, so the kernel and its DLLs share one heap and one class registry. A DLL may import another bob DLL that was loaded before it. The DLL's console output goes to the kernel's `write:` hook.
 
 ### How do I call C functions? How do I pass a C function pointer?
 Declare the C function as a message without a body:
@@ -1357,6 +1369,7 @@ bob builds two kinds of DLL:
       …
   }
   ```
+  A freestanding kernel can load the same DLL file too (Part 14).
 
 ### How do I use I/O ports, processor instructions and inline assembly?
 Ports are typed values, and instructions are messages to `Cpu`:
@@ -1399,7 +1412,7 @@ Idt at: idt vector: 32 handler: (timer interruptEntry: "fire");
 The compiler checks the handler, and everything it calls, for what an interrupt can't safely do: allocate, reference count, dispatch through a vtable, or touch a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
 
 ### How does the bob bootloader boot a bob kernel?
-`boot.md` walks through it. In short: OVMF firmware starts `bootLoader.bob` (an EFI application), which reads `kernel.efi` from the boot disk, lays its sections out in memory, applies relocations, reserves the kernel's heap, takes the memory map, exits boot services and calls the kernel's entry with a `BootInfo` record. The kernel (`--profile=freestanding`) serves its heap from that memory through its `Platform` hooks, sets up interrupts, and runs.
+`boot.md` walks through it. In short: OVMF firmware starts `bootLoader.bob` (an EFI application), which reads `kernel.efi` from the boot disk, lays its sections out in memory, applies relocations, reserves the kernel's heap, takes the memory map, exits boot services and calls the kernel's entry with a `BootInfo` record. It also reads two bob DLLs for the kernel. The kernel (`--profile=freestanding`) serves its heap from that memory through its `Platform` hooks, loads the DLLs and runs their plugin, sets up interrupts, and runs.
 
 ### How do I port bob to a new platform or CPU?
 `porting.md` is the guide. The runtime is layered: a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU and calling convention. A new OS implements the platform layer. The compiler side assumes Windows x64 in a known list of places (the target triple, the C ABI, COFF sections, the linker), which a new target has to change. Linux, macOS and Android are sketched there; none is built.
@@ -1580,6 +1593,6 @@ Collected from the "not yet" notes and `proposals.md`:
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Systems:** COM interfaces through their C form; a freestanding kernel loading bob DLLs itself; user-mode entry (`swapgs`), IST stacks.
+- **Systems:** user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
 - **Known gaps:** a record inside a fixed array can't be changed in place (`(a at: i).x := …`); identically written fixed-array types don't match; large fixed arrays passed by value can crash LLVM at -O0 (pass a slice); a class in a static module linked into two images exists twice.

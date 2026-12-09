@@ -66,6 +66,10 @@ const BobClass* bobClassNamed(const BobStr* name);
 void bobRegisterClasses(const BobClass* const* first, const BobClass* const* last, const void* image);
 // `Library load: path`: the DLL's image handle, or null with `error` (an IoError) set.
 void* bobLibraryLoad(const BobStr* path, int32_t* error);
+// `Library loadImage: bytes` (freestanding runtime only): maps the DLL file in `bytes`
+// into pages from the Platform hooks, resolves its imports from this runtime and from
+// DLLs loaded before it, and runs its entry. The image handle, or null with `error` set.
+void* bobLibraryLoadImage(const uint8_t* bytes, uint64_t count, int32_t* error);
 // `library classesImplementing: P`: an array of the image's invoke-level classes that
 // conform to the protocol.
 void* bobImageClassesImplementing(const void* image, const void* protocol);

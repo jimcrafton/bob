@@ -8,24 +8,31 @@ firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI
                       1. reserve its own heap
                       2. find its device, open the file system, read \kernel.efi
                       3. lay the PE sections out in fresh pages, apply base relocations
-                      4. reserve the kernel's heap and a scratch page, fill in BootInfo
-                      5. take the memory map, ExitBootServices
-                      6. call the kernel's entry with the BootInfo's address
+                      4. read \tally.dll and \doubler.dll, the bob DLLs the kernel loads
+                      5. reserve the kernel's heap and a scratch page, fill in BootInfo
+                      6. take the memory map, ExitBootServices
+                      7. call the kernel's entry with the BootInfo's address
                  ──► kernel.bob (--profile=freestanding --entry=kernelStart)
                       1. start its heap, check BootInfo, count usable memory
-                      2. build its own IDT (timer vector 32, faults 8, 13, 14), lidt
-                      3. mask the legacy PIC, start the local APIC timer, sti
-                      4. hlt; Interrupts runDeferred; … until 5 ticks
-                      5. report over COM1, exit QEMU through isa-debug-exit
+                      2. Library loadImage: each DLL, run the plugin it finds
+                      3. build its own IDT (timer vector 32, faults 8, 13, 14), lidt
+                      4. mask the legacy PIC, start the local APIC timer, sti
+                      5. hlt; Interrupts runDeferred; … until 5 ticks
+                      6. report over COM1, exit QEMU through isa-debug-exit
 ```
-Expected serial output:
+Expected serial output (debug build sizes):
 ```
 loader: bob bootloader
-loader: read kernel.efi, 75776 bytes
-loader: kernel at 232857600, 98304 bytes
+loader: read kernel.efi, 107008 bytes
+loader: kernel at 232747008, 139264 bytes
+loader: read tally.dll, 4608 bytes
+loader: read doubler.dll, 5632 bytes
 loader: leaving boot services
-kernel: started at 232857600, no firmware underneath
+kernel: started at 232747008, no firmware underneath
 kernel: 201 MB of usable memory in 105 regions
+plugin: doubling 21
+plugin: doubling 100
+kernel: plugins said doubler, made in a DLL 42 242;
 kernel: timer on, interrupts enabled
 kernel: tick 1
 …
@@ -39,8 +46,13 @@ The kernel writes its failure count to port `0xF4`, so a good boot ends QEMU wit
 From a PowerShell prompt in the repository:
 ```powershell
 $bobc = "out\build\x64-release\bin\bobc.exe"
-New-Item -ItemType Directory -Force esp\EFI\BOOT | Out-Null
-& $bobc --profile=freestanding --entry=kernelStart tests\programs\boot\kernel.bob -o esp\kernel.efi
+New-Item -ItemType Directory -Force esp\EFI\BOOT, modules | Out-Null
+Copy-Item tests\programs\boot\pluginApi.bob, tests\programs\boot\tally.bob, tests\programs\boot\doubler.bob modules
+& $bobc modules\pluginApi.bob
+& $bobc --dll=bob modules\tally.bob
+& $bobc --dll=bob modules\doubler.bob
+Copy-Item modules\tally.dll, modules\doubler.dll esp
+& $bobc --profile=freestanding --entry=kernelStart --module-path=modules tests\programs\boot\kernel.bob -o esp\kernel.efi
 & $bobc --profile=uefi tests\programs\boot\bootLoader.bob -o esp\EFI\BOOT\BOOTX64.EFI
 
 & "C:\Program Files\qemu\qemu-system-x86_64.exe" -nodefaults -machine q35 -m 256 `
@@ -50,7 +62,7 @@ New-Item -ItemType Directory -Force esp\EFI\BOOT | Out-Null
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 $LASTEXITCODE
 ```
-`esp` is scratch; delete it afterwards.
+`esp` and `modules` are scratch; delete them afterwards.
 
 ## The loader (bootLoader.bob)
 - **UEFI tables as records.** `SystemTable`, `BootServices` (up to `ExitBootServices`), `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `[cFunction { … }]?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry value: … value: …` inside `@[unsafe]`.
@@ -74,6 +86,7 @@ Both programs declare the same record:
 | `scratch` | one zeroed page, used for the IDT |
 | `memoryMap`, `mapSize`, `descriptorSize` | the final UEFI memory map (descriptors are `descriptorSize` apart, which may exceed the record) |
 | `kernelBase`, `kernelSize` | where the kernel was loaded |
+| `modules`, `moduleCount` | the DLL files the loader read, as `Module { base, size }` records in the BootInfo page, in the order the kernel loads them |
 
 The kernel runs on the loader's stack, in the firmware's GDT and identity-mapped page tables, with interrupts off.
 
@@ -85,6 +98,12 @@ The kernel runs on the loader's stack, in the firmware's GDT and identity-mapped
 - **IDT gates** are built with the selector from `Cpu codeSegment`, which was added for this. A gate must name the code segment the kernel runs in, and the firmware's isn't known in advance.
 - **The local APIC** is found through MSR 0x1B. The timer runs periodic on vector 32, divided by 16, from a count of 100000. Each handler writes the APIC's EOI register. The legacy 8259 PIC is masked.
 - **Faults** (#DF, #GP, #PF) are `@[static]` handlers that exit QEMU with their vector.
+- **Loading bob DLLs** (P12-20, docs/semantics.md "bob DLLs"). The DLLs are ordinary `bobc --dll=bob` files built for Windows:
+  - `tally.dll` has a `Tally` class.
+  - `doubler.dll` imports `tally` and the static module `pluginApi`, and has a `Doubler` class that implements `pluginApi`'s `Plugin` protocol.
+  - The kernel imports `pluginApi` too, and calls `Library loadImage: (bytes slice: size)` on each DLL in turn. Its runtime maps the DLL into heap pages, relocates it, and resolves its imports: `bobrt.dll`'s from the runtime functions the kernel carries, and `tally.dll`'s from the copy loaded just before. Then it runs the DLL's entry, which registers its classes.
+  - `classesImplementing: Plugin` finds `Doubler`. The kernel makes one and calls it twice. The plugin's `Console printLine:` comes out through the kernel's `write:` hook, and its `Tally` lives on the kernel's heap.
+  - A DLL that fails to load ends the check with id 7, and wrong results with id 8.
 
 ### Bob lives...
 <img width="1117" height="839" alt="image" src="https://github.com/user-attachments/assets/9e9dfe46-93b7-4f11-a2f9-328eafdc99ee" />
@@ -94,5 +113,6 @@ The kernel runs on the loader's stack, in the firmware's GDT and identity-mapped
 - The kernel keeps the firmware's GDT and page tables, and runs on the loader's stack. A real kernel would set its own GDT and TSS (with IST stacks for #DF), its own page tables, and a stack it owns.
 - One processor. The other cores stay parked, and there's no SMP start-up.
 - No reclaiming of boot-services memory, no ACPI (the APIC address comes from the MSR, not the MADT), and no framebuffer (output is COM1 only).
-- The loader handles PE images with `DIR64` relocations only, and reads the whole file at once.
+- The loader handles PE images with `DIR64` relocations only, and reads the whole file at once. The DLL list is fixed in the loader.
+- Loaded DLLs get no page protection (their code and data share the kernel's identity-mapped heap) and are never unloaded.
 - Each interrupt handler message serves one object (§6.8 decision 8), so two devices of one class need two handler messages for now.

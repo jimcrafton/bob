@@ -1,7 +1,7 @@
 # A UEFI bootloader in bob (docs/boot.md): reads \kernel.efi from the boot disk,
-# loads its PE sections and applies its base relocations, reserves the kernel's
-# heap, takes the memory map, leaves boot services and jumps to the kernel with a
-# BootInfo. Booted under QEMU by freestandingTests.cpp (BootLoaderStartsTheKernel).
+# loads its PE sections and applies its base relocations, reads the bob DLLs the
+# kernel loads itself, reserves the kernel's heap, takes the memory map, leaves boot
+# services and jumps to the kernel with a BootInfo. Booted under QEMU by freestandingTests.cpp (BootLoaderStartsTheKernel).
 program bootLoader, 0.1.0
 {
     # The loader's own heap (for its strings), and the kernel's, both at fixed addresses.
@@ -103,7 +103,12 @@ program bootLoader, 0.1.0
         descriptorSize: uint64;
         kernelBase: uint64;
         kernelSize: uint64;
+        modules: uint64;
+        moduleCount: uint64;
     }
+
+    # A file the kernel loads itself (a bob DLL), as the loader read it.
+    record Module { base: uint64; size: uint64; }
 
     type KernelEntry := cFunction { uint64 -> uint64 };
     record EntrySlot { entry: [KernelEntry]?; }
@@ -369,9 +374,24 @@ program bootLoader, 0.1.0
                 if infoPage = 0 or map = 0 {
                     return self abort: "out of memory" code: 6;
                 }
+                # The bob DLLs for the kernel, in the order it loads them: a DLL after those it imports.
+                modules := infoPage + 512;
+                moduleCount: uint64 := 0;
+                for name in ["tally.dll", "doubler.dll"] {
+                    moduleSize: uint64 := 0;
+                    bytes := self read: name from: me.device using: boot size: moduleSize address;
+                    if bytes <> 0 {
+                        module: pointer to: Module := (modules + moduleCount * 16) asPointer;
+                        module contents: (Module base: bytes size: moduleSize);
+                        moduleCount := moduleCount + 1;
+                        Serial send: "loader: read " + name + ", " + moduleSize printString + " bytes\n";
+                    }
+                }
+
                 info: pointer to: BootInfo := infoPage asPointer;
                 info contents: (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
-                                         memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize);
+                                         memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize
+                                         modules: modules moduleCount: moduleCount);
                 Serial send: "loader: leaving boot services\n";
 
                 # The map's key must be current, so nothing may allocate in between.

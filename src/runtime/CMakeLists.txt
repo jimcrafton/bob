@@ -37,6 +37,7 @@ set(BOB_RUNTIME_WIN64_SOURCES
 set(BOB_RUNTIME_FREESTANDING_SOURCES
     platform/common/pageHeap.cpp
     platform/freestanding/freestandingPlatform.cpp
+    platform/freestanding/freestandingLibrary.cpp
 )
 
 add_library(bobrt STATIC

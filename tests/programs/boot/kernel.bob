@@ -1,10 +1,12 @@
 # A freestanding bob kernel (docs/boot.md), started by bootLoader.bob with no
-# firmware underneath. It checks the BootInfo, counts usable memory, installs its
+# firmware underneath. It checks the BootInfo, counts usable memory, loads the bob
+# DLLs the loader read and runs their plugin, installs its
 # own IDT and takes real timer interrupts from the local APIC through a bound
 # handler, which fills a @[spinLock] record and queues @[deferred] work that the
 # main loop runs. It reports over COM1 and leaves QEMU through isa-debug-exit
 # with its failure count, so success is exit status 1.
 program kernel, 0.1.0
+import pluginApi;
 {
     # The heap the loader reserved; its first page holds the address of the next free one.
     @[constant] heapBase: uint64 := 0x8000000;
@@ -23,7 +25,11 @@ program kernel, 0.1.0
         descriptorSize: uint64;
         kernelBase: uint64;
         kernelSize: uint64;
+        modules: uint64;
+        moduleCount: uint64;
     }
+
+    record Module { base: uint64; size: uint64; }
 
     # EFI_MEMORY_DESCRIPTOR; the loader passes their real size, which may be larger.
     record MemoryDescriptor { kind: uint32; padding: uint32; physicalStart: uint64; virtualStart: uint64; pages: uint64; attribute: uint64; }
@@ -159,6 +165,27 @@ program kernel, 0.1.0
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
+        # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which
+        # imports it), and runs each one's plugins: 0, or the id of the check that failed.
+        @[static, unsafe] msg loadModules: info:[pointer to: BootInfo] -> uint32 {
+            if info.moduleCount <> 2 {
+                return 6;
+            }
+            results := "";
+            for i in 0 to: info.moduleCount asInt64 - 1 {
+                module: pointer to: Module := (info.modules + i asUInt64 * 16) asPointer;
+                bytes: pointer to: uint8 := module.base asPointer;
+                library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e] return 7; };
+                for c in library classesImplementing: Plugin {
+                    plugin: Plugin := c new;
+                    first := plugin run: 21;
+                    results := results + plugin name + " " + first printString + " " + (plugin run: 100) printString + ";";
+                }
+            }
+            Serial send: "kernel: plugins said " + results + "\n";
+            return self check: results = "doubler, made in a DLL 42 242;" id: 8;
+        }
+
         @[extern: "C", unsafe] msg kernelStart: infoAddress:uint64 -> uint64 {
             # The heap first: everything below may allocate.
             next: pointer to: uint64 := heapBase asPointer;
@@ -180,6 +207,7 @@ program kernel, 0.1.0
             }
             Serial send: "kernel: " + (usable * 4096 / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
             failures := failures + (self check: usable > 1024 id: 2);
+            failures := failures + (self loadModules: info);
 
             # Our own IDT, in the scratch page the loader set aside.
             Cpu disableInterrupts;

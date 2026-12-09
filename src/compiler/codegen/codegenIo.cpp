@@ -148,10 +148,17 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
     if (const sema::ClassInfo* library = model_.libraryClass;
         library != nullptr && (operand == library->type || (operand->kind == TypeKind::meta && operand->instance == library->type))) {
         const sema::FieldInfo* imageField = &library->fields[0];
-        if (op == "load:") {
+        if (op == "load:" || op == "loadImage:") {
             llvm::AllocaInst* slot = errorSlot();
-            llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
-            llvm::Value* image = builder_.CreateCall(runtimeFunction("bobLibraryLoad", ptr, {ptr, ptr}), {path, slot}, "image");
+            llvm::Value* image = nullptr;
+            if (op == "load:") {
+                llvm::Value* path = stringRef(emitAs(keyword->arguments[0], string));
+                image = builder_.CreateCall(runtimeFunction("bobLibraryLoad", ptr, {ptr, ptr}), {path, slot}, "image");
+            }
+            else {
+                auto [bytes, count] = ioBytes(keyword->arguments[0], false);
+                image = builder_.CreateCall(runtimeFunction("bobLibraryLoadImage", ptr, {ptr, i64, ptr}), {bytes, count, slot}, "image");
+            }
             return emitIoOutcome(node, send, slot, [&] {
                 llvm::Value* object = builder_.CreateCall(allocFunction_, {classGlobals_.at(library)}, "library");
                 builder_.CreateStore(builder_.CreatePtrToInt(image, i64), fieldAddress(object, imageField));
