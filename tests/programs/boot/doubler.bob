@@ -1,0 +1,19 @@
+# A plugin the kernel loads from the bytes the loader read (docs/boot.md). It's an
+# ordinary bob DLL: the same file a Windows program loads with `Library load:`. Its
+# strings and objects come from the kernel's heap, and Console goes to the kernel's
+# `write:` hook.
+lib doubler, 0.1.0
+import pluginApi;
+import tally;
+{
+    implementation {
+        @[reflect: invoke] class Doubler implements Plugin {
+            private { sums: Tally; }
+            msg name -> string { return "doubler, " + "made in a DLL"; }
+            msg run: n:int64 -> int64 {
+                Console printLine: "plugin: doubling " + n printString;
+                return sums add: n * 2;
+            }
+        }
+    }
+}

@@ -1,0 +1,14 @@
+# A bob DLL (`bobc --dll=bob`) that another DLL imports: the kernel loads it first,
+# so doubler.dll's imports of it resolve (docs/boot.md).
+lib tally, 0.1.0
+{
+    interface {
+        class Tally {
+            public { total: int64 := 0; }
+            msg add: n:int64 -> int64 {
+                total := total + n;
+                return total;
+            }
+        }
+    }
+}

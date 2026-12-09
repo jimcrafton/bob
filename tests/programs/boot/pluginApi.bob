@@ -1,0 +1,11 @@
+# The protocol the kernel and its plugins agree on (docs/boot.md): a static module
+# both sides import, matched by name across images.
+lib pluginApi, 0.1.0
+{
+    interface {
+        @[protocol] class Plugin {
+            msg name -> string;
+            msg run: n:int64 -> int64;
+        }
+    }
+}
