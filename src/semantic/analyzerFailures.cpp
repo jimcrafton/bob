@@ -273,6 +273,11 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
         return;
     }
     MessageInfo* message = context_.message;
+    bool toSection = message != nullptr && context_.block == nullptr && message->errorSection != nullptr && !context_.inErrorSection &&
+                     context_.contractPart == 0;
+    if (!toSection && !unhandledReported_.insert(send->id).second) {
+        return;
+    }
     std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
     if (context_.block != nullptr || message == nullptr) {
         error(send, "sema.unhandledFailure",

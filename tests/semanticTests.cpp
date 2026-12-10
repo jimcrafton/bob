@@ -2005,6 +2005,14 @@ TEST(Semantic, FailureRules)
         EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
     }
+    // An operand is checked for its type and again as a pair: its failure is still reported once.
+    const char* once[] = {"a := (self f: 2) > 0; return 0;", "b := (self f: 3) + 1; return 0;", "check that: (self f: 2) > 0; return 0;",
+                          "return self g: (self f: 1) - 1;"};
+    for (const char* body : once) {
+        auto a = analyzeMain(body, fails, "");
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << body << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode("sema.unhandledFailure")) << body << "\n" << a->text();
+    }
 }
 
 TEST(Semantic, UnionRules)

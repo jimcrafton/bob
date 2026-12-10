@@ -574,6 +574,8 @@ private:
         const MessageInfo* target;
     };
     std::vector<RecursiveSend> recursiveSends_;
+    // Sends already reported as unhandled: an operand can be checked twice (once for its type, once as a pair).
+    std::unordered_set<ast::NodeId> unhandledReported_;
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);

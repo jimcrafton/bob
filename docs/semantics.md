@@ -1253,7 +1253,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed:` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed:` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
 - `fail` ends a path like `return` does (for "returns a value on every path").
 
-**A send that can fail must be handled** (`sema.unhandledFailure`). There are two ways:
+**A send that can fail must be handled** (`sema.unhandledFailure`, reported once per send even where the analyzer checks an operand twice, as in `(self f: 1) > 0`). There are two ways:
 - **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
   - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
   - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
