@@ -1,0 +1,150 @@
+# expect-exit: 0
+program asyncFailures, 0.1.0
+{
+    enum ParseError { empty; tooBig; }
+
+    record Where { line: int32; column: int32; }
+
+    extends Where {
+        # A failing extension message on a value.
+        @[async] msg checked -> int32 {
+            if line = 0 {
+                fail Where line: 0 column: column;
+            }
+            return line * 100 + column;
+        }
+    }
+
+    @[shareable] class Account {
+        private { balance: int64 := 0; }
+
+        # Queued on the object; the failure comes back through the Task.
+        @[async] msg withdraw: n:int64 -> int64 {
+            if n > balance {
+                fail "insufficient funds for this withdrawal";
+            }
+            balance := balance - n;
+            return balance;
+        }
+
+        msg deposit: n:int64 {
+            balance := balance + n;
+        }
+    }
+
+    extends asyncFailures {
+        @[static, async] msg digit: n:int32 -> int32 {
+            if n < 0 {
+                fail ParseError empty;
+            }
+            if n > 9 {
+                fail ParseError tooBig;
+            }
+            return n;
+        }
+
+        # A heap string error, so each wait's copy is reference counted.
+        @[static, async] msg greet: name:string -> string {
+            if name = "" {
+                fail "nobody to greet, the name was empty";
+            }
+            return "hello " + name;
+        }
+
+        @[static, async] msg validate: n:int32 {
+            if n < 0 {
+                fail n;
+            }
+        }
+
+        # A wait's failure goes to the error section like any failing send.
+        @[static] msg sumOf: a:int32 with: b:int32 -> int32 {
+            x := self digit: a;
+            y := self digit: b;
+            return x wait + y wait;
+
+            error { [e]
+                case e of {
+                    ParseError empty: { return -1; }
+                    ParseError tooBig: { return -2; }
+                }
+            }
+        }
+
+        # Passes the failure on: this message fails in turn.
+        @[static] msg strict: n:int32 -> int32 {
+            return (self digit: n) wait;
+
+            error { [e] fail e; }
+        }
+
+        @[static] msg main: args:array -> int32 {
+            # Success: the failing task answers its result.
+            check that: ((self digit: 7) wait ifFailed: { -1 }) = 7;
+
+            # Failure: the handler stands in.
+            t := self digit: 12;
+            check that: (t wait ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
+            # Each wait gets the error again.
+            check that: (t wait ifFailed: { -5 }) = -5;
+            check that: t isDone;
+
+            # wait: answers an optional; a failure takes the handler's value.
+            w := (self digit: -1) wait: 10 seconds ifFailed: { [e] nil };
+            check that: w = nil;
+            ok := (self digit: 3) wait: 10 seconds ifFailed: { nil };
+            check that: ok <> nil;
+
+            # wait:ifTimedOut: with a handler.
+            r := (self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed: { [e] 9 };
+            check that: r = 9;
+
+            # String errors.
+            g := self greet: "";
+            message := g wait ifFailed: { [e] e };
+            check that: message = "nobody to greet, the name was empty";
+            check that: (g wait ifFailed: { [e] "again: " + e }) = "again: " + message;
+            check that: ((self greet: "bob") wait ifFailed: { [e] e }) = "hello bob";
+
+            # A task with no result.
+            v := self validate: -4;
+            code: int32 := 0;
+            v wait ifFailed: { [e] code := e; };
+            check that: code = -4;
+            (self validate: 4) wait ifFailed: { code := 1; };
+            check that: code = -4;
+
+            # Error sections, and passing a failure on.
+            check that: (self sumOf: 1 with: 2) = 3;
+            check that: (self sumOf: -1 with: 2) = -1;
+            check that: (self sumOf: 1 with: 20) = -2;
+            check that: ((self strict: 30) ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
+
+            # A record error from an extension message on a value.
+            p := Where line: 0 column: 4;
+            check that: (p checked wait ifFailed: { [e] e.column }) = 4;
+            check that: ((Where line: 2 column: 3) checked wait ifFailed: { [e] -1 }) = 203;
+
+            # A shareable object's queued message.
+            account: Account;
+            account deposit: 50;
+            first := account withdraw: 20;
+            second := account withdraw: 100;
+            check that: (first wait ifFailed: { -1 }) = 30;
+            check that: (second wait ifFailed: { [e] e bytes count }) = 38;
+
+            # Stored and never waited on: its error is released with the task.
+            many: array of: [Task of: int32 fails: ParseError];
+            for i in 1 to: 6 {
+                many add: (self digit: i * 3);
+            }
+            total: int32 := 0;
+            for job in many {
+                total := total + (job wait ifFailed: { 0 });
+            }
+            check that: total = 3 + 6 + 9;
+            forgotten := self greet: "";
+            return 0;
+        }
+    }
+}
