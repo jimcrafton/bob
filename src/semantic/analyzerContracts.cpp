@@ -62,6 +62,23 @@ bool Analyzer::contractsOn(const MessageInfo* message)
     return on && !options_.contractsOff;
 }
 
+void Analyzer::ensureBuiltinType(const std::string& name, const Node* where)
+{
+    if (name == "ContractPart" || name == "ContractFailure") {
+        if (!lookupName(name)) {
+            contractFailureType();
+        }
+        return;
+    }
+    if (name == "TraceKind" || name == "TraceStep") {
+        if (!lookupName(name)) {
+            traceStepType();
+        }
+        return;
+    }
+    ensureIoType(name, where);
+}
+
 const Type* Analyzer::contractFailureType()
 {
     if (model_.contractFailureRecord == nullptr) {

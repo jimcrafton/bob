@@ -1032,6 +1032,8 @@ msg pop -> int32 {
     return items removeLast;
 }
 ```
+The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { [e] fail e; }` passes the failed check itself to the caller. It works across modules like any other error type.
+
 `check that: cond because: "…"` also works in ordinary code, as an assertion.
 
 ### What is a trap, and what happens when one fires?
@@ -1608,7 +1610,7 @@ In canonical order (the order `--lint=fix` writes them):
 Collected from the "not yet" notes and `proposals.md`:
 - **Language:** tagged unions (enums with payloads); tuples as values; `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; mutable globals (by design, maybe never).
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
-- **Errors:** `ContractFailure` across modules; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
+- **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.

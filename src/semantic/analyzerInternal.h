@@ -577,6 +577,8 @@ private:
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
+    // ensureIoType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
+    void ensureBuiltinType(const std::string& name, const Node* where);
     const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);
     EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);
     const Type* checkIoUnary(const UnarySend* send, const Type* receiver);

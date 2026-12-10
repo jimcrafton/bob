@@ -1595,6 +1595,69 @@ TEST_F(Modules, ContractsAcrossModules)
     EXPECT_NE(output.find("'take:' can fail with 'MeterError'"), std::string::npos) << output;
 }
 
+// The built-in error types (ContractFailure, ContractPart, IoError, FileMode, TraceStep) belong
+// to no module: interfaces write them bare and each importer makes its own on first mention.
+TEST_F(Modules, BuiltinErrorTypesAcrossModules)
+{
+    std::string output;
+    write("guardkit.bob", "module guardkit, 1.0.0\n{\n    interface {\n"
+                          "        @[protocol] class Checked {\n"
+                          "            @[fails: ContractFailure] msg take: n:int32 -> int32 {\n"
+                          "                pre { check that: n > 0 because: \"a positive amount\"; error { [e] fail e; } }\n"
+                          "            }\n"
+                          "        }\n"
+                          "        class Tank {\n"
+                          "            public { level: int32 := 0; }\n"
+                          "            msg fill: n:int32 -> int32 {\n"
+                          "                pre { check that: n < 100 because: \"fits\"; error { [e] fail e; } }\n"
+                          "                level := level + n;\n"
+                          "                return level;\n"
+                          "            }\n"
+                          "        }\n"
+                          "        extends guardkit {\n"
+                          "            @[static] msg describe: f:ContractFailure -> string { return f.text; }\n"
+                          "            @[static] msg firstPart -> ContractPart { return ContractPart pre; }\n"
+                          "            @[static] msg read: p:string -> string { return File readText: p; error { [e] fail e; } }\n"
+                          "            @[static] msg mode -> FileMode { return FileMode read; }\n"
+                          "            @[static] msg steps -> array of: TraceStep { return Console trace; }\n"
+                          "        }\n"
+                          "    }\n"
+                          "}\n");
+    ASSERT_EQ(build("guardkit.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("guardkit.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[fails: ContractFailure] msg fill:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg describe: f:ContractFailure -> string;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg firstPart -> ContractPart;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("fails: IoError] msg read:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg mode -> FileMode;"), std::string::npos) << bobi;
+    EXPECT_EQ(bobi.find("guardkit.ContractFailure"), std::string::npos) << bobi;
+
+    write("reader.bob", "program reader, 1.0.0\nimport guardkit;\n{\n"
+                        "    class Pump implements Checked {\n"
+                        "        msg take: n:int32 -> int32 { return n * 2; }\n"
+                        "    }\n"
+                        "    extends reader {\n        @[static] msg main: args:array -> int32 {\n"
+                        "            t: Tank;\n"
+                        "            a := t fill: 5 ifFailed: { -1 };\n"
+                        "            line: int32 := 0;\n"
+                        "            b := t fill: 500 ifFailed: { [e] line := e.line; (e.part = ContractPart pre) ifTrue: { -2 } ifFalse: { -3 } };\n"
+                        "            f := t fill: 200 ifFailed: { [e: ContractFailure] ((guardkit describe: e) = \"fits\") ifTrue: { -6 } ifFalse: { -7 } };\n"
+                        "            p: Pump;\n"
+                        "            c := p take: 4 ifFailed: { -1 };\n"
+                        "            via: Checked := p;\n"
+                        "            d := via take: 0 ifFailed: { [e] (e.text = \"a positive amount\") ifTrue: { -4 } ifFalse: { -5 } };\n"
+                        "            r := guardkit read: \"no such file here.txt\" ifFailed: { [e] (e = IoError notFound) ifTrue: { \"nf\" } ifFalse: { \"other\" } };\n"
+                        "            ok := a = 5 and b = -2 and line = 12 and c = 8 and d = -4 and r = \"nf\";\n"
+                        "            ok := ok and f = -6 and guardkit firstPart = ContractPart pre and guardkit mode = FileMode read;\n"
+                        "            return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        }\n    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // Error-return traces (design §5.6 item 4): on by default at -O0, off at -O2, and
 // `--error-traces=` overrides either. traces.bob exits with its first trace's length.
 TEST_F(EndToEnd, ErrorReturnTraces)

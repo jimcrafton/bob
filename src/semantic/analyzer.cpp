@@ -1515,7 +1515,7 @@ const Type* Analyzer::resolveType(const Node* node)
             return builtin;
         }
         if (!declared) {
-            ensureIoType(name->name, name);
+            ensureBuiltinType(name->name, name);
             declared = lookupName(name->name);
         }
         if (declared.record != nullptr) {
@@ -2965,7 +2965,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         return types_.compilerObject();
     }
     if (!declared) {
-        ensureIoType(identifier->name, identifier);
+        ensureBuiltinType(identifier->name, identifier);
         declared = lookupName(identifier->name);
     }
     if (declared) {

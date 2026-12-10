@@ -1747,6 +1747,17 @@ TEST(Semantic, FailingAsyncMessages)
     EXPECT_NE(objectError->text().find("so its error can't be a 'C'"), std::string::npos) << objectError->text();
 }
 
+TEST(Semantic, BuiltinErrorEnumsByName)
+{
+    // Named in an expression before any type mentions them.
+    auto a = analyzeMain("x := ContractPart post; k := TraceKind caught; m := FileMode read;\n"
+                         "return (x = ContractPart post and k <> TraceKind fails) ifTrue: { 0 } ifFalse: { 1 };",
+                         "", "");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    auto mine = analyzeMain("x := ContractPart mine; return 0;", "", "enum ContractPart { mine; theirs; }");
+    EXPECT_EQ(mine->diagnostics.errorCount(), 0u) << mine->text();
+}
+
 TEST(Semantic, ShareableClasses)
 {
     const char* counter = "@[shareable] class Counter {\n"

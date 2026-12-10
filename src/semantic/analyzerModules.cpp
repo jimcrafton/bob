@@ -654,13 +654,14 @@ void Analyzer::checkExports(const Unit* unit)
         switch (type->kind) {
         case TypeKind::record:
             return type->record->origin.module != nullptr || type->record->origin.exported ||
-                   type->record == model_.interruptFrameRecord.get();
+                   type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
+                   type->record == model_.traceStepRecord.get();
         case TypeKind::classType:
             return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
                    type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
         case TypeKind::enumType:
             return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
-                   type->enumInfo == model_.fileModeEnum;
+                   type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum;
         case TypeKind::stringView:
         case TypeKind::metaInfo:
             return false;

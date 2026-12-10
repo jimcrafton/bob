@@ -130,15 +130,24 @@ private:
         if (const NamedTypeInfo* named = (type->distinctOf != nullptr || isSubrange(type) || type->kind == TypeKind::opaque) ? namedFor(type) : nullptr) {
             return qualified(named->origin, named->name);
         }
+        // Built-in types belong to no module: every importer makes its own on first mention.
         switch (type->kind) {
         case TypeKind::record:
-            if (type->record == model_.interruptFrameRecord.get()) {
+            if (type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
+                type->record == model_.traceStepRecord.get()) {
                 return type->record->name;
             }
             return qualified(type->record->origin, type->record->name);
         case TypeKind::classType:
+            if (type->classInfo == model_.fileClass || type->classInfo == model_.libraryClass) {
+                return type->classInfo->name;
+            }
             return qualified(type->classInfo->origin, type->classInfo->name);
         case TypeKind::enumType:
+            if (type->enumInfo == model_.ioErrorEnum || type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum ||
+                type->enumInfo == model_.traceKindEnum) {
+                return type->enumInfo->name;
+            }
             return qualified(type->enumInfo->origin, type->enumInfo->name);
         case TypeKind::optional:
             return spell(type->inner, true) + "?";
