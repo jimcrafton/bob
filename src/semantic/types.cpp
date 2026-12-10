@@ -208,15 +208,20 @@ const Type* TypeTable::portOf(const Type* data)
     return type;
 }
 
-const Type* TypeTable::taskOf(const Type* result)
+const Type* TypeTable::taskOf(const Type* result, const Type* failure)
 {
-    auto key = std::make_pair(static_cast<int>(TypeKind::task) * 2, std::make_pair(result, static_cast<const Type*>(nullptr)));
+    auto key = std::make_pair(static_cast<int>(TypeKind::task) * 2, std::make_pair(result, failure));
     auto it = containers_.find(key);
     if (it != containers_.end()) {
         return it->second;
     }
-    Type* type = own({TypeKind::task, result->kind == TypeKind::voidType ? std::string("Task") : "Task of: " + elementName(result)});
+    std::string name = result->kind == TypeKind::voidType ? std::string("Task") : "Task of: " + elementName(result);
+    if (failure != nullptr) {
+        name += " fails: " + elementName(failure);
+    }
+    Type* type = own({TypeKind::task, name});
     type->inner = result;
+    type->key = failure;
     containers_[key] = type;
     return type;
 }

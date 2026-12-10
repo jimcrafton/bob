@@ -1095,8 +1095,7 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
     const Type* result = sentType(send, target);
     addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     model_.sends[send->id].target = target;
-    noteFailingSend(send, target);
-    return result;
+    return noteFailingSend(send, target, result);
 }
 
 // Chooses the dispatch tier for an instance send: a direct call when the closed
@@ -1254,8 +1253,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     model_.sends[send->id].classInfo = info;
     model_.sends[send->id].slot = slot;
     model_.sends[send->id].takesTurn = info->isShareable && !insideShareable(receiverNode, info);
-    noteFailingSend(send, target);
-    return result;
+    return noteFailingSend(send, target, result);
 }
 
 const Type* Analyzer::checkReferenceComparison(const BinarySend* send, const Type* left)
@@ -2141,6 +2139,13 @@ void Analyzer::checkStatement(const Node* statement)
         const Type* type = check(expression, nullptr);
         if (inPlainContract() && type == types_.boolType()) {
             error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
+        }
+        const Type* task = canonical(type);
+        bool sent = expression->kind == NodeKind::unarySend || expression->kind == NodeKind::keywordSend || expression->kind == NodeKind::binarySend;
+        if (sent && isTask(task) && task->key != nullptr) {
+            error(expression, "sema.droppedFailure",
+                  "this starts a '" + typeName(task) + "' and drops it, so its failure could never be handled; keep the task and 'wait' "
+                  "for it (with 'ifFailed:' or the 'error' section)");
         }
         break;
     }
@@ -3175,8 +3180,7 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         const Type* result = sentType(send, it->second);
         addSend(send, SendKind::staticCall, selector, nullptr, result);
         model_.sends[send->id].target = it->second;
-        noteFailingSend(send, it->second);
-        return result;
+        return noteFailingSend(send, it->second, result);
     }
     receiver = canonical(receiver);
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr) {
@@ -3585,8 +3589,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
             const Type* result = sentType(send, target);
             addSend(send, SendKind::staticCall, sent, nullptr, result);
             model_.sends[send->id].target = target;
-            noteFailingSend(send, target);
-            return result;
+            return noteFailingSend(send, target, result);
         };
         if (program->bySelector.count(selector) == 0) {
             if (const Type* handled = checkCombinedIfFailed(
@@ -3728,6 +3731,10 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
     }
     if (hasExpectation) {
         return types_.voidType();
+    }
+    // `{ nil }` where an optional is wanted (`ifFailed: { nil }`, `ifTrue: { nil }`) produces that optional.
+    if (type == types_.nilType() && expected != nullptr && canonical(expected)->kind == TypeKind::optional) {
+        return expected;
     }
     return isValueType(type) ? type : types_.voidType();
 }

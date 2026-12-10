@@ -251,13 +251,19 @@ const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
     return failure;
 }
 
-void Analyzer::noteFailingSend(const Node* send, const MessageInfo* target)
+const Type* Analyzer::noteFailingSend(const Node* send, const MessageInfo* target, const Type* result)
 {
     const Type* failure = sendFailure(send, target);
     if (failure == nullptr) {
-        return;
+        return result;
+    }
+    if (target->isAsync && isTask(result)) {
+        const Type* task = types_.taskOf(canonical(result)->inner, canonical(failure));
+        model_.sends[send->id].resultType = task;
+        return task;
     }
     noteFailure(send, target->selector, failure);
+    return result;
 }
 
 void Analyzer::noteFailure(const Node* send, const std::string& selector, const Type* failure)
@@ -454,12 +460,12 @@ void Analyzer::checkFailingMessages()
         if (message->decl == nullptr || message->imported) {
             continue;
         }
-        // Run by the runtime or a task with the plain calling convention.
-        if (message->failureType == nullptr && message->slotFailureType != nullptr && (message->isDeferred || message->isAsync)) {
+        // Run by the runtime with the plain calling convention.
+        if (message->failureType == nullptr && message->slotFailureType != nullptr && message->isDeferred) {
             error(message->decl->selectorRange, "sema.entryCantFail",
-                  "'" + messageName(message) + "' is " + (message->isDeferred ? "@[deferred]" : "@[async]") +
-                      ", so it can't be in a family of messages that fail; an override or protocol message with its selector fails with '" +
-                      typeName(message->slotFailureType) + "'");
+                  "'" + messageName(message) +
+                      "' is @[deferred], so it can't be in a family of messages that fail; an override or protocol message with its selector "
+                      "fails with '" + typeName(message->slotFailureType) + "'");
             continue;
         }
         if (message->failureType != nullptr) {
@@ -483,8 +489,12 @@ void Analyzer::checkFailingMessages()
                 entry(message, "runs automatically after construction");
                 continue;
             }
-            if (message->isAsync) {
-                unsupported(message->failureSite, "a failing @[async] message (a Task can't carry a failure yet)", "a later stage");
+            // The error crosses from the task's thread to every thread that waits.
+            std::string why = message->isAsync ? notShareable(message->failureType) : std::string();
+            if (!why.empty()) {
+                error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.notShareable",
+                      "@[async] '" + messageName(message) + "' runs on another task, so its error can't be a '" +
+                          typeName(message->failureType) + "': " + why);
                 continue;
             }
         }

@@ -118,7 +118,7 @@ struct Type {
     // optional: the wrapped type. subrange: the base (an integer or enum type).
     // array, set, fixedArray: the element type. dictionary, hashtable: the value type.
     const Type* inner = nullptr;
-    // hashtable: the key type. fixedArray: the index type (enum or subrange).
+    // hashtable: the key type. fixedArray: the index type (enum or subrange). task: the failure type, or null.
     const Type* key = nullptr;
     // fixedArray: number of elements.
     uint64_t count = 0;
@@ -197,7 +197,8 @@ public:
     const Type* semaphore() const { return semaphore_; }
     // `Duration`: a distinct int64 of nanoseconds (design §10.4).
     const Type* duration() const { return duration_; }
-    const Type* taskOf(const Type* result);
+    // A failing task (`Task of: R fails: E`) keeps E in `key`.
+    const Type* taskOf(const Type* result, const Type* failure = nullptr);
     const Type* cFunction(std::vector<const Type*> params, const Type* result);
     // A container whose element (and key) types are still to be inferred.
     Type* pendingContainer(TypeKind kind);

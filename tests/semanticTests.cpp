@@ -1702,6 +1702,51 @@ TEST(Semantic, AsyncMessages)
     EXPECT_NE(instance->text().find("would let another task use 'self' (a 'C')"), std::string::npos) << instance->text();
 }
 
+TEST(Semantic, FailingAsyncMessages)
+{
+    const char* messages = "@[static, async] msg parse: n:int32 -> int32 { if n < 0 { fail \"negative\"; } return n; }\n"
+                           "@[static, async] msg check: n:int32 { if n < 0 { fail 7; } }\n";
+    auto clean = analyzeMain("t := self parse: 1;\n"
+                             "u: Task of: int32 fails: string := self parse: 2;\n"
+                             "v := self check: -1;\n"
+                             "a := t wait ifFailed: { [e] 0 };\n"
+                             "b := u wait: 5 milliseconds ifFailed: { [e] nil };\n"
+                             "c := t wait: 5 milliseconds ifTimedOut: { 0 } ifFailed: { [e] -1 };\n"
+                             "v wait ifFailed: { [e] };\n"
+                             "done := v isDone;\n"
+                             "return a + c;",
+                             messages, "");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    auto& types = clean->model.types;
+    EXPECT_EQ(localNamed(*clean, "t")->type, types.taskOf(types.int32(), types.string()));
+    EXPECT_EQ(localNamed(*clean, "u")->type, types.taskOf(types.int32(), types.string()));
+    EXPECT_EQ(localNamed(*clean, "v")->type, types.taskOf(types.voidType(), types.int32()));
+    EXPECT_EQ(localNamed(*clean, "t")->type->name, "Task of: int32 fails: string");
+    EXPECT_EQ(localNamed(*clean, "v")->type->name, "Task fails: int32");
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"t := self parse: 1; return t wait;", "sema.unhandledFailure", "'wait' can fail with 'string'"},
+        {"t := self parse: 1; x := t wait: 1 seconds; return 0;", "sema.unhandledFailure", "'wait:' can fail with 'string'"},
+        {"self parse: 1; return 0;", "sema.droppedFailure", "drops it, so its failure could never be handled"},
+        {"t := self parse: 1; u: Task of: int32 := t; return 0;", "sema.typeMismatch", "Task of: int32 fails: string"},
+        {"t := self parse: 1 ifFailed: { 0 }; return 0;", "sema.cannotFail", "'parse:' can't fail"},
+        {"x: Task fails: [array of: int32]; return 0;", "sema.invalidFailure", "can't be an error"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, messages, "");
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+    auto objectError = analyzeMain("return 0;", "@[static, async] msg bad -> int32 { fail C n: 1; }", "class C { public { n: int32; } }");
+    EXPECT_TRUE(objectError->hasCode("sema.notShareable")) << objectError->text();
+    EXPECT_NE(objectError->text().find("so its error can't be a 'C'"), std::string::npos) << objectError->text();
+}
+
 TEST(Semantic, ShareableClasses)
 {
     const char* counter = "@[shareable] class Counter {\n"

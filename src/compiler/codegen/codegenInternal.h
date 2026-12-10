@@ -332,6 +332,11 @@ private:
     // into an environment object and starts a task that calls the body with them.
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;
     void emitAsyncStart(const sema::MessageInfo* message);
+    // What a failing task keeps where a plain task keeps its result: { result, { i1 failed, E error } }
+    // (no result field when there's none). The message's run thunk passes the inner slot.
+    llvm::StructType* taskOutcomeType(const Type* result, const Type* failure);
+    llvm::Value* emitTimedWait(const Node* node, const sema::SendInfo& send, llvm::Value* task, llvm::Value* done);
+    llvm::Constant* taskOutcomeDescriptor(const Type* result, const Type* failure);
     // What a direct send calls: the body, or its `.start` wrapper when @[async].
     llvm::Function* callee(const sema::MessageInfo* message) const;
     llvm::Value* emitInstanceCall(const sema::SendInfo& send, llvm::Value* self, const std::vector<llvm::Value*>& args);
@@ -383,6 +388,11 @@ private:
     // Adds a fresh slot for `target` when it fails; remembered as lastFailureSlot_.
     void appendFailureSlot(const sema::MessageInfo* target, std::vector<llvm::Value*>& args);
     llvm::Value* emitFailingSend(const Node* node, const sema::SendInfo& send, const sema::Failure& failure);
+    // A send whose failure comes from somewhere other than a slot (the runtime, a task): when
+    // `failed`, `error()` (owned) goes to the send's handler or the error section, and the trace
+    // starts at the send, named `failsIn`; otherwise `success()` is the result.
+    llvm::Value* emitOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* failed, const std::function<llvm::Value*()>& error,
+                             const std::function<llvm::Value*()>& success, const std::string& failsIn);
     void emitFail(const FailStmt* statement);
     // Error-return traces: a step at `node` as sema recorded it (`kind` < 0) or with `kind`,
     // when the unit records traces. The step is a constant laid out as the TraceStep record.

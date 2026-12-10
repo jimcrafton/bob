@@ -983,7 +983,9 @@ msg parse: s:string -> int32 {
 ```
 The section returns a result, or passes the failure on with `fail e`. A message fails with one type: an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
 
-`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet.
+`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
+
+Because nothing unwinds, a failure never jumps over code, and kernels, drivers and C callbacks can use the same mechanism. The flip side is that bob frames can't be unwound by someone else's exceptions either (Part 14, C functions).
 
 ### What is an error-return trace?
 At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
@@ -1140,6 +1142,21 @@ sq := self slowSquare: 12;                          # Task of: int64
 v := sq wait: 2 seconds ifTimedOut: { 0 };
 ```
 It's allowed on program messages, class-side messages and value-type extensions, and on instance messages of `@[shareable]` classes, where `self` is safe to share. The arguments are copied when the task starts.
+
+**An `@[async]` message can fail.** The task keeps the failure, and waiting for it is what fails:
+```
+@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
+
+t := self load: "app.cfg";                          # Task of: Config fails: ConfigError
+c := t wait ifFailed: { [e] Config defaults };
+d := t wait: 2 seconds ifFailed: { nil };          # Config?: nil if it failed or is still running
+```
+- `wait`, `wait:` and `wait:ifTimedOut:` fail with the message's error, and you handle them like any failing send: `ifFailed:`, or the message's `error` section. `isDone` doesn't fail.
+- Every wait gets the error, so waiting twice is fine.
+- The type is written `Task of: R fails: E` (`Task fails: E` with no result) for a field or a parameter. It doesn't mix with a plain `Task of: R`, so the failure can't be lost by storing the task.
+- Starting one and throwing the task away, `self load: p;` as a statement, is a compile error (`sema.droppedFailure`), since nothing could see the failure. A task you keep but never wait on drops its error, as in C++, Swift and Delphi.
+- The error crosses threads, so it must be shareable, like the result.
+- Swift is the closest relative: `Task<Success, Failure>` and `try await task.value`. bob infers the failure instead of `throws`, and checks the exact type.
 
 ### What is a `@[shareable]` class? Is it an actor?
 It's close to one. A shareable object can be used from many tasks, and its messages run **one at a time**:
@@ -1338,6 +1355,7 @@ Declare the C function as a message without a body:
 - Parameters must be C types: numbers, `bool`, enums, records, pointers, C function pointers and opaque handles. A `string` argument is converted to a NUL-terminated copy for the call (UTF-16 with `@[extern: "C", strings: utf16]`).
 - `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file.
 - With a body, the same declaration exports a bob message to C under that name.
+- **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.
 
 A C function pointer is `cFunction { int32 -> int32 }`. A block literal can be one if it captures nothing; the compiler wraps it in a C-ABI thunk. This is how the Win32 example writes its window procedure in bob.
 
@@ -1510,6 +1528,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
+| `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
 | `sema.unsafeRequired` | the operation needs an `@[unsafe]` region |
 | `sema.pointerEscapes`, `sema.stackEscape` | a pointer or `@[stack]` object outlives its frame |
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
@@ -1589,7 +1608,7 @@ In canonical order (the order `--lint=fix` writes them):
 Collected from the "not yet" notes and `proposals.md`:
 - **Language:** tagged unions (enums with payloads); tuples as values; `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; mutable globals (by design, maybe never).
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
-- **Errors:** failing `@[async]` messages; `ContractFailure` across modules.
+- **Errors:** `ContractFailure` across modules; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.

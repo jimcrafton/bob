@@ -1163,6 +1163,21 @@ sum := t wait;
 - `t isDone`: polls without waiting.
 - **Arguments:** the `Duration` argument can't be a bare literal (`sema.durationNeedsUnit`: write `5 milliseconds`). Other messages are `sema.unknownMessage`.
 
+**Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
+```
+@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
+t := self load: "app.cfg";                         # Task of: Config fails: ConfigError
+c := t wait ifFailed: { [e] Config defaults };     # or the message's error section
+```
+- **The waits fail:** `wait`, `wait: d` and `wait: d ifTimedOut: { … }` fail with `E` when the task failed, and are handled like any failing send: `ifFailed:` (`t wait: d ifFailed: { … }` and `t wait: d ifTimedOut: { … } ifFailed: { … }` work too) or the error section. Unhandled, it's `sema.unhandledFailure`. A task that timed out hasn't failed. `isDone` doesn't fail; a failed task is done.
+- **Every wait gets the error,** its own copy (a reference for an object or a heap string).
+- **Written types.** `Task of: R fails: E` and `Task fails: E` can be written wherever a type can (fields, parameters, containers). A failing task and a plain `Task of: R` don't convert either way, so the failure can't be lost by storing the task. `E` must be an error type (`sema.invalidFailure`).
+- **Dropping one is an error:** a statement that starts a failing task and discards it (`self load: p;`) is `sema.droppedFailure`, since nothing could ever see its failure. A task that's kept and never waited on releases its error with the task, silently.
+- **The error crosses threads,** so it must be shareable (`sema.notShareable` on the message, like its parameters and result).
+- **Families:** any `@[async]` message may fail, including instance messages of `@[shareable]` classes and extension messages. A non-failing `@[async]` message in a failing family takes the slot too; its tasks just never fail.
+- **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
+- **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
+
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
 - `d asNanoseconds` gets the `int64` back.
@@ -1242,7 +1257,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
   - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
   - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
-  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`).
+  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.
   - Inside a block that runs as its own function this is the only way.
@@ -1252,7 +1267,8 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - A failing send inside the section must have `ifFailed:`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
 - **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`. They handle failures in their section instead.
-- **Not yet (`sema.unsupported`):** failing `@[async]` messages, since a Task can't carry a failure.
+- **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed:` on the send itself is `sema.cannotFail`.
+- **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
 - **Overrides are inferred.** An override may fail where the message it overrides doesn't, and the other way round.
   - **A send** must handle what any implementation it can reach fails with. A send to a leaf class's own non-failing message needs no handler, even when an override elsewhere in the family fails. A vtable send through a base class joins the failures of every override below that class.
   - **One type per family.** A message, its overrides and the protocol messages it implements fail with one type, or not at all. Classes join to their nearest common superclass. Anything else is `sema.overrideFailure`.
@@ -1262,7 +1278,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - A send through a protocol type handles the declared type.
   - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). On any other message it's `sema.invalidAttribute`, since their failure is inferred.
 - **Interfaces** write each message's failure as `@[fails: T]`. For an instance message it's what a send through that class must handle, so overrides below the class count, including those of the module's private subclasses. When the calling convention differs (a non-failing override in a failing family) they add `@[abiFails: T]`, which only the compiler writes (`sema.invalidAttribute` in source). The failure types must be in the interface section (`sema.privateInInterface`). Since interfaces are fingerprinted, a message that starts failing tells dependents to recompile.
-- **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[async]` and `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`).
+- **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`); an `@[async]` one passes the slot in its task.
 - **Recursion.** A message's failure is known once its first `fail` has been checked. A send in a cycle that runs before that is `sema.failureCycle`.
 - **Traps aren't failures.** Overflow, bounds and the other runtime checks stay fatal (design §5.6 item 4, decision 5).
 - **Built-in failing sends:** `File`'s operations fail with `IoError` (see "Console, File and Clock").

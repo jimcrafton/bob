@@ -414,16 +414,34 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.pointerTo(canonical(pointee), container == "volatilePointer");
     }
-    if (container == "Task" && message->selector == "of:") {
-        const Type* result = resolveType(message->arguments[0]);
-        if (result == types_.error()) {
-            return result;
+    if (container == "Task" && (message->selector == "of:" || message->selector == "of:fails:" || message->selector == "fails:")) {
+        bool hasResult = message->selector != "fails:";
+        const Type* result = types_.voidType();
+        if (hasResult) {
+            result = resolveType(message->arguments[0]);
+            if (result == types_.error()) {
+                return result;
+            }
+            if (!isValueType(result) || result->pending) {
+                error(message->arguments[0], "sema.invalidElementType", "'" + typeName(result) + "' can't be a task's result");
+                return types_.error();
+            }
         }
-        if (!isValueType(result) || result->pending) {
-            error(message->arguments[0], "sema.invalidElementType", "'" + typeName(result) + "' can't be a task's result");
-            return types_.error();
+        const Type* failure = nullptr;
+        if (message->selector != "of:") {
+            const Node* failureNode = message->arguments.back();
+            failure = resolveType(failureNode);
+            if (failure == types_.error()) {
+                return failure;
+            }
+            if (!isErrorType(failure)) {
+                error(failureNode, "sema.invalidFailure",
+                      "a '" + typeName(failure) + "' can't be an error; fail with an integer, an enum, a record, a string or an object");
+                return types_.error();
+            }
+            failure = canonical(failure);
         }
-        return types_.taskOf(result);
+        return types_.taskOf(canonical(result), failure);
     }
     if (container == "port" && message->selector == "of:") {
         const Type* data = resolveType(message->arguments[0]);

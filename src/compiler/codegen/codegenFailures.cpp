@@ -83,6 +83,74 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     return phi;
 }
 
+llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* failed, const std::function<llvm::Value*()>& error,
+                                    const std::function<llvm::Value*()>& success, const std::string& failsIn)
+{
+    const Type* result = sema::canonical(send.resultType);
+    bool hasValue = result->kind != TypeKind::voidType;
+    const sema::Failure* failure = model_.failureOf(node);
+    llvm::BasicBlock* ok = llvm::BasicBlock::Create(context_, "outcome.ok", function_);
+    llvm::BasicBlock* failedBlock = llvm::BasicBlock::Create(context_, "outcome.failed", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "outcome.done", function_);
+    builder_.CreateCondBr(failed, failedBlock, ok);
+
+    builder_.SetInsertPoint(ok);
+    llvm::Value* value = success();
+    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
+    bool okLeaves = blockTerminated();
+    if (!okLeaves) {
+        builder_.CreateBr(done);
+    }
+
+    builder_.SetInsertPoint(failedBlock);
+    // The failure started somewhere this thread's trace can't see, so it starts at the send.
+    recordTrace(node, static_cast<int32_t>(abi::TraceKind::fails), failsIn);
+    recordTrace(node);
+    llvm::Value* errorValue = error();
+    const Type* errorType = failure != nullptr ? failure->errorType : nullptr;
+    llvm::Value* fallback = nullptr;
+    if (failure != nullptr && failure->handler != nullptr) {
+        if (failure->bound != nullptr) {
+            storeLocal(failure->bound, errorValue);
+        }
+        else if (sema::needsCleanup(errorType)) {
+            releaseValue(errorValue, errorType);
+        }
+        size_t mark = temporaries_.size();
+        if (hasValue) {
+            fallback = emitInlinedBody(failure->handler, result);
+        }
+        else {
+            emitStatements(failure->handler->statements);
+        }
+        flushTemporaries(mark);
+    }
+    else if (failure != nullptr && failure->toSection) {
+        enterErrorSection(errorValue);
+    }
+    else {
+        builder_.CreateUnreachable();
+    }
+    llvm::BasicBlock* failEnd = builder_.GetInsertBlock();
+    bool failLeaves = blockTerminated();
+    if (!failLeaves) {
+        builder_.CreateBr(done);
+    }
+
+    builder_.SetInsertPoint(done);
+    if (!hasValue) {
+        return nullptr;
+    }
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(result), 2);
+    if (!okLeaves) {
+        phi->addIncoming(value, okEnd);
+    }
+    if (!failLeaves) {
+        phi->addIncoming(fallback, failEnd);
+    }
+    return phi;
+}
+
 void Generator::enterErrorSection(llvm::Value* owned)
 {
     waitForGroups(0, true);

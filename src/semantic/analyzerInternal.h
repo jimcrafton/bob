@@ -453,6 +453,8 @@ private:
     // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
     const Type* checkTaskUnary(const UnarySend* send, const Type* receiver);
     const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
+    // `wait:` and `wait:ifTimedOut:` with these arguments; nullptr for another selector.
+    const Type* checkTaskWait(const KeywordSend* send, const Type* type, const std::string& selector, const std::vector<Node*>& arguments);
     // Why `type` can't cross into another task, or empty when it can (design §10.4 decision 5).
     std::string notShareable(const Type* type);
     void checkStartedBlock(const BlockLiteral* literal, const BlockInfo* info);
@@ -539,7 +541,8 @@ private:
     void checkFail(const FailStmt* statement);
     // After a send of `target` is recorded: its failure goes to the enclosing
     // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
-    void noteFailingSend(const Node* send, const MessageInfo* target);
+    // An @[async] send doesn't fail: its Task carries the failure, to `wait`. Answers the send's type.
+    const Type* noteFailingSend(const Node* send, const MessageInfo* target, const Type* result);
     // The same for a send that fails with `failure` without a target message (File's).
     void noteFailure(const Node* send, const std::string& selector, const Type* failure);
     // Checks `send` with `checkSend` as the failing send that `handler` (an `ifFailed:`

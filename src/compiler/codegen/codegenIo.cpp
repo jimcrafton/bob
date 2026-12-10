@@ -33,61 +33,12 @@ std::pair<llvm::Value*, llvm::Value*> Generator::ioBytes(const Node* argument, b
 llvm::Value* Generator::emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                       const std::function<llvm::Value*()>& success)
 {
-    const Type* result = sema::canonical(send.resultType);
-    bool hasValue = result->kind != TypeKind::voidType;
-    const sema::Failure* failure = model_.failureOf(node);
     llvm::Value* code = builder_.CreateLoad(builder_.getInt32Ty(), errorSlot, "ioError");
-    llvm::BasicBlock* ok = llvm::BasicBlock::Create(context_, "io.ok", function_);
-    llvm::BasicBlock* failed = llvm::BasicBlock::Create(context_, "io.failed", function_);
-    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "io.done", function_);
-    builder_.CreateCondBr(builder_.CreateICmpEQ(code, builder_.getInt32(0)), ok, failed);
-
-    builder_.SetInsertPoint(ok);
-    llvm::Value* value = success();
-    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
-    builder_.CreateBr(done);
-
-    builder_.SetInsertPoint(failed);
-    // The failure starts in the runtime, so its trace starts at the send.
-    recordTrace(node, static_cast<int32_t>(abi::TraceKind::fails), (model_.libraryClass != nullptr && send.operandType != nullptr && (send.operandType == model_.libraryClass->type || send.operandType->instance == model_.libraryClass->type) ? "Library " : "File ") + send.op);
-    recordTrace(node);
-    llvm::Value* error = builder_.CreateSub(code, builder_.getInt32(1), "error");
-    llvm::Value* fallback = nullptr;
-    if (failure != nullptr && failure->handler != nullptr) {
-        if (failure->bound != nullptr) {
-            storeLocal(failure->bound, error);
-        }
-        size_t mark = temporaries_.size();
-        if (hasValue) {
-            fallback = emitInlinedBody(failure->handler, result);
-        }
-        else {
-            emitStatements(failure->handler->statements);
-        }
-        flushTemporaries(mark);
-    }
-    else if (failure != nullptr && failure->toSection) {
-        enterErrorSection(error);
-    }
-    else {
-        builder_.CreateUnreachable();
-    }
-    llvm::BasicBlock* failEnd = builder_.GetInsertBlock();
-    bool failLeaves = blockTerminated();
-    if (!failLeaves) {
-        builder_.CreateBr(done);
-    }
-
-    builder_.SetInsertPoint(done);
-    if (!hasValue) {
-        return nullptr;
-    }
-    llvm::PHINode* phi = builder_.CreatePHI(llvmType(result), 2);
-    phi->addIncoming(value, okEnd);
-    if (!failLeaves) {
-        phi->addIncoming(fallback, failEnd);
-    }
-    return phi;
+    bool library = model_.libraryClass != nullptr && send.operandType != nullptr &&
+                   (send.operandType == model_.libraryClass->type || send.operandType->instance == model_.libraryClass->type);
+    return emitOutcome(
+        node, send, builder_.CreateICmpNE(code, builder_.getInt32(0)), [&]() { return builder_.CreateSub(code, builder_.getInt32(1), "error"); },
+        success, (library ? "Library " : "File ") + send.op);
 }
 
 llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)

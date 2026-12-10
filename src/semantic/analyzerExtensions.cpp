@@ -360,8 +360,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
         model_.sends[send->id].classInfo = owner;
         model_.sends[send->id].takesTurn = !insideShareable(receiverNode, owner);
     }
-    noteFailingSend(send, target);
-    return result;
+    return noteFailingSend(send, target, result);
 }
 
 }

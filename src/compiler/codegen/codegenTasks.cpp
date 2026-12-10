@@ -24,6 +24,67 @@ int64_t durationFactor(const std::string& selector)
 
 }
 
+llvm::StructType* Generator::taskOutcomeType(const Type* result, const Type* failure)
+{
+    std::vector<llvm::Type*> fields;
+    if (sema::canonical(result)->kind != TypeKind::voidType) {
+        fields.push_back(llvmType(result));
+    }
+    fields.push_back(failureSlotType(failure));
+    return llvm::StructType::get(context_, fields);
+}
+
+// The runtime releases a finished task's result through this: the error when the
+// task failed, the result otherwise (it's zero then).
+llvm::Constant* Generator::taskOutcomeDescriptor(const Type* result, const Type* failure)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    result = sema::canonical(result);
+    failure = sema::canonical(failure);
+    bool hasResult = result->kind != TypeKind::voidType;
+    bool releasesResult = hasResult && sema::needsCleanup(result);
+    bool releasesError = sema::needsCleanup(failure);
+    llvm::StructType* outcome = taskOutcomeType(result, failure);
+    llvm::StructType* slot = failureSlotType(failure);
+    unsigned slotIndex = hasResult ? 1 : 0;
+    llvm::Constant* release = llvm::ConstantPointerNull::get(ptr);
+    if (releasesResult || releasesError) {
+        auto function = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), llvm::GlobalValue::InternalLinkage,
+                                               "task.outcome.release", module_.get());
+        llvm::Function* savedFunction = function_;
+        llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+        function_ = function;
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+        llvm::Value* area = function->getArg(0);
+        llvm::Value* slotAddress = builder_.CreateStructGEP(outcome, area, slotIndex);
+        llvm::Value* failed = builder_.CreateLoad(builder_.getInt1Ty(), builder_.CreateStructGEP(slot, slotAddress, 0));
+        llvm::BasicBlock* errorBlock = llvm::BasicBlock::Create(context_, "error", function);
+        llvm::BasicBlock* resultBlock = llvm::BasicBlock::Create(context_, "result", function);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "done", function);
+        builder_.CreateCondBr(failed, errorBlock, resultBlock);
+        builder_.SetInsertPoint(errorBlock);
+        if (releasesError) {
+            releaseValue(builder_.CreateLoad(llvmType(failure), builder_.CreateStructGEP(slot, slotAddress, 1)), failure);
+        }
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(resultBlock);
+        if (releasesResult) {
+            releaseValue(builder_.CreateLoad(llvmType(result), builder_.CreateStructGEP(outcome, area, 0)), result);
+        }
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        builder_.CreateRetVoid();
+        function_ = savedFunction;
+        builder_.restoreIP(savedPoint);
+        release = function;
+    }
+    llvm::StructType* layout = llvm::StructType::get(context_, {builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty()});
+    uint64_t size = module_->getDataLayout().getTypeAllocSize(outcome);
+    llvm::Constant* value = llvm::ConstantStruct::get(
+        layout, {builder_.getInt64(size), llvm::ConstantPointerNull::get(ptr), release, builder_.getInt32(0), builder_.getInt32(0)});
+    return new llvm::GlobalVariable(*module_, layout, true, llvm::GlobalValue::PrivateLinkage, value, "bob.taskOutcome");
+}
+
 // void run(task): call the block stored in the task and keep its result there.
 llvm::Function* Generator::emitTaskThunk(const Type* blockType)
 {
@@ -113,11 +174,17 @@ void Generator::emitAsyncStart(const sema::MessageInfo* message)
     for (size_t i = 0; i < types.size(); ++i) {
         args.push_back(builder_.CreateLoad(fields[i + 3], field(environment, i)));
     }
-    llvm::Value* result = builder_.CreateCall(body, args);
     const Type* resultType = sema::canonical(message->returnType);
     bool none = resultType->kind == TypeKind::voidType;
+    // A failing family's body fails into the task, where `wait` finds it (the area starts zeroed: not failed).
+    const Type* failure = message->slotFailureType;
+    llvm::Value* area = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), task, abi::taskResultOffset);
+    if (failure != nullptr) {
+        args.push_back(builder_.CreateStructGEP(taskOutcomeType(resultType, failure), area, none ? 0 : 1));
+    }
+    llvm::Value* result = builder_.CreateCall(body, args);
     if (!none) {
-        builder_.CreateStore(result, builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), task, abi::taskResultOffset));
+        builder_.CreateStore(result, area);
     }
     builder_.CreateRetVoid();
 
@@ -132,6 +199,10 @@ void Generator::emitAsyncStart(const sema::MessageInfo* message)
     }
     uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
     llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
+    if (failure != nullptr) {
+        size = static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(taskOutcomeType(resultType, failure)));
+        descriptor = taskOutcomeDescriptor(resultType, failure);
+    }
     llvm::Value* started = nullptr;
     const sema::ClassInfo* shareable = message->owner;
     if (message->extension != nullptr && message->self != nullptr && sema::isClass(message->self->type)) {
@@ -272,14 +343,59 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         llvm::Value* done = builder_.CreateCall(runtimeFunction("bobTaskIsDone", i8, {ptr}), {task});
         return builder_.CreateICmpNE(done, builder_.getInt8(0));
     }
+    // A failing task: its error goes to the wait's handler, each wait getting its own reference.
+    const Type* failure = operand->key;
+    llvm::StructType* outcome = failure != nullptr ? taskOutcomeType(result, failure) : nullptr;
+    llvm::StructType* slot = failure != nullptr ? failureSlotType(failure) : nullptr;
+    auto slotAddress = [&] { return builder_.CreateStructGEP(outcome, resultAddress(), none ? 0 : 1); };
+    auto failedFlag = [&] { return builder_.CreateLoad(builder_.getInt1Ty(), builder_.CreateStructGEP(slot, slotAddress(), 0), "failed"); };
+    auto loadError = [&] { return loadOwned(builder_.CreateStructGEP(slot, slotAddress(), 1), failure); };
+    std::string failsIn = "Task " + op;
     if (op == "wait") {
         builder_.CreateCall(wait, {task, llvm::ConstantInt::getSigned(i64, -1)});
-        return none ? nullptr : loadOwned(resultAddress(), result);
+        auto success = [&]() -> llvm::Value* { return none ? nullptr : loadOwned(resultAddress(), result); };
+        if (failure == nullptr) {
+            return success();
+        }
+        return emitOutcome(node, send, failedFlag(), loadError, success, failsIn);
     }
 
     // wait: d (an optional, or bool for a task with no result) and wait: d ifTimedOut: { … }
     llvm::Value* timeout = emitAs(keyword->arguments[0], model_.types.duration());
     llvm::Value* done = builder_.CreateICmpNE(builder_.CreateCall(wait, {task, timeout}), builder_.getInt8(0));
+    if (failure != nullptr) {
+        // The flag is only read once the task is done, so nothing races with its writer.
+        llvm::BasicBlock* check = llvm::BasicBlock::Create(context_, "task.checkFailed", function_);
+        llvm::BasicBlock* checked = llvm::BasicBlock::Create(context_, "task.checked", function_);
+        llvm::BasicBlock* before = builder_.GetInsertBlock();
+        builder_.CreateCondBr(done, check, checked);
+        builder_.SetInsertPoint(check);
+        llvm::Value* flag = failedFlag();
+        llvm::BasicBlock* checkEnd = builder_.GetInsertBlock();
+        builder_.CreateBr(checked);
+        builder_.SetInsertPoint(checked);
+        llvm::PHINode* failed = builder_.CreatePHI(builder_.getInt1Ty(), 2, "failed");
+        failed->addIncoming(builder_.getFalse(), before);
+        failed->addIncoming(flag, checkEnd);
+        return emitOutcome(node, send, failed, loadError, [&]() { return emitTimedWait(node, send, task, done); }, failsIn);
+    }
+    return emitTimedWait(node, send, task, done);
+}
+
+// The rest of `wait: d` and `wait: d ifTimedOut: { … }` once `done` says whether the task finished in time.
+llvm::Value* Generator::emitTimedWait(const Node* node, const sema::SendInfo& send, llvm::Value* task, llvm::Value* done)
+{
+    auto keyword = static_cast<const KeywordSend*>(node);
+    const std::string& op = send.op;
+    const Type* operand = sema::canonical(send.operandType);
+    const Type* result = sema::canonical(operand->inner);
+    bool none = result->kind == TypeKind::voidType;
+    auto resultAddress = [&] { return builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), task, abi::taskResultOffset); };
+    auto loadOwned = [&](llvm::Value* address, const Type* element) {
+        llvm::Value* value = builder_.CreateLoad(llvmType(element), address);
+        retainValue(value, element);
+        return value;
+    };
     bool hasBlock = op == "wait:ifTimedOut:";
     if (!hasBlock && none) {
         return done;

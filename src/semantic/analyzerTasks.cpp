@@ -239,6 +239,9 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     if (selector == "wait") {
         checkWaitOnOwnQueue(send->receiver);
         addSend(send, SendKind::taskOperation, selector, type, type->inner);
+        if (type->key != nullptr) {
+            noteFailure(send, selector, type->key);
+        }
         return type->inner;
     }
     if (selector == "isDone") {
@@ -557,8 +560,34 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     if (!isTask(type)) {
         return nullptr;
     }
+    // `t wait: d ifFailed: { [e] … }`: wait:, handled.
+    if ((selector == "wait:ifFailed:" || selector == "wait:ifTimedOut:ifFailed:") && type->key != nullptr) {
+        std::string prefix = selector.substr(0, selector.size() - std::string("ifFailed:").size());
+        std::vector<Node*> head(send->arguments.begin(), send->arguments.end() - 1);
+        return checkHandledSend(send, send->arguments.back(), prefix, [&]() { return checkTaskWait(send, type, prefix, head); });
+    }
+    if (const Type* answer = checkTaskWait(send, type, selector, send->arguments)) {
+        return answer;
+    }
+    for (const Node* argument : send->arguments) {
+        check(argument, nullptr);
+    }
+    error(selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
+    return types_.error();
+}
+
+// A failing task's waits fail with its error: the failure the task's message
+// left in it (design §10.4, §5.6 item 4).
+const Type* Analyzer::checkTaskWait(const KeywordSend* send, const Type* type, const std::string& selector, const std::vector<Node*>& arguments)
+{
     const Type* result = canonical(type->inner);
     bool none = result->kind == TypeKind::voidType;
+    auto failing = [&](const Type* answer) {
+        if (type->key != nullptr) {
+            noteFailure(send, selector, type->key);
+        }
+        return answer;
+    };
     // A bare literal would be nanoseconds, which nobody means: ask for the unit.
     auto checkDuration = [&](const Node* argument) {
         if (auto literal = nodeCast<IntegerLiteral>(argument)) {
@@ -572,17 +601,17 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         checkWaitOnOwnQueue(send->receiver);
     }
     if (selector == "wait:") {
-        checkDuration(send->arguments[0]);
+        checkDuration(arguments[0]);
         const Type* answer = none ? types_.boolType() : types_.optionalOf(result);
         addSend(send, SendKind::taskOperation, selector, type, answer);
-        return answer;
+        return failing(answer);
     }
     if (selector == "wait:ifTimedOut:") {
-        checkDuration(send->arguments[0]);
-        auto literal = nodeCast<BlockLiteral>(send->arguments[1]);
+        checkDuration(arguments[0]);
+        auto literal = nodeCast<BlockLiteral>(arguments[1]);
         if (literal == nullptr || !literal->params.empty()) {
-            check(send->arguments[1], nullptr);
-            error(send->arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ 0 }'");
+            check(arguments[1], nullptr);
+            error(arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ 0 }'");
             return types_.error();
         }
         if (none) {
@@ -599,14 +628,9 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
             }
         }
         addSend(send, SendKind::taskOperation, selector, type, result);
-        return result;
+        return failing(result);
     }
-    for (const Node* argument : send->arguments) {
-        check(argument, nullptr);
-    }
-    error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
-          "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
-    return types_.error();
+    return nullptr;
 }
 
 }
