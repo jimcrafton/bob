@@ -1,0 +1,65 @@
+# expect-exit: 0
+# Records inside fixed arrays change in place, through locals, record fields and
+# self's fields; fixed-array types written the same way are the same type.
+program fixedArrayPaths, 0.1.0
+{
+    enum Slot { a; b; c; }
+    record Inner { v: int32; }
+    record P { x: int32; inner: Inner; }
+    record Holder { items: array of: P by: Slot; }
+
+    class Box {
+        private {
+            pos: P;
+            items: array of: P by: [0 to: 2];
+            grid: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
+        }
+        msg fill -> int32 {
+            pos.x := 1;
+            pos.inner.v := 2;
+            (items at: 2).x := 20;
+            (items at: 2).inner.v := 3;
+            (grid at: 1) at: 1 put: 4;
+            return pos.x + pos.inner.v + (items at: 2).x + (items at: 2).inner.v + ((grid at: 1) at: 1);
+        }
+    }
+
+    extends fixedArrayPaths {
+        @[static] msg sum: v:[array of: int32 by: [0 to: 3]] -> int32 { return (v at: 0) + (v at: 3); }
+
+        @[static] msg main: args:array -> int32 {
+            failures := 0;
+            a: array of: P by: Slot;
+            (a at: Slot b).x := 5;
+            (a at: Slot b).inner.v := 7;
+            if (a at: Slot b).x <> 5 or (a at: Slot b).inner.v <> 7 or (a at: Slot a).x <> 0 {
+                failures := failures + 1;
+            }
+            h: Holder;
+            (h.items at: Slot c).x := 11;
+            if (h.items at: Slot c).x <> 11 {
+                failures := failures + 2;
+            }
+            m: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
+            (m at: 1) at: 2 put: 13;
+            i := 1;
+            (m at: i) at: 0 put: 2;
+            if ((m at: 1) at: 2) <> 13 or ((m at: 1) at: 0) <> 2 or ((m at: 0) at: 2) <> 0 {
+                failures := failures + 4;
+            }
+            box: Box;
+            if box fill <> 30 {
+                failures := failures + 8;
+            }
+            q: array of: int32 by: [0 to: 3];
+            q at: 0 put: 2;
+            q at: 3 put: 5;
+            r: array of: int32 by: [0 to: 3];
+            r := q;
+            if (self sum: r) <> 7 {
+                failures := failures + 16;
+            }
+            return failures;
+        }
+    }
+}
