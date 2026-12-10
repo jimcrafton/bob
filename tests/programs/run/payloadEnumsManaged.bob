@@ -1,0 +1,131 @@
+# expect-exit: 0
+program payloadEnumsManaged, 0.1.0
+{
+    # Payloads that are reference counted: copied and dropped by tag, with no leak at exit.
+    class Socket {
+        public { port: int32; }
+    }
+
+    enum Conn {
+        idle;
+        connected: Socket;
+        named: string;
+        queued: array of: int32;
+        maybe: Socket?;
+        action: { int32 -> int32 };
+    }
+
+    enum Outer { none; inner: Conn; text: string; }
+    enum Required { connected: Socket; idle; }
+
+    class Holder {
+        public { state: Conn; must: Required; }
+    }
+
+    # Plain payloads cross to C.
+    record Span { start: int32; length: int32; }
+    enum Small : uint8 { none; byte: uint8; }
+    enum Big { empty; span: Span; wide: int64; }
+
+    extends payloadEnumsManaged {
+        @[static] msg describe: c:Conn -> int32 {
+            case c of {
+                Conn idle: { return 0; }
+                Conn connected: { [s] return s port; }
+                Conn named: { [n] return n bytes count asInt32; }
+                Conn queued: { [q] return q count asInt32; }
+                Conn maybe: { [s] if s = nil { return -1; } return 1; }
+                Conn action: { [b] return b value: 10; }
+            }
+        }
+
+        @[static] msg make: n:int32 -> Conn {
+            if n = 0 { return Conn named: "from make " + n printString; }
+            return Conn connected: (Socket port: n);
+        }
+
+        # The socket would be a stack object, but it escapes in the payload.
+        @[static] msg wrap -> Conn {
+            s: Socket;
+            s port: 42;
+            c := Conn connected: s;
+            return c;
+        }
+
+        @[extern: "C"] msg bobGrow: b:Big -> Big {
+            case b of {
+                Big span: { [s] return Big span: (Span start: s.start + 1 length: s.length + 1); }
+                Big wide: { [w] return Big wide: w * 2; }
+                Big empty: { return Big wide: 7; }
+            }
+        }
+        @[extern: "C"] msg bobBump: s:Small -> Small {
+            case s of {
+                Small byte: { [x] return Small byte: x + 1u8; }
+            } else {
+                return Small none;
+            }
+        }
+        @[extern: "C", symbol: "bobGrow"] msg cGrow: b:Big -> Big;
+        @[extern: "C", symbol: "bobBump"] msg cBump: s:Small -> Small;
+
+        @[static] msg main: args:array -> int32 {
+            a := Conn connected: (Socket port: 80);
+            check that: (self describe: a) = 80;
+            b := a;
+            a := Conn named: "hello " + "world";
+            check that: (self describe: a) = 11;
+            check that: (self describe: b) = 80;
+            q := Conn queued: [1, 2, 3];
+            check that: (self describe: q) = 3;
+            k := 5;
+            f := Conn action: { [x] x + k };
+            check that: (self describe: f) = 15;
+            check that: (self describe: (self make: 0)) = 11;
+            check that: (self describe: (self make: 7)) = 7;
+            (b connected) ifNotNil: { [s] check that: s port = 80; } ifNil: { check that: false; };
+            check that: (a named) <> nil;
+            (self wrap connected) ifNotNil: { [s] check that: s port = 42; } ifNil: { check that: false; };
+
+            list: array of: Conn;
+            list add: a;
+            list add: b;
+            list add: Conn idle;
+            list add: (self make: 3);
+            total := 0;
+            for c in list {
+                total := total + (self describe: c);
+            }
+            check that: total = 11 + 80 + 0 + 3;
+
+            h := Holder must: (Required connected: (Socket port: 1));
+            check that: (h must is: Required connected);
+            h state: (Conn connected: (Socket port: 9));
+            check that: (self describe: h state) = 9;
+            g := h state;
+            h state: Conn idle;
+            check that: (self describe: g) = 9;
+
+            o := Outer inner: (Conn named: "x" + "y");
+            case o of {
+                Outer inner: { [c] check that: (self describe: c) = 2; }
+            } else {
+                check that: false;
+            }
+            maybeConn: Conn?;
+            maybeConn := b;
+            check that: maybeConn <> nil;
+            check that: (self describe: (Conn maybe: nil)) = -1;
+
+            @[unsafe] {
+                grown := self cGrow: (Big span: (Span start: 1 length: 2));
+                (grown span) ifNotNil: { [s] check that: s.start = 2 and s.length = 3; } ifNil: { check that: false; };
+                ((self cGrow: (Big wide: 21)) wide) ifNotNil: { [w] check that: w = 42; } ifNil: { check that: false; };
+                ((self cGrow: Big empty) wide) ifNotNil: { [w] check that: w = 7; } ifNil: { check that: false; };
+                ((self cBump: (Small byte: 4u8)) byte) ifNotNil: { [x] check that: x = 5u8; } ifNil: { check that: false; };
+                check that: ((self cBump: Small none) is: Small none);
+            }
+            return 0;
+        }
+    }
+}
