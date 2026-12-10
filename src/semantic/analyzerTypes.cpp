@@ -187,9 +187,9 @@ void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
             if (rejectBareBlock(member->payloadType, payload, "a payload")) {
                 payload = types_.error();
             }
-            if (payload != types_.error() && (needsCleanup(payload) || payload->pending || !isPointee(payload) || isNonNullWord(payload))) {
-                unsupported(member->payloadType, "a payload of type '" + typeName(payload) + "' (so far payloads are plain data)",
-                            "phase 13 step 3");
+            if (payload != types_.error() && payload->pending) {
+                error(member->payloadType, "sema.invalidElementType",
+                      "a payload's container needs its element type written, such as 'array of: int32'");
                 payload = types_.error();
             }
             memberInfo.payload = payload;
@@ -513,6 +513,10 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
                       " has no default; use 'array of: " + typeName(type) + "'" + (isNonNullWord(type) ? " or optional ones" : ""));
             return types_.error();
         }
+        if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+            error(message->arguments[0], "sema.invalidElementType", "a fixed array's elements start out defaulted, and " + noDefaultReason(type));
+            return types_.error();
+        }
         uint64_t count = 0;
         if (isEnum(index)) {
             count = index->enumInfo->members.size();
@@ -815,6 +819,16 @@ std::string Analyzer::notOrdinalReason(const EnumInfo* info, const std::string& 
         }
     }
     return "'" + info->name + "' isn't an ordinal enum (its member '" + carrier + "' carries a payload), so it has no " + what;
+}
+
+// A payload enum's default is its first member with a zero payload, so it has none when that
+// payload can't be zero (§3.7).
+std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
+{
+    const EnumInfo* info = canonical(payloadEnum)->enumInfo;
+    const EnumMemberInfo& first = info->members.front();
+    return "'" + info->name + "' has no default: its first member '" + first.name + "' carries a '" + typeName(first.payload) +
+           "', which has none; put a payload-less member first";
 }
 
 const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receiver)

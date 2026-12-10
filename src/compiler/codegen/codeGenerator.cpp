@@ -2045,7 +2045,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         builder_.CreateStore(llvm::ConstantInt::get(layout->getElementType(0), send.constant), builder_.CreateStructGEP(layout, slot, 0));
         if (auto keyword = nodeCast<KeywordSend>(node)) {
             const Type* payload = send.enumInfo->members[static_cast<size_t>(send.constant)].payload;
-            builder_.CreateStore(emitAs(keyword->arguments[0], payload), builder_.CreateStructGEP(layout, slot, 1));
+            builder_.CreateStore(emitOwnedAs(keyword->arguments[0], payload), builder_.CreateStructGEP(layout, slot, 1));
         }
         return builder_.CreateLoad(layout, slot);
     }

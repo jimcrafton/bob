@@ -577,7 +577,50 @@ bool needsCleanup(const Type* type)
     if (type != nullptr && type->kind == TypeKind::fixedArray) {
         return needsCleanup(type->inner);
     }
-    return false;
+    return managedPayload(type) != nullptr;
+}
+
+const EnumMemberInfo* managedPayload(const Type* type)
+{
+    type = canonical(type);
+    if (type == nullptr || type->kind != TypeKind::payloadEnum) {
+        return nullptr;
+    }
+    for (const EnumMemberInfo& member : type->enumInfo->members) {
+        if (member.payload != nullptr && needsCleanup(member.payload)) {
+            return &member;
+        }
+    }
+    return nullptr;
+}
+
+bool hasZeroValue(const Type* type)
+{
+    type = canonical(type);
+    if (type == nullptr) {
+        return true;
+    }
+    switch (type->kind) {
+    case TypeKind::classType:
+    case TypeKind::block:
+    case TypeKind::blockToInfer:
+    case TypeKind::classObject:
+    case TypeKind::task:
+    case TypeKind::taskPool:
+    case TypeKind::semaphore:
+    case TypeKind::pointer:
+    case TypeKind::cFunction:
+    case TypeKind::opaque:
+        return false;
+    case TypeKind::fixedArray:
+        return hasZeroValue(type->inner);
+    case TypeKind::payloadEnum: {
+        const EnumMemberInfo& first = type->enumInfo->members.front();
+        return first.payload == nullptr || hasZeroValue(first.payload);
+    }
+    default:
+        return true;
+    }
 }
 
 bool isValueOptional(const Type* type)
@@ -648,6 +691,7 @@ bool isCType(const Type* type)
     case TypeKind::ioPort:
         return true;
     case TypeKind::record:
+    case TypeKind::payloadEnum:
         return isPointee(type);
     case TypeKind::optional:
         return isNonNullWord(type->inner);

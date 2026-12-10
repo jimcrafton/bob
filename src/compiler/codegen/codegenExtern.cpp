@@ -13,8 +13,8 @@ namespace bob::codegen::detail {
 CPassing Generator::cPassing(const Type* type)
 {
     type = sema::canonical(type);
-    if (type->kind == TypeKind::record) {
-        uint64_t size = module_->getDataLayout().getTypeAllocSize(structType(type->record));
+    if (type->kind == TypeKind::record || type->kind == TypeKind::payloadEnum) {
+        uint64_t size = module_->getDataLayout().getTypeAllocSize(llvmType(type));
         if (size == 1 || size == 2 || size == 4 || size == 8) {
             return {CPassing::Kind::asInteger, builder_.getIntNTy(static_cast<unsigned>(size * 8))};
         }

@@ -792,7 +792,6 @@ TEST(Semantic, PayloadEnumsAreBuiltFromTheirMembers)
     check("", "sema.payloadEnumValue", "enum Bad { a: int32; b := 3; }\n");
     check("", "sema.recursiveEnum", "enum Expr { number: int64; neg: Expr; }\n");
     check("", "sema.recursiveEnum", "record Wrap { e: Loop; }\nenum Loop { done; more: Wrap; }\n");
-    check("", "sema.unsupported", "enum Named { text: string; none; }\n");
     check("", "sema.literalOutOfRange", "enum Few : uint8 { " + [] {
         std::string members;
         for (int i = 0; i < 256; ++i) {
@@ -845,6 +844,47 @@ TEST(Semantic, PayloadEnumsAreMatchedAndQueried)
 
     auto plain = analyzeMain("return 0;", "", "enum Fine { name; value; }\n");
     EXPECT_FALSE(plain->hasCode("sema.memberNameClash")) << plain->text();
+}
+
+TEST(Semantic, PayloadEnumsHoldManagedValues)
+{
+    const std::string items = "class Socket { public { port: int32; } }\n"
+                              "enum Conn { idle; connected: Socket; named: string; queued: array of: int32; run: { int32 -> int32 }; }\n"
+                              "enum Plain { none; at: int64; }\n"
+                              "enum Late { connected: Socket; idle; }\n"
+                              "enum RawFirst { at: [pointer to: int32]; none; }\n";
+    auto clean = analyzeMain("a := Conn connected: (Socket port: 80);\nb := Conn named: \"x\";\nc: Conn;\nlist: array of: Conn := [a, b, c];\n"
+                             "m: Conn?;\nl := Late connected: (Socket port: 1);\npl := Plain at: 1;\nreturn 0;",
+                             "", items + "class Holder { public { state: Conn; late: Late; } }\n");
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_TRUE(bob::sema::needsCleanup(localNamed(*clean, "a")->type));
+    EXPECT_FALSE(bob::sema::needsCleanup(localNamed(*clean, "pl")->type));
+    const bob::sema::ClassInfo* holder = nullptr;
+    for (const auto& info : clean->model.classes) {
+        if (info->name == "Holder") {
+            holder = info.get();
+        }
+    }
+    ASSERT_NE(holder, nullptr);
+    EXPECT_FALSE(holder->fields[0].required);
+    EXPECT_TRUE(holder->fields[1].required);
+
+    auto check = [&](const std::string& body, const char* code, const std::string& moreItems = "") {
+        auto a = analyzeMain(body + "\nreturn 0;", "", items + moreItems);
+        EXPECT_TRUE(a->hasCode(code)) << body << "\n" << a->text();
+    };
+    check("", "sema.referenceInRecord", "record R { c: Conn; }\n");
+    check("", "sema.invalidElementType", "record R { r: RawFirst; }\n");
+    check("l: Late;", "sema.missingInitializer");
+    check("a: array of: Late by: [0 to: 2];", "sema.invalidElementType");
+    check("", "sema.missingInitializer", "class H { private { l: Late; } }\n");
+    check("c := Conn idle;\nt := { c } start;", "sema.notShareable");
+    check("", "sema.invalidElementType", "enum Bare { none; items: array; }\n");
+    check("", "sema.notCType", "class K { @[extern: \"C\"] msg f: c:Conn -> int32; }\n");
+    check("h: hashtable keys: Plain values: int32;", "sema.invalidKeyType");
+
+    auto fine = analyzeMain("pl := Plain at: 3;\nt := { pl } start;\nreturn 0;", "", items + "record R { pl: Plain; }\n");
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
 }
 
 TEST(Semantic, FixedArrayElementsChangeInPlace)

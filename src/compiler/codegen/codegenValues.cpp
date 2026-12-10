@@ -196,6 +196,25 @@ llvm::Function* Generator::elementCallback(const Type* type, bool retain)
         builder_.CreateCondBr(builder_.CreateICmpEQ(next, builder_.getInt64(type->count)), done, loop);
         builder_.SetInsertPoint(done);
     }
+    else if (type->kind == TypeKind::payloadEnum) {
+        // Only the live member's payload is a value of its type, so each is visited under its tag.
+        auto layout = llvm::cast<llvm::StructType>(llvmType(type));
+        llvm::Value* tag = builder_.CreateLoad(layout->getElementType(0), builder_.CreateStructGEP(layout, address, 0));
+        llvm::Value* payloadAddress = builder_.CreateStructGEP(layout, address, 1);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "done", function);
+        llvm::SwitchInst* dispatch = builder_.CreateSwitch(tag, done);
+        for (const sema::EnumMemberInfo& member : type->enumInfo->members) {
+            if (member.payload == nullptr || !sema::needsCleanup(member.payload)) {
+                continue;
+            }
+            llvm::BasicBlock* each = llvm::BasicBlock::Create(context_, member.name, function);
+            dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tag->getType(), member.ordinal)), each);
+            builder_.SetInsertPoint(each);
+            visit(builder_.CreateLoad(llvmType(member.payload), payloadAddress), member.payload);
+            builder_.CreateBr(done);
+        }
+        builder_.SetInsertPoint(done);
+    }
     else {
         visit(builder_.CreateLoad(llvmType(type), address), type);
     }
@@ -534,6 +553,7 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
         builder_.CreateCondBr(present, read, done);
         builder_.SetInsertPoint(read);
         llvm::Value* loaded = builder_.CreateLoad(payloadType, builder_.CreateStructGEP(layout, slot, 1));
+        retainValue(loaded, payload);
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
         llvm::PHINode* value = builder_.CreatePHI(payloadType, 2);

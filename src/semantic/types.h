@@ -15,6 +15,7 @@ struct RecordInfo;
 struct ProgramInfo;
 struct ClassInfo;
 struct EnumInfo;
+struct EnumMemberInfo;
 
 enum class TypeKind : uint8_t {
     error,
@@ -277,6 +278,11 @@ bool isManaged(const Type* type);
 // Values that need retain/release when copied or dropped (managed values,
 // and aggregates that contain them).
 bool needsCleanup(const Type* type);
+// A payload enum's first member whose payload needs cleanup, else null.
+const EnumMemberInfo* managedPayload(const Type* type);
+// Zeroed bytes are a valid value: not an object, block, Class, task or never-null word,
+// nor a payload enum whose first member carries one.
+bool hasZeroValue(const Type* type);
 // An optional held as {present: i1, value}: every optional except class and pointer optionals.
 bool isValueOptional(const Type* type);
 bool isPointer(const Type* type);

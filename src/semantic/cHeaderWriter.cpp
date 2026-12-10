@@ -103,6 +103,8 @@ private:
             return spell(t->inner);
         case TypeKind::enumType:
             return spellEnum(t);
+        case TypeKind::payloadEnum:
+            return spellPayloadEnum(t);
         case TypeKind::record:
             declareRecord(t->record);
             return t->record->name;
@@ -144,6 +146,29 @@ private:
             }
             types_ << " };\n";
         }
+        return info->name;
+    }
+
+    // `{ tag, union of payloads }`, the tag values named `Enum_member` as for other enums.
+    std::string spellPayloadEnum(const Type* t)
+    {
+        const EnumInfo* info = t->enumInfo;
+        if (!declared_.insert(t).second) {
+            return info->name;
+        }
+        std::string body;
+        for (const EnumMemberInfo& member : info->members) {
+            if (member.payload != nullptr) {
+                body += "        " + declarator(member.payload, cName(member.name)) + ";\n";
+            }
+        }
+        types_ << "typedef struct " << info->name << " {\n    " << integerName(t->bits, false) << " tag;\n    union {\n"
+               << body << "    } payload;\n} " << info->name << ";\n";
+        types_ << "enum {";
+        for (size_t i = 0; i < info->members.size(); ++i) {
+            types_ << (i == 0 ? " " : ", ") << info->name << "_" << info->members[i].name << " = " << info->members[i].ordinal;
+        }
+        types_ << " };\n";
         return info->name;
     }
 

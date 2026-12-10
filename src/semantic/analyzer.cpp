@@ -359,7 +359,13 @@ void Analyzer::resolveRecord(RecordInfo* record)
         if (rejectBareBlock(field->type, type, "a record field")) {
             type = types_.error();
         }
-        if (needsCleanup(type)) {
+        if (const EnumMemberInfo* member = managedPayload(type)) {
+            error(field->type, "sema.referenceInRecord",
+                  "records hold plain data, and '" + typeName(type) + "' can hold a reference: its member '" + member->name + "' carries a '" +
+                      typeName(member->payload) + "'");
+            type = types_.error();
+        }
+        else if (needsCleanup(type)) {
             error(field->type, "sema.referenceInRecord",
                   "records hold plain data; a '" + typeName(type) +
                       "' (a reference-counted value: an object, string, container or block) can't be a record field");
@@ -377,6 +383,10 @@ void Analyzer::resolveRecord(RecordInfo* record)
             error(field->type, "sema.invalidElementType",
                   std::string("records start zero-filled and a ") + nonNullWordName(type) + " is never null, so a record's " + nonNullWordName(type) +
                       " field must be optional: '[" + typeName(type) + "]?'");
+            type = types_.error();
+        }
+        if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+            error(field->type, "sema.invalidElementType", "records start zero-filled, and " + noDefaultReason(type));
             type = types_.error();
         }
         if (type->kind == TypeKind::record) {
@@ -2110,6 +2120,9 @@ void Analyzer::checkStatement(const Node* statement)
         else if (canonical(type)->kind == TypeKind::classObject) {
             error(decl->nameRange, "sema.uninitializedReference",
                   "'" + decl->name + "' is a Class and has no default; give it one ('" + decl->name + " := obj class') or declare it 'Class?'");
+        }
+        else if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+            error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
         }
         Ownership ownership = ownershipOf(statement, type, false);
         if (ownership == Ownership::unowned && decl->initializer == nullptr && isClass(canonical(type))) {

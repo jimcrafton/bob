@@ -116,6 +116,16 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
         }
         bool classObject = canonical(field.type)->kind == TypeKind::classObject;
         bool pointer = isNonNullWord(field.type);
+        if (field.initializer == nullptr && isPayloadEnum(canonical(field.type)) && !hasZeroValue(field.type)) {
+            field.required = true;
+            defaultable = false;
+            if (!field.isPublic) {
+                error(field.decl->nameRange, "sema.missingInitializer",
+                      "private field '" + field.name + "' needs an initializer, since only public fields can be passed when constructing: " +
+                          noDefaultReason(field.type));
+            }
+            continue;
+        }
         if (field.initializer == nullptr && (isBlock(canonical(field.type)) || classObject || pointer)) {
             // There's no default block, Class or pointer: it must be passed, or the field made optional.
             field.required = true;

@@ -807,6 +807,7 @@ TEST_F(Modules, DllWithCExports)
     write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface {\n"
                          "        record Point { x: int32; y: int32; }\n"
                          "        enum Mode : uint8 { add; multiply; }\n"
+                         "        enum Shape { none; point: Point; size: uint16; }\n"
                          "        @[union] record Bits { real: real64; integer: uint64; }\n"
                          "        @[packed] record Tag { kind: uint8; size: uint32; }\n"
                          "        @[align: 16] record Wide { a: uint8; b: array of: uint16 by: [0 to: 2]; }\n"
@@ -818,6 +819,9 @@ TEST_F(Modules, DllWithCExports)
                          "                return (mode = Mode multiply) ifTrue: { a * b } ifFalse: { a + b };\n"
                          "            }\n"
                          "            @[extern: \"C\"] msg mathLength: p:Point -> int32 { return p.x abs + p.y abs; }\n"
+                         "            @[extern: \"C\"] msg mathShape: s:Shape -> int32 {\n"
+                         "                case s of { Shape point: { [p] return p.x + p.y; } Shape size: { [n] return n asInt32; } } else { return -1; }\n"
+                         "            }\n"
                          "            @[extern: \"C\"] msg mathBits: b:Bits -> uint64 { return @[unsafe] (b.integer); }\n"
                          "            @[extern: \"C\"] msg mathApply: f:Op x:int32 -> int32 { return @[unsafe] (f value: x); }\n"
                          "            @[extern: \"C\"] msg mathTag: t:[pointer to: Tag]? w:Wide -> int32 { return w.a asInt32; }\n"
@@ -840,7 +844,9 @@ TEST_F(Modules, DllWithCExports)
     std::string header((*written)->getBuffer());
     for (const char* part : {"MATHLIB_API int32_t mathCombine(int32_t a, int32_t b, Mode mode);", "typedef uint8_t Mode;",
                              "enum { Mode_add = 0, Mode_multiply = 1 };", "typedef struct Point {\n    int32_t x;\n    int32_t y;\n} Point;",
-                             "typedef union Bits {", "typedef int32_t (*Op)(int32_t);", "MATHLIB_API int32_t mathApply(Op f, int32_t x);",
+                             "typedef union Bits {", "typedef int32_t (*Op)(int32_t);",
+                             "typedef struct Shape {\n    uint8_t tag;\n    union {\n        Point point;\n        uint16_t size;\n    } payload;\n} Shape;",
+                             "enum { Shape_none = 0, Shape_point = 1, Shape_size = 2 };", "MATHLIB_API int32_t mathShape(Shape s);", "MATHLIB_API int32_t mathApply(Op f, int32_t x);",
                              "#pragma pack(push, 1)", "BOB_ALIGN(16) uint8_t a;", "uint16_t b[3];", "MATHLIB_API int32_t mathGreeting(void);"}) {
         EXPECT_NE(header.find(part), std::string::npos) << part << "\n" << header;
     }
@@ -851,7 +857,7 @@ TEST_F(Modules, DllWithCExports)
     write("useMathlib.c", "#include \"mathlib.h\"\n"
                           "_Static_assert(sizeof(Point) == 8, \"Point\");\n_Static_assert(sizeof(Tag) == 5, \"Tag\");\n"
                           "_Static_assert(sizeof(Wide) == 16 && _Alignof(Wide) == 16, \"Wide\");\n_Static_assert(sizeof(Bits) == 8, \"Bits\");\n"
-                          "_Static_assert(sizeof(Flags) == 4, \"Flags\");\n"
+                          "_Static_assert(sizeof(Flags) == 4, \"Flags\");\n_Static_assert(sizeof(Shape) == 12, \"Shape\");\n"
                           "int twice(int x) { return 2 * x; }\n"
                           "int use(void) { Point p = {3, -4}; return mathCombine(2, 3, Mode_add) + mathLength(p) + mathApply(twice, 5); }\n");
     std::string clang = BOB_TEST_CLANG;
@@ -885,6 +891,26 @@ TEST_F(Modules, DllWithCExports)
     EXPECT_EQ(bits(one), 0x3FF0000000000000ull);
     EXPECT_EQ(apply([](int32_t x) { return x * 3; }, 7), 21);
     EXPECT_EQ(greeting(), 12);
+    // A payload enum is `{ tag, union }`; 12 bytes, so C passes it by reference to a copy.
+    struct Shape {
+        uint8_t tag;
+        union {
+            Point point;
+            uint16_t size;
+        } payload;
+    };
+    auto shape = reinterpret_cast<int32_t (*)(Shape)>(library.getAddressOfSymbol("mathShape"));
+    ASSERT_NE(shape, nullptr);
+    Shape s{};
+    s.tag = 1;
+    s.payload.point = Point{30, 12};
+    EXPECT_EQ(shape(s), 42);
+    s = Shape{};
+    s.tag = 2;
+    s.payload.size = 9;
+    EXPECT_EQ(shape(s), 9);
+    s = Shape{};
+    EXPECT_EQ(shape(s), -1);
     // C's own bit-field layout (MSVC rules), read by bob.
     struct Flags {
         uint32_t ready : 3;

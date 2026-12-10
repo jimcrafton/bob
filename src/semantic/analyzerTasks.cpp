@@ -109,6 +109,14 @@ std::string Analyzer::notShareable(const Type* type)
             }
         }
         return "";
+    case TypeKind::payloadEnum:
+        for (const EnumMemberInfo& member : type->enumInfo->members) {
+            std::string why = member.payload != nullptr ? notShareable(member.payload) : "";
+            if (!why.empty()) {
+                return "its member '" + member.name + "' can't be shared: " + why;
+            }
+        }
+        return "";
     default:
         return "";
     }
