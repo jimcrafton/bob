@@ -17,6 +17,10 @@ uint64_t alignmentOf(const Type* type);
 // The alignment code relies on, which heap storage must give: alignmentOf, except that a
 // vector's own alignment is only LLVM's preference (no access claims more than 8 bytes).
 uint64_t heapAlignmentOf(const Type* type);
+// A payload enum: its largest payload's size and alignment, and where payloads start.
+uint64_t payloadSize(const EnumInfo* info);
+uint64_t payloadAlignment(const EnumInfo* info);
+uint64_t payloadOffset(const Type* payloadEnum);
 // Offset of field `index` within a record.
 uint64_t fieldOffset(const RecordInfo* record, size_t index);
 // An object: its 16-byte header, then the fields (inherited ones first).

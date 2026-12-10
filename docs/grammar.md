@@ -49,7 +49,8 @@ classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [
               # a message in 'public { }' is parse.messageInPublic: messages are public already
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
-enum        = 'enum' declName '{' {identifier [':=' expression] ';'} '}'
+enum        = 'enum' declName '{' {enumMember} '}'
+enumMember  = identifier [':=' expression] ';' | keywordPart type ';'   # `red := 1;` or a payload member `number: int64;`
 typeAlias   = 'type' declName ':=' type ['inherits' typeName] ';'   # a handle's base: `opaque inherits HGDIOBJ`
 declName    = identifier [':' type] | keywordSelector type      # `PciClass : uint8` or `PciClass: uint8`
 field       = [attributes] keywordPart type [':=' expression] ';'

@@ -69,6 +69,20 @@ Aggregate recordLayout(const RecordInfo* record, size_t upTo, uint64_t* offset)
     return layout;
 }
 
+// The largest payload's size and the strictest alignment: every member's payload starts
+// at the same offset, after the tag.
+Aggregate payloadLayout(const EnumInfo* info)
+{
+    Aggregate layout;
+    for (const EnumMemberInfo& member : info->members) {
+        if (member.payload != nullptr && member.payload->kind != TypeKind::error) {
+            layout.size = std::max(layout.size, sizeOf(member.payload));
+            layout.alignment = std::max(layout.alignment, alignmentOf(member.payload));
+        }
+    }
+    return layout;
+}
+
 Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
 {
     Aggregate layout;
@@ -111,6 +125,13 @@ uint64_t sizeOf(const Type* type)
         return isBitSet(type) ? type->bits / 8 : 8;
     case TypeKind::record:
         return recordLayout(type->record, SIZE_MAX, nullptr).total();
+    case TypeKind::payloadEnum: {
+        Aggregate payload = payloadLayout(type->enumInfo);
+        Aggregate layout;
+        layout.add(type->bits / 8, type->bits / 8, false);
+        layout.add(payload.size, payload.alignment, false);
+        return layout.total();
+    }
     case TypeKind::fixedArray:
         return type->count * sizeOf(type->inner);
     case TypeKind::optional:
@@ -131,6 +152,21 @@ uint64_t sizeOf(const Type* type)
     default:
         return 8; // references, pointers and containers are one pointer
     }
+}
+
+uint64_t payloadSize(const EnumInfo* info)
+{
+    return payloadLayout(info).size;
+}
+
+uint64_t payloadAlignment(const EnumInfo* info)
+{
+    return payloadLayout(info).alignment;
+}
+
+uint64_t payloadOffset(const Type* payloadEnum)
+{
+    return roundUp(payloadEnum->bits / 8, payloadLayout(payloadEnum->enumInfo).alignment);
 }
 
 uint64_t heapAlignmentOf(const Type* type)
@@ -177,6 +213,8 @@ uint64_t alignmentOf(const Type* type)
         return type->bits / 8;
     case TypeKind::record:
         return recordLayout(type->record, SIZE_MAX, nullptr).alignment;
+    case TypeKind::payloadEnum:
+        return std::max<uint64_t>(type->bits / 8, payloadLayout(type->enumInfo).alignment);
     case TypeKind::fixedArray:
         return alignmentOf(type->inner);
     case TypeKind::optional:

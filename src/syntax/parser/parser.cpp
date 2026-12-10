@@ -684,6 +684,15 @@ Node* Parser::parseEnum()
 
 Node* Parser::parseEnumMember()
 {
+    uint32_t begin = current().range.begin;
+    if (atKeywordPart()) {
+        EnumMember* member = make<EnumMember>(begin);
+        member->name = takeKeywordPart(&member->nameRange);
+        member->payloadType = parseType(true);
+        expectTerminator();
+        member->range = rangeFrom(begin);
+        return member;
+    }
     const Token& name = expect(TokenKind::identifier, "an enum member name");
     EnumMember* member = make<EnumMember>(name.range.begin);
     member->name = std::string(name.text);

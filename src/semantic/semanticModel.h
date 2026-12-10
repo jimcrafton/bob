@@ -317,6 +317,8 @@ struct EnumMemberInfo {
     uint64_t value = 0;
     uint32_t ordinal = 0;
     const ast::EnumMember* decl = nullptr;
+    // `number: int64;`: what the member carries, or null.
+    const Type* payload = nullptr;
 };
 
 struct EnumInfo {
@@ -328,6 +330,8 @@ struct EnumInfo {
     Type* type = nullptr;
     // Values are 0, 1, 2 ... in declaration order, so ordinal = value.
     bool dense = true;
+    // A member carries a payload: `type` is a payloadEnum, the value is the tag.
+    bool hasPayloads = false;
 
     const EnumMemberInfo* member(std::string_view memberName) const;
     const EnumMemberInfo* memberWithValue(uint64_t value) const;
@@ -452,6 +456,7 @@ enum class SendKind : uint8_t {
     enumPred,
     enumFromValue,     // `Color fromValue: n` -> Color?
     enumName,          // `c name` -> string
+    enumConstruct,     // `Token number: 42`, `Token open` on a payload enum: `constant` is the member's ordinal
     enumRange,         // the iterable of `for c in Color` / `Color red to: Color blue`
     inlineEnumDo,      // `Color do: { [c] ... }`
     distinctValue,     // `p value` on a distinct type: same bits, base type

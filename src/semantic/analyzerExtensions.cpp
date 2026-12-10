@@ -60,6 +60,7 @@ std::string Analyzer::extensionProblem(const Type* type) const
     case TypeKind::character:
     case TypeKind::string:
     case TypeKind::enumType:
+    case TypeKind::payloadEnum:
     case TypeKind::subrange:
     case TypeKind::opaque:
         return "";
@@ -157,7 +158,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
-                               : type->kind == TypeKind::enumType ? &type->enumInfo->origin
+                               : type->kind == TypeKind::enumType || type->kind == TypeKind::payloadEnum ? &type->enumInfo->origin
                                                                   : nullptr;
     if (typeOrigin != nullptr && !typeOrigin->space.empty()) {
         typePart = typeOrigin->space + "." + typePart;

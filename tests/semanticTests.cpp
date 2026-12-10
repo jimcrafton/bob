@@ -760,6 +760,48 @@ TEST(Semantic, MutatingSendsNeedAVariable)
     EXPECT_TRUE(a->hasCode("sema.notAssignable")) << a->text();
 }
 
+TEST(Semantic, PayloadEnumsAreBuiltFromTheirMembers)
+{
+    const std::string items = "record IoArgs { sector: uint64; count: uint32; }\n"
+                              "enum Token { number: int64; open; ch: char; }\n"
+                              "enum Request : uint16 { read: IoArgs; flush; }\n";
+    auto clean = analyzeMain("t := Token number: 42;\nu := Token open;\nv: Token;\nr := Request read: (IoArgs sector: 7 count: 1);\n"
+                             "n := Token count;\nlist: array of: Token := [t, u, v];\nreturn 0;",
+                             "@[static] msg pass: t:Token -> Token { return t; }", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    const bob::sema::LocalInfo* t = localNamed(*clean, "t");
+    ASSERT_NE(t, nullptr);
+    EXPECT_TRUE(bob::sema::isPayloadEnum(t->type));
+    EXPECT_FALSE(bob::sema::isEnum(t->type));
+    EXPECT_EQ(t->type->bits, 8u);
+    EXPECT_EQ(localNamed(*clean, "r")->type->bits, 16u);
+
+    auto check = [&](const std::string& body, const char* code, const std::string& moreItems = "") {
+        auto a = analyzeMain(body + "\nreturn 0;", "", items + moreItems);
+        EXPECT_TRUE(a->hasCode(code)) << body << "\n" << a->text();
+    };
+    check("a := Token number;", "sema.missingPayload");
+    check("a := Token open: 3;", "sema.unexpectedPayload");
+    check("a := Token number: \"x\";", "sema.typeMismatch");
+    check("a := Token words: 1;", "sema.unknownMember");
+    check("a := Token first;", "sema.notOrdinal");
+    check("a := Token fromValue: 1;", "sema.notOrdinal");
+    check("a := (Token number: 1) succ;", "sema.notOrdinal");
+    check("a := (Token number: 1) value;", "sema.notOrdinal");
+    check("for x in Token { }", "sema.notOrdinal");
+    check("", "sema.payloadEnumValue", "enum Bad { a: int32; b := 3; }\n");
+    check("", "sema.recursiveEnum", "enum Expr { number: int64; neg: Expr; }\n");
+    check("", "sema.recursiveEnum", "record Wrap { e: Loop; }\nenum Loop { done; more: Wrap; }\n");
+    check("", "sema.unsupported", "enum Named { text: string; none; }\n");
+    check("", "sema.literalOutOfRange", "enum Few : uint8 { " + [] {
+        std::string members;
+        for (int i = 0; i < 256; ++i) {
+            members += "m" + std::to_string(i) + "; ";
+        }
+        return members;
+    }() + "last: int32; }\n");
+}
+
 TEST(Semantic, FixedArrayElementsChangeInPlace)
 {
     const char* record = "record P { x: int32; }";

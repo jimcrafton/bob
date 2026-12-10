@@ -182,6 +182,8 @@ struct EnumMember : NodeOf<NodeKind::enumMember> {
     std::string name;
     SourceRange nameRange;
     Node* value = nullptr;
+    // `number: int64;`: the member carries a value of this type.
+    Node* payloadType = nullptr;
 };
 
 struct EnumDecl : NodeOf<NodeKind::enumDecl> {

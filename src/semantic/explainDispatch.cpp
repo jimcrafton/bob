@@ -80,6 +80,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 1, direct call to '" + model.program.name + " " + send.target->selector + "'";
     case SendKind::recordConstructor:
         return "tier 1, record construction (no call)";
+    case SendKind::enumConstruct:
+        return "tier 0, payload enum construction (no call)";
     case SendKind::blockInvoke:
         return "block call, indirect through the block's function pointer";
     case SendKind::inlineIf:

@@ -658,6 +658,34 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 101);
 }
 
+// A payload enum (phase 13) crosses a module boundary: the interface writes its members
+// and payload types, and the importer builds values with the same layout.
+TEST_F(Modules, PayloadEnumInInterface)
+{
+    write("tokens.bob", "module tokens, 1.0.0\n{\n    interface {\n"
+                        "        record Span { start: uint32; length: uint32; }\n"
+                        "        enum Token : uint8 { number: int64; word: Span; open; }\n"
+                        "        extends tokens {\n"
+                        "            @[static] msg first -> Token { return Token word: (Span start: 3 length: 4); }\n"
+                        "            @[static] msg size -> int64 { return Token meta size; }\n"
+                        "        }\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(build("tokens.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("tokens.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string interface = std::string((*written)->getBuffer());
+    EXPECT_NE(interface.find("enum Token : uint8 { number: int64; word: tokens.Span; open; }"), std::string::npos) << interface;
+
+    write("app.bob", "program app, 1.0.0\nimport tokens;\n{\n    extends app {\n"
+                     "        @[static] msg main: args:array -> int32 {\n"
+                     "            t := tokens first;\n            u := Token number: 7;\n            list: array of: Token := [t, u, Token open];\n"
+                     "            check that: Token meta size = tokens size and Token meta size = 16 and list count = 3;\n"
+                     "            return 0;\n        }\n    }\n}\n");
+    ASSERT_EQ(build("app.bob", output), 0) << output;
+    RunResult run = runExe(workPath("app.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // A static module linked into a bob DLL and into the program that imports the DLL has a
 // copy of its classes in each image (P11-20): class identity matches the copies by name
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.

@@ -243,6 +243,9 @@ private:
     // enums, subranges, named types, optionals of values (analyzerTypes.cpp)
     void declareEnum(const EnumDecl* decl);
     void resolveEnum(EnumInfo* info);
+    void resolvePayloadEnum(EnumInfo* info, const Type* declaredTag);
+    void checkRecursiveEnums();
+    std::string notOrdinalReason(const EnumInfo* info, const std::string& what) const;
     void declareNamedType(const TypeAliasDecl* decl);
     const Type* resolveNamedType(NamedTypeInfo* info);
     const Type* resolveTypeMessage(const TypeMessage* message, const std::string& name);

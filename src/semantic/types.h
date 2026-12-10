@@ -85,6 +85,9 @@ enum class TypeKind : uint8_t {
     // `real64x2`, `real64x4`, `real32x4`, `real32x8` (design §6.10): `count` lanes of the
     // real `inner`, operated on element-wise; `bits` is the whole width.
     vector,
+    // An enum with at least one payload member (`enum Token { number: int64; open; }`):
+    // a tag (`bits` wide) and the largest payload, not an ordinal type. `enumInfo` as for enums.
+    payloadEnum,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -168,6 +171,7 @@ public:
     const Type* nilType() const { return nil_; }
 
     Type* addEnum(EnumInfo* info, const Type* storage);
+    Type* addPayloadEnum(EnumInfo* info, const Type* tagStorage);
     // A named subrange (`type Percent := 0 to: 100;`) is its own type; an inline one (`inlineForm`) is shared.
     const Type* subrange(const Type* base, int64_t low, int64_t high, const std::string& name, bool inlineForm = false);
     const Type* distinct(const Type* base, const std::string& name);
@@ -255,6 +259,7 @@ bool isBlock(const Type* type);
 bool isClass(const Type* type);
 bool isOptional(const Type* type);
 bool isEnum(const Type* type);
+bool isPayloadEnum(const Type* type);
 bool isSubrange(const Type* type);
 bool isString(const Type* type);
 bool isStringView(const Type* type);

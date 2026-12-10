@@ -341,6 +341,17 @@ PYBIND11_MODULE(bob, m)
             }
             return result;
         })
+        .def_property_readonly("has_payloads", [](const Enum& e) { return e.info->hasPayloads; },
+                               "True when a member carries a payload (a tagged union, not an ordinal enum)")
+        .def_property_readonly("payloads", [](const Enum& e) {
+            std::vector<Parameter> result;
+            for (const sema::EnumMemberInfo& member : e.info->members) {
+                if (member.payload != nullptr) {
+                    result.push_back(Parameter{member.name, Type{e.session, member.payload}});
+                }
+            }
+            return result;
+        }, "The members that carry a payload, as (name, type) pairs")
         .def_property_readonly("line", [](const Enum& e) { return e.info->decl != nullptr ? locate(e.session, e.info->decl->nameRange.begin).line : 0; })
         .def("__repr__", [](const Enum& e) { return "<bob.Enum " + e.info->name + ">"; });
 

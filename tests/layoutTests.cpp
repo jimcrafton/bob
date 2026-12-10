@@ -55,6 +55,11 @@ TEST(Layout, MatchesTheCodeGenerator)
     record Bits { @[bits: 3] a: uint32; @[bits: 30] b: uint32; c: uint8; @[bits: 4] d: uint16; @[bits: 4] e: uint8; @[bits: 60] f: int64; }
     @[packed] record PackedBits { a: uint8; @[bits: 12] b: uint16; @[bits: 4] c: uint16; }
     record Lanes { m: real64; two: real64x2; f: real32; four: real64x4; quad: real32x4; eight: real32x8; }
+    enum Token { number: int64; open; ch: char; }
+    enum Request : uint16 { read: Mixed; flush; tiny: uint8; }
+    enum Bytes { one: uint8; two: uint16; }
+    enum Vec { lanes: real64x2; none; }
+    record HoldsEnums { pad: uint8; token: Token; request: Request; bytes: Bytes; maybe: Token?; vec: Vec; }
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
     extends layout {

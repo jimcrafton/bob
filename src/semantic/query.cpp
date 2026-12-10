@@ -209,6 +209,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, enumPred)
         BOB_NAME(SendKind, enumFromValue)
         BOB_NAME(SendKind, enumName)
+        BOB_NAME(SendKind, enumConstruct)
         BOB_NAME(SendKind, enumRange)
         BOB_NAME(SendKind, inlineEnumDo)
         BOB_NAME(SendKind, distinctValue)
@@ -357,6 +358,7 @@ const char* typeKindName(sema::TypeKind kind)
         BOB_NAME(TypeKind, interrupts)
         BOB_NAME(TypeKind, opaque)
         BOB_NAME(TypeKind, vector)
+        BOB_NAME(TypeKind, payloadEnum)
     }
     return "unknown";
 }

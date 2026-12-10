@@ -61,6 +61,13 @@ check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is
 bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array -> int32 { return "x"; } } }')
 check(not bad.ok and bad.diagnostics[0].code == "sema.typeMismatch" and bad.diagnostics[0].line == 1, "a type error")
 
+# A payload enum (phase 13): its payload members and their types.
+tokens = bob.analyze_source('program p, 1.0.0 { enum Token { number: int64; open; } '
+                            'extends p { @[static] msg main: args:array -> int32 { t := Token number: 1; return 0; } } }')
+token = tokens.enums[0] if tokens.ok else None
+check(token is not None and token.has_payloads and token.members == ["number", "open"], "a payload enum's members")
+check(token is not None and [(p.name, p.type.name) for p in token.payloads] == [("number", "int64")], "a payload enum's payloads")
+
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")
 check(shapes.kind == "module" and shapes.ok, "a module: " + "; ".join(str(d) for d in shapes.diagnostics))

@@ -660,6 +660,7 @@ void Analyzer::checkExports(const Unit* unit)
             return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
                    type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
         case TypeKind::enumType:
+        case TypeKind::payloadEnum:
             return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
                    type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum;
         case TypeKind::stringView:
@@ -712,6 +713,15 @@ void Analyzer::checkExports(const Unit* unit)
         if (record->origin.exported) {
             for (const FieldInfo& field : record->fields) {
                 require(field.type, field.decl != nullptr ? field.decl->nameRange : record->decl->nameRange, "the field '" + field.name + "'");
+            }
+        }
+    }
+    for (const auto& info : model_.enums) {
+        if (info->origin.exported && info->origin.module == nullptr) {
+            for (const EnumMemberInfo& member : info->members) {
+                if (member.payload != nullptr) {
+                    require(member.payload, member.decl->nameRange, "the member '" + member.name + "'");
+                }
             }
         }
     }

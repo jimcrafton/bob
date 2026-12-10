@@ -905,6 +905,14 @@ llvm::Type* Generator::llvmType(const Type* type)
         return llvm::FixedVectorType::get(llvmType(type->inner), static_cast<unsigned>(type->count));
     case TypeKind::record:
         return structType(type->record);
+    case TypeKind::payloadEnum: {
+        // `{ tag, [n x iA] }`: A the strictest payload alignment, so the payload area starts
+        // and ends where sema's layout puts it; each member's payload is read through its address.
+        uint64_t align = std::max<uint64_t>(sema::payloadAlignment(type->enumInfo), 1);
+        uint64_t units = (sema::payloadSize(type->enumInfo) + align - 1) / align;
+        return llvm::StructType::get(context_, {builder_.getIntNTy(type->bits),
+                                                llvm::ArrayType::get(builder_.getIntNTy(static_cast<unsigned>(align * 8)), units)});
+    }
     case TypeKind::block:
         return blockValueType();
     case TypeKind::optional:
@@ -2006,6 +2014,18 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitContractCheck(static_cast<const KeywordSend*>(node));
     case SendKind::vectorOperation:
         return emitVectorOperation(node, send);
+    case SendKind::enumConstruct: {
+        // Zeroed, then the tag, then the payload written through the payload area's address.
+        auto layout = llvm::cast<llvm::StructType>(llvmType(send.resultType));
+        llvm::Value* slot = entryAlloca(layout, send.enumInfo->name);
+        builder_.CreateStore(llvm::Constant::getNullValue(layout), slot);
+        builder_.CreateStore(llvm::ConstantInt::get(layout->getElementType(0), send.constant), builder_.CreateStructGEP(layout, slot, 0));
+        if (auto keyword = nodeCast<KeywordSend>(node)) {
+            const Type* payload = send.enumInfo->members[static_cast<size_t>(send.constant)].payload;
+            builder_.CreateStore(emitAs(keyword->arguments[0], payload), builder_.CreateStructGEP(layout, slot, 1));
+        }
+        return builder_.CreateLoad(layout, slot);
+    }
     case SendKind::recordConstructor: {
         auto keyword = static_cast<const KeywordSend*>(node);
         if (send.record->isUnion) {

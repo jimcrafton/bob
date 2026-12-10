@@ -1,4 +1,4 @@
-# bob — proposals: `@[noalloc]`, itable dispatch, tagged unions and errors
+# bob — proposals: `@[noalloc]`, itable dispatch, enums with payloads
 
 Status: draft for discussion, written against the phase 7 tree (`docs/design.md`, `docs/semantics.md`, `src/semantic`, `src/compiler/codegen`, `src/shared/objectModel.h`). Everything here is **[Proposed]** unless marked **[Open]**. Code references were read, not run: I couldn't build the backend, so each proposal lists what to verify first.
 
@@ -15,10 +15,9 @@ The sections below are corrected to match. **§2 is being built first**, before 
 |---|---|---|---|---|
 | 1 | `@[noalloc]` | new analyzer pass, `.bobi`, small codegen "borrow mode" | nothing (protocol contracts are nicer after §2) | medium (about the size of `analyzerEscape.cpp`) |
 | 2 | Itable dispatch for protocols | `objectModel.h`, class emission, one call site in codegen, runtime | nothing | small |
-| 3.2 | Named tagged unions | types, layout, ARC glue, `case`, `.bobi` | nothing | large |
-| 3.3 | Errors: `throws` / `try` / `fail` | parser, analyzer, codegen, `.bobi` | 3.2 | medium |
+| 3 | Enums with payloads (tagged unions), phase 13 | types, layout, ARC glue, `case`, `.bobi` | nothing | large |
 
-**Recommended build order: §2, §1, §3.2, §3.3.** Smallest and most independent first, and errors last because they ride on unions. §2 goes into phase 8, ahead of the reflection levels. §1 and §3 are new phases after phase 8.
+**Recommended build order: §2, §1, §3.** Smallest and most independent first. (Errors, once §3.3 here, were built differently in phase 11, without unions: `design.md` §5.6.) §2 goes into phase 8, ahead of the reflection levels. §1 and §3 are new phases after phase 8.
 
 ---
 
@@ -234,34 +233,33 @@ Tests: existing `polymorphism.bob` unchanged and passing; new run programs for a
 
 ---
 
-## 3. Tagged unions and error handling
+## 3. Enums with payloads (tagged unions), phase 13
 
-### 3.1 Why these belong together
-There are no unions: inferred unions were removed on 2026-11-27, because the type appeared without being asked for and couldn't be written down (`design.md` §4.5). Named unions answer both objections: they're declared, named and written in signatures. Enums carry no data and tuples aren't implemented. So there is no way to write a `Result`, a token, an AST node or a device message. Errors are the most important consumer: a failable message returns "a value or an error", which is a union.
+**[Decided 2026-12-09]**, question by question with the user. Errors were once part of this section (`throws` / `try`); phase 11 built error handling differently and without unions (`design.md` §5.6), so that part is gone.
 
-### 3.2 Named tagged unions
+### 3.1 Why
+Inferred unions were removed on 2026-11-27 (`design.md` §4.5): the type appeared unasked and couldn't be written down. `@[union] record` (P12-04) is an untagged C overlay: it doesn't know which field is live, so reads need `unsafe`, and it holds plain data only. Data that is "one of several shapes" (driver request queues, IPC messages, device events, state machines whose states carry data, tokens and AST nodes) therefore has no safe form: a kind enum plus an `@[union] record` is unchecked, a record with every field wastes space, and a class hierarchy allocates, dispatches dynamically and isn't exhaustive. A payload enum gives safe access through `case`, exhaustiveness, managed payloads, and value semantics with no allocation.
 
-**Declaration** (same shape as `record`; payload-less variants look like enum members):
+### 3.2 Declaration and construction
+An enum member may carry one payload. There's no `union` keyword: "union" stays with C overlays.
 ```
-union Token {
+enum Token {
     number: int64;
     word:   string;
     open;
     close;
 }
+enum Request : uint8 { read: IoArgs; write: IoArgs; flush; eject: string; }   # `: T` stores the tag
 
-union Token : uint8 { ... }      # optional tag storage type, as for enums
-```
-- Each variant has a name and at most one payload type. Several values go in a record.
-- Variant names are scoped to the union, like enum members (`Token open`).
-
-**Construction** is a generated static message, consistent with `Point x: 1 y: 2` and `Color red`:
-```
 t := Token number: 42;           # an untyped literal adopts the payload type
 u := Token open;
 ```
+- At most one payload per member; several values go in a record.
+- **An enum with any payload member isn't an ordinal type:** no `:= value`, `succ`/`pred`, `value`, `ordinal`, `fromValue:`, `first`/`last`, `set of:`, enum-indexed arrays or `for c in`. Each is one diagnostic naming the payload member. `count`, `name` and `case` stay.
+- `extends` works as for other enums; `self` is the value.
 
-**Matching** reuses `case` and its exhaustiveness rule (`semantics.md`, enums and inferred unions). Labels are variants; a single-label entry may bind the payload as a block parameter:
+### 3.3 Matching
+`case` with its exhaustiveness rule. An entry's block may bind the payload:
 ```
 case t of {
     Token number: { [n] total := total + n; }
@@ -269,101 +267,56 @@ case t of {
     Token open, Token close: { depth := depth + 1; }
 }
 ```
-No `else` is needed when every variant is covered; the error lists up to five missing variants as it does for enums. The parser already splits `green:` into label and colon for enum labels, and still parses an entry body as a block literal, so I expect no parser change, only semantic resolution of the label as a variant (to verify). Binding a value in a `case` entry is currently `sema.invalidCaseBinding` everywhere; it comes back for union subjects only.
+- The parameter is optional.
+- A multi-label entry binds only when every label has the same payload type; otherwise an error names the labels. Payload-less labels share entries freely. `else` never binds.
+- The binding is a read-only copy. A payload changes only by building a new value.
+- A record payload is read through its fields (`a.sector`); there are no destructuring patterns.
+- `sema.invalidCaseBinding` stays for every other subject.
 
-**Queries.** `t number` gives `int64?` (the payload or `nil`), and `t is: Token open` gives `bool`. **[Open]** the `is:` spelling.
+### 3.4 Queries
+- `t is: Token open` and `t is: Token number` give `bool`. The argument-less member form (`Token number`) is valid only as a `case` label and as the argument of `is:`.
+- Each payload member gets a generated query: `t number` gives `int64?`, nil when `t` is another member, so `(t word) ifNotNil: { [w] … }` works. Payload-less members get none.
+- A payload member named like a message every payload enum answers (`name`, `printString`, `count`, …) is `sema.memberNameClash`.
 
-**Layout.** `{ tag, payload }`; tag is the smallest unsigned type that fits (or the declared one) and comes first, payload at the maximum member alignment and size. `meta size`, `meta alignment` and `layout.cpp` get a new case, so layout asserts work.
+### 3.5 Payload types
+- **Anything a local variable can hold:** objects, strings, containers, optionals, records, blocks, other payload enums.
+- The compiler generates copy (retain by tag) and destroy (release by tag) per enum; containers use the existing `BobElementType` callbacks. Built in this phase, not as a later step.
+- The rules for the places that hold it apply **transitively**, as for optionals: a record may hold a payload enum only if no payload is a reference (`sema.referenceInRecord`, naming the member); it's shareable between tasks only if every payload is; C signatures, `@[union] record` fields and compile-time constants take it only if every payload is plain data.
 
-**ARC.** The compiler generates a copy function (retain by tag) and a destroy function (release by tag) per union, and containers reuse the existing `BobElementType` retain/release callbacks (`elementCallback` in `codegenValues.cpp` handles aggregates already). Payloads may be references, strings, containers, optionals and blocks. Copying a union retains its payload; payload objects keep reference semantics.
+### 3.6 Recursion
+An enum that contains itself by value (directly, through an optional, a record or a fixed array) is `sema.recursiveEnum`; the message names the path (`Expr → negate → Expr`) and suggests a class or a container. Through a class field, a container or a block it's fine. There's no automatic boxing and no `@[indirect]`: like C, C++ and Rust, a self-containing value type is refused and the reference is written explicitly.
 
-**Recursion.** A union that directly contains itself is `sema.recursiveUnion`, with a hint to hold the recursive part in a class field (`class AddNode { lhs: Expr; rhs: Expr; }` and `union Expr { number: int64; add: AddNode; }`). There is no hidden boxing and no hidden allocation.
+### 3.7 Default value
+A payload enum with no initializer is its **first declared member with a zero payload** (tag 0, zeroed bytes, which is what the zeroing allocator gives). When that payload has no zero value (an object or a block):
+- a local needs an initializer (`sema.missingInitializer`, hint: put a payload-less member first);
+- a class field becomes a required constructor argument;
+- a fixed array or record field of it is an error, as for those types today.
+The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 
-**Relationship to existing features.** `T?` stays built in. There are no inferred unions to share code with: the removed implementation (tag + inline payload, a switch on the tag) is a reasonable model for the layout, but named unions start fresh. A mixed literal stays an error (`sema.mixedElementTypes`); it does **not** infer a named union.
+### 3.8 Equality, printing, reflection, interfaces
+- `=` / `<>`: same member and equal payloads, only when every payload type has `=` (numbers, `bool`, `char`, enums, strings, optionals of those, objects by identity, payload enums that qualify). Otherwise `sema.notComparable`, naming the member. Records gain this when records get `=`. No ordering.
+- Not a hashtable key in this phase.
+- `printString` gives the source form (`Token number: 42`, `Token word: "hi"`, `Token open`) when every payload is printable, else `sema.notPrintable`; interpolation follows. `t name` always works and gives the member name without allocating.
+- Layout `{ tag, payload }`: the tag first (the smallest unsigned type that fits, or the declared one), the payload at the largest member alignment and size. `meta size`, `meta alignment` and `layout.cpp` get the case.
+- Interfaces write the declaration as written.
+- `T?` stays built in. A mixed literal stays `sema.mixedElementTypes`; it never infers a payload enum.
 
-### 3.3 Error handling
+### 3.9 Rejected alternatives
+- **A `union` keyword:** two "unions" (safe tagged and unsafe `@[union] record`) that behave oppositely.
+- **Plain-data-only first version:** rules out `word: string`, the most natural payload.
+- **Record rules for payloads (no objects):** rules out `connected: Socket`, sending state machines back to class hierarchies.
+- **Automatic boxing or `@[indirect]` for recursion:** C, C++ and Rust refuse self-containing value types too; the reference stays explicit.
+- **Destructuring patterns in labels:** more syntax for little gain; can come later if real code needs it.
+- **Case only, no queries:** one-member tests become `case` statements with `else`.
 
-**Model.** Errors are **values returned through the normal return path**: no exceptions, no unwinding, no tables, no runtime support, and no change to ARC cleanup. This matches `design.md` §5.6 (point 4). Runtime *traps* (overflow, bounds, divide by zero, subrange) stay fatal.
+### 3.10 Build steps
+1. **P13-01** Declaration, construction, the non-ordinal rule, layout and `meta`, `.bobi`; plain-data payloads. **[Built 2026-12-09]**, with the recursion check moved up from step 4 so layout can't loop.
+2. **P13-02** `case` with binding, exhaustiveness and the multi-label rule; `is:` and the payload queries.
+3. **P13-03** Managed payloads: copy and destroy by tag, containers, optionals, class fields; the transitive record, sharing and C rules; defaults and required fields.
+4. **P13-04** `=` / `<>`, `printString` and interpolation, `name`, recursion check, `extends`.
+5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary.
 
-**Declaring failability.** After the return type:
-```
-msg open: path:string [File] throws IoError { ... }
-msg poll [uint8] throws DeviceError { ... }
-msg reset throws DeviceError { ... }          # no result value
-```
-`throws` is a contextual word, like `msg`.
-
-**Error types** are value types: an enum, a record, a named union, a distinct numeric type or a subrange. **v1 restricts them to plain data** (no managed fields), so the error path needs no allocation and no refcounting and works inside `@[noalloc]`. **[Open]** allow managed payloads once §3.2's ARC glue exists. Typed errors, not an `Error` protocol: a protocol would need boxing (allocation) and dynamic type tests.
-
-**Raising.** `fail expr;` is a statement like `return`; `expr` converts to the declared error type.
-```
-if status = Status timeout {
-    fail DeviceError timedOut;
-}
-```
-
-**Using a failable send.** Every failable send must be covered, or it is `sema.uncaughtFailure`. There are two ways.
-
-1. **`try expr` propagates.** A prefix with the lowest precedence, like `return`'s operand. It covers every failable send in its operand (not inside non-inlined blocks). On failure it returns the error from the enclosing message, which must itself be failable with a compatible error type.
-   ```
-   f    := try File open: path;
-   data := try f readAll;
-   n    := try self parse: a + self parse: b;       # one try covers both sends
-   ```
-2. **Inlined handlers**, the same pattern as the existing `ifNil:` / `ifNotNil:` family, so no new statement syntax:
-   ```
-   n := (self parse: text) ifError: { [e] return -1; };
-   (self poll) ifOk:    { [b] self store: b; }
-               ifError: { [e] self noteFault: e; };
-   ```
-   Blocks are inlined (no closure), `return` and `fail` are allowed inside them (they run in the message's own frame), and a value-producing handler must end in an expression of the result type or diverge.
-
-**Error conversion for `try`.** The inner error must be the same type as the outer one, or the outer type must be a named union with **exactly one** variant whose payload is the inner type (the compiler wraps it). Otherwise `sema.errorMismatch`, which names both types and suggests an `ifError:` handler.
-```
-union ParseError { badDigit: char; overflow; io: IoError; }
-
-msg readHeader: p:Port [Header] throws ParseError {
-    magic := try p read;                  # IoError -> ParseError io:, unambiguous
-    if magic <> 0x7F { fail ParseError badDigit: 'x'; }
-    ...
-}
-```
-
-**Optional reification.** ~~`r := (self parse: text) outcome;` giving the closed union `T | E`~~: dropped, because it would bring back an unnamed inferred union (and a `|` spelling, which bob avoids). **[Open]** if reification is wanted, it returns a declared union the program names.
-
-**Rules.**
-- `throws` is part of a message's signature: required messages in protocols and overrides must match exactly (`sema.overrideMismatch`).
-- `try`, `fail` or a handler's `return` inside a non-inlined block is `sema.tryInBlock`, because it would have to unwind through the block's caller. (A plain `return` there now leaves the block, design §5.5.) Use a `for` loop. **[Open]** `throws` on a block type, which is now written `{ T -> R }` (see §1.9 for the same spelling question).
-- `init` can't throw. Construction that can fail stays an ordinary `@[static]` message returning `T throws E` (as `design.md` §4.3a already prescribes).
-- `main` can't throw in v1. **[Open]** whether an error enum maps to an exit code.
-
-### 3.4 Lowering
-A failable message returns a tagged `{tag, value or error}` layout, the same one a named union uses (tag 0 = value). Small results come back in registers on Win64 (up to 16 bytes); larger ones use a struct-return pointer, which is why §2's typed indirect calls matter for protocol messages. `try` is one compare of the tag and a branch to the **same cleanup code `return` already uses** (scope-exit releases), then `ret {1, error}`. The success path pays one predictable branch. The leak report in the test harness checks cleanup on both paths.
-
-### 3.5 How the pieces fit together
-```
-@[protocol] class Block {
-    @[noalloc] msg readWord: sector:uint32 [uint32] throws DiskError;   # contract, typed slot, no allocation
-}
-```
-The protocol message is a noalloc contract (§1.4), dispatches through an itable slot (§2), and returns a value-type error (this section) with no allocation on either path. Every implementer must also be noalloc and declare the same `throws`.
-
-### 3.6 Rejected alternatives
-- **Exceptions with unwinding:** tables, runtime support and hostile to kernels and C boundaries (the stated reason in §5.6).
-- **Untyped errors / an `Error` protocol:** boxing, allocation, dynamic checks; typed errors keep `case` exhaustive.
-- **`Result of: T error: E` as a library type:** needs type-returning compile-time messages (planned, not built) and makes every signature verbose; it gives no `try`. It can be added later as sugar over `throws`.
-- **Optionals only:** loses the reason for failure.
-- **A catch statement (`do { } catch`):** not needed for v1. The inlined handlers cover the single-call case, and a common handler for several calls is a small failable helper message. **[Open]** revisit after real use.
-
-### 3.7 Implementation steps
-1. **U1:** `union` declaration, constructors, `case` matching and exhaustiveness, layout and `meta`, plain-data payloads only, `.bobi`.
-2. **U2:** ARC glue for managed payloads.
-3. **E1:** parser (`throws`, `try`, `fail`, the `try` precedence), message signature and override checks, the "covered" analysis, conversion and wrapping rules.
-4. **E2:** codegen (failable return layout, `try` branch to shared cleanup), handler intrinsics beside the `ifNil:` family, `.bobi`.
-5. **E3:** `sema.*` diagnostics and tests: success and failure paths for each form, leak-free at `-O0` and `-O2`, an error crossing a module boundary, an error through a protocol call.
-
-### 3.8 Open (summary)
-`is:` spelling; reification only as a declared union (`outcome` as specified is dropped); managed-payload errors; `throws` on block types; exit codes for `main`; tuples (`[int32, string]` returns, still `unsupported` in `analyzer.cpp`) are independent of this work. They could lower to anonymous records and would compose with `throws` unchanged.
+Tuples (`[int32, string]` results, still `unsupported`) are separate work.
 
 ---
 

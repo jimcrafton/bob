@@ -61,7 +61,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 
 **`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names). `str(t)` is the name, and two types compare equal when they're the same type.
 
-**`Record`:** `name`, `namespace`, `fields` (name and type pairs, in layout order), `line`. **`Enum`:** `name`, `namespace`, `members` (names), `line`.
+**`Record`:** `name`, `namespace`, `fields` (name and type pairs, in layout order), `line`. **`Enum`:** `name`, `namespace`, `members` (names), `has_payloads` (a payload enum, phase 13), `payloads` (name and type pairs of the members that carry one), `line`.
 
 **`Diagnostic`:** `severity`, `code` (stable, see `docs/tooling.md`), `message`, `path`, `line`, `column`. `str(d)` is the compiler's own format.
 

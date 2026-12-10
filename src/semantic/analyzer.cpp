@@ -111,6 +111,7 @@ void Analyzer::run(const Unit* unit)
     for (const auto& record : model_.records) {
         resolveRecord(record.get());
     }
+    checkRecursiveEnums();
     for (const auto& info : model_.classes) {
         resolveClass(info.get());
     }

@@ -1,8 +1,10 @@
 // Enums, named types, subranges, enum sets and optionals of plain values (phase 5).
 
 #include "analyzerInternal.h"
+#include "layout.h"
 
 #include <algorithm>
+#include <functional>
 
 namespace bob::sema::detail {
 
@@ -61,6 +63,14 @@ void Analyzer::resolveEnum(EnumInfo* info)
         else if (declared != types_.error()) {
             error(decl->storageType, "sema.invalidEnumStorage", "an enum's storage type must be an integer type, not '" + typeName(declared) + "'");
         }
+    }
+    for (const Node* node : decl->members) {
+        auto member = nodeCast<EnumMember>(node);
+        info->hasPayloads = info->hasPayloads || (member != nullptr && member->payloadType != nullptr);
+    }
+    if (info->hasPayloads) {
+        resolvePayloadEnum(info, decl->storageType != nullptr ? storage : nullptr);
+        return;
     }
     info->storage = storage;
     info->type = types_.addEnum(info, storage);
@@ -123,6 +133,127 @@ void Analyzer::resolveEnum(EnumInfo* info)
     if (info->members.empty()) {
         error(decl->nameRange, "sema.emptyEnum", "enum '" + info->name + "' needs at least one member");
         info->members.push_back({"<none>", 0, 0, nullptr});
+    }
+}
+
+// `enum Token { number: int64; open; }`: not an ordinal type, so members have no values;
+// the tag is the member's ordinal.
+void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
+{
+    const EnumDecl* decl = info->decl;
+    std::vector<const EnumMember*> members;
+    const EnumMember* firstPayload = nullptr;
+    for (const Node* node : decl->members) {
+        if (auto member = nodeCast<EnumMember>(node)) {
+            members.push_back(member);
+            if (firstPayload == nullptr && member->payloadType != nullptr) {
+                firstPayload = member;
+            }
+        }
+    }
+    const Type* tag = declaredTag != nullptr ? declaredTag : types_.integer(members.size() <= 256 ? 8 : 16, false);
+    if (declaredTag != nullptr && !integerFits(members.size() - 1, false, declaredTag)) {
+        error(decl->storageType, "sema.literalOutOfRange",
+              "'" + info->name + "' has " + std::to_string(members.size()) + " members, too many for a '" + declaredTag->name + "' tag");
+    }
+    info->storage = tag;
+    info->type = types_.addPayloadEnum(info, tag);
+    for (const EnumMember* member : members) {
+        if (info->member(member->name) != nullptr) {
+            error(member->nameRange, "sema.redeclared", "'" + info->name + "' already has a member '" + member->name + "'");
+            continue;
+        }
+        if (member->value != nullptr) {
+            error(member->value, "sema.payloadEnumValue",
+                  "'" + info->name + "' isn't an ordinal enum (its member '" + firstPayload->name +
+                      "' carries a payload), so its members can't be given values");
+        }
+        EnumMemberInfo memberInfo;
+        memberInfo.name = member->name;
+        memberInfo.ordinal = static_cast<uint32_t>(info->members.size());
+        memberInfo.value = memberInfo.ordinal;
+        memberInfo.decl = member;
+        if (member->payloadType != nullptr) {
+            const Type* payload = resolveType(member->payloadType);
+            requireValueType(member->payloadType, payload);
+            if (rejectBareBlock(member->payloadType, payload, "a payload")) {
+                payload = types_.error();
+            }
+            if (payload != types_.error() && (needsCleanup(payload) || payload->pending || !isPointee(payload) || isNonNullWord(payload))) {
+                unsupported(member->payloadType, "a payload of type '" + typeName(payload) + "' (so far payloads are plain data)",
+                            "phase 13 step 3");
+                payload = types_.error();
+            }
+            memberInfo.payload = payload;
+        }
+        info->members.push_back(memberInfo);
+    }
+}
+
+// A payload enum is stored inline, so one that holds itself by value (directly, or through
+// an optional, a record, a fixed array or another payload enum) would be infinitely large.
+void Analyzer::checkRecursiveEnums()
+{
+    std::function<bool(const Type*, const EnumInfo*, std::vector<const void*>&, std::string&)> holds;
+    holds = [&](const Type* type, const EnumInfo* target, std::vector<const void*>& seen, std::string& path) {
+        type = canonical(type);
+        if (type == nullptr) {
+            return false;
+        }
+        switch (type->kind) {
+        case TypeKind::optional:
+        case TypeKind::fixedArray:
+            return holds(type->inner, target, seen, path);
+        case TypeKind::record:
+            if (std::find(seen.begin(), seen.end(), type->record) != seen.end()) {
+                return false;
+            }
+            seen.push_back(type->record);
+            for (const FieldInfo& field : type->record->fields) {
+                if (holds(field.type, target, seen, path)) {
+                    path = " -> " + type->record->name + "." + field.name + path;
+                    return true;
+                }
+            }
+            return false;
+        case TypeKind::payloadEnum:
+            if (type->enumInfo == target) {
+                return true;
+            }
+            if (std::find(seen.begin(), seen.end(), type->enumInfo) != seen.end()) {
+                return false;
+            }
+            seen.push_back(type->enumInfo);
+            for (const EnumMemberInfo& member : type->enumInfo->members) {
+                if (member.payload != nullptr && holds(member.payload, target, seen, path)) {
+                    path = " -> " + type->enumInfo->name + " " + member.name + path;
+                    return true;
+                }
+            }
+            return false;
+        default:
+            return false;
+        }
+    };
+    for (const auto& info : model_.enums) {
+        if (!info->hasPayloads || info->origin.module != nullptr) {
+            continue;
+        }
+        for (EnumMemberInfo& member : info->members) {
+            std::vector<const void*> seen;
+            std::string path;
+            if (member.payload != nullptr && holds(member.payload, info.get(), seen, path)) {
+                error(member.decl->payloadType, "sema.recursiveEnum",
+                      "'" + info->name + "' would contain itself (" + info->name + " " + member.name + path +
+                          "), so it would be infinitely large; hold the inner one through a class field or a container such as "
+                          "'array of: " + info->name + "'");
+                member.payload = types_.error();
+            }
+            else if (member.payload != nullptr && member.payload != types_.error() && alignmentOf(member.payload) > 16) {
+                unsupported(member.decl->payloadType, "a payload aligned to more than 16 bytes", "a later phase");
+                member.payload = types_.error();
+            }
+        }
     }
 }
 
@@ -240,6 +371,10 @@ bool Analyzer::typeConstant(const Node* node, const Type*& type, int64_t& value)
         EnumInfo* info = !receiverName.empty() ? lookupName(receiverName).enumInfo : nullptr;
         if (info != nullptr) {
             resolveEnum(info);
+            if (info->hasPayloads) {
+                error(send, "sema.notOrdinal", notOrdinalReason(info, "subranges"));
+                return false;
+            }
             const EnumMemberInfo* member = info->member(send->selector);
             if (member == nullptr) {
                 error(send->selectorRange, "sema.unknownMember", "'" + info->name + "' has no member '" + send->selector + "'");
@@ -499,6 +634,30 @@ const Type* Analyzer::checkMetaUnary(const UnarySend* send, const Type* meta)
         model_.sends[send->id].constant = bits;
         return type;
     };
+    if (isPayloadEnum(instance)) {
+        const EnumInfo* info = instance->enumInfo;
+        if (const EnumMemberInfo* member = info->member(selector)) {
+            if (member->payload != nullptr) {
+                error(send->selectorRange, "sema.missingPayload",
+                      "'" + info->name + " " + selector + "' carries a payload of type '" + typeName(member->payload) + "'; write '" + info->name +
+                          " " + selector + ": …'");
+                return types_.error();
+            }
+            addSend(send, SendKind::enumConstruct, selector, instance, instance);
+            model_.sends[send->id].constant = member->ordinal;
+            model_.sends[send->id].enumInfo = info;
+            return instance;
+        }
+        if (selector == "count") {
+            return constant(types_.int32(), info->members.size());
+        }
+        if (selector == "first" || selector == "last") {
+            error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(info, "'" + selector + "'"));
+            return types_.error();
+        }
+        error(send->selectorRange, "sema.unknownMember", "'" + info->name + "' has no member '" + selector + "'");
+        return types_.error();
+    }
     if (isEnum(instance)) {
         const EnumInfo* info = instance->enumInfo;
         if (const EnumMemberInfo* member = info->member(selector)) {
@@ -555,6 +714,33 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
         }
         return types_.metaOf(types_.setOf(elementMeta->instance));
     }
+    if (isPayloadEnum(instance)) {
+        const EnumInfo* info = instance->enumInfo;
+        const EnumMemberInfo* member = send->arguments.size() == 1 ? info->member(selector.substr(0, selector.size() - 1)) : nullptr;
+        if (member == nullptr) {
+            for (const Node* argument : send->arguments) {
+                check(argument, nullptr);
+            }
+            if (selector == "fromValue:") {
+                error(send->partRanges.front(), "sema.notOrdinal", notOrdinalReason(info, "'fromValue:'"));
+            }
+            else {
+                error(send->partRanges.front(), "sema.unknownMember", "'" + info->name + "' has no member '" + selector + "'");
+            }
+            return types_.error();
+        }
+        if (member->payload == nullptr) {
+            check(send->arguments[0], nullptr);
+            error(send->partRanges.front(), "sema.unexpectedPayload",
+                  "'" + info->name + " " + member->name + "' carries no payload; write '" + info->name + " " + member->name + "'");
+            return types_.error();
+        }
+        checkArgument(send->arguments[0], member->payload);
+        addSend(send, SendKind::enumConstruct, selector, member->payload, instance);
+        model_.sends[send->id].constant = member->ordinal;
+        model_.sends[send->id].enumInfo = info;
+        return instance;
+    }
     if (selector == "fromValue:") {
         const Node* argument = send->arguments[0];
         if (isEnum(instance) || (isSubrange(instance) && isEnum(instance->inner))) {
@@ -596,6 +782,11 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
             return result;
         }
     }
+    if (selector == "do:" && isPayloadEnum(instance)) {
+        check(send->arguments[0], nullptr);
+        error(send->partRanges.front(), "sema.notOrdinal", notOrdinalReason(instance->enumInfo, "'do:'"));
+        return types_.error();
+    }
     if (selector == "do:" && (isEnum(instance) || isSubrange(instance))) {
         if (!checkInlinedEach(send->arguments[0], "do:", instance, 1)) {
             return types_.error();
@@ -606,9 +797,25 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
     return nullptr;
 }
 
+std::string Analyzer::notOrdinalReason(const EnumInfo* info, const std::string& what) const
+{
+    std::string carrier;
+    for (const EnumMemberInfo& member : info->members) {
+        if (member.payload != nullptr) {
+            carrier = member.name;
+            break;
+        }
+    }
+    return "'" + info->name + "' isn't an ordinal enum (its member '" + carrier + "' carries a payload), so it has no " + what;
+}
+
 const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
+    if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred")) {
+        error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
+        return types_.error();
+    }
     if (isOrdinal(receiver)) {
         const EnumInfo* info = receiver->enumInfo;
         SendKind kind = SendKind::constant;
@@ -759,6 +966,10 @@ const Type* Analyzer::checkOrdinalIterable(const Node* iterable)
         if (meta->kind == TypeKind::meta && meta->instance != nullptr && (isEnum(meta->instance) || isSubrange(meta->instance))) {
             addSend(iterable, SendKind::enumRange, "", meta->instance, meta->instance);
             return meta->instance;
+        }
+        if (meta->kind == TypeKind::meta && isPayloadEnum(meta->instance)) {
+            error(iterable, "sema.notOrdinal", notOrdinalReason(meta->instance->enumInfo, "members to loop over"));
+            return types_.error();
         }
         if (meta != types_.error()) {
             error(iterable, "sema.notIterable", "'" + typeName(meta) + "' can't be iterated; use an enum, a subrange or 'a to: b'");

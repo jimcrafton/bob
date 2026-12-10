@@ -111,6 +111,13 @@ Type* TypeTable::addEnum(EnumInfo* info, const Type* storage)
     return type;
 }
 
+Type* TypeTable::addPayloadEnum(EnumInfo* info, const Type* tagStorage)
+{
+    Type* type = own({TypeKind::payloadEnum, info->name, tagStorage->bits, false});
+    type->enumInfo = info;
+    return type;
+}
+
 const Type* TypeTable::subrange(const Type* base, int64_t low, int64_t high, const std::string& name, bool inlineForm)
 {
     auto key = std::make_tuple(base, low, high);
@@ -494,6 +501,11 @@ bool isEnum(const Type* type)
     return type != nullptr && type->kind == TypeKind::enumType;
 }
 
+bool isPayloadEnum(const Type* type)
+{
+    return type != nullptr && type->kind == TypeKind::payloadEnum;
+}
+
 bool isSubrange(const Type* type)
 {
     return type != nullptr && type->kind == TypeKind::subrange;
@@ -710,6 +722,13 @@ bool isPointee(const Type* type)
         return isNonNullWord(type->inner);
     case TypeKind::set:
         return isBitSet(type);
+    case TypeKind::payloadEnum:
+        for (const EnumMemberInfo& member : type->enumInfo->members) {
+            if (member.payload != nullptr && !isPointee(member.payload)) {
+                return false;
+            }
+        }
+        return true;
     default:
         return false;
     }
@@ -749,6 +768,7 @@ bool isValueType(const Type* type)
     case TypeKind::taskPool:
     case TypeKind::semaphore:
     case TypeKind::vector:
+    case TypeKind::payloadEnum:
         return true;
     default:
         return false;

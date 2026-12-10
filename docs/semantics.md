@@ -299,6 +299,17 @@ There's no `new` (design §4.3a).
 - A named block type is always an alias (see [Blocks](#blocks-phase-3-escaping-in-phase-8)).
 - Distinct record and class types aren't supported yet.
 
+## Payload enums (phase 13, proposals.md §3)
+`enum Token { number: int64; word: Span; open; }`: a member may carry one payload, which makes the enum a tagged union (type kind `payloadEnum`), not an ordinal type.
+- **Construction:** `Token number: 42` (the argument converts to the payload type, so untyped literals adopt it) and `Token open`. `Token number` without its payload is `sema.missingPayload`; `Token open: 3` is `sema.unexpectedPayload`.
+- **Not ordinal:** members can't have values (`sema.payloadEnumValue`), and `first`, `last`, `fromValue:`, `value`, `ordinal`, `succ`, `pred`, `do:`, `for … in`, and subranges of it are `sema.notOrdinal`. `set of:` it and indexing a fixed array by it are rejected as for any non-ordinal type. `Token count` is the number of members.
+- **Layout:** the tag, then the payload area at the strictest payload alignment, as large as the largest payload; the whole rounded to that alignment (`Token` above, with an 8-byte `int64` payload, is 16 bytes). The tag is the member's ordinal, stored in the declared integer (`enum Request : uint16 { … }`) or the smallest unsigned type that fits; a declared tag too small for the members is `sema.literalOutOfRange`. Codegen's type is `{ iTag, [n x iA] }`, A the payload alignment; a payload aligned to more than 16 is unsupported.
+- **Default:** the first member with its payload's default (a subrange payload starts at its low bound).
+- **Payload types so far:** plain data (numbers, `bool`, `char`, enums, subranges, records, fixed arrays, optionals of those, other payload enums). Managed payloads (strings, objects, containers, blocks) and pointers are `sema.unsupported` until phase 13 step 3.
+- **Recursion:** an enum that holds itself by value, directly or through an optional, a record, a fixed array or another payload enum, is `sema.recursiveEnum`, which names the path.
+- **Interfaces** write `enum Token : uint8 { number: int64; word: tokens.Span; open; }`; an exported enum's payload types must be in the interface (`sema.privateInInterface`). `extends` works as for other enums.
+- **Not yet:** `case` with payload binding, `is:` and payload queries (step 2); `=`, `printString`, `name` (step 4). Payload enums aren't C types, compile-time constants, or error types.
+
 ## Optionals (phase 5)
 - Any value type can be optional: `int32?`, `Color?`, `string?`, `[array of: int32]?`.
 - A class optional is still a nullable pointer. Every other optional is `{present, value}`, and an absent one holds the zero value.

@@ -239,9 +239,12 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addAll(out, "member", n->members);
         break;
     }
-    case NodeKind::enumMember:
-        addOne(out, "value", static_cast<const EnumMember*>(node)->value);
+    case NodeKind::enumMember: {
+        auto n = static_cast<const EnumMember*>(node);
+        addOne(out, "value", n->value);
+        addOne(out, "payload", n->payloadType);
         break;
+    }
     case NodeKind::typeAliasDecl: {
         auto n = static_cast<const TypeAliasDecl*>(node);
         addOne(out, "storage", n->storageType);

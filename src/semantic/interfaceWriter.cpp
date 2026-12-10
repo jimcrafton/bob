@@ -143,6 +143,8 @@ private:
                 return type->classInfo->name;
             }
             return qualified(type->classInfo->origin, type->classInfo->name);
+        case TypeKind::payloadEnum:
+            return qualified(type->enumInfo->origin, type->enumInfo->name);
         case TypeKind::enumType:
             if (type->enumInfo == model_.ioErrorEnum || type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum ||
                 type->enumInfo == model_.traceKindEnum) {
@@ -432,6 +434,13 @@ private:
     void writeEnum(const EnumInfo& info)
     {
         out_ << "    enum " << info.name << " : " << info.storage->name << " {";
+        if (info.hasPayloads) {
+            for (const EnumMemberInfo& member : info.members) {
+                out_ << " " << member.name << (member.payload != nullptr ? ": " + spell(member.payload, false) : "") << ";";
+            }
+            out_ << " }\n";
+            return;
+        }
         for (const EnumMemberInfo& member : info.members) {
             ConstValue value;
             value.bits = member.value;

@@ -3,6 +3,8 @@
 
 #include "codegenInternal.h"
 
+#include <llvm/Analysis/ConstantFolding.h>
+
 namespace bob::codegen::detail {
 
 llvm::Function* Generator::runtimeFunction(const char* name, llvm::Type* result, std::vector<llvm::Type*> params)
@@ -47,6 +49,32 @@ llvm::Constant* Generator::defaultValue(const Type* type)
     case TypeKind::fixedArray:
         return llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(llvm),
                                         std::vector<llvm::Constant*>(type->count, defaultValue(type->inner)));
+    case TypeKind::payloadEnum: {
+        // The first member (tag 0) with its payload's default, reinterpreted as the payload area.
+        const sema::EnumMemberInfo& first = type->enumInfo->members.front();
+        if (first.payload == nullptr || first.payload->kind == TypeKind::error) {
+            return llvm::Constant::getNullValue(llvm);
+        }
+        llvm::Constant* payload = defaultValue(first.payload);
+        if (payload->isNullValue()) {
+            return llvm::Constant::getNullValue(llvm);
+        }
+        auto structure = llvm::cast<llvm::StructType>(llvm);
+        auto area = llvm::cast<llvm::ArrayType>(structure->getElementType(1));
+        const llvm::DataLayout& data = module_->getDataLayout();
+        uint64_t padding = data.getTypeAllocSize(area) - data.getTypeAllocSize(payload->getType());
+        llvm::Constant* padded = llvm::ConstantStruct::getAnon(
+            {payload, llvm::Constant::getNullValue(llvm::ArrayType::get(builder_.getInt8Ty(), padding))}, true);
+        // LLVM reinterprets a constant only as a scalar, so the area is read one unit at a time.
+        llvm::Type* unit = area->getElementType();
+        uint64_t unitSize = data.getTypeAllocSize(unit);
+        std::vector<llvm::Constant*> units;
+        for (uint64_t i = 0; i < area->getNumElements(); ++i) {
+            llvm::Constant* bits = llvm::ConstantFoldLoadFromConst(padded, unit, llvm::APInt(64, i * unitSize), data);
+            units.push_back(bits != nullptr ? bits : llvm::Constant::getNullValue(unit));
+        }
+        return llvm::ConstantStruct::get(structure, {llvm::ConstantInt::get(structure->getElementType(0), 0), llvm::ConstantArray::get(area, units)});
+    }
     default:
         return llvm::Constant::getNullValue(llvm);
     }
