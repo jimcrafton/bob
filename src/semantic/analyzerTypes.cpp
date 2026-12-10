@@ -273,6 +273,7 @@ const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode,
         return types_.error();
     }
     std::string label = name;
+    bool inlineForm = name.empty();
     if (isEnum(lowType)) {
         if (storageNode != nullptr) {
             error(storageNode, "sema.invalidStorage", "an enum subrange uses the enum's storage");
@@ -282,7 +283,7 @@ const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode,
             label = info->name + " " + info->members[static_cast<size_t>(low)].name + " to: " + info->name + " " +
                     info->members[static_cast<size_t>(high)].name;
         }
-        return types_.subrange(lowType, low, high, label);
+        return types_.subrange(lowType, low, high, label, inlineForm);
     }
     auto fits = [](int64_t v, const Type* t) {
         return integerFits(v < 0 ? static_cast<uint64_t>(-(v + 1)) + 1 : static_cast<uint64_t>(v), v < 0, t);
@@ -313,7 +314,7 @@ const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode,
     if (label.empty()) {
         label = std::to_string(low) + " to: " + std::to_string(high);
     }
-    return types_.subrange(base, low, high, label);
+    return types_.subrange(base, low, high, label, inlineForm);
 }
 
 const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::string& name)
@@ -679,7 +680,11 @@ bool Analyzer::isAssignableTarget(const Node* node) const
             return true;
         }
         const LocalInfo* root = rootLocal(access);
-        return root != nullptr && !root->readOnly;
+        return (root != nullptr && !root->readOnly) || rootsAtObjectField(access);
+    }
+    if (auto keyword = nodeCast<KeywordSend>(node); keyword != nullptr && keyword->selector == "at:") {
+        const Type* type = model_.typeOf(keyword->receiver);
+        return type != nullptr && canonical(type)->kind == TypeKind::fixedArray && isAssignableTarget(keyword->receiver);
     }
     return false;
 }

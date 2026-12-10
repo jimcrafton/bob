@@ -1,4 +1,5 @@
 #include "codegenInternal.h"
+#include "analyzer.h"
 #include "layout.h"
 
 #include <llvm/Transforms/Utils/ModuleUtils.h>
@@ -31,6 +32,11 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     releaseFunction_ = runtime("bobRelease", voidType, {ptr});
     allocFunction_ = runtime("bobAllocObject", ptr, {ptr});
     msgSendFunction_ = runtime("bob_msgSend", voidType, {});
+    if (evaluating_ == nullptr && (unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library)) {
+        std::string fingerprint;
+        sema::writeInterface(unit, model_, fingerprint);
+        identitySuffix_ = "#" + fingerprint;
+    }
 
     for (const auto& info : model_.classes) {
         declareClass(info.get());
@@ -177,7 +183,17 @@ llvm::StructType* Generator::classInfoType(size_t vtableSize)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     return llvm::StructType::get(context_, {ptr, ptr, builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty(), ptr, ptr, ptr,
-                                            llvm::ArrayType::get(ptr, vtableSize)});
+                                            ptr, llvm::ArrayType::get(ptr, vtableSize)});
+}
+
+llvm::Constant* Generator::classIdentity(const sema::ClassInfo* info)
+{
+    if (identitySuffix_.empty()) {
+        return llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    }
+    llvm::Constant* text = llvm::ConstantDataArray::getString(context_, info->unitName + "." + info->name + identitySuffix_);
+    return new llvm::GlobalVariable(*module_, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text,
+                                    "identity." + info->unitName + "." + info->name);
 }
 
 // A protocol's descriptor (BobProtocol): one link-once copy program-wide, so
@@ -528,7 +544,7 @@ void Generator::emitClass(const sema::ClassInfo* info)
     classGlobals_.at(info)->setInitializer(llvm::ConstantStruct::get(
         type, {superclass, name, builder_.getInt64(size), destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
                builder_.getInt32(conformanceCount), llvm::ConstantPointerNull::get(builder_.getPtrTy()), conformances, emitClassMeta(info),
-               llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+               classIdentity(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
 }
 
 // `Point x: 4 y: 7`: evaluate the arguments, allocate, store the passed fields,
@@ -1689,6 +1705,19 @@ llvm::Value* Generator::emitAddress(const Node* expression)
         }
         const Type* recordType = model_.typeOf(access->receiver);
         return builder_.CreateStructGEP(structType(recordType->record), base, recordSlot(recordType->record, model_.fieldOf(access)->index), access->field);
+    }
+    // `(a at: i).x := …`: an element of a fixed array that has an address of its own.
+    if (auto keyword = nodeCast<KeywordSend>(expression)) {
+        const sema::SendInfo* send = model_.sendOf(keyword);
+        const Type* type = sema::canonical(model_.typeOf(keyword->receiver));
+        if (send != nullptr && send->kind == SendKind::containerAt && type->kind == TypeKind::fixedArray) {
+            llvm::Value* base = emitAddress(keyword->receiver);
+            if (base == nullptr) {
+                return nullptr;
+            }
+            llvm::Value* index = fixedIndex(emitAs(keyword->arguments[0], type->key), type);
+            return builder_.CreateInBoundsGEP(llvmType(type), base, {builder_.getInt64(0), index});
+        }
     }
     return nullptr;
 }

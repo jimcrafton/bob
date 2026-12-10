@@ -197,7 +197,7 @@ There's no `new` (design §4.3a).
 
 **Object layout and runtime**
 - An object is `{class*, refCount: uint32, flags: uint32, fields…}`, with inherited fields first and the object allocated from the process heap.
-- The class info (`BobClass` in `src/shared/objectModel.h`) holds the superclass, the name (an immortal string, null below `identity`), instance size, `destroy` function, method table `{selector, implementation}`, the conformance count, the method cache, the conformance list `{protocol, witness table}`, and the introspection table (`BobClassMeta`, null below `introspect`), followed by the vtable (at offset 72).
+- The class info (`BobClass` in `src/shared/objectModel.h`) holds the superclass, the name (an immortal string, null below `identity`), instance size, `destroy` function, method table `{selector, implementation}`, the conformance count, the method cache, the conformance list `{protocol, witness table}`, the introspection table (`BobClassMeta`, null below `introspect`) and the identity (`"unit.Class#fingerprint"` for a class of a module or lib, else null), followed by the vtable (at offset 80).
 - A protocol descriptor (`BobProtocol`: name and slot count) is emitted link-once by every module that uses the protocol, so its address identifies it program-wide, like a selector. `bobWitness` scans the class's conformance list for it. It only reads immutable tables, so nothing in protocol dispatch is written at run time.
 - Selectors are unique strings, compared by address.
 - `bob_msgSend` (MASM) probes a per-class cache and falls back to `bobMsgSendLookup`, which walks the superclass chain. An unknown selector traps, and so does one listed without an implementation (a class below `invoke`). No generated code uses it any more; it stays for reflection (`perform:`).
@@ -389,7 +389,13 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 | `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool` or strings |
 | `set` | `s: set of: string := ["a"];`, `s: set;` | a bitmask when the element is an enum (above) |
 
-**Large values in code generation.** Fixed arrays and records are values, copied on assignment. When one is 256 bytes or more, the code generator turns storing it into memory operations (`codegenAggregates.cpp`): zeroing becomes `memset`, another constant a `memcpy` from read-only data, and a copy (`b := a`) a `memmove`. LLVM's instruction selector can't handle whole values of tens of kilobytes. Not yet: passing or returning one by value as a message parameter or result still crashes LLVM at -O0 for large sizes. Pass a `slice of: T` instead.
+**Large values in code generation.** Fixed arrays and records are values, copied on assignment. When one is 256 bytes or more, the code generator turns storing it into memory operations (`codegenAggregates.cpp`): zeroing becomes `memset`, another constant a `memcpy` from read-only data, and a copy (`b := a`) a `memmove`. LLVM's instruction selector can't handle whole values of tens of kilobytes.
+- **Parameters and results** (P11-18): bob's own functions, at every optimisation level, take a large parameter as a pointer to a copy the caller makes, and answer a large result through a pointer to a temporary in the caller that comes first among the parameters. That covers messages, overrides, blocks, thunks and calls through any function pointer, since every function and call of the module is rewritten the same way after code generation, so separately compiled modules agree. Inside, reading a field or element reads just that part (a GEP and a small load), and storing the value copies it with `memmove`. A C function never sees the rule: C signatures pass records by their own rule (above), and C has no arrays by value.
+- A large local still lives on the stack, and Windows gives the main thread 1 MB. A record or fixed array near that size overflows it (`0xC00000FD`); keep one that big in an object field or a heap `array`.
+
+**Fixed-array types and elements** (P11-18)
+- A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
+- A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of self's object (`(items at: 2).x := 20`, and plainly `pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
 
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
@@ -751,7 +757,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
 - Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
-- A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module exists once per image, so `isKindOf:` between the two copies is false: put classes both sides share in a bob DLL.
+- A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module also has a copy in each image; the copies match by `BobClass::identity` (`"unit.Class#fingerprint"`, the module's interface fingerprint), so class `=`/`<>` (a pointer compare, then `bobClassSame`), `isKindOf:`, `c new`'s fit check and `Class named:` treat them as one class. A program's own classes have no identity and compare by address.
 
 **Strings into C (design §6.9 step 2)**
 - An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.

@@ -39,6 +39,9 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector);
 void* const* bobWitness(const BobClass* cls, const void* protocol);
 // Reflection (design §9): `c isKindOf: d` (superclass chain) and `c respondsTo: "sel"`.
 bool bobClassIsKindOf(const BobClass* cls, const BobClass* other);
+// `c = d` when the pointers differ: copies of one static module's class in two images
+// that share the runtime match by BobClass::identity.
+bool bobClassSame(const BobClass* cls, const BobClass* other);
 bool bobClassRespondsTo(const BobClass* cls, const BobStr* selector);
 // Introspection (design §9): owned arrays built from the classes' BobClassMeta,
 // superclass first. `metaClass` is the program's FieldMeta or MessageMeta class,

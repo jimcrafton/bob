@@ -760,6 +760,24 @@ TEST(Semantic, MutatingSendsNeedAVariable)
     EXPECT_TRUE(a->hasCode("sema.notAssignable")) << a->text();
 }
 
+TEST(Semantic, FixedArrayElementsChangeInPlace)
+{
+    const char* record = "record P { x: int32; }";
+    auto ok = analyzeMain("a: array of: P by: [0 to: 3];\n(a at: 1).x := 5;\nm: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];\n"
+                          "(m at: 1) at: 2 put: 3;\nb: array of: int32 by: [0 to: 2];\nb := m at: 0;\nreturn (a at: 1).x;",
+                          "", record);
+    EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << ok->text();
+    // Two inline subranges with the same bounds are one type, so the two array types are too.
+    EXPECT_EQ(localNamed(*ok, "b")->type, bob::sema::canonical(localNamed(*ok, "m")->type)->inner);
+
+    auto readOnly = analyzeMain("return 0;", "@[static] msg set: a:[array of: P by: [0 to: 3]] { (a at: 1).x := 5; }", record);
+    EXPECT_TRUE(readOnly->hasCode("sema.assignToReadOnly")) << readOnly->text();
+
+    auto temporary = analyzeMain("(self make at: 1).x := 5;\nreturn 0;",
+                                 "@[static] msg make -> [array of: P by: [0 to: 3]] { a: array of: P by: [0 to: 3]; return a; }", record);
+    EXPECT_TRUE(temporary->hasCode("sema.notAssignable")) << temporary->text();
+}
+
 TEST(Semantic, ObjectsAreBuiltFromPublicFields)
 {
     auto a = analyzeMain("a := Account owner: alice;\n"

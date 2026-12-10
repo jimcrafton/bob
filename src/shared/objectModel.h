@@ -115,6 +115,10 @@ struct BobClass {
     const BobConformance* conformances;
     // Null below the `introspect` reflection level.
     const BobClassMeta* meta;
+    // "unit.Class#fingerprint" for a class of a module or lib, else null. A static module
+    // linked into several images that share a runtime has a copy of its classes in each;
+    // class identity matches the copies up by this.
+    const char* identity;
     // void* vtable[];
 };
 
@@ -258,7 +262,7 @@ extern BobClass bobTaskClass;
 namespace bob::abi {
 
 inline constexpr uint32_t objectHeaderSize = 16;
-inline constexpr uint32_t classVtableOffset = 72;
+inline constexpr uint32_t classVtableOffset = 80;
 // FieldMeta { name, typeName, offset, size } and MessageMeta { selector,
 // argumentTypes, resultType }: the fields of the synthesized classes behind
 // `c fields` / `T meta fields` and `c messages`, after the object header.

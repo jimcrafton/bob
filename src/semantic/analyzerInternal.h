@@ -408,6 +408,10 @@ private:
     LocalInfo* declareLocal(const std::string& name, const Type* type, const Node* decl, SourceRange nameRange);
     LocalInfo* lookupLocal(const std::string& name);
     const LocalInfo* rootLocal(const Node* node) const;
+    // The start of a path of record fields and fixed-array elements: `a` in `(a at: i).p.x`.
+    const Node* rootNode(const Node* node) const;
+    // The path starts at a field of self's object, so its record fields can change in place.
+    bool rootsAtObjectField(const Node* node) const;
     bool isTypeName(const std::string& name) const;
 
     bool alwaysReturns(const std::vector<Node*>& statements) const;

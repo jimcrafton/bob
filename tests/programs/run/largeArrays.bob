@@ -1,9 +1,21 @@
 # expect-exit: 0
 # Large fixed arrays are zeroed and copied through memory, not as whole values
-# (LLVM's instruction selector crashes on 64 KB values at -O0).
+# (LLVM's instruction selector crashes on 64 KB values at -O0), and passed to and
+# answered from messages and blocks through pointers to copies.
 program largeArrays, 0.1.0
 {
     record Frame { tag: int32; data: array of: uint8 by: [0 to: 4095]; }
+
+    record Big { tag: int32; data: array of: uint8 by: [0 to: 65535]; }
+
+    class Shape {
+        msg weigh: b:Big -> int32 { return b.tag; }
+        msg make -> Big { b: Big; b.tag := 2; b.data at: 65535 put: 9; return b; }
+    }
+
+    class Square inherits Shape {
+        msg weigh: b:Big -> int32 { return b.tag + (b.data at: 65535); }
+    }
 
     class Holder {
         private { data: array of: uint8 by: [0 to: 65535]; }
@@ -12,6 +24,14 @@ program largeArrays, 0.1.0
     }
 
     extends largeArrays {
+        @[static] msg sum: v:[array of: uint8 by: [0 to: 65535]] -> int32 { return (v at: 0) + (v at: 65535); }
+        @[static] msg filled: n:uint8 -> [array of: uint8 by: [0 to: 65535]] {
+            v: array of: uint8 by: [0 to: 65535];
+            v at: 0 put: n;
+            v at: 65535 put: n;
+            return v;
+        }
+
         @[static] msg main: args:array -> int32 {
             failures := 0;
             a: array of: uint8 by: [0 to: 65535];
@@ -37,6 +57,22 @@ program largeArrays, 0.1.0
             g := f;
             if g.tag <> 0 or (g.data at: 4095) <> 0 {
                 failures := failures + 16;
+            }
+            c := self filled: 6;
+            if (self sum: c) <> 12 {
+                failures := failures + 32;
+            }
+            d := c;
+            d at: 0 put: 1;
+            if (self sum: c) <> 12 or (self sum: d) <> 7 {
+                failures := failures + 64;
+            }
+            square: Square;
+            shape: Shape := square;
+            big := shape make;
+            weigh := { [x: Big] x.tag * 10 };
+            if (shape weigh: big) <> 11 or (weigh value: big) <> 20 {
+                failures := failures + 128;
             }
             return failures;
         }

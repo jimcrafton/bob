@@ -111,13 +111,23 @@ Type* TypeTable::addEnum(EnumInfo* info, const Type* storage)
     return type;
 }
 
-const Type* TypeTable::subrange(const Type* base, int64_t low, int64_t high, const std::string& name)
+const Type* TypeTable::subrange(const Type* base, int64_t low, int64_t high, const std::string& name, bool inlineForm)
 {
+    auto key = std::make_tuple(base, low, high);
+    if (inlineForm) {
+        auto it = inlineSubranges_.find(key);
+        if (it != inlineSubranges_.end()) {
+            return it->second;
+        }
+    }
     Type* type = own({TypeKind::subrange, name, base->bits, base->isSigned});
     type->inner = base;
     type->low = low;
     type->high = high;
     type->enumInfo = base->enumInfo;
+    if (inlineForm) {
+        inlineSubranges_[key] = type;
+    }
     return type;
 }
 

@@ -90,6 +90,7 @@ private:
     // classes and objects
     llvm::StructType* objectType(const sema::ClassInfo* info);
     llvm::StructType* classInfoType(size_t vtableSize);
+    llvm::Constant* classIdentity(const sema::ClassInfo* info);
     llvm::GlobalVariable* selectorGlobal(const std::string& selector);
     // Protocol dispatch through itables (docs/proposals.md §2).
     llvm::GlobalVariable* protocolGlobal(const sema::ClassInfo* protocol);
@@ -526,6 +527,8 @@ private:
     const sema::CompileTimeItem* evaluating_ = nullptr;
     std::string thunkName_;
     std::string triple_;
+    // "#fingerprint" of the module or lib being compiled; empty for a program.
+    std::string identitySuffix_;
 
     struct LoopTargets {
         llvm::BasicBlock* breakTarget;

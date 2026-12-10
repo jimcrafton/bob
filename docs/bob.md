@@ -566,6 +566,15 @@ b add: 4;          # b copies, then adds; a is still [1, 2, 3]
 ```
 So passing an array to a message, or returning one, never copies it, and a change is never seen through another variable. An empty container allocates nothing.
 
+A fixed array is different: it's stored inline, like a record, so assigning one copies its elements. A record inside one changes in place, and so does a fixed array inside one:
+```
+bodies: array of: Body by: [0 to: 4];
+(bodies at: 2).mass := 5.0;
+grid: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
+(grid at: 1) at: 2 put: 7;
+```
+Two fixed-array types written the same way are the same type. A large one passed to a message, or answered from one, travels by pointer to a copy, so even a 64 KB array is fine. It still lives on the stack, though, so keep one of a megabyte or so in an object field or a heap `array`.
+
 ### How do constants work?
 ```
 @[constant] LIMIT := 10;
@@ -1389,7 +1398,7 @@ bob builds two kinds of DLL:
       …
   }
   ```
-  A freestanding kernel can load the same DLL file too (Part 14).
+  A freestanding kernel can load the same DLL file too (Part 14). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### How do I use I/O ports, processor instructions and inline assembly?
 Ports are typed values, and instructions are messages to `Cpu`:
@@ -1616,4 +1625,3 @@ Collected from the "not yet" notes and `proposals.md`:
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
 - **Systems:** user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
-- **Known gaps:** a record inside a fixed array can't be changed in place (`(a at: i).x := …`); identically written fixed-array types don't match; large fixed arrays passed by value can crash LLVM at -O0 (pass a slice); a class in a static module linked into two images exists twice.

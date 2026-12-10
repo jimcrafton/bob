@@ -658,6 +658,49 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 101);
 }
 
+// A static module linked into a bob DLL and into the program that imports the DLL has a
+// copy of its classes in each image (P11-20): class identity matches the copies by name
+// and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.
+TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("shapes.bob", "module shapes, 1.0.0\n{\n    interface {\n"
+                        "        @[reflect: invoke] class Shape { public { size: int64 := 1; } }\n"
+                        "        @[reflect: invoke] class Square inherits Shape { }\n"
+                        "    }\n}\n");
+    write("maker.bob", "lib maker, 1.0.0\nimport shapes;\n{\n    interface {\n        extends maker {\n"
+                       "            @[static] msg square -> Shape { s: Square; return s; }\n"
+                       "            @[static] msg squareClass -> Class { return Square class; }\n"
+                       "        }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport shapes;\nimport maker;\n{\n    extends app {\n"
+                     "        @[static] msg main: args:array reflector: r:Reflector -> int32 {\n"
+                     "            s := maker square;\n            mine: Square;\n"
+                     "            check that: s class = mine class;\n"
+                     "            check that: (s class <> mine class) not;\n"
+                     "            check that: maker squareClass = Square class;\n"
+                     "            check that: (s class isKindOf: Shape class);\n"
+                     "            check that: (s class isKindOf: Square class);\n"
+                     "            check that: (Shape class isKindOf: maker squareClass) not;\n"
+                     "            check that: (Class named: \"Square\") <> nil;\n"
+                     "            return 0;\n        }\n    }\n}\n");
+    std::string output;
+    ASSERT_EQ(build("shapes.bob", output), 0) << output;
+    ASSERT_EQ(buildWith("maker.bob", true, output), 0) << output;
+    ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+    RunResult run = runExe(workPath("app.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
 // bob-to-bob DLLs (P12-08), loaded at run time: `Library load:` maps a plugin built with
 // `--dll=bob`, `classesImplementing:` finds its classes through a protocol from a module
 // both sides import, and `c new` makes them. A missing DLL fails with IoError notFound.

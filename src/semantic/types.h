@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -167,7 +168,8 @@ public:
     const Type* nilType() const { return nil_; }
 
     Type* addEnum(EnumInfo* info, const Type* storage);
-    const Type* subrange(const Type* base, int64_t low, int64_t high, const std::string& name);
+    // A named subrange (`type Percent := 0 to: 100;`) is its own type; an inline one (`inlineForm`) is shared.
+    const Type* subrange(const Type* base, int64_t low, int64_t high, const std::string& name, bool inlineForm = false);
     const Type* distinct(const Type* base, const std::string& name);
     // `base`: the handle it converts to implicitly (`opaque inherits HGDIOBJ`), or nullptr.
     const Type* opaque(const std::string& name, const Type* base = nullptr);
@@ -215,6 +217,8 @@ private:
     std::unordered_map<const Type*, const Type*> metas_;
     std::unordered_map<const Type*, const Type*> optionals_;
     std::map<std::pair<int, std::pair<const Type*, const Type*>>, const Type*> containers_;
+    // Subranges written inline, by base and bounds: `[0 to: 3]` is one type wherever it's written.
+    std::map<std::tuple<const Type*, int64_t, int64_t>, const Type*> inlineSubranges_;
     const Type* nil_ = nullptr;
     const Type* error_ = nullptr;
     const Type* void_ = nullptr;

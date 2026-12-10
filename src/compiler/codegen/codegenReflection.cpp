@@ -167,7 +167,23 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
     case SendKind::classCompare: {
         llvm::Value* a = emitAs(receiver, nullptr);
         llvm::Value* b = emitAs(argument, nullptr);
-        return send.op == "=" ? builder_.CreateICmpEQ(a, b) : builder_.CreateICmpNE(a, b);
+        // The same pointer, or a static module's class copied into another image.
+        llvm::Value* identical = builder_.CreateICmpEQ(a, b);
+        llvm::BasicBlock* start = builder_.GetInsertBlock();
+        llvm::Function* function = start->getParent();
+        llvm::BasicBlock* slow = llvm::BasicBlock::Create(context_, "class.same", function);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "class.compared", function);
+        builder_.CreateCondBr(identical, done, slow);
+        builder_.SetInsertPoint(slow);
+        llvm::Value* same = builder_.CreateCall(runtimeFunction("bobClassSame", i8, {ptr, ptr}), {a, b});
+        llvm::Value* sameBit = builder_.CreateICmpNE(same, builder_.getInt8(0));
+        llvm::BasicBlock* slowEnd = builder_.GetInsertBlock();
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        llvm::PHINode* result = builder_.CreatePHI(builder_.getInt1Ty(), 2, "class.equal");
+        result->addIncoming(builder_.getTrue(), start);
+        result->addIncoming(sameBit, slowEnd);
+        return send.op == "=" ? static_cast<llvm::Value*>(result) : builder_.CreateNot(result);
     }
     case SendKind::classFields:
     case SendKind::classMessages: {

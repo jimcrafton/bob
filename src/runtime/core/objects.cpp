@@ -347,10 +347,24 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector)
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::doesNotUnderstand));
 }
 
+bool bobClassSame(const BobClass* cls, const BobClass* other)
+{
+    return cls == other || (cls != nullptr && other != nullptr && cls->identity != nullptr && other->identity != nullptr &&
+                            sameCString(cls->identity, other->identity));
+}
+
 bool bobClassIsKindOf(const BobClass* cls, const BobClass* other)
 {
     for (const BobClass* current = cls; current != nullptr; current = current->superclass) {
         if (current == other) {
+            return true;
+        }
+    }
+    if (other == nullptr || other->identity == nullptr) {
+        return false;
+    }
+    for (const BobClass* current = cls; current != nullptr; current = current->superclass) {
+        if (bobClassSame(current, other)) {
             return true;
         }
     }
@@ -681,7 +695,7 @@ const BobClass* bobClassNamed(const BobStr* name)
             if (!sameString(cls->name, s->name)) {
                 return;
             }
-            if (s->found != nullptr && s->found != cls) {
+            if (s->found != nullptr && !bobClassSame(s->found, cls)) {
                 s->ambiguous = true;
             }
             s->found = cls;

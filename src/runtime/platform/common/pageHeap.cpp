@@ -379,8 +379,9 @@ void collectRemote(Chunk* chunk)
 // Collects every chunk of the class that other threads freed blocks into.
 void collectClass(ThreadHeap* heap, uint32_t sizeClass)
 {
-    heap->remotePending[sizeClass] = 0;
-    _ReadWriteBarrier();
+    // A full barrier: a plain store could land after the reads of `remote` below and
+    // erase a flag a remote free set after they ran.
+    atomic::exchange(&heap->remotePending[sizeClass], 0);
     for (Chunk* chunk = heap->chunks[sizeClass]; chunk != nullptr;) {
         Chunk* following = chunk->following;
         if (chunk->remote != nullptr) {

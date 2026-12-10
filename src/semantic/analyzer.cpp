@@ -2299,7 +2299,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     bool objectField = access != nullptr && isClass(model_.typeOf(access->receiver));
     if (access != nullptr && !objectField && !reachesThroughPointer(assignment->target)) {
         const LocalInfo* root = rootLocal(assignment->target);
-        if (root == nullptr && targetType != types_.error()) {
+        if (root == nullptr && !rootsAtObjectField(assignment->target) && targetType != types_.error()) {
             error(assignment->target, "sema.notAssignable", "only fields of variables can be assigned");
         }
         else if (root != nullptr && root->readOnly) {
@@ -4075,15 +4075,34 @@ LocalInfo* Analyzer::lookupLocal(const std::string& name)
     return nullptr;
 }
 
+const Node* Analyzer::rootNode(const Node* node) const
+{
+    if (auto access = nodeCast<FieldAccess>(node)) {
+        return rootNode(access->receiver);
+    }
+    if (auto keyword = nodeCast<KeywordSend>(node); keyword != nullptr && keyword->selector == "at:") {
+        const Type* type = model_.typeOf(keyword->receiver);
+        if (type != nullptr && canonical(type)->kind == TypeKind::fixedArray) {
+            return rootNode(keyword->receiver);
+        }
+    }
+    return node;
+}
+
 const LocalInfo* Analyzer::rootLocal(const Node* node) const
 {
-    if (auto identifier = nodeCast<Identifier>(node)) {
-        return model_.localOf(identifier);
+    auto identifier = nodeCast<Identifier>(rootNode(node));
+    return identifier != nullptr ? model_.localOf(identifier) : nullptr;
+}
+
+bool Analyzer::rootsAtObjectField(const Node* node) const
+{
+    auto identifier = nodeCast<Identifier>(rootNode(node));
+    if (identifier == nullptr) {
+        return false;
     }
-    if (auto access = nodeCast<FieldAccess>(node)) {
-        return rootLocal(access->receiver);
-    }
-    return nullptr;
+    auto field = model_.selfFieldRefs.find(identifier->id);
+    return field != model_.selfFieldRefs.end() && field->second->owner != nullptr;
 }
 
 bool Analyzer::isTypeName(const std::string& name) const

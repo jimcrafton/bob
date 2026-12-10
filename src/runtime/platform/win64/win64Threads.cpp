@@ -9,10 +9,13 @@ struct ThreadStart {
     void* argument;
 };
 
+// The start record comes from the process heap, not bob's: the new thread frees it
+// before it has a heap of its own, and a free from bob's heap there would be taken
+// for the creating thread's own and race with it.
 DWORD WINAPI threadMain(LPVOID parameter)
 {
     ThreadStart start = *static_cast<ThreadStart*>(parameter);
-    bob::runtime::platformFree(parameter);
+    HeapFree(GetProcessHeap(), 0, parameter);
     start.entry(start.argument);
     return 0;
 }
@@ -23,7 +26,7 @@ namespace bob::runtime {
 
 bool platformThreadStart(void (*entry)(void*), void* argument)
 {
-    auto* start = static_cast<ThreadStart*>(platformAllocate(sizeof(ThreadStart)));
+    auto* start = static_cast<ThreadStart*>(HeapAlloc(GetProcessHeap(), 0, sizeof(ThreadStart)));
     if (start == nullptr) {
         return false;
     }
@@ -31,7 +34,7 @@ bool platformThreadStart(void (*entry)(void*), void* argument)
     start->argument = argument;
     HANDLE thread = CreateThread(nullptr, 0, threadMain, start, 0, nullptr);
     if (thread == nullptr) {
-        platformFree(start);
+        HeapFree(GetProcessHeap(), 0, start);
         return false;
     }
     CloseHandle(thread);
