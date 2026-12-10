@@ -1,0 +1,58 @@
+# expect-exit: 0
+program payloadEnums, 0.1.0
+{
+    enum Token {
+        open;
+        number: int64;
+        count2: int64;
+        real: real64;
+        flag: bool;
+        close;
+    }
+
+    record Span { start: int32; length: int32; }
+    enum Shape : uint8 { empty; span: Span; point: Span; }
+
+    extends payloadEnums {
+        @[static] msg weight: t:Token -> int64 {
+            case t of {
+                Token number, Token count2: { [n] return n * 2; }
+                Token real:  { [r] return r asInt64; }
+                Token flag:  { [b] if b { return 1; } return 0; }
+                Token open, Token close: { return -1; }
+            }
+        }
+
+        @[static] msg main: args:array -> int32 {
+            check that: (self weight: (Token number: 21)) = 42;
+            check that: (self weight: (Token count2: 5)) = 10;
+            check that: (self weight: (Token flag: true)) = 1;
+            check that: (self weight: (Token flag: false)) = 0;
+            check that: (self weight: Token open) = -1;
+            check that: (self weight: (Token real: 2.9)) = 2;
+
+            t := Token number: 7;
+            check that: (t is: Token number) and (t is: Token open) not;
+            check that: t flag = nil and t number <> nil;
+            (t number) ifNotNil: { [n] check that: n = 7; } ifNil: { check that: false; };
+            ((Token flag: true) flag) ifNotNil: { [b] check that: b; } ifNil: { check that: false; };
+
+            s := Shape span: (Span start: 3 length: 4);
+            total := 0;
+            case s of {
+                Shape span, Shape point: { [p] total := p.start + p.length; }
+            } else {
+                total := 99;
+            }
+            check that: total = 7;
+            check that: (s point) = nil and (s span) <> nil;
+            case Shape empty of {
+                Shape empty: { total := 1; }
+                Shape span:  { [p] total := p.start; }
+                Shape point: { total := 3; }
+            }
+            check that: total = 1;
+            return 0;
+        }
+    }
+}
