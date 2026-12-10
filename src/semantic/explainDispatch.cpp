@@ -82,6 +82,11 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 1, record construction (no call)";
     case SendKind::enumConstruct:
         return "tier 0, payload enum construction (no call)";
+    case SendKind::enumMember:
+        return "tier 0, payload enum member name (no code)";
+    case SendKind::enumIs:
+    case SendKind::enumQuery:
+        return "tier 0, intrinsic payload enum tag test (no call)";
     case SendKind::blockInvoke:
         return "block call, indirect through the block's function pointer";
     case SendKind::inlineIf:

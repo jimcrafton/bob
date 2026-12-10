@@ -457,6 +457,9 @@ enum class SendKind : uint8_t {
     enumFromValue,     // `Color fromValue: n` -> Color?
     enumName,          // `c name` -> string
     enumConstruct,     // `Token number: 42`, `Token open` on a payload enum: `constant` is the member's ordinal
+    enumMember,        // `Token number` naming a member, as a case label or the argument of `is:`: `constant` is the ordinal
+    enumIs,            // `t is: Token number` -> bool: `constant` is the member's ordinal
+    enumQuery,         // `t number` -> payload?: `constant` is the member's ordinal
     enumRange,         // the iterable of `for c in Color` / `Color red to: Color blue`
     inlineEnumDo,      // `Color do: { [c] ... }`
     distinctValue,     // `p value` on a distinct type: same bits, base type

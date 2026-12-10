@@ -266,6 +266,9 @@ private:
     // Checked conversion into a subrange (`pct := n`), validated at run time.
     bool isCheckedConversion(const Type* from, const Type* to) const;
     void checkEnumCase(const CaseStmt* statement, const Type* subject);
+    void checkPayloadEnumCase(const CaseStmt* statement, const Type* subject);
+    void bindCasePayload(const BlockLiteral* body, const std::vector<const EnumMemberInfo*>& labels, const EnumInfo* info);
+    const EnumMemberInfo* payloadEnumMember(const Node* node, const Type* enumType, bool caseLabel);
     bool isAssignableTarget(const Node* node) const;
     // The type an untyped literal adopts from what is expected (unwrapping T?).
     const Type* literalExpectation(const Type* expected, bool isRealLiteral) const;

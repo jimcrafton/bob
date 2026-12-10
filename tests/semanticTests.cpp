@@ -802,6 +802,51 @@ TEST(Semantic, PayloadEnumsAreBuiltFromTheirMembers)
     }() + "last: int32; }\n");
 }
 
+TEST(Semantic, PayloadEnumsAreMatchedAndQueried)
+{
+    const std::string items = "enum Token { open; number: int64; count2: int64; small: int32; close; }\n";
+    auto clean = analyzeMain("t := Token number: 42;\n"
+                             "case t of {\n"
+                             "    Token number, Token count2: { [n] k := n; }\n"
+                             "    Token small: { [s:int32] j := s; }\n"
+                             "    Token open, Token close: { }\n"
+                             "}\n"
+                             "is := t is: Token open;\nq := t number;\nreturn 0;",
+                             "", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "k")->type->name, "int64");
+    EXPECT_EQ(localNamed(*clean, "j")->type->name, "int32");
+    EXPECT_EQ(localNamed(*clean, "is")->type->kind, bob::sema::TypeKind::boolType);
+    const bob::sema::Type* q = localNamed(*clean, "q")->type;
+    ASSERT_TRUE(bob::sema::isOptional(q));
+    EXPECT_EQ(bob::sema::canonical(q)->inner->name, "int64");
+    EXPECT_EQ(clean->model.exhaustiveCases.size(), 1u);
+
+    auto check = [&](const std::string& body, const char* code, const std::string& moreItems = "") {
+        auto a = analyzeMain("t := Token number: 1;\n" + body + "\nreturn 0;", "", items + moreItems);
+        EXPECT_TRUE(a->hasCode(code)) << body << "\n" << a->text();
+    };
+    check("case t of { Token number, Token small: { [n] } } else { }", "sema.invalidCaseBinding");
+    check("case t of { Token open, Token number: { [n] } } else { }", "sema.invalidCaseBinding");
+    check("case t of { Token number: { [n, m] } } else { }", "sema.invalidCaseBinding");
+    check("case t of { Token number: { [n] n := 2; } } else { }", "sema.assignToReadOnly");
+    check("case t of { Token small: { [s:int64] } } else { }", "sema.typeMismatch");
+    check("case t of { Token number: { } }", "sema.caseNotExhaustive");
+    check("case t of { Token number: { } Token number: { } } else { }", "sema.overlappingCaseLabels");
+    check("case t of { (Token open to: Token close): { } } else { }", "sema.notOrdinal");
+    check("case t of { Token frob: { } } else { }", "sema.unknownMember");
+    check("case t of { 3: { } } else { }", "sema.caseLabelNotConstant");
+    check("b := t is: 3;", "sema.typeMismatch");
+    check("b := t is: (Token number: 4);", "sema.typeMismatch");
+    check("b := t open;", "sema.unknownMessage");
+    check("x := 1;\ncase x of { 1: { [n] } } else { }", "sema.invalidCaseBinding");
+    check("", "sema.memberNameClash", "enum Clash { none; name: int32; }\n");
+    check("", "sema.memberNameClash", "enum Clash2 { none; printString: int32; }\n");
+
+    auto plain = analyzeMain("return 0;", "", "enum Fine { name; value; }\n");
+    EXPECT_FALSE(plain->hasCode("sema.memberNameClash")) << plain->text();
+}
+
 TEST(Semantic, FixedArrayElementsChangeInPlace)
 {
     const char* record = "record P { x: int32; }";

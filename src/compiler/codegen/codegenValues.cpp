@@ -516,6 +516,31 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
         return emitAs(unary->receiver, type);
     case SendKind::enumOrdinal:
         return enumOrdinal(emitAs(unary->receiver, type), send.enumInfo);
+    case SendKind::enumIs: {
+        llvm::Value* tag = builder_.CreateExtractValue(emitAs(keyword->receiver, type), {0});
+        return builder_.CreateICmpEQ(tag, llvm::ConstantInt::get(tag->getType(), send.constant));
+    }
+    case SendKind::enumQuery: {
+        // The payload is read only under the tag test: another member's bytes needn't be a valid value of this type.
+        llvm::Value* slot = spill(emitAs(unary->receiver, type), "query");
+        auto layout = llvm::cast<llvm::StructType>(llvmType(type));
+        llvm::Value* tag = builder_.CreateLoad(layout->getElementType(0), builder_.CreateStructGEP(layout, slot, 0));
+        llvm::Value* present = builder_.CreateICmpEQ(tag, llvm::ConstantInt::get(tag->getType(), send.constant));
+        const Type* payload = send.enumInfo->members[static_cast<size_t>(send.constant)].payload;
+        llvm::Type* payloadType = llvmType(payload);
+        llvm::BasicBlock* start = builder_.GetInsertBlock();
+        llvm::BasicBlock* read = llvm::BasicBlock::Create(context_, "query.read", function_);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "query.end", function_);
+        builder_.CreateCondBr(present, read, done);
+        builder_.SetInsertPoint(read);
+        llvm::Value* loaded = builder_.CreateLoad(payloadType, builder_.CreateStructGEP(layout, slot, 1));
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        llvm::PHINode* value = builder_.CreatePHI(payloadType, 2);
+        value->addIncoming(loaded, read);
+        value->addIncoming(llvm::Constant::getNullValue(payloadType), start);
+        return makeOptional(present, value, send.resultType);
+    }
     case SendKind::enumSucc:
     case SendKind::enumPred: {
         bool succ = send.kind == SendKind::enumSucc;

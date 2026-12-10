@@ -174,6 +174,14 @@ void Analyzer::resolvePayloadEnum(EnumInfo* info, const Type* declaredTag)
         memberInfo.value = memberInfo.ordinal;
         memberInfo.decl = member;
         if (member->payloadType != nullptr) {
+            static const char* const answered[] = {"name", "printString", "count", "value", "ordinal", "succ", "pred"};
+            for (const char* builtIn : answered) {
+                if (member->name == builtIn) {
+                    error(member->nameRange, "sema.memberNameClash",
+                          "'" + member->name + "' carries a payload, so it gets the query 't " + member->name +
+                              "', but every payload enum already answers '" + member->name + "'; rename the member");
+                }
+            }
             const Type* payload = resolveType(member->payloadType);
             requireValueType(member->payloadType, payload);
             if (rejectBareBlock(member->payloadType, payload, "a payload")) {
@@ -816,6 +824,22 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();
     }
+    if (isPayloadEnum(receiver)) {
+        const EnumMemberInfo* member = receiver->enumInfo->member(selector);
+        if (member != nullptr && member->payload != nullptr && member->payload != types_.error()) {
+            const Type* result = types_.optionalOf(member->payload);
+            addSend(send, SendKind::enumQuery, selector, receiver, result);
+            model_.sends[send->id].constant = member->ordinal;
+            model_.sends[send->id].enumInfo = receiver->enumInfo;
+            return result;
+        }
+        if (member != nullptr && member->payload == nullptr) {
+            error(send->selectorRange, "sema.unknownMessage",
+                  "'" + selector + "' carries no payload, so there's no query 't " + selector + "'; use 't is: " + receiver->enumInfo->name + " " +
+                      selector + "'");
+            return types_.error();
+        }
+    }
     if (isOrdinal(receiver)) {
         const EnumInfo* info = receiver->enumInfo;
         SendKind kind = SendKind::constant;
@@ -915,6 +939,16 @@ const Type* Analyzer::checkValueKeyword(const KeywordSend* send, const Type* rec
             addSend(send, SendKind::bitSetMutate, selector, receiver, types_.voidType());
             return types_.voidType();
         }
+    }
+    if (isPayloadEnum(receiver) && selector == "is:") {
+        const EnumMemberInfo* member = payloadEnumMember(send->arguments[0], receiver, false);
+        if (member == nullptr) {
+            return types_.error();
+        }
+        addSend(send, SendKind::enumIs, selector, receiver, types_.boolType());
+        model_.sends[send->id].constant = member->ordinal;
+        model_.sends[send->id].enumInfo = receiver->enumInfo;
+        return types_.boolType();
     }
     if (isOrdinal(receiver) && selector == "to:") {
         check(send->arguments[0], nullptr);
@@ -1129,6 +1163,151 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
               "this 'case' doesn't cover every value of '" + typeName(subject) + "'" +
                   (list.empty() ? std::string() : " (missing: " + list + ")") + "; add the missing labels or an 'else'");
     }
+}
+
+// `Token number` naming a member without building a value: valid only as a case label and as
+// the argument of `is:`.
+const EnumMemberInfo* Analyzer::payloadEnumMember(const Node* node, const Type* enumType, bool caseLabel)
+{
+    const EnumInfo* info = enumType->enumInfo;
+    std::string where = caseLabel ? "a case label" : "the argument of 'is:'";
+    std::string example = "'" + info->name + " " + info->members.front().name + "'";
+    auto unary = nodeCast<UnarySend>(node);
+    if (unary == nullptr) {
+        const Type* type = check(node, nullptr);
+        if (type != types_.error()) {
+            error(node, caseLabel ? "sema.caseLabelNotConstant" : "sema.typeMismatch",
+                  where + " must name a member, such as " + example + ", without a payload");
+        }
+        return nullptr;
+    }
+    const Type* meta = check(unary->receiver, nullptr);
+    if (meta == types_.error()) {
+        return nullptr;
+    }
+    if (meta->kind != TypeKind::meta || canonical(meta->instance) != enumType) {
+        error(node, "sema.typeMismatch", where + " must name a member of '" + info->name + "', such as " + example);
+        return nullptr;
+    }
+    const EnumMemberInfo* member = info->member(unary->selector);
+    if (member == nullptr) {
+        error(unary->selectorRange, "sema.unknownMember", "'" + info->name + "' has no member '" + unary->selector + "'");
+        return nullptr;
+    }
+    addSend(unary, SendKind::enumMember, unary->selector, enumType, enumType);
+    model_.sends[unary->id].constant = member->ordinal;
+    model_.sends[unary->id].enumInfo = info;
+    remember(unary, enumType);
+    return member;
+}
+
+void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subject)
+{
+    const EnumInfo* info = subject->enumInfo;
+    std::vector<bool> covered(info->members.size(), false);
+    for (const Node* node : statement->entries) {
+        auto entry = nodeCast<CaseEntry>(node);
+        if (entry == nullptr) {
+            continue;
+        }
+        std::vector<CaseRange> ranges;
+        std::vector<const EnumMemberInfo*> labels;
+        bool labelFailed = false;
+        for (const Node* label : entry->labels) {
+            if (auto interval = nodeCast<KeywordSend>(label); interval != nullptr && interval->selector == "to:") {
+                check(interval->receiver, nullptr);
+                check(interval->arguments[0], nullptr);
+                error(label, "sema.notOrdinal", notOrdinalReason(info, "ranges of members"));
+                labelFailed = true;
+                continue;
+            }
+            const EnumMemberInfo* member = payloadEnumMember(label, subject, true);
+            if (member == nullptr) {
+                labelFailed = true;
+                continue;
+            }
+            if (covered[member->ordinal]) {
+                error(label, "sema.overlappingCaseLabels", "this case label overlaps an earlier one");
+                continue;
+            }
+            covered[member->ordinal] = true;
+            ranges.push_back({member->ordinal, member->ordinal});
+            labels.push_back(member);
+        }
+        model_.caseRanges[entry->id] = ranges;
+        auto body = nodeCast<BlockLiteral>(entry->body);
+        if (body != nullptr) {
+            beginBranch();
+            pushScope();
+            if (!body->params.empty()) {
+                bindCasePayload(body, labelFailed ? std::vector<const EnumMemberInfo*>() : labels, info);
+            }
+            checkStatements(body->statements);
+            popScope();
+        }
+    }
+
+    std::string missing;
+    size_t missingCount = 0;
+    for (const EnumMemberInfo& member : info->members) {
+        if (!covered[member.ordinal]) {
+            if (++missingCount <= 5) {
+                missing += (missing.empty() ? "" : ", ") + member.name;
+            }
+        }
+    }
+    if (missingCount == 0) {
+        model_.exhaustiveCases.insert(statement->id);
+    }
+    if (statement->elseBody != nullptr) {
+        beginBranch();
+        checkGroup(statement->elseBody);
+    }
+    else if (missingCount != 0) {
+        error(statement, "sema.caseNotExhaustive",
+              "this 'case' doesn't cover every member of '" + info->name + "' (missing: " + missing + "); add the missing labels or an 'else'");
+    }
+}
+
+// `Token number: { [n] … }`: the entry's labels must all carry one payload type; `n` is a
+// read-only copy of it.
+void Analyzer::bindCasePayload(const BlockLiteral* body, const std::vector<const EnumMemberInfo*>& labels, const EnumInfo* info)
+{
+    auto param = static_cast<const BlockParam*>(body->params.front());
+    if (body->params.size() > 1) {
+        error(body->params[1], "sema.invalidCaseBinding", "a case entry binds at most one value, the member's payload");
+    }
+    const Type* payload = nullptr;
+    for (const EnumMemberInfo* member : labels) {
+        if (member->payload == nullptr) {
+            error(param, "sema.invalidCaseBinding",
+                  "'" + info->name + " " + member->name + "' carries no payload, so this entry can't bind one; give it its own entry");
+            payload = types_.error();
+            break;
+        }
+        if (payload != nullptr && canonical(payload) != canonical(member->payload)) {
+            error(param, "sema.invalidCaseBinding",
+                  "'" + info->name + " " + labels.front()->name + "' and '" + info->name + " " + member->name + "' carry different payloads ('" +
+                      typeName(payload) + "' and '" + typeName(member->payload) + "'), so this entry can't bind one; give each its own entry");
+            payload = types_.error();
+            break;
+        }
+        payload = member->payload;
+    }
+    if (payload == nullptr) {
+        payload = types_.error();
+    }
+    if (param->type != nullptr) {
+        const Type* declared = resolveType(param->type);
+        if (declared != types_.error() && payload != types_.error() && canonical(declared) != canonical(payload)) {
+            error(param, "sema.typeMismatch", "the payload is a '" + typeName(payload) + "'");
+        }
+    }
+    BlockInfo* block = newBlockInfo(body, true);
+    LocalInfo* local = declareLocal(param->name, payload, param, param->range);
+    local->readOnly = true;
+    block->params.push_back(local);
+    model_.localRefs[param->id] = local;
 }
 
 }

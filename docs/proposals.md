@@ -311,7 +311,7 @@ The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 
 ### 3.10 Build steps
 1. **P13-01** Declaration, construction, the non-ordinal rule, layout and `meta`, `.bobi`; plain-data payloads. **[Built 2026-12-09]**, with the recursion check moved up from step 4 so layout can't loop.
-2. **P13-02** `case` with binding, exhaustiveness and the multi-label rule; `is:` and the payload queries.
+2. **P13-02** `case` with binding, exhaustiveness and the multi-label rule; `is:` and the payload queries. **[Built 2026-12-09]**, with `sema.memberNameClash`.
 3. **P13-03** Managed payloads: copy and destroy by tag, containers, optionals, class fields; the transitive record, sharing and C rules; defaults and required fields.
 4. **P13-04** `=` / `<>`, `printString` and interpolation, `name`, recursion check, `extends`.
 5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary.

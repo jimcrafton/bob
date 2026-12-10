@@ -1547,6 +1547,15 @@ void Generator::emitCase(const CaseStmt* statement)
     const Type* type = model_.typeOf(statement->subject);
     llvm::Value* subject = emitAs(statement->subject, type);
     bool isSigned = type->isSigned;
+    // A payload enum is matched on its tag; the payload is read from a copy when an entry binds it.
+    llvm::StructType* payloadLayout = nullptr;
+    llvm::Value* payloadSlot = nullptr;
+    if (sema::isPayloadEnum(sema::canonical(type))) {
+        payloadLayout = llvm::cast<llvm::StructType>(subject->getType());
+        payloadSlot = spill(subject, "case.subject");
+        subject = builder_.CreateExtractValue(subject, {0});
+        isSigned = false;
+    }
     llvm::Type* llvmSubject = subject->getType();
     llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "case.end", function_);
 
@@ -1574,9 +1583,23 @@ void Generator::emitCase(const CaseStmt* statement)
         builder_.CreateCondBr(matches, bodyBlock, next);
         builder_.SetInsertPoint(bodyBlock);
         auto body = static_cast<const BlockLiteral*>(entry->body);
+        const sema::BlockInfo* block = payloadSlot != nullptr ? model_.blockOf(body) : nullptr;
+        const sema::LocalInfo* bound = block != nullptr && !block->params.empty() ? block->params[0] : nullptr;
+        if (bound != nullptr) {
+            llvm::Value* payload = builder_.CreateLoad(llvmType(bound->type), builder_.CreateStructGEP(payloadLayout, payloadSlot, 1));
+            if (!isStackOnly(bound)) {
+                retainValue(payload, bound->type);
+            }
+            storeLocal(bound, payload);
+        }
         size_t mark = temporaries_.size();
         emitStatements(body->statements);
         flushTemporaries(mark);
+        if (bound != nullptr && !bound->captured && !isStackOnly(bound) && sema::needsCleanup(bound->type) && !blockTerminated()) {
+            llvm::Value* slot = addressOf(bound);
+            releaseValue(builder_.CreateLoad(llvmType(bound->type), slot), bound->type);
+            builder_.CreateStore(llvm::Constant::getNullValue(llvmType(bound->type)), slot);
+        }
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }

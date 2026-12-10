@@ -2224,7 +2224,11 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             remember(identifier, local->type);
             if (local->readOnly) {
                 error(identifier, "sema.assignToReadOnly",
-                      "'" + identifier->name + "' is " + (local->isParameter ? "a parameter" : "a loop variable") + " and can't be assigned");
+                      "'" + identifier->name + "' is " +
+                          (local->isParameter                       ? "a parameter"
+                           : nodeCast<BlockParam>(local->decl) != nullptr ? "a block parameter"
+                                                                         : "a loop variable") +
+                          " and can't be assigned");
             }
             const Type* valueType = check(assignment->value, local->type);
             requireAssignable(assignment->value, valueType, local->type, "assign");
@@ -2498,6 +2502,10 @@ void Analyzer::checkFor(const ForStmt* statement)
 void Analyzer::checkCase(const CaseStmt* statement)
 {
     const Type* subject = check(statement->subject, nullptr);
+    if (isPayloadEnum(canonical(subject))) {
+        checkPayloadEnumCase(statement, canonical(subject));
+        return;
+    }
     if (isOrdinal(subject) || isSubrange(subject)) {
         checkEnumCase(statement, subject);
         return;
