@@ -4,19 +4,23 @@
 #   bobimport win32.bobimport     (win32.bob, and user32.def, gdi32.def, kernel32.def)
 #   bobc win32.bob                (win32.lib, win32.bobi, and an import library per .def)
 #   bobc --subsystem=windows hello.bob   (a GUI program; links what win32's interface lists)
+#
+# Exit codes: 0 painted, 1 closed without painting, 2 class not registered, 3 no window,
+# 4 the message loop failed.
 program hello, 1.0.0
 import win32;
 {
     extends hello {
         # ASCII text into a NUL-terminated UTF-16 buffer, for the one string a record holds
         # (WNDCLASSEXW's class name must outlive the call). Arguments are plain strings.
-        @[static, unsafe] msg wide: text:string into: target:[pointer to: uint16] {
+        @[static] msg wide: text:string into: target:[slice of: uint16] {
             i := 0;
             for b in text bytes {
-                (target advancedBy: i) contents: b asUInt16;
+                check that: b < 128 because: "the class name is ASCII";
+                target at: i put: b asUInt16;
                 i := i + 1;
             }
-            (target advancedBy: i) contents: 0u16;
+            target at: i put: 0u16;
         }
 
         @[static, unsafe] msg paint: window:HWND? -> int64 {
@@ -32,13 +36,13 @@ import win32;
 
         @[static] msg main: args:array -> int32 {
             nameBuffer: array of: uint16 by: [0 to: 63];
-            messages := 0;
+            painted := false;
             @[unsafe] {
                 className: pointer to: uint16 := (nameBuffer address) asPointer;
-                hello wide: "BobHello" into: className;
+                hello wide: "BobHello" into: (className slice: nameBuffer count);
                 instance := Kernel32 GetModuleHandleW: nil;
                 windowClass: WNDCLASSEXW;
-                windowClass.cbSize := 80;
+                windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
                 windowClass.style := CS_HREDRAW or CS_VREDRAW;
                 # The window procedure is a bob block that captures nothing (a C function pointer).
                 windowClass.lpfnWndProc := { [window, message, wParam, lParam]
@@ -51,18 +55,31 @@ import win32;
                 };
                 windowClass.hInstance := instance;
                 windowClass.lpszClassName := className;
-                User32 RegisterClassExW: windowClass address;
-                User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello from bob"
+                # With no window there's no WM_DESTROY, so nothing would end the message loop.
+                if (User32 RegisterClassExW: windowClass address) = 0 {
+                    return 2;
+                }
+                window := User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello from bob"
                     style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 480 height: 200
                     wndParent: nil menu: nil instance: instance param: 0;
+                if window = nil {
+                    return 3;
+                }
                 message: MSG;
-                while (User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0) > 0 {
+                got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                while got > 0 {
+                    if message.message = WM_PAINT {
+                        painted := true;
+                    }
                     User32 TranslateMessage: message address;
                     User32 DispatchMessageW: message address;
-                    messages := messages + 1;
+                    got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                }
+                if got < 0 {
+                    return 4;
                 }
             }
-            return (messages > 0) ifTrue: { 0 } ifFalse: { 1 };
+            return painted ifTrue: { 0 } ifFalse: { 1 };
         }
     }
 }

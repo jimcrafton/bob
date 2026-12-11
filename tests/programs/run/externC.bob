@@ -7,6 +7,10 @@ program externC, 0.1.0
     record Triple { a: int32; b: int32; c: int32; }
     type Combine := cFunction { int32, int32 -> int32 };
 
+    # STD_ERROR_HANDLE is (DWORD)-12; GetStdHandle answers INVALID_HANDLE_VALUE, (HANDLE)-1, on failure.
+    @[constant] stdErrorHandle: uint32 := 0xFFFFFFF4;
+    @[constant] invalidHandle: uint64 := 0xFFFFFFFFFFFFFFFF;
+
     # Real C: kernel32 (through the runtime's import library) and bobrt's C runtime.
     class Kernel {
         @[extern: "C"] msg GetStdHandle: which:uint32 -> uintptr;
@@ -48,16 +52,19 @@ program externC, 0.1.0
                 check that: (buffer at: 3) = 7;
                 check that: (LibC memcmp: p b: q count: 4) > 0;
 
-                text: array of: uint8 by: [0 to: 5];
+                message := "bob->C";
+                text: array of: uint8 by: [0 to: 15];
                 i := 0;
-                for b in "bob->C" bytes {
+                for b in message bytes {
                     text at: i put: b;
                     i := i + 1;
                 }
+                length := message bytes count asUInt32;
                 written: uint32 := 0;
-                stderr := Kernel GetStdHandle: 4294967284;
-                ok := Kernel WriteFile: stderr bytes: text address asPointer count: 6 written: written address overlapped: nil;
-                check that: ok <> 0 and written = 6;
+                stderr := Kernel GetStdHandle: stdErrorHandle;
+                check that: stderr <> 0 and stderr <> invalidHandle;
+                ok := Kernel WriteFile: stderr bytes: text address asPointer count: length written: written address overlapped: nil;
+                check that: ok <> 0 and written = length;
             }
 
             # A C function held in an optional, compared with nil and unwrapped.

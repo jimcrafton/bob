@@ -38,7 +38,7 @@ void Analyzer::declareEnum(const EnumDecl* decl)
         return;
     }
     for (const Attribute* attribute : decl->attributes) {
-        unsupported(attribute, "the enum attribute '@[" + attribute->name + "]'", "a later phase");
+        misplacedAttribute(attribute, "the enum attribute '@[" + attribute->name + "]'");
     }
     auto info = std::make_unique<EnumInfo>();
     info->name = decl->name;

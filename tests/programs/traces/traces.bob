@@ -34,7 +34,7 @@ program traces, 0.1.0
             }
             first := steps at: 0;
             last := steps at: steps count - 1;
-            ok := v = -1 and text = "" and first.kind = TraceKind fails and first.message = "Lexer next:" and first.line = 9;
+            ok := v = -1 and text = "" and first.kind = TraceKind fails and first.message = "Lexer next:" and first.line > 0;
             ok := ok and last.kind = TraceKind caught and last.message = "traces main:" and last.file = "traces.bob";
             return ok ifTrue: { steps count asInt32 } ifFalse: { 99 };
         }

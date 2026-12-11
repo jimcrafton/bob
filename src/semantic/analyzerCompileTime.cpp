@@ -102,7 +102,7 @@ void Analyzer::declareConstant(const Node* declaration)
     }
     for (const Attribute* attribute : declaration->attributes) {
         if (attribute->name != "constant" || attribute->value != nullptr) {
-            unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a constant", "a later phase");
+            misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a constant");
         }
     }
     auto item = std::make_unique<CompileTimeItem>();

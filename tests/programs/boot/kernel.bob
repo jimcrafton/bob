@@ -14,6 +14,26 @@ import pluginApi;
     @[constant] bootMagic: uint64 := 0xB0B0B007;
     @[constant] timerVector: uint64 := 32;
     @[constant] ticksWanted: uint64 := 5;
+    @[constant] pageSize: uint64 := 4096;
+
+    # An IDT of 256 16-byte gates, in the scratch page the loader set aside.
+    @[constant] idtGates: uint64 := 256;
+    @[constant] gateSize: uint64 := 16;
+
+    # EfiConventionalMemory, in a memory descriptor's kind.
+    @[constant] conventionalMemory: uint32 := 7;
+
+    # IA32_APIC_BASE, and the local APIC's registers (offsets from its base).
+    @[constant] apicBaseMsr: uint32 := 0x1B;
+    @[constant] apicEndOfInterrupt: uint64 := 0xB0;
+    @[constant] apicSpurious: uint64 := 0xF0;
+    @[constant] apicTimerVector: uint64 := 0x320;
+    @[constant] apicTimerCount: uint64 := 0x380;
+    @[constant] apicTimerDivide: uint64 := 0x3E0;
+
+    # The legacy PICs' data ports, where their interrupt masks live.
+    @[constant] pic1Data: uint16 := 0x21;
+    @[constant] pic2Data: uint16 := 0xA1;
 
     record BootInfo {
         magic: uint64;
@@ -54,30 +74,34 @@ import pluginApi;
     }
 
     # The local APIC, at the address its MSR reports (the firmware left memory identity-mapped).
+    # The base is read once; every register access takes it.
     class Apic {
+        # Bits 12 up to the processor's physical-address width (CPUID 0x80000008) are the base.
         @[static, unsafe] msg base -> uint64 {
-            return (Cpu readMsr: 0x1B) and 0xFFFFF000;
+            width := ((Cpu cpuid: 0x80000008).eax and 0xFF) asUInt64;
+            mask := ((1u64 shl width) - 1) - (pageSize - 1);
+            return (Cpu readMsr: apicBaseMsr) and mask;
         }
 
-        @[static, unsafe] msg at: offset:uint64 put: value:uint32 {
-            register: volatilePointer to: uint32 := (Apic base + offset) asPointer;
+        @[static, unsafe] msg at: base:uint64 offset:uint64 put: value:uint32 {
+            register: volatilePointer to: uint32 := (base + offset) asPointer;
             register contents: value;
         }
 
         # One-shot or periodic: the timer counts down from `count` (divided by 16).
-        @[static, unsafe] msg startTimer: count:uint32 {
-            Apic at: 0xF0 put: 0x1FF;                              # enable, spurious vector 0xFF
-            Apic at: 0x3E0 put: 3;                                 # divide by 16
-            Apic at: 0x320 put: timerVector asUInt32 or 0x20000;   # periodic, on our vector
-            Apic at: 0x380 put: count;
+        @[static, unsafe] msg startTimer: count:uint32 at: base:uint64 {
+            Apic at: base offset: apicSpurious put: 0x1FF;                              # enable, spurious vector 0xFF
+            Apic at: base offset: apicTimerDivide put: 3;                               # divide by 16
+            Apic at: base offset: apicTimerVector put: timerVector asUInt32 or 0x20000; # periodic, on our vector
+            Apic at: base offset: apicTimerCount put: count;
         }
 
-        @[static, unsafe] msg stopTimer {
-            Apic at: 0x320 put: 0x10000;                           # masked
+        @[static, unsafe] msg stopTimerAt: base:uint64 {
+            Apic at: base offset: apicTimerVector put: 0x10000;                         # masked
         }
 
-        @[static, unsafe] msg endOfInterrupt {
-            Apic at: 0xB0 put: 0;
+        @[static, unsafe] msg endOfInterruptAt: base:uint64 {
+            Apic at: base offset: apicEndOfInterrupt put: 0;
         }
     }
 
@@ -86,6 +110,7 @@ import pluginApi;
         public { reported: uint64 := 0; }
         private {
             @[atomic] ticks: uint64 := 0;
+            @[atomic] apicBase: uint64 := 0;
             @[spinLock] last: Ticks;
         }
 
@@ -96,7 +121,16 @@ import pluginApi;
                 t.lastStamp := Cpu timestamp;
             };
             self report;
-            Apic endOfInterrupt;
+            Apic endOfInterruptAt: apicBase;
+        }
+
+        @[unsafe] msg start: count:uint32 at: base:uint64 {
+            apicBase := base;
+            Apic startTimer: count at: base;
+        }
+
+        @[unsafe] msg stop {
+            Apic stopTimerAt: apicBase;
         }
 
         # Runs from the main loop, with interrupts on: it may allocate and print.
@@ -131,7 +165,7 @@ import pluginApi;
             selector := Cpu codeSegment;
             low := (handler and 0xFFFF) or (selector shl 16) or (0x8Eu64 shl 40) or (((handler shr 16) and 0xFFFF) shl 48);
             high := handler shr 32;
-            gate: pointer to: uint64 := (idt + vector * 16) asPointer;
+            gate: pointer to: uint64 := (idt + vector * gateSize) asPointer;
             gate contents: low;
             (gate advancedBy: 1) contents: high;
         }
@@ -141,10 +175,10 @@ import pluginApi;
         @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
-            if start + count * 4096 > heapBase + heapPages * 4096 {
+            if start + count * pageSize > heapBase + heapPages * pageSize {
                 return nil;
             }
-            next contents: start + count * 4096;
+            next contents: start + count * pageSize;
             return start asPointer;
         }
 
@@ -173,9 +207,12 @@ import pluginApi;
             }
             results := "";
             for i in 0 to: info.moduleCount asInt64 - 1 {
-                module: pointer to: Module := (info.modules + i asUInt64 * 16) asPointer;
+                module: pointer to: Module := (info.modules + i asUInt64 * Module meta size asUInt64) asPointer;
                 bytes: pointer to: uint8 := module.base asPointer;
-                library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e] return 7; };
+                library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e]
+                    Serial send: "kernel: module \(i) didn't load: \(e)\n";
+                    return 7;
+                };
                 for c in library classesImplementing: Plugin {
                     plugin: Plugin := c new;
                     first := plugin run: 21;
@@ -192,27 +229,35 @@ import pluginApi;
             next contents: heapBase + 4096;
             failures: uint32 := 0;
 
+            # With the wrong magic every other field is a wild pointer: stop at once.
             info: pointer to: BootInfo := infoAddress asPointer;
-            failures := failures + (self check: info.magic = bootMagic and info.heapBase = heapBase id: 1);
+            if info.magic <> bootMagic or info.heapBase <> heapBase {
+                Serial send: "kernel: bad BootInfo, stopping\n";
+                Faults stop: 0x101;
+            }
             Serial send: "kernel: started at " + info.kernelBase printString + ", no firmware underneath\n";
 
             # Usable memory (EfiConventionalMemory) from the loader's map.
             usable: uint64 := 0;
-            count := info.mapSize / info.descriptorSize;
+            count: uint64 := 0;
+            if info.descriptorSize >= MemoryDescriptor meta size asUInt64 {
+                count := info.mapSize / info.descriptorSize;
+            }
+            failures := failures + (self check: count > 0 id: 1);
             for i in 0 to: count asInt64 - 1 {
                 descriptor: pointer to: MemoryDescriptor := (info.memoryMap + i asUInt64 * info.descriptorSize) asPointer;
-                if descriptor.kind = 7 {
+                if descriptor.kind = conventionalMemory {
                     usable := usable + descriptor.pages;
                 }
             }
-            Serial send: "kernel: " + (usable * 4096 / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
+            Serial send: "kernel: " + (usable * pageSize / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
             failures := failures + (self check: usable > 1024 id: 2);
             failures := failures + (self loadModules: info);
 
             # Our own IDT, in the scratch page the loader set aside.
             Cpu disableInterrupts;
             idt := info.scratch;
-            for i in 0 to: 511 {
+            for i in 0 to: (idtGates * gateSize / 8) asInt64 - 1 {
                 entry: pointer to: uint64 := (idt + i asUInt64 * 8) asPointer;
                 entry contents: 0;
             }
@@ -221,14 +266,14 @@ import pluginApi;
             Idt at: idt vector: 8 handler: (Faults interruptEntry: "double");
             Idt at: idt vector: 13 handler: (Faults interruptEntry: "protection");
             Idt at: idt vector: 14 handler: (Faults interruptEntry: "page");
-            Cpu loadIdt: idt limit: 4095;
+            Cpu loadIdt: idt limit: (idtGates * gateSize - 1) asUInt16;
 
             # No legacy PIC: mask every line, and use the local APIC's timer.
-            pic1: port of: uint8 := 0x21 asPort;
-            pic2: port of: uint8 := 0xA1 asPort;
+            pic1: port of: uint8 := pic1Data asPort;
+            pic2: port of: uint8 := pic2Data asPort;
             pic1 contents: 0xFF;
             pic2 contents: 0xFF;
-            Apic startTimer: 100000;
+            timer start: 100000 at: Apic base;
             Cpu enableInterrupts;
             Serial send: "kernel: timer on, interrupts enabled\n";
 
@@ -239,7 +284,7 @@ import pluginApi;
                 ran := ran + Interrupts runDeferred;
             }
             Cpu disableInterrupts;
-            Apic stopTimer;
+            timer stop;
             ran := ran + Interrupts runDeferred;
 
             failures := failures + (self check: timer count >= ticksWanted id: 3);

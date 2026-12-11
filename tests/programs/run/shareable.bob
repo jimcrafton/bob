@@ -47,12 +47,14 @@ program shareable, 0.1.0
 
         @[static] msg main: args:array -> int32 {
             c: Counter;
+            workers: int64 := 8;
+            bumpsEach: int64 := 20000;
             Tasks run: { [group]
-                for i in 1 to: 8 {
-                    group start: { self hammer: c times: 20000; };
+                for i in 1 to: workers {
+                    group start: { self hammer: c times: bumpsEach; };
                 }
             };
-            check that: c total = 160000;
+            check that: c total = workers * bumpsEach;
 
             # Plain and @[async] sends share one order on the object.
             for i in 1 to: 200 {
@@ -62,35 +64,38 @@ program shareable, 0.1.0
             check that: c inOrder;
 
             t := c later;
-            check that: t wait = 320000;
+            check that: t wait = workers * bumpsEach * 2;
 
-            # Overrides and inherited messages all take the turn.
+            # Overrides and inherited messages all take the turn. Tally's bumpBy: adds ten times n.
             tally := Tally total: 0;
+            tallyWorkers: int64 := 4;
+            roundsEach: int64 := 1000;
             Tasks run: { [group]
-                for i in 1 to: 4 {
-                    group start: { for j in 1 to: 1000 { tally bumpBy: 1; tally bump; } };
+                for i in 1 to: tallyWorkers {
+                    group start: { for j in 1 to: roundsEach { tally bumpBy: 1; tally bump; } };
                 }
             };
-            check that: tally total = 44000;
+            check that: tally total = tallyWorkers * roundsEach * (10 + 1);
 
             # Through a protocol the object still takes its turn.
             box := Box sum: 0;
             sink: Sink := box;
+            takesEach: int64 := 5000;
             Tasks run: { [group]
-                for i in 1 to: 4 {
-                    group start: { for j in 1 to: 5000 { box take: 1; } };
+                for i in 1 to: tallyWorkers {
+                    group start: { for j in 1 to: takesEach { box take: 1; } };
                 }
-                for j in 1 to: 5000 {
+                for j in 1 to: takesEach {
                     sink take: 1;
                 }
             };
-            check that: box sum = 25000;
+            check that: box sum = (tallyWorkers + 1) * takesEach;
 
             # A copy is a new object, with a turn of its own.
             other := c copy;
             other bump;
-            check that: other total = 160001;
-            check that: c total = 160000;
+            check that: other total = workers * bumpsEach + 1;
+            check that: c total = workers * bumpsEach;
             return 0;
         }
     }

@@ -71,6 +71,22 @@ program asyncFailures, 0.1.0
             }
         }
 
+        # When the first wait fails, the second task is never waited on: the section returns
+        # at once and the task runs on, orphaned, released with its Task when it ends. (Tasks
+        # aren't cancelled.) `gate` holds it until the caller has moved on, so waiting on it
+        # here would block forever; `finished` tells the caller it has ended.
+        @[static] msg orphan: gate:Semaphore finished:Semaphore -> int32 {
+            x := self digit: -1;
+            y := {
+                gate acquire;
+                finished release;
+                "made after the caller left"
+            } start;
+            return x wait + (y wait bytes count) asInt32;
+
+            error { [e] return -1; }
+        }
+
         # Passes the failure on: this message fails in turn.
         @[static] msg strict: n:int32 -> int32 {
             return (self digit: n) wait;
@@ -131,7 +147,18 @@ program asyncFailures, 0.1.0
             first := account withdraw: 20;
             second := account withdraw: 100;
             check that: (first wait ifFailed: { -1 }) = 30;
-            check that: (second wait ifFailed: { [e] e bytes count }) = 38;
+            reason := "";
+            check that: (second wait ifFailed: { [e]
+                reason := e;
+                -1
+            }) = -1;
+            check that: reason = "insufficient funds for this withdrawal";
+
+            gate := Semaphore count: 0;
+            finished := Semaphore count: 0;
+            check that: (self orphan: gate finished: finished) = -1 because: "the section didn't wait for the orphaned task";
+            gate release;
+            finished acquire;
 
             # Stored and never waited on: its error is released with the task.
             many: array of: [Task of: int32 fails: ParseError];

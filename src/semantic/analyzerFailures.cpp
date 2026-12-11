@@ -383,7 +383,7 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
     else {
         const Type* value = checkBlockValue(literal->statements, result, false);
         remember(literal, value);
-        if (!alwaysReturns(literal->statements)) {
+        if (!alwaysReturns(literal->statements, true)) {
             requireAssignable(argument, value, result, "produce");
         }
     }

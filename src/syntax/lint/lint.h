@@ -35,4 +35,7 @@ std::string applyEdits(std::string_view text, std::vector<Edit> edits);
 // Where an attribute goes in the canonical order (lower first); unknown names rank last.
 int attributeRank(std::string_view name);
 
+// Whether bob reads an attribute of this name anywhere (the canonical order lists them all).
+bool isKnownAttribute(std::string_view name);
+
 }

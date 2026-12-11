@@ -69,12 +69,17 @@ program tasks, 0.1.0
             word := { "sev" + "en" } start;
             check that: p.a = 7 and p.b = 8 and word wait = "seven";
 
-            # Timeouts: a long task isn't done after no time at all, then is.
-            slow := { self sumTo: 300000000 } start;
+            # Timeouts: a task held at a semaphore isn't done until it's let go, then is.
+            gate := Semaphore count: 0;
+            slow := {
+                gate acquire;
+                self sumTo: 1000
+            } start;
             early := slow wait: 0 nanoseconds;
             check that: early = nil;
             fallback := slow wait: 1 nanoseconds ifTimedOut: { -1 };
             check that: fallback = -1;
+            gate release;
             late := slow wait: 60 seconds ifTimedOut: { -2 };
             check that: late >= 0 and (slow wait: 0 nanoseconds) <> nil;
 

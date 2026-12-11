@@ -35,7 +35,8 @@ program taskGroups, 0.1.0
                 b := group start: { self sumTo: 2000 };
                 a wait + b wait
             };
-            check that: total = 500500 + 2001000;
+            # 1 + … + n = n (n + 1) / 2
+            check that: total = 1000 * 1001 / 2 + 2000 * 2001 / 2;
 
             # Fan out; when the block ends every task is done, without waiting on each.
             jobs: array of: [Task of: int64];

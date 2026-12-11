@@ -95,6 +95,14 @@ TEST_F(EndToEnd, HelloWritesToStdout)
     EXPECT_EQ(result.stdOut, "hello from bob\n");
 }
 
+// Known bug (proposals-classes.md 2.5), pinned so it stays visible: enable with P24-03.
+TEST_F(EndToEnd, DISABLED_AccessorShadowedBySubclassMessage)
+{
+    RunResult result = compileAndRun("pending/accessorShadowing.bob");
+    EXPECT_EQ(result.exitCode, 0);
+    EXPECT_EQ(result.stdOut, "dog dog\n");
+}
+
 TEST_F(EndToEnd, ExitCodeIsReturnedFromMain)
 {
     RunResult result = compileAndRun("exitCode.ll");

@@ -93,7 +93,8 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 - **API:**
   - `lint::lintUnit(parsed, text)` returns `Finding`s: `code`, `range`, `message`, and the `Edit`s that fix it (empty when a comment sits inside the span, so nothing is moved past it);
   - `lint::applyEdits(text, edits)` applies them and keeps everything else byte for byte, line endings included;
-  - `lint::attributeRank(name)` gives an attribute's place in the canonical order.
+  - `lint::attributeRank(name)` gives an attribute's place in the canonical order;
+  - `lint::isKnownAttribute(name)` says whether bob reads it anywhere. The analyzer reports any other name as `sema.unknownAttribute`.
 - **`bobc --lint`** reports the findings as warnings and goes on compiling. **`bobc --lint=fix`** rewrites the file and stops. A file with syntax errors isn't linted.
 - The repository's `.bob` programs are kept clean with `--lint=fix`. `tests/programs/syntax`, the parser's corpus, is left as written.
 
@@ -104,13 +105,13 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `static compiletime constant async interrupt deferred protocol default private shareable opaque alias`;
-2. C: `extern symbol strings variadic links`;
+1. role: `interface depends reflector` (an interface's header) `static compiletime constant async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
 5. checking and compiling: `keeps fails abiFails contract contractFrame reflect overflow contracts unsafe`.
 
-Unknown names go last, in the order written.
+Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 
 ## Semantic model (bobSemantic)
 `bobSemantic` (`src/semantic`, no LLVM) adds name resolution and types on top of the tree. `bob::sema::analyze(unit, model, diagnostics)` fills a `SemanticModel` whose results are keyed by node id (`expressionTypes`, `localRefs`, `sends` (including the dispatch tier and target of every message send), `fieldRefs`, `selfFieldRefs`, `caseRanges`, `blocks` with each block's captures). `classes` holds every class and protocol with its fields, methods, vtable layout and subclasses. `sema::explainDispatch()` renders the per-send dispatch report behind `bobc --explain-dispatch`. `sema::integerRange()` (`ranges.h`) gives the values an integer expression can have, as code generation uses it to leave out checks that can't fail (docs/semantics.md "Proven ranges"). A language server can answer "what type is this?" or "where is this declared?" without the compiler. Details are in `docs/semantics.md`. Semantic diagnostic codes start with `sema.`: for example `sema.undeclared`, `sema.typeMismatch`, `sema.literalOutOfRange`, `sema.missingReturn`, `sema.unknownMessage`, `sema.notInterpolatable`, `sema.unsupported` (a planned feature, with its phase in the message).

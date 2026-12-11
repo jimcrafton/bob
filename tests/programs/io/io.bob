@@ -2,6 +2,9 @@
 # "first\r\nsecond\n\nlast" (no final newline) on standard input.
 program io, 0.1.0
 {
+    # 2023-11-14, in nanoseconds since 1970: any real wall clock is later.
+    @[constant] someTimeIn2023: int64 := 1700000000000000000;
+
     extends io {
         @[static] msg check: ok:bool id:int32 -> int32 {
             return ok ifTrue: { 0 } ifFalse: { id };
@@ -11,6 +14,14 @@ program io, 0.1.0
         @[static] msg openAndDrop: path:string -> bool {
             f := File open: path mode: FileMode write;
             return f isOpen;
+            error { return false; }
+        }
+
+        # A File held in a local is closed when a later send fails into the section.
+        @[static] msg holdThenFail: path:string -> bool {
+            f := File open: path mode: FileMode write;
+            text := File readText: path + ".missing";
+            return f isOpen and text bytes count > 0;
             error { return false; }
         }
 
@@ -103,6 +114,8 @@ program io, 0.1.0
             failures := failures + (self check: denied = IoError accessDenied id: 15);
             keep close;
             failures := failures + (self check: (self openAndDrop: locked) id: 16);
+            held := dir + "\\held.txt";
+            failures := failures + (self check: (self holdThenFail: held) not and (self openAndDrop: held) id: 20);
 
             # A failure passed on through an error section.
             copied := dir + "\\copy.txt";
@@ -121,7 +134,7 @@ program io, 0.1.0
             };
             t1 := Clock nanoseconds;
             failures := failures + (self check: t1 >= t0 and spent >= 0 and spent <= t1 - t0 id: 17);
-            failures := failures + (self check: Clock wallNanoseconds > 1700000000000000000 id: 18);
+            failures := failures + (self check: Clock wallNanoseconds > someTimeIn2023 id: 18);
             return failures;
         }
     }

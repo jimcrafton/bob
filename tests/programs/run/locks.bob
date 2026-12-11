@@ -73,29 +73,32 @@ program locks, 0.1.0
 
         @[static] msg main: args:array -> int32 {
             stats: Stats;
+            workers: int64 := 8;
+            hitsEach: int64 := 20000;
+            applesEach: int64 := 1000;
 
             # Atomic counting from many tasks at once loses nothing.
             Tasks run: { [group]
-                for i in 1 to: 8 {
+                for i in 1 to: workers {
                     group start: {
-                        for k in 1 to: 20000 {
+                        for k in 1 to: hitsEach {
                             stats hit;
                         }
                     };
                 }
             };
-            check that: stats hits = 160000;
+            check that: stats hits = workers * hitsEach;
 
             # Through the public accessor, from outside: still one atomic step.
             now := stats hits add: 5;
-            check that: now = 160005 and stats hits = 160005;
+            check that: now = workers * hitsEach + 5 and stats hits = workers * hitsEach + 5;
 
             # A mutex record and a mutex table, changed by many tasks.
             words := ["ant", "bee", "cat", "ant"];
             Tasks run: { [group]
-                for i in 1 to: 8 {
+                for i in 1 to: workers {
                     group start: {
-                        for k in 1 to: 1000 {
+                        for k in 1 to: applesEach {
                             stats addApples: 1;
                         }
                         for w in words {
@@ -104,8 +107,8 @@ program locks, 0.1.0
                     };
                 }
             };
-            check that: stats apples = 8000;
-            check that: (stats seen: "ant") = 16 and (stats seen: "cat") = 8 and (stats seen: "dog") = 0;
+            check that: stats apples = workers * applesEach;
+            check that: (stats seen: "ant") = workers * 2 and (stats seen: "cat") = workers and (stats seen: "dog") = 0;
 
             # waitUntil:then: — a consumer waits for values a producer pushes later.
             consumer := {
@@ -159,7 +162,7 @@ program locks, 0.1.0
             # copy: the atomics and the mutex values come across; later changes don't.
             twin := stats copy;
             twin addApples: 1;
-            check that: twin apples = 8001 and stats apples = 8000 and twin hits = 160005;
+            check that: twin apples = workers * applesEach + 1 and stats apples = workers * applesEach and twin hits = workers * hitsEach + 5;
             return 0;
         }
     }

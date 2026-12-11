@@ -93,6 +93,8 @@ private:
     {
         error(node, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
     }
+    // A known attribute where it isn't taken; an unknown name is sema.unknownAttribute instead.
+    void misplacedAttribute(const Attribute* attribute, const std::string& what);
 
     void collect(const Unit* unit);
     void declareRecord(const RecordDecl* decl);
@@ -137,6 +139,8 @@ private:
     void declareParams(MessageInfo* message, const MessageDecl* decl);
     void completeClasses();
     void completeClass(ClassInfo* info);
+    bool protocolExtends(const ClassInfo* protocol, const ClassInfo* base) const;
+    void checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen);
     // Construction (analyzerConstruction.cpp).
     MessageInfo* declareInit(ClassInfo* info, const MessageDecl* decl, bool isStatic);
     void addCopyMessage(ClassInfo* info);
@@ -422,8 +426,10 @@ private:
     bool rootsAtObjectField(const Node* node) const;
     bool isTypeName(const std::string& name) const;
 
-    bool alwaysReturns(const std::vector<Node*>& statements) const;
-    bool alwaysReturns(const Node* statement) const;
+    // With orLeavesLoop, `break` and `continue` count too: an inlined `ifFailed:` handler
+    // ending in one never produces a value.
+    bool alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop = false) const;
+    bool alwaysReturns(const Node* statement, bool orLeavesLoop = false) const;
     bool breaksOut(const Node* node, int depth) const;
 
     OverflowMode overflow() const { return overflow_.empty() ? OverflowMode::trap : overflow_.back(); }

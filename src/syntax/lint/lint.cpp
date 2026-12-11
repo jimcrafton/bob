@@ -16,8 +16,8 @@ namespace {
 // declaration is, then C interop, storage and locks, layout, and last the switches
 // that change how its code is checked or compiled.
 constexpr std::string_view canonicalOrder[] = {
-    "static", "compiletime", "constant", "async", "interrupt", "deferred", "protocol", "default", "private", "shareable",
-    "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
+    "interface", "depends", "reflector", "static", "compiletime", "constant", "async", "interrupt", "deferred", "protocol", "default", "private",
+    "shareable", "extensionsInside", "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "dll", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
     "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "reflect",
     "overflow", "contracts", "unsafe",
 };
@@ -216,6 +216,11 @@ int attributeRank(std::string_view name)
         }
     }
     return static_cast<int>(std::size(canonicalOrder));
+}
+
+bool isKnownAttribute(std::string_view name)
+{
+    return attributeRank(name) < static_cast<int>(std::size(canonicalOrder));
 }
 
 std::vector<Finding> lintUnit(const parser::ParsedUnit& parsed, std::string_view text)

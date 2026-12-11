@@ -56,6 +56,53 @@ const bob::sema::LocalInfo* localNamed(const Analyzed& analyzed, const std::stri
 
 }
 
+// Two protocols supplying a default for one selector (proposals-classes.md 1.6): unrelated
+// ones clash and the class must choose; a refining protocol's default wins over its base's.
+TEST(Semantic, ProtocolDefaultsClashUnlessOneRefinesTheOther)
+{
+    const char* unrelated = "@[protocol] class A { msg m -> int32 { return 1; } }\n"
+                            "@[protocol] class B { msg m -> int32 { return 2; } }\n";
+    auto clash = analyzeMain("return 0;", "", std::string(unrelated) + "class C implements A, B { }\n");
+    EXPECT_TRUE(clash->hasCode("sema.conflictingDefaults")) << clash->text();
+    EXPECT_NE(clash->text().find("'C' gets a default 'm' from both"), std::string::npos) << clash->text();
+
+    auto chosen = analyzeMain("return 0;", "", std::string(unrelated) + "class C implements A, B { msg m -> int32 { return 3; } }\n");
+    EXPECT_EQ(chosen->diagnostics.errorCount(), 0u) << chosen->text();
+
+    auto differentTypes = analyzeMain("return 0;", "",
+                                      "@[protocol] class A { msg m -> int32 { return 1; } }\n"
+                                      "@[protocol] class B { msg m -> string { return \"two\"; } }\n"
+                                      "class C implements A, B { }\n");
+    EXPECT_TRUE(differentTypes->hasCode("sema.conflictingDefaults")) << differentTypes->text();
+
+    const char* refined = "@[protocol] class A { msg m -> int32 { return 1; } }\n"
+                          "@[protocol] class B inherits A { msg m -> int32 { return 2; } }\n";
+    for (const char* list : {"A, B", "B, A", "B"}) {
+        auto specific = analyzeMain("c: C; return c m;", "", std::string(refined) + "class C implements " + list + " { }\n");
+        EXPECT_EQ(specific->diagnostics.errorCount(), 0u) << list << "\n" << specific->text();
+        const bob::sema::ClassInfo* c = nullptr;
+        for (const auto& info : specific->model.classes) {
+            if (info->name == "C") {
+                c = info.get();
+            }
+        }
+        ASSERT_NE(c, nullptr);
+        const bob::sema::MessageInfo* m = c->lookup("m");
+        ASSERT_NE(m, nullptr);
+        EXPECT_EQ(m->owner->name, "B") << list;
+    }
+}
+
+TEST(Semantic, UnknownAttributesAreErrors)
+{
+    auto a = analyzeMain("@[unsafe] { x := 1; } return 0;", "@[static, inline] msg f -> int32 { return 1; }\n",
+                         "@[final] class C { public { @[atomic] n: int64 := 0; } }\n");
+    EXPECT_TRUE(a->hasCode("sema.unknownAttribute")) << a->text();
+    EXPECT_NE(a->text().find("'@[final]' isn't an attribute bob knows"), std::string::npos) << a->text();
+    EXPECT_NE(a->text().find("'@[inline]' isn't an attribute bob knows"), std::string::npos) << a->text();
+    EXPECT_EQ(a->diagnostics.errorCount(), 2u) << a->text();
+}
+
 TEST(Semantic, CleanProgramRecordsTypes)
 {
     auto a = analyzeMain("x := 4;\ny: int64 := 5;\nz := y + x;\nr := 2.5;\nok := x < 3;\nreturn 0;");
@@ -2188,6 +2235,8 @@ TEST(Semantic, FailureRules)
          "only protocol messages declare '@[fails: T]'"},
         {"return 0;", "", "@[protocol] class P { @[fails: [array of: int32]] msg m; }", "sema.invalidAttribute", "names the error type"},
         {"return self f: 1 ifFailed: { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
+        {"for i in 1 to: 3 { x := self f: i ifFailed: { [e] if e = 1 { break; } }; } return 0;", fails, "", "sema.typeMismatch",
+         "can't produce a value of type 'void' as 'int32'"},
         {"return 0;", "", "class A { msg load: n:int32 ifFailed: b:{ -> int32 } -> int32 { return n; } }", "sema.ifFailedSelector",
          "sends this message instead of handling the failure of 'load:'"},
         {"s: S; x := s hits; x add: 1; return 0;", "", "class S { public { @[atomic] hits: int64 := 0; } }", "sema.unknownMessage",

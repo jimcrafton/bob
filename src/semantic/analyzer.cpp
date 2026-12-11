@@ -1,5 +1,6 @@
 #include "analyzerInternal.h"
 #include "layout.h"
+#include "lint/lint.h"
 
 #include <algorithm>
 #include <string_view>
@@ -100,6 +101,8 @@ void Analyzer::run(const Unit* unit)
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
     collect(unit);
+    std::unordered_set<const Node*> seenAttributes;
+    checkAttributeNames(unit, seenAttributes);
     checkUseNames();
     exporting_ = false;
     for (const auto& info : model_.enums) {
@@ -288,7 +291,7 @@ void Analyzer::declareRecord(const RecordDecl* decl)
             alignAttribute(attribute, record->align);
         }
         else {
-            unsupported(attribute, "the record attribute '@[" + attribute->name + "]'", "a later phase");
+            misplacedAttribute(attribute, "the record attribute '@[" + attribute->name + "]'");
         }
     }
     record->type = types_.addRecord(record.get());
@@ -349,7 +352,7 @@ void Analyzer::resolveRecord(RecordInfo* record)
                           "] field in a class");
                 continue;
             }
-            unsupported(attribute, "the field attribute '@[" + attribute->name + "]'", "a later phase");
+            misplacedAttribute(attribute, "the field attribute '@[" + attribute->name + "]'");
         }
         if (field->initializer != nullptr) {
             unsupported(field->initializer, "default values for record fields", "a later phase");
@@ -569,7 +572,7 @@ void Analyzer::declareClass(const ClassDecl* decl)
             contractsSetting(decl, on);
         }
         else if (attribute->name != "reflect") {
-            unsupported(attribute, "the class attribute '@[" + attribute->name + "]'", "a later phase");
+            misplacedAttribute(attribute, "the class attribute '@[" + attribute->name + "]'");
         }
     }
     // An imported class was emitted by its module, at the level its interface records.
@@ -687,7 +690,7 @@ void Analyzer::resolveClass(ClassInfo* info)
                 if (isOwnershipAttribute(attribute) || isLockAttribute(attribute)) {
                     continue;
                 }
-                unsupported(attribute, "the field attribute '@[" + attribute->name + "]'", "a later phase");
+                misplacedAttribute(attribute, "the field attribute '@[" + attribute->name + "]'");
             }
             const Type* type = resolveType(field->type);
             requireValueType(field->type, type);
@@ -909,6 +912,44 @@ bool Analyzer::sameSignature(const MessageInfo* a, const MessageInfo* b) const
     return true;
 }
 
+void Analyzer::misplacedAttribute(const Attribute* attribute, const std::string& what)
+{
+    if (lint::isKnownAttribute(attribute->name)) {
+        unsupported(attribute, what, "a later phase");
+    }
+}
+
+// An attribute nothing reads would be silently ignored, so a misspelling (or one bob
+// doesn't have) is an error.
+void Analyzer::checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen)
+{
+    if (node == nullptr || !seen.insert(node).second) {
+        return;
+    }
+    if (node->kind == NodeKind::attribute) {
+        auto attribute = static_cast<const Attribute*>(node);
+        if (!lint::isKnownAttribute(attribute->name)) {
+            error(attribute, "sema.unknownAttribute", "'@[" + attribute->name + "]' isn't an attribute bob knows, so it would do nothing");
+        }
+    }
+    for (const ChildRef& child : childrenOf(node)) {
+        checkAttributeNames(child.node, seen);
+    }
+}
+
+bool Analyzer::protocolExtends(const ClassInfo* protocol, const ClassInfo* base) const
+{
+    if (protocol == base) {
+        return true;
+    }
+    for (const ClassInfo* parent : protocol->protocols) {
+        if (protocolExtends(parent, base)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Analyzer::completeClasses()
 {
     for (const auto& info : model_.classes) {
@@ -957,9 +998,26 @@ void Analyzer::completeClass(ClassInfo* info)
                 const std::string& selector = declared->selector;
                 MessageInfo* found = info->lookup(selector);
                 if (found == nullptr || found->owner == nullptr || found->owner->isProtocol) {
+                    bool otherDefault = found != nullptr && found != declared && found->owner != nullptr && found->owner->isProtocol;
                     if (declared->isRequired) {
                         error(info->decl->nameRange, "sema.missingRequiredMessage",
                               "'" + info->name + "' implements '" + protocol->name + "' but doesn't define the required message '" + selector + "'");
+                    }
+                    else if (otherDefault && protocolExtends(declared->owner, found->owner)) {
+                        // The more specific protocol's default wins.
+                        auto adopted = std::find(info->methodList.begin(), info->methodList.end(), found);
+                        if (adopted != info->methodList.end()) {
+                            *adopted = declared;
+                        }
+                        else {
+                            info->methodList.push_back(declared);
+                        }
+                        info->methods[selector] = declared;
+                    }
+                    else if (otherDefault && !protocolExtends(found->owner, declared->owner)) {
+                        error(info->decl->nameRange, "sema.conflictingDefaults",
+                              "'" + info->name + "' gets a default '" + selector + "' from both '" + found->owner->name + "' and '" + protocol->name +
+                                  "'; define '" + selector + "' in '" + info->name + "' to choose");
                     }
                     else if (info->methods.count(selector) == 0) {
                         info->methods[selector] = declared;
@@ -1843,7 +1901,7 @@ OverflowMode Analyzer::overflowFrom(const Node* node, OverflowMode inherited, st
     OverflowMode mode = inherited;
     for (const Attribute* attribute : node->attributes) {
         if (std::find(allowed.begin(), allowed.end(), attribute->name) == allowed.end()) {
-            unsupported(attribute, "the attribute '@[" + attribute->name + "]' here", "a later phase");
+            misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' here");
             continue;
         }
         if (attribute->name != "overflow") {
@@ -2082,7 +2140,7 @@ void Analyzer::checkStatement(const Node* statement)
                 continue;
             }
             if (!placement) {
-                unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a statement", "a later phase");
+                misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a statement");
             }
         }
     }
@@ -4140,40 +4198,43 @@ bool Analyzer::isTypeName(const std::string& name) const
     return declared && declared.constant == nullptr;
 }
 
-bool Analyzer::alwaysReturns(const std::vector<Node*>& statements) const
+bool Analyzer::alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop) const
 {
     for (const Node* statement : statements) {
-        if (alwaysReturns(statement)) {
+        if (alwaysReturns(statement, orLeavesLoop)) {
             return true;
         }
     }
     return false;
 }
 
-bool Analyzer::alwaysReturns(const Node* statement) const
+bool Analyzer::alwaysReturns(const Node* statement, bool orLeavesLoop) const
 {
     switch (statement->kind) {
     case NodeKind::returnStmt:
     case NodeKind::failStmt:
         return true;
+    case NodeKind::breakStmt:
+    case NodeKind::continueStmt:
+        return orLeavesLoop;
     case NodeKind::statementGroup:
-        return alwaysReturns(static_cast<const StatementGroup*>(statement)->statements);
+        return alwaysReturns(static_cast<const StatementGroup*>(statement)->statements, orLeavesLoop);
     case NodeKind::ifStmt: {
         auto ifStmt = static_cast<const IfStmt*>(statement);
-        return ifStmt->elseBody != nullptr && alwaysReturns(ifStmt->thenBody) && alwaysReturns(ifStmt->elseBody);
+        return ifStmt->elseBody != nullptr && alwaysReturns(ifStmt->thenBody, orLeavesLoop) && alwaysReturns(ifStmt->elseBody, orLeavesLoop);
     }
     case NodeKind::loopStmt:
         return !breaksOut(static_cast<const LoopStmt*>(statement)->body, 0);
     case NodeKind::caseStmt: {
         auto caseStmt = static_cast<const CaseStmt*>(statement);
         bool exhaustive = model_.exhaustiveCases.count(caseStmt->id) != 0;
-        if (caseStmt->elseBody == nullptr ? !exhaustive : !alwaysReturns(caseStmt->elseBody)) {
+        if (caseStmt->elseBody == nullptr ? !exhaustive : !alwaysReturns(caseStmt->elseBody, orLeavesLoop)) {
             return false;
         }
         for (const Node* node : caseStmt->entries) {
             auto entry = nodeCast<CaseEntry>(node);
             auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
-            if (body == nullptr || !alwaysReturns(body->statements)) {
+            if (body == nullptr || !alwaysReturns(body->statements, orLeavesLoop)) {
                 return false;
             }
         }
@@ -4187,7 +4248,7 @@ bool Analyzer::alwaysReturns(const Node* statement) const
         }
         auto first = nodeCast<BlockLiteral>(send->arguments[0]);
         auto second = nodeCast<BlockLiteral>(send->arguments[1]);
-        return first != nullptr && second != nullptr && alwaysReturns(first->statements) && alwaysReturns(second->statements);
+        return first != nullptr && second != nullptr && alwaysReturns(first->statements, orLeavesLoop) && alwaysReturns(second->statements, orLeavesLoop);
     }
     default:
         return false;

@@ -1939,7 +1939,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         if (mode != OverflowMode::wrap && sema::cannotOverflow(node, model_)) {
             mode = OverflowMode::wrap;
         }
-        return arithmetic(send.op[0], emitAs(lhs, type), emitAs(rhs, type), type, mode);
+        // Operands are emitted in separate statements: C++ leaves the order of call arguments
+        // unspecified (MSVC goes right to left), and bob evaluates left to right.
+        llvm::Value* left = emitAs(lhs, type);
+        llvm::Value* right = emitAs(rhs, type);
+        return arithmetic(send.op[0], left, right, type, mode);
     }
     case SendKind::bitwise: {
         auto binary = static_cast<const BinarySend*>(node);
@@ -1949,11 +1953,13 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::comparison: {
         auto binary = static_cast<const BinarySend*>(node);
+        llvm::Value* left = emitAs(binary->receiver, type);
+        llvm::Value* right = emitAs(binary->argument, type);
         if (sema::isPayloadEnum(type)) {
-            llvm::Value* equal = valuesEqual(emitAs(binary->receiver, type), emitAs(binary->argument, type), type);
+            llvm::Value* equal = valuesEqual(left, right, type);
             return send.op == "=" ? equal : builder_.CreateNot(equal);
         }
-        return compare(send.op, emitAs(binary->receiver, type), emitAs(binary->argument, type), type);
+        return compare(send.op, left, right, type);
     }
     case SendKind::logicalAnd:
     case SendKind::logicalOr: {
@@ -2022,7 +2028,9 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::shift: {
         auto binary = static_cast<const BinarySend*>(node);
-        return shift(send.op == "shl", emitAs(binary->receiver, type), emit(binary->argument), type, model_.typeOf(binary->argument),
+        llvm::Value* value = emitAs(binary->receiver, type);
+        llvm::Value* amount = emit(binary->argument);
+        return shift(send.op == "shl", value, amount, type, model_.typeOf(binary->argument),
                      send.overflow);
     }
     case SendKind::staticCall: {

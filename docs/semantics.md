@@ -2,6 +2,9 @@
 
 What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of phase 7. `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is reported as `sema.unsupported`, with the phase it's planned for.
 
+## Attributes
+- An attribute bob doesn't read anywhere is `sema.unknownAttribute` (the list is the canonical order in `docs/tooling.md`), so a misspelling can't be silently ignored. A known attribute where it isn't taken is `sema.unsupported` or `sema.invalidAttribute`.
+
 ## Programs and messages
 - An executable is a `program name, version { … }` unit with an `extends name { … }` block. Messages there are **class-side** and must be marked `@[static]`. Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call.
 - The entry point is `@[static] msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
@@ -58,6 +61,8 @@ An untyped literal takes its type from context: the declared type, the parameter
 | `Point x: 1 y: 2` | every field, in declaration order | the record |
 | `p.x` | record | field type; assignable when `p` is a variable |
 | `self m: …`, `prog m: …` | per the message's parameter types | its return type |
+
+**Evaluation order** is left to right: a binary operator's left operand before its right, a send's receiver before its arguments, and keyword arguments in order. A failing left operand leaves the expression before the right one runs. (Before P14-06 arithmetic, comparisons and shifts ran their right operand first, because the code generator passed both operands to one C++ call. `run/evaluationOrder.bob` pins the order down.)
 
 
 ## Statements
@@ -179,6 +184,7 @@ There's no `new` (design §4.3a).
 - No fields, no `new`, no class-side messages.
 - `@[protocol] class Q inherits P` refines P.
 - A conforming class must define every required message with exactly the declared signature (`sema.missingRequiredMessage`, `sema.overrideMismatch`). Defaults it doesn't define are adopted.
+- When two protocols both supply a default for one selector, a refining protocol's default wins over the one it refines. Two unrelated defaults clash (`sema.conflictingDefaults`, even with the same signature), and the class must define the message itself to choose. Before P14-08 the class silently adopted whichever came first, and its witness slot for the other protocol could hold a function of the wrong type.
 - Overrides in subclasses must also keep the signature.
 
 **Dispatch** (`--explain-dispatch` shows it per send)
@@ -1287,7 +1293,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
   - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
   - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
-  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
+  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves on every path (`return`, `fail`, and in a loop `break` or `continue`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.
   - Inside a block that runs as its own function this is the only way.
