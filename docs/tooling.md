@@ -2,6 +2,16 @@
 
 `bobSyntax` (`src/syntax`) is the lexer, parser and AST as a standalone static library, with **no LLVM dependency**. The compiler (`bobCompiler`) is one client. Formatters, linters, syntax highlighters, language servers, documentation generators, refactoring tools and the planned Python bindings are meant to be others. Link `bobSyntax` and include from `src/syntax`.
 
+## Where the libraries sit in the compiler
+```
+source → lexer → parser → syntax tree                       (bobSyntax, no LLVM)
+       → analyzer: names, types, inference, dispatch,
+         escape analysis, checks          ⇄ compile-time JIT   (bobSemantic, no LLVM)
+       → LLVM IR → LLVM optimiser → object file              (bobCompiler)
+       → lld-link with bobrt.lib → .exe / .lib / .dll / .efi
+```
+The analyzer decides everything: every expression's type, how each send is dispatched, where each object lives, which checks are needed. The code generator only carries out those decisions. That split is why the same model can serve the compiler, the Python bindings and other tools.
+
 ## Design rules the library keeps
 - **Lossless.** `lexer::TokenStream` keeps every byte: tokens plus trivia (whitespace, newlines, line and block comments). `lexer::reconstructSource(stream, text)` reproduces the source exactly. That's what formatters and doc-comment extraction need.
 - **Reserved words.** `lexer::isReservedWord(word)` says whether a name can't be used, for tools that write bob source (bobimport, docs/bobimport.md).
