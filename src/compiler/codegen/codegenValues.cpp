@@ -275,6 +275,8 @@ llvm::Function* Generator::payloadEnumEquals(const Type* type)
     llvm::Type* ptr = builder_.getPtrTy();
     function = llvm::Function::Create(llvm::FunctionType::get(builder_.getInt1Ty(), {ptr, ptr}, false), llvm::GlobalValue::InternalLinkage,
                                       "bob.equals." + std::to_string(equalsFunctions_.size()), module_.get());
+    // The runtime calls it as a C `bool`.
+    function->addRetAttr(llvm::Attribute::ZExt);
     llvm::Function* savedFunction = function_;
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
     function_ = function;
@@ -306,6 +308,84 @@ llvm::Function* Generator::payloadEnumEquals(const Type* type)
         llvm::Value* a = builder_.CreateLoad(payloadType, builder_.CreateStructGEP(layout, left, 1));
         llvm::Value* b = builder_.CreateLoad(payloadType, builder_.CreateStructGEP(layout, right, 1));
         builder_.CreateRet(valuesEqual(a, b, member.payload));
+    }
+    function_ = savedFunction;
+    builder_.restoreIP(savedPoint);
+    return function;
+}
+
+// Equal values hash alike: strings by contents, reals with -0 as 0, only the live payload.
+llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
+{
+    type = sema::decay(sema::canonical(type));
+    llvm::Type* i64 = builder_.getInt64Ty();
+    if (sema::isPayloadEnum(type)) {
+        return builder_.CreateCall(payloadEnumHash(type), {spill(value, "hash.value")});
+    }
+    if (sema::isString(type)) {
+        return builder_.CreateCall(runtimeFunction("bobStringHash", i64, {builder_.getPtrTy()}), {stringRef(value)});
+    }
+    if (sema::isValueOptional(type)) {
+        llvm::Value* present = builder_.CreateExtractValue(value, {0});
+        llvm::BasicBlock* start = builder_.GetInsertBlock();
+        llvm::BasicBlock* some = llvm::BasicBlock::Create(context_, "hash.some", function_);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "hash.done", function_);
+        builder_.CreateCondBr(present, some, done);
+        builder_.SetInsertPoint(some);
+        llvm::Value* inner = builder_.CreateAdd(valueHash(builder_.CreateExtractValue(value, {1}), type->inner), builder_.getInt64(1));
+        llvm::BasicBlock* someEnd = builder_.GetInsertBlock();
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+        llvm::PHINode* result = builder_.CreatePHI(i64, 2);
+        result->addIncoming(builder_.getInt64(0), start);
+        result->addIncoming(inner, someEnd);
+        return result;
+    }
+    if (sema::isReal(type)) {
+        llvm::Value* zero = llvm::ConstantFP::get(value->getType(), 0.0);
+        llvm::Value* normal = builder_.CreateSelect(builder_.CreateFCmpOEQ(value, zero), zero, value);
+        llvm::Value* bits = builder_.CreateBitCast(normal, builder_.getIntNTy(value->getType()->getPrimitiveSizeInBits()));
+        return builder_.CreateZExtOrTrunc(bits, i64);
+    }
+    if (value->getType()->isPointerTy()) {
+        return builder_.CreatePtrToInt(value, i64);
+    }
+    return builder_.CreateZExtOrTrunc(value, i64);
+}
+
+llvm::Function* Generator::payloadEnumHash(const Type* type)
+{
+    type = sema::canonical(type);
+    llvm::Function*& function = hashFunctions_[type];
+    if (function != nullptr) {
+        return function;
+    }
+    llvm::Type* i64 = builder_.getInt64Ty();
+    function = llvm::Function::Create(llvm::FunctionType::get(i64, {builder_.getPtrTy()}, false), llvm::GlobalValue::InternalLinkage,
+                                      "bob.hash." + std::to_string(hashFunctions_.size()), module_.get());
+    llvm::Function* savedFunction = function_;
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    function_ = function;
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+    auto layout = llvm::cast<llvm::StructType>(llvmType(type));
+    llvm::Value* address = function->getArg(0);
+    llvm::Type* tagType = layout->getElementType(0);
+    llvm::Value* tag = builder_.CreateLoad(tagType, builder_.CreateStructGEP(layout, address, 0));
+    llvm::Value* tagHash = builder_.CreateZExt(tag, i64);
+    llvm::BasicBlock* bare = llvm::BasicBlock::Create(context_, "bare", function);
+    llvm::SwitchInst* dispatch = builder_.CreateSwitch(tag, bare);
+    builder_.SetInsertPoint(bare);
+    builder_.CreateRet(tagHash);
+    for (const sema::EnumMemberInfo& member : type->enumInfo->members) {
+        if (member.payload == nullptr) {
+            continue;
+        }
+        llvm::BasicBlock* each = llvm::BasicBlock::Create(context_, member.name, function);
+        dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagType, member.ordinal)), each);
+        builder_.SetInsertPoint(each);
+        llvm::Value* payload = builder_.CreateLoad(llvmType(member.payload), builder_.CreateStructGEP(layout, address, 1));
+        llvm::Value* mixed = builder_.CreateMul(builder_.CreateXor(tagHash, valueHash(payload, member.payload)), builder_.getInt64(0x9E3779B97F4A7C15ull));
+        builder_.CreateRet(builder_.CreateXor(mixed, builder_.CreateLShr(mixed, builder_.getInt64(29))));
     }
     function_ = savedFunction;
     builder_.restoreIP(savedPoint);
@@ -388,12 +468,19 @@ llvm::Constant* Generator::elementDescriptor(const Type* type)
         return it->second;
     }
     llvm::Type* ptr = builder_.getPtrTy();
-    llvm::StructType* layout = llvm::StructType::get(context_, {builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty()});
+    llvm::StructType* layout =
+        llvm::StructType::get(context_, {builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty(), ptr, ptr});
     bool managed = sema::needsCleanup(type);
-    llvm::Constant* retain = managed ? static_cast<llvm::Constant*>(elementCallback(type, true)) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
-    llvm::Constant* release = managed ? static_cast<llvm::Constant*>(elementCallback(type, false)) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    llvm::Constant* retain = managed ? static_cast<llvm::Constant*>(elementCallback(type, true)) : none;
+    llvm::Constant* release = managed ? static_cast<llvm::Constant*>(elementCallback(type, false)) : none;
+    // A payload enum's unused payload bytes are undefined and its strings compare by contents, so it brings its own `=` and hash.
+    bool custom = sema::isPayloadEnum(type) && sema::payloadComparable(type);
+    llvm::Constant* equals = custom ? static_cast<llvm::Constant*>(payloadEnumEquals(type)) : none;
+    llvm::Constant* hash = custom ? static_cast<llvm::Constant*>(payloadEnumHash(type)) : none;
+    uint32_t kind = sema::isString(type) ? 1 : custom ? 2 : 0;
     llvm::Constant* value = llvm::ConstantStruct::get(
-        layout, {builder_.getInt64(sizeOf(type)), retain, release, builder_.getInt32(sema::isString(type) ? 1 : 0), builder_.getInt32(0)});
+        layout, {builder_.getInt64(sizeOf(type)), retain, release, builder_.getInt32(kind), builder_.getInt32(0), equals, hash});
     auto global = new llvm::GlobalVariable(*module_, layout, true, llvm::GlobalValue::PrivateLinkage, value,
                                            "bob.element." + std::to_string(descriptors_.size()));
     descriptors_[type] = global;

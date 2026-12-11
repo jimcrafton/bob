@@ -43,6 +43,13 @@ bool embeddable(const Type* type)
             }
         }
         return true;
+    case TypeKind::payloadEnum:
+        for (const EnumMemberInfo& member : type->enumInfo->members) {
+            if (member.payload != nullptr && !embeddable(member.payload)) {
+                return false;
+            }
+        }
+        return true;
     case TypeKind::fixedArray:
     case TypeKind::array:
     case TypeKind::set:
@@ -223,6 +230,16 @@ bool Analyzer::requireEmbeddable(const Node* node, const Type* type, const char*
         error(node, "sema.notEmbeddable",
               std::string("'") + typeName(type) + "' can't be " + what + ": it is or holds a @[union], whose bytes have no one meaning to embed");
         return false;
+    }
+    if (isPayloadEnum(canonical(type))) {
+        for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+            if (member.payload != nullptr && !embeddable(member.payload)) {
+                error(node, "sema.notEmbeddable",
+                      std::string("'") + typeName(type) + "' can't be " + what + ": its member '" + member.name + "' carries a '" +
+                          typeName(member.payload) + "', which exists only while code runs");
+                return false;
+            }
+        }
     }
     error(node, "sema.notEmbeddable",
           std::string("'") + typeName(type) + "' can't be " + what +

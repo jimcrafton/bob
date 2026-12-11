@@ -170,6 +170,8 @@ void bobStringConcatN(const BobStr* parts, uint64_t partCount, BobStr* out);
 void bobStringAppend(BobStr* slot, const BobStr* parts, uint64_t partCount);
 int32_t bobStringCompare(const BobStr* a, const BobStr* b);
 bool bobStringEquals(const BobStr* a, const BobStr* b);
+// The hash containers use for a string key (payload enum hash functions call it).
+uint64_t bobStringHash(const BobStr* s);
 int64_t bobStringByteCount(const BobStr* s);
 int64_t bobStringCodepointCount(const BobStr* s);
 int64_t bobStringGraphemeCount(const BobStr* s);

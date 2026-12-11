@@ -69,9 +69,14 @@ const char* trapText(int32_t reason)
 // even when the code being run never calls it. Those that neither the runtime nor an
 // imported module's library supplies come from objects or libraries given to the
 // final link: each stands in as a function that stops the evaluation and names itself.
+// So do an imported bob DLL's symbols (`bob.M.…`, `class.M.…`): its code runs against
+// bobrt.dll, so the JIT doesn't load it.
 class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
 public:
-    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports) : jit_(jit), imports_(std::move(imports)) {}
+    LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> dllPrefixes)
+        : jit_(jit), imports_(std::move(imports)), dllPrefixes_(std::move(dllPrefixes))
+    {
+    }
 
     llvm::Error tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind, llvm::orc::JITDylib& dylib, llvm::orc::JITDylibLookupFlags,
                               const llvm::orc::SymbolLookupSet& symbols) override
@@ -86,7 +91,11 @@ public:
         bool any = false;
         for (const auto& [name, flags] : symbols) {
             std::string symbol = (*name).str();
-            if (imports_.count(symbol) == 0) {
+            bool fromDll = false;
+            for (const std::string& prefix : dllPrefixes_) {
+                fromDll = fromDll || llvm::StringRef(symbol).starts_with(prefix);
+            }
+            if (imports_.count(symbol) == 0 && !fromDll) {
                 continue;
             }
             auto stub = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), false), llvm::GlobalValue::ExternalLinkage, symbol,
@@ -105,6 +114,7 @@ public:
 private:
     llvm::orc::LLJIT& jit_;
     std::set<std::string> imports_;
+    std::vector<std::string> dllPrefixes_;
 };
 
 // A bare literal (`@[constant] WM_PAINT := 15;`) is its own value, so it needs no JIT
@@ -203,6 +213,14 @@ ConstValue readValue(const uint8_t* address, const Type* type)
             value.elements.push_back(std::move(element));
         }
         break;
+    case TypeKind::payloadEnum: {
+        std::memcpy(&value.bits, address, type->bits / 8);
+        const Type* payload = type->enumInfo->members[static_cast<size_t>(value.bits)].payload;
+        if (payload != nullptr) {
+            value.elements.push_back(readValue(address + sema::payloadOffset(type), payload));
+        }
+        break;
+    }
     case TypeKind::fixedArray:
         for (uint64_t i = 0; i < type->count; ++i) {
             value.elements.push_back(readValue(address + i * sema::sizeOf(type->inner), type->inner));
@@ -418,7 +436,14 @@ private:
                 imports.insert(message->cSymbol);
             }
         }
-        (*jit)->getMainJITDylib().addGenerator(std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports)));
+        std::vector<std::string> dllPrefixes;
+        for (const auto& module : model_.modules) {
+            if (!module->dll.empty()) {
+                dllPrefixes.push_back("bob." + module->name + ".");
+                dllPrefixes.push_back("class." + module->name + ".");
+            }
+        }
+        (*jit)->getMainJITDylib().addGenerator(std::make_unique<LinkedLaterGenerator>(**jit, std::move(imports), std::move(dllPrefixes)));
 
         const std::string thunk = "bob.compiletime.thunk";
         auto context = std::make_unique<llvm::LLVMContext>();

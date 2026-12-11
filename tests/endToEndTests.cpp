@@ -686,6 +686,68 @@ TEST_F(Modules, PayloadEnumInInterface)
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
 }
 
+// Payload enums with managed payloads cross a static module and a bob DLL: built on one
+// side and matched, compared, printed, hashed and released on the other, with no leak.
+TEST_F(Modules, ManagedPayloadEnumsCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    for (bool bobDll : {false, true}) {
+        SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
+        write("events.bob", std::string(bobDll ? "lib" : "module") +
+                                " events, 1.0.0\n{\n    interface {\n"
+                                "        class Socket { public { port: int32; } }\n"
+                                "        enum Event { idle; text: string; values: array of: int32; peer: Socket; }\n"
+                                "        enum Key { none; word: string; number: int64; }\n"
+                                "        @[constant] GREETING: Key := Key word: \"hel\" + \"lo\";\n"
+                                "        extends events {\n"
+                                "            @[static] msg make: s:string -> Event { return Event text: s + \"!\"; }\n"
+                                "            @[static] msg length: e:Event -> int64 {\n"
+                                "                n: int64 := -1;\n"
+                                "                case e of { Event text: { [t] n := t bytes count; } } else { }\n"
+                                "                return n;\n"
+                                "            }\n"
+                                "            @[static] msg table -> hashtable keys: Key values: int32 {\n"
+                                "                h: hashtable keys: Key values: int32;\n"
+                                "                h at: (Key word: \"a\") put: 1;\n"
+                                "                return h;\n"
+                                "            }\n"
+                                "        }\n    }\n}\n");
+        std::string output;
+        ASSERT_EQ(buildWith("events.bob", bobDll, output), 0) << output;
+        write("app.bob", "program app, 1.0.0\nimport events;\n{\n    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                         "            e := events make: \"hi\";\n"
+                         "            check that: (events length: e) = 3;\n"
+                         "            case e of { Event text: { [t] check that: t = \"hi!\"; } } else { check that: false; }\n"
+                         "            check that: e name = \"text\";\n"
+                         "            check that: (events length: (Event values: [1, 2])) = -1;\n"
+                         "            p := Event peer: (Socket port: 8);\n"
+                         "            check that: p name = \"peer\";\n"
+                         "            k := Key word: \"a\";\n"
+                         "            check that: k = (Key word: \"a\") and k printString = \"Key word: \\\"a\\\"\";\n"
+                         "            check that: GREETING = (Key word: \"hello\");\n"
+                         "            t := events table;\n"
+                         "            t at: (Key number: 5) put: 2;\n"
+                         "            check that: ((t at: k) ifNil: { 0 } ifNotNil: { [v] v }) = 1;\n"
+                         "            check that: ((t at: (Key number: 5)) ifNil: { 0 } ifNotNil: { [v] v }) = 2;\n"
+                         "            check that: t count = 2;\n"
+                         "            return 0;\n        }\n    }\n}\n");
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+}
+
 // A static module linked into a bob DLL and into the program that imports the DLL has a
 // copy of its classes in each image (P11-20): class identity matches the copies by name
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.

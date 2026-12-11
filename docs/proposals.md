@@ -281,7 +281,7 @@ case t of {
 ### 3.5 Payload types
 - **Anything a local variable can hold:** objects, strings, containers, optionals, records, blocks, other payload enums.
 - The compiler generates copy (retain by tag) and destroy (release by tag) per enum; containers use the existing `BobElementType` callbacks. Built in this phase, not as a later step.
-- The rules for the places that hold it apply **transitively**, as for optionals: a record may hold a payload enum only if no payload is a reference (`sema.referenceInRecord`, naming the member); it's shareable between tasks only if every payload is; C signatures, `@[union] record` fields and compile-time constants take it only if every payload is plain data.
+- The rules for the places that hold it apply **transitively**, as for optionals: a record may hold a payload enum only if no payload is a reference (`sema.referenceInRecord`, naming the member); it's shareable between tasks only if every payload is; C signatures and `@[union] record` fields take it only if every payload is plain data; compile-time constants when every payload is embeddable (built 2026-12-10, so strings and containers too).
 
 ### 3.6 Recursion
 An enum that contains itself by value (directly, through an optional, a record or a fixed array) is `sema.recursiveEnum`; the message names the path (`Expr → negate → Expr`) and suggests a class or a container. Through a class field, a container or a block it's fine. There's no automatic boxing and no `@[indirect]`: like C, C++ and Rust, a self-containing value type is refused and the reference is written explicitly.
@@ -295,7 +295,7 @@ The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 
 ### 3.8 Equality, printing, reflection, interfaces
 - `=` / `<>`: same member and equal payloads, only when every payload type has `=` (numbers, `bool`, `char`, enums, strings, optionals of those, objects by identity, payload enums that qualify). Otherwise `sema.notComparable`, naming the member. Records gain this when records get `=`. No ordering.
-- Not a hashtable key in this phase.
+- A hashtable key, set element and `includes:` argument when `=` can compare it (added 2026-12-10 with generated hash functions).
 - `printString` gives the source form (`Token number: 42`, `Token word: "hi"`, `Token open`) when every payload is printable, else `sema.notPrintable`; interpolation follows. `t name` always works and gives the member name without allocating.
 - Layout `{ tag, payload }`: the tag first (the smallest unsigned type that fits, or the declared one), the payload at the largest member alignment and size. `meta size`, `meta alignment` and `layout.cpp` get the case.
 - Interfaces write the declaration as written.
@@ -314,7 +314,7 @@ The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 2. **P13-02** `case` with binding, exhaustiveness and the multi-label rule; `is:` and the payload queries. **[Built 2026-12-09]**, with `sema.memberNameClash`.
 3. **P13-03** Managed payloads: copy and destroy by tag, containers, optionals, class fields; the transitive record, sharing and C rules; defaults and required fields. **[Built 2026-12-09]**; compile-time constants of payload enums stay unsupported (the compile-time evaluator doesn't build them yet).
 4. **P13-04** `=` / `<>`, `printString` and interpolation, `name`, recursion check, `extends`. **[Built 2026-12-10]**; the recursion check was built in step 1 and `extends` already worked. Bit sets, pointers and handles also count as comparable payloads; string payloads print quoted but unescaped.
-5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary.
+5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary. **[Built 2026-12-10]**, together with keys, sets, `includes:` and compile-time constants of payload enums; the module test runs a static module and a bob DLL.
 
 Tuples (`[int32, string]` results, still `unsupported`) are separate work.
 

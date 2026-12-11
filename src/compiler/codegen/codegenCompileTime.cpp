@@ -65,32 +65,8 @@ llvm::Constant* Generator::constantOf(const sema::ConstValue& value, const Type*
         return llvm::ConstantFP::get(llvm, value.real);
     case TypeKind::string:
         return stringLiteral(value.text);
-    case TypeKind::record: {
-        // `@[align:]` markers are zero-size members; they stay zero.
-        auto structure = llvm::cast<llvm::StructType>(llvm);
-        std::vector<llvm::Constant*> fields;
-        for (llvm::Type* element : structure->elements()) {
-            fields.push_back(llvm::Constant::getNullValue(element));
-        }
-        for (size_t i = 0; i < type->record->fields.size(); ++i) {
-            const sema::FieldInfo& info = type->record->fields[i];
-            llvm::Constant* field = constantOf(value.elements[i], info.type);
-            if (field == nullptr) {
-                return nullptr;
-            }
-            unsigned slot = recordSlot(type->record, i);
-            if (info.bitWidth != 0) {
-                // Merged into the unit: the field's bits at its offset.
-                unsigned total = field->getType()->getIntegerBitWidth();
-                llvm::APInt bits = llvm::cast<llvm::ConstantInt>(field)->getValue().zextOrTrunc(total);
-                bits = bits.trunc(info.bitWidth).zext(total).shl(info.bitOffset);
-                llvm::APInt unit = llvm::cast<llvm::ConstantInt>(fields[slot])->getValue();
-                field = llvm::ConstantInt::get(field->getType(), unit | bits);
-            }
-            fields[slot] = field;
-        }
-        return llvm::ConstantStruct::get(structure, fields);
-    }
+    case TypeKind::record:
+        return recordConstant(value, type, nullptr);
     case TypeKind::fixedArray: {
         std::vector<llvm::Constant*> elements;
         for (const sema::ConstValue& element : value.elements) {
@@ -149,6 +125,40 @@ llvm::Constant* Generator::constantOf(const sema::ConstValue& value, const Type*
     }
 }
 
+// A record's fields as a constant. A field that isn't a constant (a payload enum) is
+// zero there and added to `deferred` when given; without it the record isn't a constant.
+llvm::Constant* Generator::recordConstant(const sema::ConstValue& value, const Type* type, std::vector<std::pair<unsigned, size_t>>* deferred)
+{
+    // `@[align:]` markers are zero-size members; they stay zero.
+    auto structure = llvm::cast<llvm::StructType>(llvmType(type));
+    std::vector<llvm::Constant*> fields;
+    for (llvm::Type* element : structure->elements()) {
+        fields.push_back(llvm::Constant::getNullValue(element));
+    }
+    for (size_t i = 0; i < type->record->fields.size(); ++i) {
+        const sema::FieldInfo& info = type->record->fields[i];
+        llvm::Constant* field = constantOf(value.elements[i], info.type);
+        unsigned slot = recordSlot(type->record, i);
+        if (field == nullptr) {
+            if (deferred == nullptr) {
+                return nullptr;
+            }
+            deferred->push_back({slot, i});
+            continue;
+        }
+        if (info.bitWidth != 0) {
+            // Merged into the unit: the field's bits at its offset.
+            unsigned total = field->getType()->getIntegerBitWidth();
+            llvm::APInt bits = llvm::cast<llvm::ConstantInt>(field)->getValue().zextOrTrunc(total);
+            bits = bits.trunc(info.bitWidth).zext(total).shl(info.bitOffset);
+            llvm::APInt unit = llvm::cast<llvm::ConstantInt>(fields[slot])->getValue();
+            field = llvm::ConstantInt::get(field->getType(), unit | bits);
+        }
+        fields[slot] = field;
+    }
+    return llvm::ConstantStruct::get(structure, fields);
+}
+
 llvm::Value* Generator::materialize(const sema::ConstValue* value, const Type* type)
 {
     type = sema::canonical(type);
@@ -163,6 +173,27 @@ llvm::Value* Generator::materialize(const sema::ConstValue* value, const Type* t
     switch (type->kind) {
     case TypeKind::optional:
         return makeOptional(builder_.getTrue(), materialize(&value->elements[0], type->inner), type);
+    case TypeKind::payloadEnum: {
+        // As `Token number: 42` builds it: zeroed, the tag, then the (owned) payload.
+        auto layout = llvm::cast<llvm::StructType>(llvmType(type));
+        llvm::Value* slot = entryAlloca(layout, "constant.enum");
+        builder_.CreateStore(llvm::Constant::getNullValue(layout), slot);
+        builder_.CreateStore(llvm::ConstantInt::get(layout->getElementType(0), value->bits), builder_.CreateStructGEP(layout, slot, 0));
+        if (!value->elements.empty()) {
+            const Type* payload = type->enumInfo->members[static_cast<size_t>(value->bits)].payload;
+            builder_.CreateStore(materialize(&value->elements[0], payload), builder_.CreateStructGEP(layout, slot, 1));
+        }
+        return builder_.CreateLoad(layout, slot);
+    }
+    case TypeKind::record: {
+        std::vector<std::pair<unsigned, size_t>> deferred;
+        llvm::Value* result = recordConstant(*value, type, &deferred);
+        for (const auto& [slot, index] : deferred) {
+            llvm::Value* field = materialize(&value->elements[index], type->record->fields[index].type);
+            result = builder_.CreateInsertValue(result, field, {slot});
+        }
+        return result;
+    }
     case TypeKind::fixedArray: {
         llvm::Value* result = llvm::UndefValue::get(llvmType(type));
         for (size_t i = 0; i < value->elements.size(); ++i) {

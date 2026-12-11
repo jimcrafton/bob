@@ -124,13 +124,17 @@ struct BobClass {
 
 // How generated code describes a container's element (or key/value) type to the
 // runtime. `retain`/`release` take the element's address; both are null for
-// plain data. `kind` picks equality and hashing: 0 = the raw bytes, 1 = string.
+// plain data. `kind` picks equality and hashing: 0 = the raw bytes, 1 = string,
+// 2 = the `equals` and `hash` callbacks (payload enums, whose unused payload bytes
+// and string payloads rule out comparing bytes).
 struct BobElementType {
     uint64_t size;
     void (*retain)(void* element);
     void (*release)(void* element);
     uint32_t kind;
     uint32_t reserved;
+    bool (*equals)(const void* a, const void* b);
+    uint64_t (*hash)(const void* element);
 };
 
 // A string's heap buffer. Its bytes are always valid UTF-8. Literals are immortal

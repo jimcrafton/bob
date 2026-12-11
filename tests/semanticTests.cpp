@@ -881,7 +881,7 @@ TEST(Semantic, PayloadEnumsHoldManagedValues)
     check("c := Conn idle;\nt := { c } start;", "sema.notShareable");
     check("", "sema.invalidElementType", "enum Bare { none; items: array; }\n");
     check("", "sema.notCType", "class K { @[extern: \"C\"] msg f: c:Conn -> int32; }\n");
-    check("h: hashtable keys: Plain values: int32;", "sema.invalidKeyType");
+    check("h: hashtable keys: Conn values: int32;", "sema.invalidKeyType");
 
     auto fine = analyzeMain("pl := Plain at: 3;\nt := { pl } start;\nreturn 0;", "", items + "record R { pl: Plain; }\n");
     EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
@@ -920,6 +920,19 @@ TEST(Semantic, PayloadEnumsCompareAndPrint)
     check("s := (Token open) printString;", "sema.notPrintable", "'maybe'");
     check("s := (Spanned none) printString;", "sema.notPrintable", "'span'");
     check("s := \"\\(Token open)\";", "sema.notInterpolatable", "'maybe'");
+    check("h: hashtable keys: Spanned values: int32;", "sema.invalidKeyType", "'span'");
+    check("e: set of: Blocky;", "sema.invalidKeyType");
+    check("a := [Spanned none];\nb := a includes: (Spanned none);", "sema.unknownMessage");
+
+    auto keys = analyzeMain("h: hashtable keys: Token values: int32;\ne: set of: Shown;\nl := [Token open];\nb := l includes: (Token open);\nreturn 0;", "",
+                            items);
+    EXPECT_EQ(keys->diagnostics.errorCount(), 0u) << keys->text();
+
+    auto constants = analyzeMain("return 0;", "", items + "@[constant] SHOWN := Shown word: \"x\";\n@[constant] SPANNED := Spanned span: (Span start: 1);\n");
+    EXPECT_EQ(constants->diagnostics.errorCount(), 0u) << constants->text();
+    auto object = analyzeMain("return 0;", "", items + "@[constant] PEER := Token open;\n");
+    EXPECT_TRUE(object->hasCode("sema.notEmbeddable")) << object->text();
+    EXPECT_NE(object->text().find("'peer'"), std::string::npos) << object->text();
 }
 
 TEST(Semantic, FixedArrayElementsChangeInPlace)

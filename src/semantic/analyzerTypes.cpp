@@ -487,9 +487,15 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
     auto hashable = [&](const Node* node, const Type* type) {
         const Type* base = decay(type);
         bool ok = type == types_.error() || isInteger(base) || isEnum(base) || isString(base) || base == types_.boolType() ||
-                  base->kind == TypeKind::character;
+                  base->kind == TypeKind::character || (isPayloadEnum(base) && payloadComparable(base));
         if (!ok) {
-            error(node, "sema.invalidKeyType", "'" + typeName(type) + "' can't be a key; use integers, enums, characters, bool or strings");
+            std::string why = "'" + typeName(type) + "' can't be a key; use integers, enums, characters, bool, strings or payload enums that '=' can compare";
+            if (isPayloadEnum(base)) {
+                const EnumMemberInfo* member = uncomparablePayload(base);
+                why = "'" + typeName(type) + "' can't be a key: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                      "', which has no '='";
+            }
+            error(node, "sema.invalidKeyType", why);
         }
         return ok;
     };

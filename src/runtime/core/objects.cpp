@@ -617,7 +617,7 @@ struct RegistryRange {
 };
 
 // `array of: Class`: class objects are static, so nothing to retain.
-const BobElementType classElement = {8, nullptr, nullptr, 0, 0};
+const BobElementType classElement = {8, nullptr, nullptr, 0, 0, nullptr, nullptr};
 constexpr uint32_t maxImages = 256;
 RegistryRange registryRanges[maxImages];
 volatile uint32_t registryRangeCount = 0;

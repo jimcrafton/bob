@@ -18,7 +18,8 @@ const char* viewName(const Type* view)
 bool isEquatable(const Type* type)
 {
     const Type* base = decay(canonical(type));
-    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character;
+    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character ||
+           (isPayloadEnum(base) && payloadComparable(base));
 }
 
 }
@@ -80,7 +81,7 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
             return false;
         }
         if (!isEquatable(key)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool or strings");
+            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
             return false;
         }
         concrete = types_.hashtableOf(canonical(key), canonical(element));
@@ -90,7 +91,7 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
             return false;
         }
         if (!isEquatable(element)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool or strings");
+            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
             return false;
         }
         concrete = types_.setOf(canonical(element));

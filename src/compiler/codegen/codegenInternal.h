@@ -234,6 +234,9 @@ private:
     // `string (ptr)`: a payload enum's printString, in source form.
     llvm::Function* payloadEnumPrint(const Type* type);
     llvm::Value* valuesEqual(llvm::Value* left, llvm::Value* right, const Type* type);
+    // `i64 (ptr)`: a payload enum's hash, equal for values `=` finds equal.
+    llvm::Function* payloadEnumHash(const Type* type);
+    llvm::Value* valueHash(llvm::Value* value, const Type* type);
     llvm::Value* payloadEnumTag(llvm::Value* value);
 
     llvm::GlobalVariable* enumValues(const sema::EnumInfo* info);
@@ -257,6 +260,7 @@ private:
     // A reference to a constant, in the type its use has (a bare-literal constant adapts).
     llvm::Value* constantValue(const Node* use, const sema::ConstantInfo* constant);
     llvm::Constant* constantOf(const sema::ConstValue& value, const Type* type);
+    llvm::Constant* recordConstant(const sema::ConstValue& value, const Type* type, std::vector<std::pair<unsigned, size_t>>* deferred);
     llvm::Value* emitCompileTimeSend(const Node* node, const sema::SendInfo& send);
     bool isCompileTimeContext(const sema::MessageInfo* message) const;
 
@@ -524,6 +528,7 @@ private:
     std::unordered_map<const Type*, llvm::Function*> releaseCallbacks_;
     std::unordered_map<const Type*, llvm::Function*> equalsFunctions_;
     std::unordered_map<const Type*, llvm::Function*> printFunctions_;
+    std::unordered_map<const Type*, llvm::Function*> hashFunctions_;
     std::unordered_map<const Type*, llvm::Constant*> descriptors_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumValueTables_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumNameTables_;

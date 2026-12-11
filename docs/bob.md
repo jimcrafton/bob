@@ -523,7 +523,41 @@ msg sum: list:Link? -> int32 {
 `if x = nil { return 0; }` narrows `x` for the rest of the message, and `and`/`or` carry what their left side proved. Fields are never narrowed, because a send could change them, and neither are `@[weak]` variables. `semantics.md` "Flow narrowing" has the full rules.
 
 ### What are tagged unions? What are C-style unions and bit-fields for?
-**Tagged unions** (a value that is one of several cases, each with its own data, like Swift's enums with payloads) are **not yet** built; `proposals.md` §3 has the design.
+**Tagged unions** are enums whose members carry a payload, as in Swift or Rust. Each member carries at most one value; put several in a record.
+```
+enum Token {
+    none;              # declare the "nothing yet" member first: it's the default
+    number: int64;
+    word: string;
+    open;
+    close;
+}
+
+t := Token number: 42;      # the literal adopts the payload type
+u := Token open;
+```
+A `Token` is a value, like a record. It holds a tag and room for its largest payload; there's no allocation and no class hierarchy. Here's how you get the payload back out:
+```
+case t of {
+    Token number: { [n] total := total + n; }     # n is a read-only copy of the payload
+    Token word:   { [w] names add: w; }
+    Token none, Token open, Token close: { }
+}
+
+if t is: Token open { depth := depth + 1; }
+(t word) ifNotNil: { [w] Console printLine: w; }  # each payload member is a query: t word is a string?
+```
+`case` must cover every member or have an `else`, so adding a member makes every incomplete `case` stop compiling. An entry with several labels can bind only if they all carry the same type.
+
+What a payload enum can do:
+- **Payloads** can be anything a local can hold: numbers, strings, records, containers, optionals, objects, blocks and other payload enums. Strings, containers and objects are reference counted as usual. Copying a `Token` retains whatever the live member holds, and dropping it releases it.
+- **`=` and `<>`** compare the member and then the payload. They work when every payload can be compared: numbers, `bool`, `char`, enums, strings, optionals of those, objects (by identity) and other such payload enums. There's no `<`.
+- **`printString` and interpolation** give the source form: `"\(t)"` is `Token number: 42`, and a string payload prints as `Token word: "hi"`. `t name` is just the member's name (`"number"`).
+- **Keys:** if `=` can compare it, it can be a hashtable key, a set element or the argument of `includes:`.
+- **Constants:** `@[constant] START := Token word: "begin";` works when every payload is a compile-time value (no objects or blocks).
+- **Not ordinal:** members carry no numbers, so there's no `value`, `succ`, `for t in Token` or `set of:` bitmask. `Token count` and `name` still work.
+- **No recursion by value:** `enum Expr { num: int64; neg: Expr; }` is rejected (`sema.recursiveEnum`), because the value would have to contain itself. Hold the inner expression in a class or a container instead, as you would in C or Rust.
+- **Defaults:** a payload enum without an initializer is its first member with a zero payload. If that payload is an object or a block, which has no zero value, there is no default, so a local needs an initializer and a class field becomes a required constructor argument.
 
 **C-style unions** and **bit-fields** exist to match C layouts, mostly for hardware and C APIs:
 ```

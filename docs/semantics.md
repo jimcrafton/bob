@@ -307,7 +307,7 @@ There's no `new` (design §4.3a).
 - **Default:** the first member with its payload's default (a subrange payload starts at its low bound). When that payload has no zero value (an object, a block, a `Class`, a task, a pointer, handle or C function, or a payload enum without a default; `hasZeroValue`), the enum has no default: a local needs an initializer (`sema.missingInitializer`), a class field is required (a private one is `sema.missingInitializer`), and it can't be a fixed-array element or a record field (`sema.invalidElementType`). Every message says to put a payload-less member first.
 - **Payload types:** anything a local can hold: numbers, `bool`, `char`, enums, subranges, records, fixed arrays, optionals, pointers, objects, strings, containers, blocks, other payload enums. A bare container (`items: array`) is `sema.invalidElementType`.
 - **Managed payloads (P13-03):** an enum with a payload that needs cleanup needs cleanup itself (`needsCleanup`, `managedPayload`), so every place that copies or drops values (locals, fields, containers, optionals, temporaries, captures) retains and releases it. Codegen does that through one retain and one release function per enum (`bob.retain.N` / `bob.release.N`, the container element callbacks) that switches on the tag and visits only the live member's payload. Construction takes its own reference to the payload; a query retains what it returns; a `case` binding retains its copy and releases it at the end of the entry. An object built only to go into a payload escapes (it's heap allocated).
-- **Transitive rules:** a record field can't be a payload enum that can hold a reference (`sema.referenceInRecord`, naming the member and its payload); a payload enum is shareable between tasks only if every payload is (`sema.notShareable` names the member); it's a C type only when every payload is plain data. It's never a hashtable key or set element (`sema.invalidKeyType`).
+- **Transitive rules:** a record field can't be a payload enum that can hold a reference (`sema.referenceInRecord`, naming the member and its payload); a payload enum is shareable between tasks only if every payload is (`sema.notShareable` names the member); it's a C type only when every payload is plain data.
 - **At a C boundary** a plain payload enum crosses like a record of its size (1, 2, 4 or 8 bytes as an integer, otherwise by reference to a copy). The DLL header declares it as `typedef struct Token { uint8_t tag; union { int64_t number; … } payload; } Token;` with an `enum { Token_number = 0, … }` of its tags.
 - **Recursion:** an enum that holds itself by value, directly or through an optional, a record, a fixed array or another payload enum, is `sema.recursiveEnum`, which names the path.
 - **Interfaces** write `enum Token : uint8 { number: int64; word: tokens.Span; open; }`; an exported enum's payload types must be in the interface (`sema.privateInInterface`). `extends` works as for other enums.
@@ -317,7 +317,9 @@ There's no `new` (design §4.3a).
 - **Printing (P13-04):** `printString` and interpolation give the source form: `Token number: 42`, `Token word: "hi"` (string contents aren't escaped), `Token letter: 'x'`, `Token paint: Color green`, `Outer inner: (Token open)` (a nested payload enum is always parenthesised), `Token open`. Every payload must be printable (numbers, `bool`, `char`, enums, strings, printable payload enums; `isPrintable`); otherwise `printString` is `sema.notPrintable` and interpolation `sema.notInterpolatable`, both naming the member. Codegen calls one `bob.print.N(ptr)` per enum.
 - **`t name`** is the live member's name (`"word"`), read from the enum's name table by tag; it never allocates.
 - **Extensions** can't redeclare what a payload enum answers: `name`, `printString`, `is:`, its payload queries, and class-side `count` and its members.
-- **Not yet:** payload enums aren't compile-time constants (`sema.notEmbeddable`), error types, hashtable keys or set elements, and `includes:` doesn't take them.
+- **Keys and `includes:`:** a payload enum that `=` can compare is a hashtable key, a set element and an `includes:` argument; otherwise `sema.invalidKeyType` (naming the member, for a hashtable key) or `sema.unknownMessage` for `includes:`. Its element descriptor has kind 2 and points at `bob.equals.N` and a generated `bob.hash.N(ptr) -> i64`, which hashes the tag and only the live payload (strings by contents through `bobStringHash`, reals with `-0.0` as `0.0`, optionals as 0 when nil), so equal values hash alike whatever the unused payload bytes hold.
+- **Compile-time constants:** a payload enum is embeddable when every payload is (`sema.notEmbeddable` names the first member that isn't, such as an object). The evaluator reads the tag and the live payload back; codegen rebuilds it as `Token number: 42` would (it's never an LLVM constant, since the payload area's type is an array of integers). A record holding one is embedded field by field. Interfaces write the value as `(tokens.Token number: 42)`.
+- **Not yet:** payload enums aren't error types.
 
 ## Optionals (phase 5)
 - Any value type can be optional: `int32?`, `Color?`, `string?`, `[array of: int32]?`.
@@ -406,7 +408,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 | `array` | `[1, 2, 3]`, `a: array;`, `array of: T` | 0-based, bounds-checked (`index out of range`) |
 | fixed array | `array of: T by: Opcode`, `array of: uint8 by: [0 to: 511]` | stored inline, `at:` takes the index type, so there's no bounds check |
 | `dictionary` | `d: dictionary;`, `dictionary of: V` | keys are always `string` |
-| `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool` or strings |
+| `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool`, strings or payload enums that `=` can compare |
 | `set` | `s: set of: string := ["a"];`, `s: set;` | a bitmask when the element is an enum (above) |
 
 **Large values in code generation.** Fixed arrays and records are values, copied on assignment. When one is 256 bytes or more, the code generator turns storing it into memory operations (`codegenAggregates.cpp`): zeroing becomes `memset`, another constant a `memcpy` from read-only data, and a copy (`b := a`) a `memmove`. LLVM's instruction selector can't handle whole values of tens of kilobytes.
@@ -444,7 +446,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 
 **Runtime representation**
 - Strings, arrays and tables are runtime buffers with an object header (`src/shared/objectModel.h`), counted by the leak report.
-- Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes or string contents.
+- Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes (kind 0), string contents (kind 1) or its own `equals` and `hash` callbacks (kind 2, payload enums).
 
 ## Compile time (phase 6)
 Compile-time code is ordinary bob, type checked like everything else. `bobc` compiles it with the same code generator and runs it inside the compiler (an LLVM ORC JIT) against a build of the runtime linked into the compiler (`bobrtHosted`). Its results are embedded in the program.
@@ -464,7 +466,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
   - A constant needs a value (`sema.invalidConstant`).
 - A unit-level declaration without `@[constant]` is `sema.unitLevelVariable`: mutable globals aren't supported yet.
 - Constants are visible in every message, and may refer to each other in any order. They're evaluated in dependency order, and a cycle is an error (`sema.constantCycle` or `compiletime.cycle`).
-- Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
+- Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, payload enums, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
 - **How constants are embedded:** strings and arrays become immortal read-only objects shared by every use (a 256-entry table exists once in the binary). Records and scalars become immediate constants. Dictionaries, hashtables and hash sets are rebuilt where they're used.
 - Constants have value semantics like any container: `mine := TABLE; mine add: x;` copies first.
 - Any other statement at unit level must be in a `@[compiletime] { … }` block (`sema.unitLevelCode`).
@@ -585,6 +587,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **C imports** (`@[extern: "C"]` without a body) resolve against the runtime and the imported modules' libraries, which include their objects.
   - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
   - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
+- **An imported bob DLL's code** (symbols `bob.M.…` and `class.M.…`) isn't loaded into the JIT: it runs against `bobrt.dll`, not the compiler's runtime. Its symbols stand in as the same stubs, so a program that calls into the DLL can still evaluate its constants (including the DLL's own imported constants); compile-time code that calls the DLL stops with `linkedLater`.
 - A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).

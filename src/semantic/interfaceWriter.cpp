@@ -270,6 +270,13 @@ private:
             }
             return out + ")";
         }
+        case TypeKind::payloadEnum: {
+            const EnumMemberInfo& member = type->enumInfo->members[static_cast<size_t>(value.bits)];
+            if (member.payload == nullptr) {
+                return spell(type, false) + " " + member.name;
+            }
+            return "(" + spell(type, false) + " " + member.name + ": " + literal(value.elements[0], member.payload) + ")";
+        }
         case TypeKind::optional:
             return value.present ? literal(value.elements[0], type->inner) : "nil";
         case TypeKind::set:

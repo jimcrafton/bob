@@ -186,13 +186,13 @@ void bobStringReleaseElement(void* element)
 
 namespace bob::runtime {
 
-const BobElementType stringElement = {sizeof(BobStr), bobStringRetainElement, bobStringReleaseElement, 1, 0};
+const BobElementType stringElement = {sizeof(BobStr), bobStringRetainElement, bobStringReleaseElement, 1, 0, nullptr, nullptr};
 
 }
 
 namespace {
 
-const BobElementType byteElement = {1, nullptr, nullptr, 0, 0};
+const BobElementType byteElement = {1, nullptr, nullptr, 0, 0, nullptr, nullptr};
 
 int64_t find(const BobStr* s, const BobStr* t, uint64_t from)
 {
@@ -322,6 +322,11 @@ int32_t bobStringCompare(const BobStr* a, const BobStr* b)
         return order;
     }
     return n == m ? 0 : (n < m ? -1 : 1);
+}
+
+uint64_t bobStringHash(const BobStr* s)
+{
+    return bob::runtime::elementHash(&stringElement, s);
 }
 
 bool bobStringEquals(const BobStr* a, const BobStr* b)
