@@ -1,0 +1,54 @@
+# expect-exit: 0
+program payloadEnumsCompare, 0.1.0
+{
+    # Payload enum `=`, `<>`, printString, interpolation and `name`, with managed payloads released.
+    class Socket {
+        public { port: int32; }
+    }
+
+    enum Color { red; green; }
+    enum Token { open; number: int64; word: string; letter: char; ratio: real64; paint: Color; flag: bool; }
+    enum Outer { none; inner: Token; }
+    enum Opt { none; maybe: int32?; text: string?; }
+    enum Conn { idle; connected: Socket; }
+
+    extends payloadEnumsCompare {
+        @[static] msg main: args:array -> int32 {
+            a := Token number: 42;
+            c := Token word: "hi";
+            d := Token word: "h" + "i";
+            check that: a = (Token number: 42);
+            check that: a <> (Token number: 43);
+            check that: c = d;
+            check that: a <> c;
+            check that: (Token open) = (Token open);
+            check that: (Token ratio: 0.5) = (Token ratio: 0.5);
+            check that: (Token paint: Color red) <> (Token paint: Color green);
+            check that: (Opt maybe: nil) = (Opt maybe: nil);
+            check that: (Opt maybe: 3) <> (Opt maybe: nil);
+            check that: (Opt maybe: 3) = (Opt maybe: 3);
+            check that: (Opt text: "x") = (Opt text: "x");
+            check that: (Opt text: "x") <> (Opt text: nil);
+            check that: (Outer inner: c) = (Outer inner: d);
+            check that: (Outer inner: a) <> (Outer inner: c);
+
+            s := Socket port: 80;
+            check that: (Conn connected: s) = (Conn connected: s);
+            check that: (Conn connected: s) <> (Conn connected: (Socket port: 80));
+
+            check that: a printString = "Token number: 42";
+            check that: c printString = "Token word: \"hi\"";
+            check that: (Token letter: 'x') printString = "Token letter: 'x'";
+            check that: (Token paint: Color green) printString = "Token paint: Color green";
+            check that: (Token flag: true) printString = "Token flag: true";
+            check that: (Token open) printString = "Token open";
+            check that: (Outer inner: c) printString = "Outer inner: (Token word: \"hi\")";
+            check that: "got \(a) and \(Outer none)" = "got Token number: 42 and Outer none";
+
+            check that: c name = "word";
+            check that: (Outer inner: a) name = "inner";
+            check that: (Conn connected: s) name = "connected";
+            return 0;
+        }
+    }
+}
