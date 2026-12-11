@@ -594,6 +594,48 @@ const EnumMemberInfo* managedPayload(const Type* type)
     return nullptr;
 }
 
+bool payloadComparable(const Type* type)
+{
+    type = decay(canonical(type));
+    if (isOptional(type)) {
+        return payloadComparable(type->inner);
+    }
+    if (isPayloadEnum(type)) {
+        return uncomparablePayload(type) == nullptr;
+    }
+    return isNumeric(type) || isEnum(type) || isBitSet(type) || isString(type) || type->kind == TypeKind::boolType ||
+           type->kind == TypeKind::character || isReference(type) || isNonNullWord(type) || isOpaque(type);
+}
+
+const EnumMemberInfo* uncomparablePayload(const Type* type)
+{
+    for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+        if (member.payload != nullptr && !payloadComparable(member.payload)) {
+            return &member;
+        }
+    }
+    return nullptr;
+}
+
+bool isPrintable(const Type* type)
+{
+    type = decay(canonical(type));
+    if (isPayloadEnum(type)) {
+        return unprintablePayload(type) == nullptr;
+    }
+    return isNumeric(type) || isEnum(type) || isString(type) || type->kind == TypeKind::boolType || type->kind == TypeKind::character;
+}
+
+const EnumMemberInfo* unprintablePayload(const Type* type)
+{
+    for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+        if (member.payload != nullptr && !isPrintable(member.payload)) {
+            return &member;
+        }
+    }
+    return nullptr;
+}
+
 bool hasZeroValue(const Type* type)
 {
     type = canonical(type);

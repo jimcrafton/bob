@@ -222,6 +222,10 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
         if (type->kind == TypeKind::record) {
             return selector == type->record->constructorSelector() || selector == "new";
         }
+        if (isPayloadEnum(type)) {
+            std::string member = selector.back() == ':' ? selector.substr(0, selector.size() - 1) : selector;
+            return type->enumInfo->member(member) != nullptr || selector == "count";
+        }
         if (isEnum(type)) {
             return type->enumInfo->member(selector) != nullptr || ordinalClassSelectors.count(selector) != 0;
         }
@@ -248,6 +252,10 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
     case TypeKind::enumType:
     case TypeKind::subrange:
         return ordinalSelectors.count(selector) != 0 || (isSubrange(type) && isInteger(type->inner) && numberSelectors.count(selector) != 0);
+    case TypeKind::payloadEnum: {
+        const EnumMemberInfo* member = type->enumInfo->member(selector);
+        return selector == "name" || selector == "is:" || (member != nullptr && member->payload != nullptr);
+    }
     case TypeKind::boolType:
         return boolSelectors.count(selector) != 0;
     case TypeKind::character:

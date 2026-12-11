@@ -3392,6 +3392,9 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
         if (isBitSet(canonical(left))) {
             return checkBitSetBinary(send, canonical(left));
         }
+        if (isPayloadEnum(canonical(left))) {
+            return checkPayloadEnumBinary(send, canonical(left));
+        }
         if (isString(left) || left->kind == TypeKind::character || isDynamicContainer(left)) {
             return checkStringBinary(send, canonical(left));
         }

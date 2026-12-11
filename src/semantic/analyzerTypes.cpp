@@ -838,6 +838,11 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();
     }
+    if (isPayloadEnum(receiver) && selector == "name") {
+        addSend(send, SendKind::enumName, selector, receiver, types_.string());
+        model_.sends[send->id].enumInfo = receiver->enumInfo;
+        return types_.string();
+    }
     if (isPayloadEnum(receiver)) {
         const EnumMemberInfo* member = receiver->enumInfo->member(selector);
         if (member != nullptr && member->payload != nullptr && member->payload != types_.error()) {
@@ -994,6 +999,33 @@ const Type* Analyzer::checkBitSetBinary(const BinarySend* send, const Type* left
     error(send->selectorRange, "sema.unknownMessage",
           "sets support '+' (union), '-' (difference), '*' (intersection), '=' and '<>', not '" + op + "'");
     return types_.error();
+}
+
+// Same member and equal payloads (proposals §3.8); there's no ordering.
+const Type* Analyzer::checkPayloadEnumBinary(const BinarySend* send, const Type* left)
+{
+    const std::string& op = send->selector;
+    const Type* right = check(send->argument, left);
+    if (right == types_.error()) {
+        return types_.error();
+    }
+    if (op != "=" && op != "<>") {
+        error(send->selectorRange, "sema.unknownMessage",
+              "'" + typeName(left) + "' values compare only with '=' and '<>'; a payload enum has no ordering");
+        return types_.error();
+    }
+    if (canonical(right) != left) {
+        error(send, "sema.typeMismatch", "'" + op + "' needs two '" + typeName(left) + "' values, not '" + typeName(right) + "'");
+        return types_.error();
+    }
+    if (const EnumMemberInfo* member = uncomparablePayload(left)) {
+        error(send->selectorRange, "sema.notComparable",
+              "'" + typeName(left) + "' values can't be compared: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                  "', which has no '='");
+        return types_.error();
+    }
+    addSend(send, SendKind::comparison, op, left, types_.boolType());
+    return types_.boolType();
 }
 
 const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type* left)

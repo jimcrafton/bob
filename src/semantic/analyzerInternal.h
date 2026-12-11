@@ -260,6 +260,7 @@ private:
     const Type* checkValueUnary(const UnarySend* send, const Type* receiver);
     const Type* checkValueKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     const Type* checkBitSetBinary(const BinarySend* send, const Type* left);
+    const Type* checkPayloadEnumBinary(const BinarySend* send, const Type* left);
     const Type* checkOptionalComparison(const BinarySend* send, const Type* left);
     const Type* checkArrayLiteral(const ArrayLiteral* literal, const Type* expected);
     // The element type a `for` loop or `do:` visits for an ordinal iterable, or null.

@@ -21,12 +21,6 @@ bool isEquatable(const Type* type)
     return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character;
 }
 
-bool isPrintable(const Type* type)
-{
-    type = decay(canonical(type));
-    return isNumeric(type) || isEnum(type) || isString(type) || type->kind == TypeKind::boolType || type->kind == TypeKind::character;
-}
-
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +354,13 @@ const Type* Analyzer::checkStringUnary(const UnarySend* send, const Type* receiv
 {
     const std::string& selector = send->selector;
     if (selector == "printString") {
+        if (isPayloadEnum(receiver) && !isPrintable(receiver)) {
+            const EnumMemberInfo* member = unprintablePayload(receiver);
+            error(send->selectorRange, "sema.notPrintable",
+                  "'" + receiver->enumInfo->name + "' has no printString: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                      "', which can't be printed");
+            return types_.error();
+        }
         if (!isPrintable(receiver)) {
             return nullptr;
         }
@@ -498,6 +499,14 @@ const Type* Analyzer::checkInterpolatedString(const InterpolatedString* string)
     for (const Node* part : string->parts) {
         const Type* type = check(part, nullptr);
         if (type == types_.error()) {
+            valid = false;
+            continue;
+        }
+        if (isPayloadEnum(canonical(type)) && !isPrintable(type)) {
+            const EnumMemberInfo* member = unprintablePayload(type);
+            error(part, "sema.notInterpolatable",
+                  "a '" + typeName(type) + "' can't be interpolated into a string: its member '" + member->name + "' carries a '" +
+                      typeName(member->payload) + "', which can't be printed");
             valid = false;
             continue;
         }

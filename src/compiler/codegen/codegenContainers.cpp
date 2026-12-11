@@ -158,6 +158,9 @@ llvm::Value* Generator::printString(llvm::Value* value, const Type* type)
         llvm::Value* ordinal = enumOrdinal(value, type->enumInfo);
         return builder_.CreateLoad(stringType(), builder_.CreateGEP(table->getValueType(), table, {builder_.getInt32(0), ordinal}));
     }
+    if (sema::isPayloadEnum(type)) {
+        return builder_.CreateCall(payloadEnumPrint(type), {spill(value, "print")});
+    }
     return llvm::Constant::getNullValue(stringType());
 }
 

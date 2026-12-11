@@ -887,6 +887,41 @@ TEST(Semantic, PayloadEnumsHoldManagedValues)
     EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
 }
 
+TEST(Semantic, PayloadEnumsCompareAndPrint)
+{
+    const std::string items = "class Socket { public { port: int32; } }\n"
+                              "enum Token { open; number: int64; word: string; maybe: int32?; peer: Socket; }\n"
+                              "enum Shown { none; number: int64; word: string; letter: char; inner: Shown2; }\n"
+                              "enum Shown2 { none; at: real64; }\n"
+                              "record Span { start: int32; }\n"
+                              "enum Spanned { none; span: Span; }\n"
+                              "enum Blocky { none; run: { -> int32 }; }\n";
+    auto clean = analyzeMain("t := Token number: 42;\neq := t = (Token number: 42);\nne := t <> Token open;\n"
+                             "s := (Shown word: \"x\") printString;\ni := \"got \\(Shown none)\";\nn := t name;\nm := (Spanned none) name;\nreturn 0;",
+                             "", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "eq")->type->kind, bob::sema::TypeKind::boolType);
+    EXPECT_EQ(localNamed(*clean, "ne")->type->kind, bob::sema::TypeKind::boolType);
+    EXPECT_EQ(localNamed(*clean, "s")->type->name, "string");
+    EXPECT_EQ(localNamed(*clean, "n")->type->name, "string");
+    EXPECT_EQ(localNamed(*clean, "m")->type->name, "string");
+
+    auto check = [&](const std::string& body, const char* code, const char* names = nullptr) {
+        auto a = analyzeMain(body + "\nreturn 0;", "", items);
+        EXPECT_TRUE(a->hasCode(code)) << body << "\n" << a->text();
+        if (names != nullptr) {
+            EXPECT_NE(a->text().find(names), std::string::npos) << a->text();
+        }
+    };
+    check("b := (Token open) < (Token open);", "sema.unknownMessage");
+    check("b := (Token open) = 3;", "sema.typeMismatch");
+    check("b := (Spanned none) = (Spanned none);", "sema.notComparable", "'span'");
+    check("b := (Blocky none) = (Blocky none);", "sema.notComparable", "'run'");
+    check("s := (Token open) printString;", "sema.notPrintable", "'maybe'");
+    check("s := (Spanned none) printString;", "sema.notPrintable", "'span'");
+    check("s := \"\\(Token open)\";", "sema.notInterpolatable", "'maybe'");
+}
+
 TEST(Semantic, FixedArrayElementsChangeInPlace)
 {
     const char* record = "record P { x: int32; }";

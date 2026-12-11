@@ -1949,6 +1949,10 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::comparison: {
         auto binary = static_cast<const BinarySend*>(node);
+        if (sema::isPayloadEnum(type)) {
+            llvm::Value* equal = valuesEqual(emitAs(binary->receiver, type), emitAs(binary->argument, type), type);
+            return send.op == "=" ? equal : builder_.CreateNot(equal);
+        }
         return compare(send.op, emitAs(binary->receiver, type), emitAs(binary->argument, type), type);
     }
     case SendKind::logicalAnd:

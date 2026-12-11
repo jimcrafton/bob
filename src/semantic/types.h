@@ -280,6 +280,15 @@ bool isManaged(const Type* type);
 bool needsCleanup(const Type* type);
 // A payload enum's first member whose payload needs cleanup, else null.
 const EnumMemberInfo* managedPayload(const Type* type);
+// A payload `=` can compare: numbers, bool, char, enums, strings, references and words by
+// identity, optionals of those, payload enums whose payloads all are (proposals §3.8).
+bool payloadComparable(const Type* type);
+// A payload enum's first member whose payload `=` can't compare, else null.
+const EnumMemberInfo* uncomparablePayload(const Type* type);
+// What printString and interpolation take: numbers, bool, char, enums, strings, and
+// payload enums whose payloads all are.
+bool isPrintable(const Type* type);
+const EnumMemberInfo* unprintablePayload(const Type* type);
 // Zeroed bytes are a valid value: not an object, block, Class, task or never-null word,
 // nor a payload enum whose first member carries one.
 bool hasZeroValue(const Type* type);

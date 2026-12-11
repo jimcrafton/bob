@@ -229,6 +229,12 @@ private:
     // A function `void (ptr element)` that retains or releases a value of `type` in memory.
     llvm::Function* elementCallback(const Type* type, bool retain);
     llvm::Constant* elementDescriptor(const Type* type);
+    // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
+    llvm::Function* payloadEnumEquals(const Type* type);
+    // `string (ptr)`: a payload enum's printString, in source form.
+    llvm::Function* payloadEnumPrint(const Type* type);
+    llvm::Value* valuesEqual(llvm::Value* left, llvm::Value* right, const Type* type);
+    llvm::Value* payloadEnumTag(llvm::Value* value);
 
     llvm::GlobalVariable* enumValues(const sema::EnumInfo* info);
     llvm::Function* enumFindFunction(const sema::EnumInfo* info);
@@ -516,6 +522,8 @@ private:
 
     std::unordered_map<const Type*, llvm::Function*> retainCallbacks_;
     std::unordered_map<const Type*, llvm::Function*> releaseCallbacks_;
+    std::unordered_map<const Type*, llvm::Function*> equalsFunctions_;
+    std::unordered_map<const Type*, llvm::Function*> printFunctions_;
     std::unordered_map<const Type*, llvm::Constant*> descriptors_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumValueTables_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumNameTables_;
