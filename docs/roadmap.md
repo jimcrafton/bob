@@ -1,0 +1,220 @@
+# bob — roadmap from phase 14
+
+Written 2026-12-10, after phase 13 (enums with payloads). This plan pulls together:
+- `bob-review-examples-errors-resources.md` (cited as **ER §n**)
+- `bob-syntax-review-4531dab.md` (**SR §n**)
+- `proposals-classes.md` (**PC §n**)
+- `bob-proposal-threads.md` (**TH §n**)
+- `@[noalloc]` (`proposals.md` §1, **NA §n**) and tuples (design.md §3.6, §4.7)
+
+Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** can't start until its decisions (§3) are taken. Decisions are talked through one at a time in chat, with a recommendation, and recorded in `design.md` as `[Decided]` when the phase that builds them starts.
+
+## 1. Phases
+
+| Phase | Theme | Sources | Gate | Depends on |
+|---|---|---|---|---|
+| 14 | Review fixes: examples, boot programs, cleanup-on-failure tests, likely bugs | ER §1, §3.1, §3.3–3.4, §4, §5; PC 1.6, 1.4 | — | — |
+| 15 | Setters: `p count := v` | PC 2.6 | — | — |
+| 16 | `@[noalloc]` | NA §1; PC Part 4 | D2 | — |
+| 17 | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
+| 18 | Scoped cleanup: `deinit` and `defer` | PC 1.5; ER §2.1 | D3 | — |
+| 19 | Syntax revisions | SR §1, §2, §3 | D4–D8 | — |
+| 20 | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
+| 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
+| 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
+| 23 | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
+| 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
+| 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
+| 26 | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
+| 27 | Privacy rules, read-only fields, `@[final]`, abstract messages | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
+| 28 | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
+| 29 | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
+| 30 | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
+
+Why this order:
+- **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
+- **15 next:** the user decided the keyword setter goes "as soon as possible", and every later phase adds code that would need migrating.
+- **16 and 17** are the two features asked for by name. `@[noalloc]` generalises the interrupt check that already exists (P9-05), so it's medium-sized and low-risk. Tuples are independent.
+- **18** fixes a real leak class (ER §1.1). It comes before the error and bobimport phases, which lean on it.
+- **19** is placed early because syntax changes get more expensive with every program written. Any of its items can move earlier as soon as its decision is taken.
+
+## 2. Tasks
+
+### Phase 14 — review fixes (no language changes)
+| ID | Task | Source |
+|---|---|---|
+| P14-01 | Examples: return before the message loop when `RegisterClassExW` or `CreateWindowExW` fails (no hang); report `GetMessageW` = -1; `hello.bob` checks it saw `WM_PAINT` | ER §1.2 |
+| P14-02 | `text.bob draw:` leak-free with today's bob (ownership split across messages); `WNDCLASSEXW meta size`; `E_POINTER` bound as a constant; check the dropped `setTextAlignment:` HRESULTs; `wide:into:` bounded through a slice | ER §1.1, §1.3 |
+| P14-03 | `bootLoader read:`: check the name allocation; `got` starts at 0 and the read's status is checked; close `root` and `file` on every path; free pages; fail with a `LoadError` enum instead of 0 | ER §3.1 |
+| P14-04 | `bootLoader start:`/`kernel.bob`: size the memory map with `GetMemoryMap` and loop; module-table capacity; `abort:` halts; stop on bad magic; guard `descriptorSize = 0`; APIC base read once with the full mask; IDT sizes from named constants; print the `IoError` | ER §3.3, §3.4 |
+| P14-05 | Cleanup-on-failure tests, under the leak report: `fail` out of `use:` (semaphore, `@[spinLock]`, `@[mutex]` field), a `@[mutex]` message and `Tasks run:`; failures in loops with class locals and `break`/`continue`; a `File` held when a later send fails; an object error passed through two sections; leaving a payload `case` binding by `fail`, section and `break`/`continue` | ER §4 items 1–4, 7 |
+| P14-06 | Pin down orphaned tasks (ER §4.5) and add a COM-shaped leak test with a fake interface counter, failing at each acquisition step | ER §4 items 5–6 |
+| P14-07 | Test constants: `traces.bob` stops matching on a line number; `asyncFailures.bob` compares the string; named constants in `io.bob`/`externC.bob`; `workers * perWorker` in `locks`/`shareable`/`taskGroups`; `tasks.bob` "not done yet" made deterministic with a `Semaphore` | ER §5 |
+| P14-08 | Fixes: two protocols supplying the same default (PC 1.6); `sema.unknownAttribute` for attributes nobody reads (PC 1.4, first half); a test that pins down the accessor-shadowing bug (PC 2.5, fixed in P24-03) | PC 1.6, 1.4, 2.5 |
+
+### Phase 15 — setters (decided)
+| ID | Task |
+|---|---|
+| P15-01 | Parser: a unary send as an assignment target (`p count := v`); setter declarations `msg count := v:T { … }`; `grammar.md` |
+| P15-02 | Sema and codegen: setter selector `count:=`, generated for public fields, custom setters replace them, computed properties, protocols requiring setters (a public field satisfies them), `@[shareable]` rules, receiver evaluated once, reflection lists `count:=` |
+| P15-03 | Pointer `contents :=`; `p count: 5` becomes `sema.setterSyntax` with a fix-it; migrate tests, examples, the book |
+| P15-04 | `.bobi` round trip, Python bindings, `semantics.md`, `bob.md` |
+
+### Phase 16 — `@[noalloc]`
+| ID | Task |
+|---|---|
+| P16-01 | `analyzerEffects.cpp`: the `mayAlloc` fixed point over every message and the operation table (NA §1.3); declared `@[noalloc]` is a requirement, with the call path in the error. The interrupt check (P9-05) becomes "`@[interrupt]` implies `@[noalloc]`" plus its own field rules |
+| P16-02 | R2 (no managed stores, no owned results) and the alias rule; codegen borrow mode (no retain/release for aliases and +0 field reads) |
+| P16-03 | Protocol and override contracts; `@[extern:]`/`@[unsafe]` trusted only when declared; `.bobi` writes the declared attribute only; `--explain-effects` |
+| P16-04 | Effects on block-typed parameters (D2); tests (`run/noalloc*.bob`, a negative semantic test per diagnostic, a two-module round trip); docs. Optional: an allocator guard build for trusted code (not named `--check-*`) |
+
+### Phase 17 — tuples and multiple results
+| ID | Task |
+|---|---|
+| P17-01 | Settle D1; parser: tuple types `[A, B]` and named tuples `[count: A, name: B]` after `->` and in other type positions, tuple values, destructuring |
+| P17-02 | Sema: a tuple `TypeKind` (structural: identical element lists are one type), element access, `=`/`printString`/hash when every element allows it, managed elements get ARC glue, optionals and containers of tuples |
+| P17-03 | Codegen as an anonymous record (large-aggregate rule applies); multiple results; `.bobi`; across a bob DLL. C interop stays records-only |
+| P17-04 | Tests (run programs leak-free at -O0/-O2, semantic negatives, a module test); `semantics.md` (remove "Not yet: tuples"), `grammar.md`, `bob.md` |
+
+### Phase 18 — scoped cleanup
+| ID | Task |
+|---|---|
+| P18-01 | `deinit` (PC 1.5): `declareDeinit`, a `deinits` chain run in `destroy` before fields are released, the runtime's `destroyed` guard in retain/release, `sema.deinitKeepsSelf`, the restrictions |
+| P18-02 | Copy rule (`sema.noCopy`); `File`'s special case becomes its own `deinit` |
+| P18-03 | `defer` and the error-only form, or `ensure:` (D3), on the codegen's existing "every exit" path; runs before ARC releases what it mentions |
+| P18-04 | Tests (deinit order through three levels, stack objects on `return`/`break`, weak reads nil, no double destroy, a DLL class, a `@[shareable]` class; `defer` on `return`/`fail`/section/`break`/`continue`, nested, in loops); the P14-06 COM-shaped test rewritten with `defer`; docs |
+
+### Phase 19 — syntax revisions (gate: D4–D8)
+| ID | Task | Source |
+|---|---|---|
+| P19-01 | `return` lexical: one rule for every block (D4) | SR §1.1 |
+| P19-02 | Blocks inside an `@[unsafe]` region inherit it; `unsafe` as a keyword (D5) | SR §2 |
+| P19-03 | Unit-level `msg` and `main:`, so programs drop the `extends <program>` wrapper and most `@[static]` (D6) | SR §2 |
+| P19-04 | `case` as an expression | SR §3, §6 |
+| P19-05 | Parameter bindings and one bracket rule for types (D7) | SR §1.2, §1.3 |
+| P19-06 | Call-site mark for async sends; failure handler spelling; `import`/`use` rule in the docs (D8) | SR §1.4, §1.5, §1.7 |
+
+### Phase 20 — errors
+| ID | Task |
+|---|---|
+| P20-01 | Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload |
+| P20-02 | `@[fails: E]` on any message, not only protocol messages |
+| P20-03 | Pass-through sugar for `error { [e] fail e; }` (D10) |
+| P20-04 | The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |
+
+### Phase 21 — bobimport ownership
+| ID | Task |
+|---|---|
+| P21-01 | Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
+| P21-02 | Owned COM references whose `deinit` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
+| P21-03 | Owned Win32 handles from `RAIIFreeAttribute` (the free function is already read at `metadataImporter.cpp`) |
+| P21-04 | Naming: lower-camel first keyword, Hungarian parameter names renamed (D11) |
+| P21-05 | Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
+
+### Phase 22 — freestanding showcase
+| ID | Task |
+|---|---|
+| P22-01 | Shared modules: `bootInfo` (BootInfo, Module, magic, heap address) and `pcBoot` (Serial, debug exit, UEFI tables, page size); named constants used everywhere |
+| P22-02 | PE loader over `@[packed]` records with `meta size`; bounds checks against the file size; PE32+ and machine checks; refuse an unrelocatable image |
+| P22-03 | `LoadError` as a payload enum error with `defer`; a `freePages:count:` hook with a free list; named GUIDs (compile-time parse); `KernelEntry fromValue:` |
+| P22-04 | QEMU tests still pass; docs (`boot.md`, `porting.md`) |
+
+### Phase 23 — mutating messages
+| ID | Task |
+|---|---|
+| P23-01 | `@[mutating]` on value-type messages: the receiver is a place, `self` by address, write-back through accessor sends with the receiver evaluated once; an error on classes |
+| P23-02 | `incr`/`decr` (and `incr:`) as ordinary messages; atomic fields map to the atomic add; enum and subrange bounds; refused from outside a `@[shareable]` object |
+
+### Phase 24 — class-side inheritance and overrides
+| ID | Task |
+|---|---|
+| P24-01 | Class-side lookup walks the superclass chain; `self` is the receiving class (specialised per class); rule 1.3a |
+| P24-02 | Mandatory `@[override]` (D14), with a fix-it |
+| P24-03 | Generated accessors and setters as overridable messages (fixes PC 2.5) |
+
+### Phase 25 — `supports:` and class `case`
+| ID | Task |
+|---|---|
+| P25-01 | `supports:` with flow narrowing, for protocols and classes; no reflection level needed |
+| P25-02 | `case` over classes: completeness over the closed hierarchy, narrowing binding, unreachable branches are errors (`checkClassCase`) |
+| P25-03 | `errorHandling.bob` drops its hand-made `code` tags; docs |
+
+### Phase 26 — threads, part 1
+| ID | Task |
+|---|---|
+| P26-01 | `Thread current` and `ThreadId` |
+| P26-02 | Dedicated tasks with `ThreadOptions` (`name:`, `stackSize:`, then `priority:`, `affinity:`, `apartment:`) |
+| P26-03 | Native handles: borrowed on dedicated tasks, then owned (`deinit` closes) |
+| P26-04 | `@[threadLocal]` on hosted targets |
+
+### Phase 27 — privacy and class rules
+| ID | Task |
+|---|---|
+| P27-01 | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
+| P27-02 | Read-only public fields (D12) |
+| P27-03 | `@[final]` built or removed (D12); abstract messages in a concrete class |
+
+### Phase 28 — subclassing across modules (`@[open]`)
+Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (`@[final]`), which open classes need most.
+| ID | Task |
+|---|---|
+| P28-01 | Settle D15; `@[open]` on classes and messages: another module may subclass an open class and override its open messages; `sema.closedClass` points at `@[open]` |
+| P28-02 | A vtable layout that stays stable across modules; an `init` chain that crosses modules; `.bobi` records open classes, open messages and their layout |
+| P28-03 | The analyses at the boundary: open messages declare their failure types (`@[fails:]`) and what they keep (escape summaries), contracts are exported, and importers never turn an open message into a direct call (so a new DLL version can add overrides) |
+| P28-04 | Cheaper composition, per D15: forwarding sugar (`delegates Drawable to painter`), public fields satisfying protocol requirements, class-side messages in protocols, a `--test-of=module` build giving tests same-module rights |
+| P28-05 | Tests: subclassing across a static module and a bob DLL, overrides, the `init` chain, a DLL version that adds an override; docs (`semantics.md`, `bob.md` Part 8) |
+
+### Phase 29 — `core.scalar`: built-in types defined in bob (PC Part 4)
+The basic types (`int*`, `uint*`, `real*`, `bool`, `char`, pointers, ports) get their messages from a bob source file that ships with `bobc` and is loaded before user code. Bodiless messages bind to compiler primitives with `@[intrinsic: "add"]`; the rest are ordinary `@[inline]` bob. The compiler keeps only representations, the intrinsic set, literal typing, `bool` in conditions, statements and the analyses. Users can add messages to core types but not redefine them (`sema.extensionClash`).
+| ID | Task |
+|---|---|
+| P29-01 | The core source and its loading: where it lives, loaded before user units, `@[intrinsic:]` on bodiless messages, the intrinsic set; diagnostics stay user-facing ("int64 has no message 'foo'") |
+| P29-02 | Caching: a precompiled `.bobi` and a cached object for the compile-time JIT, keyed by compiler version; compile-time cost measured |
+| P29-03 | Integers moved into the core one family at a time (arithmetic, comparisons, `succ`/`pred`, conversions); a test checks the generated IR is identical before each special case is deleted |
+| P29-04 | The other scalars: reals, `bool`, `char`, pointers, ports; `incr`/`decr` (P23) move into the core |
+| P29-05 | Compile time: intrinsics fold and bodies run in the JIT, so constants keep working; tooling: go-to-definition, hover, reflection and the Python query API see the core's declarations |
+| P29-06 | Docs: `semantics.md`, and a `bob.md` section showing the core as the model for giving user types behaviour |
+
+To settle at the start: whether the core is a readable file in the repo; how overflow modes meet `@[intrinsic:]`; what caching costs and saves. Later, not in this phase: the `core.text`, `core.containers` and `core.io` layers per profile, the analyzer taking rules from core code, and a saved snapshot of the analyzed core.
+
+### Phase 30 — threads, part 2
+| ID | Task |
+|---|---|
+| P30-01 | `Executor` protocol and `@[runsOn:]`, enforced like `@[shareable]` |
+| P30-02 | Attaching foreign threads |
+| P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data) |
+
+## 3. Decisions needed
+
+| # | Question | Blocks | Starting recommendation |
+|---|---|---|---|
+| D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | Discuss at phase start |
+| D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | Attribute on the type |
+| D3 | `defer` + an error-only form, or `ensure:` | P18-03 | `defer` and an error-only form (ER §2.1) |
+| D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | Discuss |
+| D5 | `unsafe` as a keyword; blocks inheriting the region | P19-02 | Inheritance yes |
+| D6 | Unit-level `msg` and `main:` | P19-03 | Discuss |
+| D7 | Parenthesised parameter bindings; one bracket rule for types | P19-05 | Discuss |
+| D8 | Async mark at the call site; failure handler spelling | P19-06 | Discuss |
+| D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | Discuss |
+| D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | Discuss |
+| D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | Discuss |
+| D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
+| D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
+| D14 | `@[override]` spelling (attribute or keyword) | P24-02 | Attribute |
+| D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |
+
+## 4. Not scheduled (backlog)
+- Kernel thread primitives (TH §9), as their own proposal.
+- Task cancellation (design §10.4; ER §4.5).
+- Compile-time generic containers (`RingBuffer of: T`).
+- User iterators for `for … in`; nested patterns and guards in `case`.
+- Implementing a COM interface or callback object in bob.
+- `super(Protocol)`, warnings for overrides reached during `init`, covariant results, interface diffing (PC 1.7, 1.8, 1.10, 1.11).
+- PC Part 6: explanations (6.4) and reproducible builds (6.6 item 1) first; capabilities, proving no traps, record/replay, units of measure, signed modules later. Live editing isn't planned.
+- Atomics as values and cells (SR §3); lossless integer widening where it's still missing (SR §2, check against P12-18 first).
+
+## 5. Source coverage
+Every recommendation in the four reviews has a home above, or is in §4. Exceptions, by decision:
+- Compound assignment (`+=`, SR §2): **decided against** (PC 2.7); `incr`/`decr` in P23 replace it.
+- Implicit dynamic sends: **rejected** (PC 3).

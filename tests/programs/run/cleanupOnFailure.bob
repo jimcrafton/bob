@@ -1,0 +1,170 @@
+# expect-exit: 0
+# Failures that leave scopes holding a lock, a task group, objects, strings or a payload
+# binding: every exit gives back what the scope held. A lost semaphore unit or mutex would
+# block or trap; anything not released shows up in the leak report.
+program cleanupOnFailure, 0.1.0
+{
+    enum Bad { empty; tooBig; }
+
+    class Box { public { value: int64 := 0; } }
+    class Problem { public { text: string; } }
+
+    enum Conn { closed; named: string; holding: Box; }
+
+    # Every field is @[mutex], so it's shareable and its messages lock.
+    class Guarded {
+        private { @[mutex] items: array of: int64; }
+        msg push: n:int64 { items use: { [a] a add: n; }; }
+        # Fails from inside use:, which still unlocks.
+        msg pushPositive: n:int64 {
+            items use: { [a]
+                if n < 0 {
+                    fail Bad empty;
+                }
+                a add: n;
+            };
+        }
+        msg count -> int64 { return items use: { [a] a count }; }
+    }
+
+    class Counter {
+        private { @[atomic] done: int64 := 0; }
+        msg finish { done add: 1; }
+        msg finished -> int64 { return done; }
+    }
+
+    extends cleanupOnFailure {
+        @[static] msg digit: n:int64 -> int64 {
+            if n < 0 {
+                fail Bad empty;
+            }
+            if n > 9 {
+                fail Bad tooBig;
+            }
+            return n;
+        }
+
+        # A failing send inside a semaphore's use: goes to the section; the unit comes back.
+        @[static] msg throughSemaphore: slots:Semaphore n:int64 -> int64 {
+            total: int64 := 0;
+            slots use: { total := self digit: n; };
+            return total;
+            error { [e] return -1; }
+        }
+
+        # Leaving Tasks run: through the section waits for the group's tasks first.
+        @[static] msg group: counter:Counter n:int64 -> int64 {
+            Tasks run: { [group]
+                group start: { counter finish; };
+                group start: { counter finish; };
+                unused := self digit: n;
+            };
+            return 0;
+            error { [e] return counter finished; }
+        }
+
+        # Objects and strings made in a loop body, left by continue and break from handlers.
+        @[static] msg loopWith: limit:int64 -> int64 {
+            kept: int64 := 0;
+            for i in 0 to: limit {
+                box := Box value: i;
+                label := "item \(i)";
+                if i % 3 = 0 {
+                    kept := kept + (self digit: -1 ifFailed: { continue; });
+                }
+                d := self digit: i ifFailed: { break; };
+                kept := kept + box value + d + label bytes count;
+            }
+            return kept;
+        }
+
+        # An object error made in one section, passed on by two more, then dropped.
+        @[static] msg inner: n:int64 -> int64 {
+            return self digit: n;
+            error { [e] fail Problem text: "bad digit \(n)"; }
+        }
+
+        @[static] msg middle: n:int64 -> int64 {
+            label := "middle \(n)";
+            return self inner: n;
+            error { [e] fail e; }
+        }
+
+        @[static] msg outer: n:int64 -> int64 {
+            box := Box value: n;
+            return self middle: n;
+            error { [e] fail e; }
+        }
+
+        # Leaving a case entry that holds a managed payload binding, by fail and by a
+        # failing send that goes to the section.
+        @[static] msg describe: c:Conn -> int64 {
+            case c of {
+                Conn closed: { return 0; }
+                Conn named: { [n]
+                    if n = "" {
+                        fail Bad empty;
+                    }
+                    return n bytes count;
+                }
+                Conn holding: { [b] return self digit: b value; }
+            }
+            error { [e] return -1; }
+        }
+
+        # ... and by break and continue in a loop.
+        @[static] msg lengths: conns:[array of: Conn] -> int64 {
+            total: int64 := 0;
+            for c in conns {
+                case c of {
+                    Conn closed: { continue; }
+                    Conn named: { [n]
+                        if n = "stop" {
+                            break;
+                        }
+                        total := total + n bytes count;
+                    }
+                    Conn holding: { [b]
+                        if b value < 0 {
+                            continue;
+                        }
+                        total := total + b value;
+                    }
+                }
+            }
+            return total;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            slots := Semaphore count: 1;
+            check that: (self throughSemaphore: slots n: -1) = -1;
+            check that: (self throughSemaphore: slots n: 4) = 4 because: "the failed use: gave its unit back";
+
+            guarded: Guarded;
+            guarded push: 1;
+            guarded pushPositive: -1 ifFailed: { [e] check that: e = Bad empty; };
+            guarded push: 2;
+            check that: guarded count = 2 because: "the failed use: unlocked the mutex";
+
+            counter: Counter;
+            check that: (self group: counter n: 99) = 2 because: "the group waited for its tasks before the section ran";
+
+            # Counted: i = 1, 2, 4, 5, 7, 8 (multiples of 3 continue, 10 breaks), each 2i + 6.
+            check that: (self loopWith: 20) = 90;
+
+            dropped := self outer: -5 ifFailed: { 0 };
+            check that: dropped = 0;
+
+            check that: (self describe: Conn closed) = 0;
+            check that: (self describe: (Conn named: "")) = -1;
+            check that: (self describe: (Conn named: "abc")) = 3;
+            check that: (self describe: (Conn holding: (Box value: 12))) = -1;
+            check that: (self describe: (Conn holding: (Box value: 7))) = 7;
+
+            conns := [(Conn named: "ab"), Conn closed, (Conn holding: (Box value: -1)), (Conn holding: (Box value: 5)),
+                      (Conn named: "stop"), (Conn named: "zzz")];
+            check that: (self lengths: conns) = 7;
+            return 0;
+        }
+    }
+}

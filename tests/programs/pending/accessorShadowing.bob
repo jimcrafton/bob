@@ -1,0 +1,18 @@
+# A subclass message with the selector of an inherited field's accessor (proposals-classes.md
+# 2.5). Today a Dog answers "dog" held as a Dog but "animal" held as an Animal, because a send
+# through Animal finds the field's accessor. P24-03 makes generated accessors overridable
+# messages, so both answer "dog". Run by EndToEnd.DISABLED_AccessorShadowedBySubclassMessage.
+program accessorShadowing, 0.1.0
+{
+    class Animal { public { name: string := "animal"; } }
+    class Dog inherits Animal { msg name -> string { return "dog"; } }
+
+    extends accessorShadowing {
+        @[static] msg main: args:array -> int32 {
+            d: Dog;
+            a: Animal := d;
+            Console printLine: "\(d name) \(a name)";
+            return 0;
+        }
+    }
+}

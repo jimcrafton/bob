@@ -1,0 +1,60 @@
+# expect-exit: 0
+# Operands, receivers and arguments are evaluated left to right, and a failing left
+# operand stops the expression before its right operand runs.
+program evaluationOrder, 0.1.0
+{
+    class Log {
+        private { seen: string := ""; }
+        msg note: n:int32 -> int32 {
+            seen := seen + n printString;
+            return n;
+        }
+        msg failAt: n:int32 -> int32 {
+            seen := seen + n printString;
+            fail n;
+        }
+        msg box: n:int32 -> Box {
+            seen := seen + n printString;
+            return Box n: n;
+        }
+        msg take -> string {
+            text := seen;
+            seen := "";
+            return text;
+        }
+    }
+
+    class Box {
+        public { n: int32 := 0; }
+        msg + other:Box -> Box { return Box n: n + other n; }
+        msg add: a:int32 to: b:int32 -> int32 { return n + a + b; }
+    }
+
+    extends evaluationOrder {
+        @[static] msg sum: log:Log -> int32 {
+            return (log failAt: 1) + (log note: 2);
+            error { [e] return e negated; }
+        }
+
+        @[static] msg main: args:array -> int32 {
+            log: Log;
+            a := (log note: 1) + (log note: 2);
+            check that: log take = "12" because: "arithmetic";
+            b := (log note: 1) < (log note: 2);
+            check that: log take = "12" because: "comparison";
+            c := (log note: 1) shl (log note: 2) asUInt32;
+            check that: log take = "12" because: "shift";
+            d := (log note: 1) asReal64 * (log note: 2) asReal64;
+            check that: log take = "12" because: "real arithmetic";
+            e := (log box: 1) + (log box: 2);
+            check that: log take = "12" because: "a class's binary operator";
+            f := (log box: 1) add: (log note: 2) to: (log note: 3);
+            check that: log take = "123" because: "receiver, then keyword arguments";
+            g := "\(log note: 1)" + "\(log note: 2)";
+            check that: log take = "12" because: "string concatenation";
+            check that: (self sum: log) = -1 and log take = "1" because: "a failing left operand stops before the right one";
+            check that: a = 3 and b and c = 4 and d = 2.0 and e n = 3 and f = 6 and g = "12";
+            return 0;
+        }
+    }
+}
