@@ -1,0 +1,66 @@
+# expect-exit: 0
+program payloadEnumsKeys, 0.1.0
+{
+    # Payload enums as hashtable keys, set elements, includes: arguments and compile-time constants.
+    enum Token { open; number: int64; word: string; ratio: real64; maybe: int32?; }
+    enum Word { open; number: int64; word: string; }
+    enum Bag { empty; nums: array of: int32; }
+    record Span { start: int32; length: int32; }
+    enum Shape : uint8 { none; span: Span; wide: int64; }
+    record Holder { shape: Shape; count: int32; }
+    @[constant] FIRST: Word := Word number: 42;
+    @[constant] WORD := Word word: "compile" + " time";
+    @[constant] LIST := [Bag empty, Bag nums: [1, 2, 3]];
+    @[constant] HELD := Holder shape: (Shape span: (Span start: 3 length: 4)) count: 7;
+    @[constant] MAYBE: Word? := Word open;
+    @[constant] PRICES := self prices;
+    extends payloadEnumsKeys {
+        @[static, compiletime] msg prices -> hashtable keys: Word values: int32 {
+            p: hashtable keys: Word values: int32;
+            p at: (Word word: "tea") put: 3;
+            p at: (Word number: 7) put: 9;
+            return p;
+        }
+
+        @[static] msg main: args:array -> int32 {
+            h: hashtable keys: Token values: int32;
+            h at: (Token number: 1) put: 10;
+            h at: (Token word: "hi") put: 20;
+            h at: (Token open) put: 30;
+            h at: (Token ratio: 0.0) put: 40;
+            h at: (Token maybe: nil) put: 50;
+            h at: (Token word: "h" + "i") put: 21;
+            check that: h count = 5;
+            check that: ((h at: (Token word: "hi")) ifNil: { 0 } ifNotNil: { [v] v }) = 21;
+            check that: ((h at: (Token ratio: -0.0)) ifNil: { 0 } ifNotNil: { [v] v }) = 40;
+            check that: ((h at: (Token open)) ifNil: { 0 } ifNotNil: { [v] v }) = 30;
+            check that: (h at: (Token maybe: 3)) = nil;
+            s: set of: Token;
+            s add: (Token word: "a");
+            s add: (Token word: "a");
+            s add: (Token number: 2);
+            check that: s count = 2;
+            check that: (s includes: (Token number: 2));
+            a := [Token open, Token word: "z"];
+            check that: (a includes: (Token word: "z"));
+            check that: (a includes: (Token word: "y")) not;
+            check that: FIRST = (Word number: 42);
+            check that: WORD printString = "Word word: \"compile time\"";
+            check that: LIST count = 2;
+            case LIST at: 1 of {
+                Bag nums: { [n] check that: n count = 3; }
+            } else { check that: false; }
+            check that: HELD.count = 7;
+            case HELD.shape of {
+                Shape span: { [sp] check that: sp.length = 4; }
+            } else { check that: false; }
+            check that: MAYBE <> nil;
+            t := @[compiletime] (Word word: "a" + "b");
+            check that: t = (Word word: "ab");
+            check that: PRICES count = 2;
+            check that: ((PRICES at: (Word word: "te" + "a")) ifNil: { 0 } ifNotNil: { [v] v }) = 3;
+            check that: ((PRICES at: (Word number: 7)) ifNil: { 0 } ifNotNil: { [v] v }) = 9;
+            return 0;
+        }
+    }
+}
