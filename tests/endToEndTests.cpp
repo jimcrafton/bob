@@ -879,6 +879,67 @@ TEST_F(Modules, ManagedPayloadEnumsCrossModules)
     }
 }
 
+// Tuples cross a static module and a bob DLL in signatures, fields, payloads and constants:
+// the interface spells them, and the importer interns the same types.
+TEST_F(Modules, TuplesCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    for (bool bobDll : {false, true}) {
+        SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
+        write("shapes.bob", std::string(bobDll ? "lib" : "module") +
+                                " shapes, 1.0.0\n{\n    interface {\n"
+                                "        class Tag { public { label: string := \"t\"; } }\n"
+                                "        class Store { public { last: [count: int32, name: string] := [count: 0, name: \"\"]; } }\n"
+                                "        enum Reading { none; sample: [at: int64, value: real64]; }\n"
+                                "        @[constant] ORIGIN := [x: 1, y: 2];\n"
+                                "        extends shapes {\n"
+                                "            @[static] msg split: s:string -> [head: string, rest: string] {\n"
+                                "                return [head: s, rest: s + \"!\"];\n"
+                                "            }\n"
+                                "            @[static] msg tagged -> [Tag, int32]? { t: Tag; return [t, 7]; }\n"
+                                "            @[static] msg sum: pairs:[array of: [int32, int32]] -> int32 {\n"
+                                "                n := 0;\n"
+                                "                for [a, b] in pairs { n := n + a + b; }\n"
+                                "                return n;\n"
+                                "            }\n"
+                                "        }\n    }\n}\n");
+        std::string output;
+        ASSERT_EQ(buildWith("shapes.bob", bobDll, output), 0) << output;
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("shapes.bobi"));
+        ASSERT_TRUE(static_cast<bool>(written));
+        std::string interface((*written)->getBuffer());
+        EXPECT_NE(interface.find("-> [head: string, rest: string]"), std::string::npos) << interface;
+        EXPECT_NE(interface.find("-> [shapes.Tag, int32]?"), std::string::npos) << interface;
+        write("app.bob", "program app, 1.0.0\nimport shapes;\n{\n    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                         "            [head: h, rest: r] := shapes split: \"a\";\n"
+                         "            check that: h = \"a\" and r = \"a!\";\n"
+                         "            whole: [string, string] := shapes split: \"b\";\n"
+                         "            check that: whole printString = \"[\\\"b\\\", \\\"b!\\\"]\";\n"
+                         "            (shapes tagged) ifNotNil: { [t] [tag, n] := t; check that: tag label = \"t\" and n = 7; } ifNil: { check that: false; };\n"
+                         "            check that: (shapes sum: [[1, 2], [3, 4]]) = 10;\n"
+                         "            s: Store;\n"
+                         "            s last := [count: 3, name: \"c\"];\n"
+                         "            check that: s last = [count: 3, name: \"c\"];\n"
+                         "            check that: (Reading sample: [at: 1, value: 0.5]) = (Reading sample: [at: 1, value: 0.5]);\n"
+                         "            check that: ORIGIN.x = 1 and ORIGIN.y = 2;\n"
+                         "            return 0;\n        }\n    }\n}\n");
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+}
+
 // A static module linked into a bob DLL and into the program that imports the DLL has a
 // copy of its classes in each image (P11-20): class identity matches the copies by name
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.

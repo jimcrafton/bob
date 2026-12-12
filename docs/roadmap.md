@@ -71,13 +71,16 @@ Built as below; `semantics.md` § `@[noalloc]` is the spec. Left for later: borr
 | P16-04 | Effects on block-typed parameters (D2): pass-through block parameters, `@[noalloc]` block types named and inline |
 | P16-05 | Tests (`run/noalloc.bob`, `Semantic.Noalloc` per diagnostic, `Modules.NoallocCrossModules`, the parser, Python), docs (`semantics.md`, `grammar.md`, `tooling.md`, `bob.md`) |
 
-### Phase 17 — tuples and multiple results
+### Phase 17 — tuples and multiple results (done 2026-12-11)
+Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on records.
+
 | ID | Task |
 |---|---|
-| P17-01 | Settle D1; parser: tuple types `[A, B]` and named tuples `[count: A, name: B]` after `->` and in other type positions, tuple values, destructuring |
-| P17-02 | Sema: a tuple `TypeKind` (structural: identical element lists are one type), element access, `=`/`printString`/hash when every element allows it, managed elements get ARC glue, optionals and containers of tuples |
-| P17-03 | Codegen as an anonymous record (large-aggregate rule applies); multiple results; `.bobi`; across a bob DLL. C interop stays records-only |
-| P17-04 | Tests (run programs leak-free at -O0/-O2, semantic negatives, a module test); `semantics.md` (remove "Not yet: tuples"), `grammar.md`, `bob.md` |
+| P17-01 | Parser: named tuple literals `[count: 3, name: "x"]`, destructuring `[x, count: y, _] := v`, `for [k, v] in …`, patterns at the start of a block body; `parse.invalidPattern`, `parse.unnamedTupleElement`; `grammar.md` |
+| P17-02 | Sema: a tuple is an interned anonymous record (identical element lists are one type); the context rule for unnamed literals; `.name` access and assignment; labels checked in order; named converts to unnamed; `=`/`<>`, `printString`, hash and keys when every element allows it; optionals and containers of tuples; `sema.severalResults` |
+| P17-03 | Codegen as an LLVM literal struct shared by named and unnamed forms; ARC glue for managed elements; destructuring (swap included) and loop patterns; generated equals/hash/print |
+| P17-04 | Cross-cutting: escape analysis and `@[noalloc]` effects, shareable rule, compile-time constants (and iterating constants by name), `.bobi` spelling and the interface check, across a bob DLL, reflection `perform:`, C signatures refused (`sema.notCType`), Python `Type.kind == "tuple"` and `Type.elements` |
+| P17-05 | Tests (`run/tuples.bob` leak-free at -O0/-O2, `Parser.Tuples`, `Semantic.Tuples`, `Modules.TuplesCrossModules`, Python); docs (`semantics.md`, `grammar.md`, `tooling.md`, `bob.md`, `python.md`) |
 
 ### Phase 18 — scoped cleanup
 | ID | Task |
@@ -191,7 +194,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 
 | # | Question | Blocks | Starting recommendation |
 |---|---|---|---|
-| D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | Discuss at phase start |
+| D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | **Decided 2026-12-11** (user): brackets shaped like the type; named literals always a tuple, unnamed only where a tuple is expected (the context rule); destructuring `[x, y] := …` (also in `for`, `_` skips, labels checked in order); `.name` access, no `.0` for now; structural types, named → unnamed converts. Details in `design.md` §3.6 |
 | D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | **Decided 2026-12-11** (user): block parameters of `@[noalloc]` messages are pass-through (Swift `rethrows` style); stored blocks need `@[noalloc]` on the block type, named or inline; noalloc → plain converts, not the reverse. Details in `proposals.md` §1.9 |
 | D3 | `defer` + an error-only form, or `ensure:` | P18-03 | `defer` and an error-only form (ER §2.1) |
 | D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | Discuss |

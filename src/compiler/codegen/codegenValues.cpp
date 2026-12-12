@@ -215,6 +215,15 @@ llvm::Function* Generator::elementCallback(const Type* type, bool retain)
         }
         builder_.SetInsertPoint(done);
     }
+    else if (sema::isTuple(type)) {
+        llvm::StructType* layout = structType(type->record);
+        for (const sema::FieldInfo& field : type->record->fields) {
+            if (sema::needsCleanup(field.type)) {
+                visit(builder_.CreateLoad(llvmType(field.type), builder_.CreateStructGEP(layout, address, recordSlot(type->record, field.index))),
+                      field.type);
+            }
+        }
+    }
     else {
         visit(builder_.CreateLoad(llvmType(type), address), type);
     }
@@ -234,6 +243,9 @@ llvm::Value* Generator::valuesEqual(llvm::Value* left, llvm::Value* right, const
     type = sema::decay(sema::canonical(type));
     if (sema::isPayloadEnum(type)) {
         return builder_.CreateCall(payloadEnumEquals(type), {spill(left, "equals.left"), spill(right, "equals.right")});
+    }
+    if (sema::isTuple(type)) {
+        return builder_.CreateCall(tupleEquals(type), {spill(left, "equals.left"), spill(right, "equals.right")});
     }
     if (sema::isString(type)) {
         llvm::Value* same = builder_.CreateCall(runtimeFunction("bobStringEquals", builder_.getInt8Ty(),{builder_.getPtrTy(), builder_.getPtrTy()}),
@@ -321,6 +333,9 @@ llvm::Value* Generator::valueHash(llvm::Value* value, const Type* type)
     llvm::Type* i64 = builder_.getInt64Ty();
     if (sema::isPayloadEnum(type)) {
         return builder_.CreateCall(payloadEnumHash(type), {spill(value, "hash.value")});
+    }
+    if (sema::isTuple(type)) {
+        return builder_.CreateCall(tupleHash(type), {spill(value, "hash.value")});
     }
     if (sema::isString(type)) {
         return builder_.CreateCall(runtimeFunction("bobStringHash", i64, {builder_.getPtrTy()}), {stringRef(value)});
@@ -475,9 +490,11 @@ llvm::Constant* Generator::elementDescriptor(const Type* type)
     llvm::Constant* retain = managed ? static_cast<llvm::Constant*>(elementCallback(type, true)) : none;
     llvm::Constant* release = managed ? static_cast<llvm::Constant*>(elementCallback(type, false)) : none;
     // A payload enum's unused payload bytes are undefined and its strings compare by contents, so it brings its own `=` and hash.
-    bool custom = sema::isPayloadEnum(type) && sema::payloadComparable(type);
-    llvm::Constant* equals = custom ? static_cast<llvm::Constant*>(payloadEnumEquals(type)) : none;
-    llvm::Constant* hash = custom ? static_cast<llvm::Constant*>(payloadEnumHash(type)) : none;
+    // A tuple's padding is undefined too.
+    bool tuple = sema::isTuple(type);
+    bool custom = (sema::isPayloadEnum(type) || tuple) && sema::payloadComparable(type);
+    llvm::Constant* equals = !custom ? none : tuple ? static_cast<llvm::Constant*>(tupleEquals(type)) : payloadEnumEquals(type);
+    llvm::Constant* hash = !custom ? none : tuple ? static_cast<llvm::Constant*>(tupleHash(type)) : payloadEnumHash(type);
     uint32_t kind = sema::isString(type) ? 1 : custom ? 2 : 0;
     llvm::Constant* value = llvm::ConstantStruct::get(
         layout, {builder_.getInt64(sizeOf(type)), retain, release, builder_.getInt32(kind), builder_.getInt32(0), equals, hash});

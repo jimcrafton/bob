@@ -966,6 +966,9 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
     else if (at(TokenKind::leftBrace)) {
         statement = parseBlockStatement(begin);
     }
+    else if (atDestructuring()) {
+        statement = parseDestructuring(begin);
+    }
     else {
         statement = parseExpressionStatement(begin);
     }
@@ -1061,6 +1064,9 @@ Node* Parser::parseExpressionStatement(uint32_t begin)
             statement->range = rangeFrom(begin);
             return statement;
         }
+        if (expression->kind == NodeKind::arrayLiteral || expression->kind == NodeKind::tupleLiteral) {
+            fail(expression->range, "parse.invalidPattern", "a destructuring pattern holds only names: '[x, y] := …', '[count: n, name: _] := …'");
+        }
         if (expression->kind != NodeKind::identifier && expression->kind != NodeKind::fieldAccess) {
             fail(expression->range, "parse.invalidAssignmentTarget", "only a variable, a field or a unary send (a setter) can be assigned to");
         }
@@ -1142,7 +1148,10 @@ Node* Parser::parseFor(uint32_t begin)
 {
     advance();
     ForStmt* statement = make<ForStmt>(begin);
-    if (at(TokenKind::keywordSelector)) {
+    if (at(TokenKind::leftBracket)) {
+        statement->pattern = parsePattern();
+    }
+    else if (at(TokenKind::keywordSelector)) {
         statement->variable = takeKeywordPart(&statement->variableRange);
         statement->variableType = parseType(false);
     }
@@ -1158,6 +1167,50 @@ Node* Parser::parseFor(uint32_t begin)
     statement->iterable = parseCondition();
     statement->body = parseControlBody("for");
     accept(TokenKind::semicolon);
+    statement->range = rangeFrom(begin);
+    return statement;
+}
+
+bool Parser::atDestructuring() const
+{
+    if (!at(TokenKind::leftBracket)) {
+        return false;
+    }
+    size_t ahead = 1;
+    while (at(TokenKind::identifier, ahead) || at(TokenKind::keywordSelector, ahead) || at(TokenKind::colon, ahead) ||
+           at(TokenKind::comma, ahead)) {
+        ++ahead;
+    }
+    return ahead > 1 && at(TokenKind::rightBracket, ahead) && at(TokenKind::assign, ahead + 1);
+}
+
+std::vector<Node*> Parser::parsePattern()
+{
+    expect(TokenKind::leftBracket, "'['");
+    std::vector<Node*> elements;
+    do {
+        uint32_t elementBegin = current().range.begin;
+        PatternElement* element = make<PatternElement>(elementBegin);
+        if (atKeywordPart()) {
+            element->label = takeKeywordPart(&element->labelRange);
+        }
+        const Token& name = expect(TokenKind::identifier, "a name in the pattern (or '_' to skip the element)");
+        element->name = std::string(name.text);
+        element->nameRange = name.range;
+        element->range = rangeFrom(elementBegin);
+        elements.push_back(element);
+    } while (accept(TokenKind::comma));
+    expect(TokenKind::rightBracket, "']' to close the pattern");
+    return elements;
+}
+
+Node* Parser::parseDestructuring(uint32_t begin)
+{
+    Destructuring* statement = make<Destructuring>(begin);
+    statement->elements = parsePattern();
+    expect(TokenKind::assign, "':='");
+    statement->value = parseExpression();
+    expectTerminator();
     statement->range = rangeFrom(begin);
     return statement;
 }
@@ -1504,7 +1557,7 @@ Node* Parser::parseBlockLiteral(bool allowErrorSection)
     if (at(TokenKind::colon)) {
         fail(current().range, "parse.oldBlockParameters", "block parameters are written in brackets: '{ [a, b] a < b }', '{ [i: int32] i * i }'");
     }
-    if (accept(TokenKind::leftBracket)) {
+    if (!atDestructuring() && accept(TokenKind::leftBracket)) {
         if (at(TokenKind::rightBracket)) {
             fail(current().range, "parse.emptyBlockParameters", "a block without parameters has no brackets: '{ x := 1; }'");
         }
@@ -1547,6 +1600,21 @@ Node* Parser::parseArrayLiteral()
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
     ValueRestorer<bool> condition(conditionMode_, false);
     ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    if (atKeywordPart()) {
+        TupleLiteral* tuple = make<TupleLiteral>(open.range.begin);
+        do {
+            SourceRange labelRange;
+            if (!atKeywordPart()) {
+                fail(current().range, "parse.unnamedTupleElement", "every element of a named tuple has a name: '[count: 3, name: \"x\"]'");
+            }
+            tuple->labels.push_back(takeKeywordPart(&labelRange));
+            tuple->labelRanges.push_back(labelRange);
+            tuple->elements.push_back(parseExpression());
+        } while (accept(TokenKind::comma));
+        expect(TokenKind::rightBracket, "']' to close the tuple");
+        tuple->range = rangeFrom(open.range.begin);
+        return tuple;
+    }
     ArrayLiteral* array = make<ArrayLiteral>(open.range.begin);
     while (!at(TokenKind::rightBracket) && !at(TokenKind::endOfFile)) {
         array->elements.push_back(parseExpression());

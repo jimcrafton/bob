@@ -12,6 +12,7 @@
 namespace bob::sema {
 
 struct RecordInfo;
+struct FieldInfo;
 struct ProgramInfo;
 struct ClassInfo;
 struct EnumInfo;
@@ -145,9 +146,16 @@ struct Type {
     const Type* resolved = nullptr;
 };
 
+// One element of a tuple type: its label ("" when unnamed) and type.
+struct TupleElement {
+    std::string label;
+    const Type* type = nullptr;
+};
+
 class TypeTable {
 public:
     TypeTable();
+    ~TypeTable();
 
     const Type* error() const { return error_; }
     const Type* voidType() const { return void_; }
@@ -167,6 +175,11 @@ public:
     const Type* builtin(std::string_view name) const;
 
     Type* addRecord(RecordInfo* record);
+    // `[int32, string]`, `[count: int32, name: string]`: one type per element list (labels
+    // included), a record with `isTuple`. Labels are all empty or all set.
+    const Type* tupleOf(const std::vector<TupleElement>& elements);
+    // The same elements without labels.
+    const Type* unlabelled(const Type* tuple);
     const Type* metaOf(const Type* instance);
     Type* addProgram(ProgramInfo* program);
 
@@ -250,7 +263,13 @@ private:
     std::unordered_map<const Type*, const Type*> metaInfos_;
     std::map<std::vector<const Type*>, const Type*> blockShapes_;
     std::map<std::vector<const Type*>, const Type*> cFunctions_;
+    std::map<std::vector<std::pair<std::string, const Type*>>, const Type*> tuples_;
+    std::vector<std::unique_ptr<RecordInfo>> tupleRecords_;
 };
+
+bool isTuple(const Type* type);
+// A tuple's elements (label "" when unnamed), in order.
+std::vector<TupleElement> tupleElements(const Type* tuple);
 
 // A pending container's canonical type once its element type is known; otherwise itself.
 const Type* canonical(const Type* type);
@@ -294,6 +313,9 @@ const EnumMemberInfo* uncomparablePayload(const Type* type);
 // payload enums whose payloads all are.
 bool isPrintable(const Type* type);
 const EnumMemberInfo* unprintablePayload(const Type* type);
+// A tuple's first element `=` can't compare / printString can't print, else null.
+const FieldInfo* uncomparableElement(const Type* tuple);
+const FieldInfo* unprintableElement(const Type* tuple);
 // Zeroed bytes are a valid value: not an object, block, Class, task or never-null word,
 // nor a payload enum whose first member carries one.
 bool hasZeroValue(const Type* type);

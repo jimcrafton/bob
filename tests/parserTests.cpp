@@ -693,6 +693,58 @@ TEST(Parser, PrivateSectionTakesMessages)
     EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
 }
 
+TEST(Parser, Tuples)
+{
+    auto parsed = parse("{ class C { msg go -> [count: int32, name: string] {\n"
+                        "  [x, count: y, _] := self triple;\n"
+                        "  for [k, v] in pairs { }\n"
+                        "  each := { [a, b] := a; };\n"
+                        "  return [count: x, name: \"n\"]; } } }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto message = static_cast<bob::ast::MessageDecl*>(classDecl->members[0]);
+    EXPECT_EQ(message->returnType->kind, bob::ast::NodeKind::tupleType);
+    auto body = static_cast<bob::ast::StatementGroup*>(message->body);
+    ASSERT_EQ(body->statements.size(), 4u);
+
+    auto destructuring = bob::ast::nodeCast<bob::ast::Destructuring>(body->statements[0]);
+    ASSERT_NE(destructuring, nullptr);
+    ASSERT_EQ(destructuring->elements.size(), 3u);
+    auto second = static_cast<bob::ast::PatternElement*>(destructuring->elements[1]);
+    EXPECT_EQ(second->label, "count");
+    EXPECT_EQ(second->name, "y");
+    EXPECT_EQ(static_cast<bob::ast::PatternElement*>(destructuring->elements[2])->name, "_");
+
+    auto loop = static_cast<bob::ast::ForStmt*>(body->statements[1]);
+    EXPECT_TRUE(loop->variable.empty());
+    EXPECT_EQ(loop->pattern.size(), 2u);
+
+    // A block whose body starts with a destructuring has no parameters.
+    auto assignment = static_cast<bob::ast::Assignment*>(body->statements[2]);
+    auto block = static_cast<bob::ast::BlockLiteral*>(assignment->value);
+    EXPECT_TRUE(block->params.empty());
+    ASSERT_EQ(block->statements.size(), 1u);
+    EXPECT_EQ(block->statements[0]->kind, bob::ast::NodeKind::destructuring);
+
+    auto result = static_cast<bob::ast::ReturnStmt*>(body->statements[3]);
+    auto literal = bob::ast::nodeCast<bob::ast::TupleLiteral>(result->values[0]);
+    ASSERT_NE(literal, nullptr);
+    EXPECT_EQ(literal->labels, (std::vector<std::string>{"count", "name"}));
+
+    struct Case {
+        const char* body;
+        const char* code;
+    };
+    const Case rejected[] = {
+        {"[a, 1] := t;", "parse.invalidPattern"},
+        {"[count: 1, 2];", "parse.unnamedTupleElement"},
+    };
+    for (const Case& c : rejected) {
+        auto bad = parse(std::string("{ class C { msg go { ") + c.body + " } } }");
+        EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
+    }
+}
+
 TEST(Parser, ErrorSectionAndFail)
 {
     auto parsed = parse("{ class C { msg go: n:int32 -> int32 { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");

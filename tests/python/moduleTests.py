@@ -83,6 +83,13 @@ token = tokens.enums[0] if tokens.ok else None
 check(token is not None and token.has_payloads and token.members == ["number", "open"], "a payload enum's members")
 check(token is not None and [(p.name, p.type.name) for p in token.payloads] == [("number", "int64")], "a payload enum's payloads")
 
+pairs = bob.analyze_source('program p, 1.0.0 { class K { msg pair -> [count: int32, name: string] { return [count: 1, name: "a"]; } } '
+                           'extends p { @[static] msg main: args:array -> int32 { return 0; } } }')
+pair = pairs.classes[0].messages[0].result if pairs.ok else None
+check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32, name: string]", "a tuple result's kind and name")
+check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
+      "a tuple's elements")
+
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")
 check(shapes.kind == "module" and shapes.ok, "a module: " + "; ".join(str(d) for d in shapes.diagnostics))

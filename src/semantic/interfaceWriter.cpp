@@ -111,7 +111,7 @@ private:
     {
         type = canonical(type);
         std::string text = spellBare(type);
-        bool needsGroup = text.find(' ') != std::string::npos && text.front() != '{';
+        bool needsGroup = text.find(' ') != std::string::npos && text.front() != '{' && !isTuple(type);
         return grouped && needsGroup ? "[" + text + "]" : text;
     }
 
@@ -133,6 +133,13 @@ private:
         // Built-in types belong to no module: every importer makes its own on first mention.
         switch (type->kind) {
         case TypeKind::record:
+            if (type->record->isTuple) {
+                std::string out = "[";
+                for (const FieldInfo& field : type->record->fields) {
+                    out += (field.index == 0 ? "" : ", ") + (type->record->labelled ? field.name + ": " : std::string()) + spell(field.type, false);
+                }
+                return out + "]";
+            }
             if (type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
                 type->record == model_.traceStepRecord.get()) {
                 return type->record->name;
@@ -264,6 +271,14 @@ private:
         case TypeKind::string:
             return quote(value.text);
         case TypeKind::record: {
+            if (type->record->isTuple) {
+                std::string out = "[";
+                for (const FieldInfo& field : type->record->fields) {
+                    out += (field.index == 0 ? "" : ", ") + (type->record->labelled ? field.name + ": " : std::string()) +
+                           literal(value.elements[field.index], field.type);
+                }
+                return out + "]";
+            }
             std::string out = "(" + spell(type, false);
             for (size_t i = 0; i < type->record->fields.size(); ++i) {
                 out += " " + type->record->fields[i].name + ": " + literal(value.elements[i], type->record->fields[i].type);

@@ -354,10 +354,20 @@ private:
         case NodeKind::failStmt:
             handOver(static_cast<const FailStmt*>(node)->value, "fails with a reference, which its caller then owns");
             break;
+        case NodeKind::destructuring:
+            for (const Node* element : static_cast<const Destructuring*>(node)->elements) {
+                const LocalInfo* local = model_.localOf(element);
+                if (local != nullptr && needsCleanup(local->type) && model_.implicitDeclarations.count(element->id) == 0 &&
+                    model_.stackOnlyLocals.count(local) == 0) {
+                    note({element, "assigns '" + local->name + "' again (releasing what it held may free it)"});
+                }
+            }
+            break;
         case NodeKind::unarySend:
         case NodeKind::binarySend:
         case NodeKind::keywordSend:
         case NodeKind::arrayLiteral:
+        case NodeKind::tupleLiteral:
             if (const SendInfo* send = model_.sendOf(node)) {
                 sendEffect(node, *send);
             }
@@ -805,6 +815,7 @@ private:
         case SendKind::sliceAt:
         case SendKind::pointerLoad:
         case SendKind::fixedArrayLiteral:
+        case SendKind::tupleLiteral:
         case SendKind::inlineIf:
         case SendKind::inlineIfNil:
         case SendKind::inlineToDo:

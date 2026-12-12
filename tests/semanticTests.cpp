@@ -716,6 +716,65 @@ TEST(Semantic, Setters)
     }
 }
 
+TEST(Semantic, Tuples)
+{
+    const char* extra = "@[static] msg pair -> [count: int32, name: string] { return [count: 1, name: \"a\"]; }\n"
+                        "@[static] msg pos -> [int32, int32] { return [3, 4]; }\n";
+    auto good = analyzeMain("pr := self pair;\n[count: c, name: _] := pr;\nu: [int32, string] := pr;\n[x, y] := self pos;\n"
+                            "[x, y] := [y, x];\nq: [count: int32, name: string] := [2, \"b\"];\n"
+                            "check that: pr = q and pr.count = c and x + y = 7;\nreturn 0;",
+                            extra);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    const bob::sema::LocalInfo* p = localNamed(*good, "pr");
+    ASSERT_NE(p, nullptr);
+    EXPECT_TRUE(bob::sema::isTuple(p->type));
+    EXPECT_EQ(bob::sema::typeName(p->type), "[count: int32, name: string]");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "u")->type), "[int32, string]");
+    // The same elements make the same type, wherever they're written.
+    EXPECT_EQ(bob::sema::canonical(p->type), bob::sema::canonical(localNamed(*good, "q")->type));
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+        const char* messages = "";
+    };
+    const Case cases[] = {
+        {"t := [1, \"a\"];\nreturn 0;", "sema.mixedElementTypes", "For a tuple, declare its type"},
+        {"t: [int32, string] := [1, \"a\", 2];\nreturn 0;", "sema.wrongElementCount", ""},
+        {"[a, b, c] := self pos;\nreturn 0;", "sema.wrongElementCount", "'_'"},
+        {"[name: n, count: c] := self pair;\nreturn 0;", "sema.typeMismatch", "count, name"},
+        {"t: [name: string, count: int32] := self pair;\nreturn 0;", "sema.typeMismatch", ""},
+        {"u: [int32, string] := self pair;\nt: [count: int32, name: string] := u;\nreturn 0;", "sema.typeMismatch", ""},
+        {"n := (self pos).count;\nreturn 0;", "sema.unknownField", "take it apart"},
+        {"n := (self pair).size;\nreturn 0;", "sema.unknownField", "'size'"},
+        {"[a, b] := 3;\nreturn 0;", "sema.notATuple", ""},
+        {"[x, x] := self pos;\nreturn 0;", "sema.redeclared", ""},
+        {"ps: array of: [int32, int32] := [];\nfor [k, k] in ps { }\nreturn 0;", "sema.redeclared", ""},
+        {"t: [a: int32, int32] := self pos;\nreturn 0;", "sema.invalidTuple", ""},
+        {"t: [a: int32, a: int32];\nreturn 0;", "sema.invalidTuple", ""},
+        {"check that: (self pos) < (self pos);\nreturn 0;", "sema.unknownMessage", "no ordering"},
+        {"return 0;", "sema.severalResults", "'return [a, b];'", "@[static] msg two -> int32 { return 1, 2; }\n"},
+        {"return 0;", "sema.notCType", "declare a record", "@[extern: \"C\"] msg cTuple: t:[int32, int32] -> int32;\n"},
+    };
+    // A tuple of plain values is built in place: no allocation, so @[noalloc] code may use one.
+    auto plain = analyzeMain("return 0;", "",
+                             "class K {\n"
+                             "    @[noalloc] msg flip: a:int32 -> [int32, int32] { [x, y] := [a, a + 1]; return [y, x]; }\n"
+                             "    @[noalloc] msg sum: t:[low: int32, high: int32] -> int32 { return t.low + t.high; }\n"
+                             "}\n");
+    EXPECT_EQ(plain->diagnostics.errorCount(), 0u) << plain->text();
+    auto holds = analyzeMain("return 0;", "", "class K { @[noalloc] msg tag: n:int32 -> [string, int32] { return [n printString, n]; } }\n");
+    EXPECT_TRUE(holds->hasCode("sema.noalloc.allocates")) << holds->text();
+    EXPECT_NE(holds->text().find("tag: returns a reference"), std::string::npos) << holds->text();
+
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, std::string(extra) + c.messages);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ReferencesAreNeverNilUnlessOptional)
 {
     auto a = analyzeMain("x: C;\ny: C := nil;\nz: C? := nil;\nz f;\nreturn 0;", "", "class C { msg f { } }\n@[protocol] class Q { }\nclass D { private { q: Q; } }");

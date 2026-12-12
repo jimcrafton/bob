@@ -177,6 +177,15 @@ private:
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
     const Type* resolveType(const Node* node);
     const Type* resolveBlockType(const BlockType* block);
+    const Type* resolveTupleType(const TupleType* tuple);
+    bool checkTupleElementType(const Node* at, const Type* type);
+    const Type* checkTupleLiteral(const Node* literal, const std::vector<Node*>& elements, const std::vector<std::string>* labels,
+                                  const Type* expected);
+    std::string labelOrder(const Type* tuple) const;
+    const Type* checkTupleBinary(const BinarySend* send, const Type* left);
+    bool matchPattern(const Node* site, const std::vector<Node*>& pattern, const Type* value);
+    void checkDestructuring(const Destructuring* statement);
+    void bindLoopPattern(const ForStmt* statement, const Type* element);
     // Why a type can't cross to C, as a "; …" suffix for sema.notCType (or empty).
     std::string cTypeHint(const Type* type) const;
     bool applyExtern(MessageInfo* message, const MessageDecl* decl);

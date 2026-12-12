@@ -100,6 +100,10 @@ private:
     ast::Node* parseIf(uint32_t begin);
     ast::Node* parseWhile(uint32_t begin);
     ast::Node* parseFor(uint32_t begin);
+    // `[x, count: n, _]` followed by `:=`: a destructuring, not an array literal or block parameters.
+    bool atDestructuring() const;
+    std::vector<ast::Node*> parsePattern();
+    ast::Node* parseDestructuring(uint32_t begin);
     ast::Node* parseLoop(uint32_t begin);
     ast::Node* parseJump(uint32_t begin);
     ast::Node* parseCase(uint32_t begin);

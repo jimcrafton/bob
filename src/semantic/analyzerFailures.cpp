@@ -149,6 +149,9 @@ void Analyzer::checkFail(const FailStmt* statement)
 
 bool Analyzer::isErrorType(const Type* type) const
 {
+    if (isTuple(type)) {
+        return false;
+    }
     switch (canonical(type)->kind) {
     case TypeKind::integer:
     case TypeKind::enumType:

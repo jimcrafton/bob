@@ -156,6 +156,12 @@ const char* nodeKindName(NodeKind kind)
         return "FieldAccess";
     case NodeKind::arrayLiteral:
         return "Array";
+    case NodeKind::tupleLiteral:
+        return "TupleLiteral";
+    case NodeKind::destructuring:
+        return "Destructuring";
+    case NodeKind::patternElement:
+        return "PatternElement";
     case NodeKind::blockLiteral:
         return "Block";
     case NodeKind::blockParam:
@@ -323,6 +329,7 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::forStmt: {
         auto n = static_cast<const ForStmt*>(node);
+        addAll(out, "pattern", n->pattern);
         addOne(out, "type", n->variableType);
         addOne(out, "iterable", n->iterable);
         addOne(out, "body", n->body);
@@ -344,6 +351,15 @@ std::vector<ChildRef> childrenOf(const Node* node)
     case NodeKind::arrayLiteral:
         addAll(out, "element", static_cast<const ArrayLiteral*>(node)->elements);
         break;
+    case NodeKind::tupleLiteral:
+        addAll(out, "element", static_cast<const TupleLiteral*>(node)->elements);
+        break;
+    case NodeKind::destructuring: {
+        auto n = static_cast<const Destructuring*>(node);
+        addAll(out, "pattern", n->elements);
+        addOne(out, "value", n->value);
+        break;
+    }
     case NodeKind::blockParam:
         addOne(out, "type", static_cast<const BlockParam*>(node)->type);
         break;
@@ -577,8 +593,26 @@ std::vector<Property> propertiesOf(const Node* node)
         }
         break;
     case NodeKind::forStmt:
-        out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
+        if (!static_cast<const ForStmt*>(node)->variable.empty()) {
+            out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
+        }
         break;
+    case NodeKind::tupleLiteral: {
+        std::string labels;
+        for (const std::string& label : static_cast<const TupleLiteral*>(node)->labels) {
+            labels += (labels.empty() ? "" : ",") + label;
+        }
+        out.push_back({"labels", labels});
+        break;
+    }
+    case NodeKind::patternElement: {
+        auto n = static_cast<const PatternElement*>(node);
+        if (!n->label.empty()) {
+            out.push_back({"label", n->label});
+        }
+        out.push_back({"name", n->name});
+        break;
+    }
     case NodeKind::contractSection:
         out.push_back({"part", static_cast<const ContractSection*>(node)->isPost ? "post" : "pre"});
         break;
@@ -599,6 +633,7 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::selfExpr:
     case NodeKind::superExpr:
     case NodeKind::arrayLiteral:
+    case NodeKind::destructuring:
     case NodeKind::interpolatedString:
     case NodeKind::blockLiteral:
     case NodeKind::caseEntry:

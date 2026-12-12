@@ -161,6 +161,9 @@ llvm::Value* Generator::printString(llvm::Value* value, const Type* type)
     if (sema::isPayloadEnum(type)) {
         return builder_.CreateCall(payloadEnumPrint(type), {spill(value, "print")});
     }
+    if (sema::isTuple(type)) {
+        return builder_.CreateCall(tuplePrint(type), {spill(value, "print")});
+    }
     return llvm::Constant::getNullValue(stringType());
 }
 
@@ -480,6 +483,8 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
     case SendKind::setLiteral:
     case SendKind::fixedArrayLiteral:
         return emitArrayLiteral(static_cast<const ArrayLiteral*>(node), send);
+    case SendKind::tupleLiteral:
+        return emitTupleLiteral(node, send);
     case SendKind::containerCount:
     case SendKind::containerIsEmpty: {
         llvm::Value* count = nullptr;
@@ -760,6 +765,11 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         };
     }
 
+    if (const ForStmt* pattern = loopPattern_) {
+        loopPattern_ = nullptr;
+        llvm::Value* tuple = builder_.CreateLoad(llvmType(locals[0]->type), addressOf(locals[0]));
+        bindPattern(pattern->pattern, tuple, locals[0]->type, false);
+    }
     loops_.push_back({exit, step});
     size_t mark = temporaries_.size();
     emitStatements(body);

@@ -1731,15 +1731,57 @@ const Type* Analyzer::resolveType(const Node* node)
         }
         return resolveTypeMessage(message, "");
     }
-    switch (node->kind) {
-    case NodeKind::tupleType:
-        unsupported(node, "tuple types (several return values)", "a later phase");
-        break;
-    default:
-        error(node, "sema.expectedType", "expected a type");
-        break;
+    if (auto tuple = nodeCast<TupleType>(node)) {
+        return resolveTupleType(tuple);
     }
+    error(node, "sema.expectedType", "expected a type");
     return types_.error();
+}
+
+// `[int32, string]`, `[count: int32, name: string]` (design §3.6, D1).
+const Type* Analyzer::resolveTupleType(const TupleType* tuple)
+{
+    std::vector<TupleElement> elements;
+    bool failed = false;
+    for (size_t i = 0; i < tuple->elements.size(); ++i) {
+        auto element = static_cast<const TupleTypeElement*>(tuple->elements[i]);
+        if (element->name.empty() != static_cast<const TupleTypeElement*>(tuple->elements[0])->name.empty()) {
+            error(element, "sema.invalidTuple", "a tuple's elements are all named or all unnamed: '[count: int32, name: string]' or '[int32, string]'");
+            failed = true;
+            continue;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (!element->name.empty() && static_cast<const TupleTypeElement*>(tuple->elements[j])->name == element->name) {
+                error(element, "sema.invalidTuple", "the tuple already has an element named '" + element->name + "'");
+                failed = true;
+            }
+        }
+        const Type* type = resolveType(element->type);
+        if (!checkTupleElementType(element->type, type)) {
+            failed = true;
+        }
+        elements.push_back({element->name, type});
+    }
+    return failed ? types_.error() : types_.tupleOf(elements);
+}
+
+bool Analyzer::checkTupleElementType(const Node* at, const Type* type)
+{
+    if (type == types_.error()) {
+        return false;
+    }
+    if (!isValueType(type) || type->kind == TypeKind::reflector || type->kind == TypeKind::voidType) {
+        error(at, "sema.invalidElementType", "'" + typeName(type) + "' can't be a tuple element");
+        return false;
+    }
+    if (rejectBareBlock(at, type, "a tuple element")) {
+        return false;
+    }
+    if (type->pending) {
+        error(at, "sema.invalidElementType", "a tuple element's container needs its element type written, such as 'array of: int32'");
+        return false;
+    }
+    return true;
 }
 
 // `{ T1, T2 [R] }`, `{ T }` (no result), `{ [R] }` (no parameters), `{ }`.
@@ -1795,6 +1837,9 @@ std::string Analyzer::cTypeHint(const Type* type) const
     type = canonical(type);
     if (isSlice(type)) {
         return "; pass the slice's pointer and count separately";
+    }
+    if (isTuple(type)) {
+        return "; C has no tuples, so declare a record for it";
     }
     if (isString(type) || isDynamicContainer(type) || isReference(type) || isBlock(type)) {
         return "; reference-counted values can't cross to C";
@@ -2299,6 +2344,9 @@ void Analyzer::checkStatement(const Node* statement)
         checkAssignment(static_cast<const Assignment*>(statement));
         checkPlacementAttributes(statement);
         break;
+    case NodeKind::destructuring:
+        checkDestructuring(static_cast<const Destructuring*>(statement));
+        break;
     case NodeKind::expressionStmt: {
         const Node* expression = static_cast<const ExpressionStmt*>(statement)->expression;
         const Type* type = check(expression, nullptr);
@@ -2510,7 +2558,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
     }
     const Type* returnType = context_.message->returnType;
     if (statement->values.size() > 1) {
-        unsupported(statement, "returning several values", "a later phase");
+        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> [A, B]'");
         return;
     }
     if (statement->values.empty()) {
@@ -2534,7 +2582,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
 void Analyzer::checkBlockReturn(const ReturnStmt* statement)
 {
     if (statement->values.size() > 1) {
-        unsupported(statement, "returning several values", "a later phase");
+        error(statement, "sema.severalResults", "a message or block answers one value; answer several as a tuple: 'return [a, b];' with '-> [A, B]'");
         return;
     }
     const Type* result = context_.blockResult;
@@ -2654,9 +2702,14 @@ void Analyzer::checkFor(const ForStmt* statement)
             remember(interval, elementType);
         }
     }
-    LocalInfo* local = declareLocal(statement->variable, elementType, statement, statement->variableRange);
+    // A pattern's tuple lives in a hidden loop variable that its names are read from.
+    LocalInfo* local = declareLocal(statement->pattern.empty() ? statement->variable : "for pattern", elementType, statement,
+                                    statement->variableRange);
     local->readOnly = true;
     model_.localRefs[statement->id] = local;
+    if (!statement->pattern.empty()) {
+        bindLoopPattern(statement, elementType);
+    }
     ++context_.loopDepth;
     checkGroup(statement->body);
     --context_.loopDepth;
@@ -2974,6 +3027,11 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
     case NodeKind::arrayLiteral:
         type = checkArrayLiteral(static_cast<const ArrayLiteral*>(node), expected);
         break;
+    case NodeKind::tupleLiteral: {
+        auto literal = static_cast<const TupleLiteral*>(node);
+        type = checkTupleLiteral(literal, literal->elements, &literal->labels, expected);
+        break;
+    }
     case NodeKind::blockLiteral:
     {
         const Type* target = expected != nullptr ? canonical(expected) : nullptr;
@@ -3253,6 +3311,12 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
         return types_.error();
     }
     const FieldInfo* field = receiver->record->field(access->field);
+    if (field == nullptr && receiver->record->isTuple) {
+        error(access->fieldRange, "sema.unknownField",
+              receiver->record->labelled ? "the tuple '" + receiver->name + "' has no element '" + access->field + "'"
+                                         : "the elements of '" + receiver->name + "' have no names; take it apart with '[a, b] := …' or name them in its type");
+        return types_.error();
+    }
     if (field == nullptr) {
         error(access->fieldRange, "sema.unknownField", "record '" + receiver->name + "' has no field '" + access->field + "'");
         return types_.error();
@@ -3545,6 +3609,9 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
         }
         if (isPayloadEnum(canonical(left))) {
             return checkPayloadEnumBinary(send, canonical(left));
+        }
+        if (isTuple(left)) {
+            return checkTupleBinary(send, canonical(left));
         }
         if (isString(left) || left->kind == TypeKind::character || isDynamicContainer(left)) {
             return checkStringBinary(send, canonical(left));

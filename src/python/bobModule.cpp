@@ -39,7 +39,13 @@ struct Type {
     const sema::Type* type = nullptr;
 
     std::string name() const { return sema::typeName(type); }
-    std::string kind() const { return bob::query::typeKindName(sema::canonical(type)->kind); }
+    std::string kind() const
+    {
+        if (sema::isTuple(type)) {
+            return "tuple";
+        }
+        return bob::query::typeKindName(sema::canonical(type)->kind);
+    }
 };
 
 std::optional<Type> typeOf(const SessionPtr& session, const sema::Type* type)
@@ -173,7 +179,17 @@ PYBIND11_MODULE(bob, m)
 
     py::class_<Type>(m, "Type", "A bob type")
         .def_property_readonly("name", &Type::name, "How bob spells it: 'int64', 'array of: string', 'Counter?'")
-        .def_property_readonly("kind", &Type::kind, "Its kind: 'integer', 'classType', 'optional', 'array', …")
+        .def_property_readonly("kind", &Type::kind, "Its kind: 'integer', 'classType', 'optional', 'array', 'tuple', …")
+        .def_property_readonly("elements", [](const Type& t) {
+            std::vector<std::pair<std::string, Type>> elements;
+            if (sema::isTuple(t.type)) {
+                const sema::RecordInfo* record = sema::canonical(t.type)->record;
+                for (const sema::FieldInfo& field : record->fields) {
+                    elements.emplace_back(record->labelled ? field.name : std::string(), Type{t.session, field.type});
+                }
+            }
+            return elements;
+        }, "A tuple's elements as (label, type); the label is '' when unnamed. Empty for other types")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })

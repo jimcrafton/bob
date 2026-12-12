@@ -38,7 +38,7 @@ bool embeddable(const Type* type)
             return false;
         }
         for (const FieldInfo& field : type->record->fields) {
-            if (canonical(field.type)->kind == TypeKind::record && !embeddable(field.type)) {
+            if ((type->record->isTuple || canonical(field.type)->kind == TypeKind::record) && !embeddable(field.type)) {
                 return false;
             }
         }
@@ -226,7 +226,17 @@ bool Analyzer::requireEmbeddable(const Node* node, const Type* type, const char*
     if (type == types_.error() || embeddable(type)) {
         return true;
     }
-    if (canonical(type)->kind == TypeKind::record) {
+    if (isTuple(type)) {
+        for (const FieldInfo& field : canonical(type)->record->fields) {
+            if (!embeddable(field.type)) {
+                error(node, "sema.notEmbeddable",
+                      std::string("'") + typeName(type) + "' can't be " + what + ": its element '" + field.name + "' is a '" + typeName(field.type) +
+                          "', which exists only while code runs");
+                return false;
+            }
+        }
+    }
+    else if (canonical(type)->kind == TypeKind::record) {
         error(node, "sema.notEmbeddable",
               std::string("'") + typeName(type) + "' can't be " + what + ": it is or holds a @[union], whose bytes have no one meaning to embed");
         return false;

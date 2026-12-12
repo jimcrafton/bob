@@ -96,6 +96,11 @@ struct RecordInfo {
     bool isUnion = false;
     // `@[align: n]` on the record: its least alignment (0 = the natural one); the size rounds up to it.
     uint64_t align = 0;
+    // A tuple type (design §3.6, D1): anonymous, structural, owned by the TypeTable, never in
+    // `records`. Its fields are the elements, named by their labels or "0", "1", … when unnamed,
+    // and may hold references.
+    bool isTuple = false;
+    bool labelled = false;
     const ast::RecordDecl* decl = nullptr;
     Type* type = nullptr;
     bool resolved = false;
@@ -521,6 +526,7 @@ enum class SendKind : uint8_t {
     arrayLiteral,      // resultType: the array; elements converted to its element type
     setLiteral,
     fixedArrayLiteral,
+    tupleLiteral,      // `[a, b]` where a tuple is expected, `[count: a, name: b]`; resultType: the tuple
     containerCount,
     containerIsEmpty,
     containerAt,       // array/fixed array: index; dictionary/hashtable: key -> V?

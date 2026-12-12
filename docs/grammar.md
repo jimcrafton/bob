@@ -95,13 +95,16 @@ statement   = [attributes] ( 'return' [expression {',' expression}] ';'
                            | ('break' | 'continue') ';'
                            | keywordPart type [':=' expression] ';'         # explicit declaration
                            | blockStatement
+                           | pattern ':=' expression ';'                    # Destructuring
                            | expression [':=' expression] ';' )             # target: identifier, field access or unary send (setter)
+pattern        = '[' patternElement { ',' patternElement } ']'   # names only: [x, y]   [count: c, name: _]
+patternElement = [keywordPart] identifier                         # PatternElement; '_' skips
 blockStatement = block                        # statement group, when nothing follows on the same line
                | block messageContinuation    # block receiver: `{ … } fork;`
 
 ifStatement    = 'if' condition body ['else' (ifStatement | body)] [';']
 whileStatement = 'while' condition body [';']
-forStatement   = 'for' (identifier [':' typeTerm] | keywordSelector typeTerm) 'in' condition body [';']
+forStatement   = 'for' (identifier [':' typeTerm] | keywordSelector typeTerm | pattern) 'in' condition body [';']
 loopStatement  = 'loop' body [';']
 caseStatement  = 'case' condition 'of' '{' { caseEntry } '}' ['else' body] [';']
 caseEntry      = labels ':' block [';']
@@ -117,6 +120,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
 - **Setter sends.** When the target is a unary send, `r count := v;` is the setter send. The parser makes it an `ExpressionStmt` holding a `KeywordSend` with receiver `r`, selector `count:=`, one part range covering `count :=`, and the argument `v`, so `r` is evaluated once. Any other target (`a + b := 3`, `p at: 1 := v`) is `parse.invalidAssignmentTarget`.
 - **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.)
+- **Patterns.** A statement starting with `[` is a destructuring only when the brackets hold nothing but identifiers, `label:` keywords and commas (at least one token), and `]` is followed by `:=`. Otherwise it's an expression statement. An array or tuple literal before `:=` that isn't a pattern (`[a, 1] := t;`) is `parse.invalidPattern`. `for [k, v] in pairs` takes a pattern in place of the variable; `ForStmt::variable` is empty then and `ForStmt::pattern` holds the `PatternElement`s.
 - **Forgotten `;`.** An identifier followed by `:=` at the start of a line is never consumed as a unary selector, so `x := 1` followed by `y := 2;` on the next line reports the missing `;` and continues. On the same line it's a setter's selector (`p count := 5`).
 
 ## Expressions
@@ -132,8 +136,10 @@ interpolated = stringHead expression { stringMiddle expression } stringTail   # 
 block       = '{' [ '[' blockParam {',' blockParam} ']' ] statementList '}'
 blockParam  = identifier | keywordPart type                           # [i]   [i: int32]   [a, b]   [xs: array of: int32, n]
 array       = '[' [expression {',' expression} [',']] ']'
+            | '[' keywordPart expression { ',' keywordPart expression } [','] ']'   # TupleLiteral: [count: 3, name: "x"]
 ```
-- **Block parameters** are the bracketed list right after the block's `{`, written like a named tuple element (`name: Type`, the type optional). A `[` there always starts the parameter list, so a block whose first statement is an array literal parenthesises it: `{ ([1, 2]) count; }`. `{ [] … }` is `parse.emptyBlockParameters` (a block without parameters has no brackets), and Smalltalk's `{ :a :b | … }` is `parse.oldBlockParameters`.
+- **Tuple literals.** A `label:` right after `[` makes a `TupleLiteral` (labels, their ranges, the elements). Every element then needs a label (`parse.unnamedTupleElement`). An unlabeled `[a, b]` is always an `ArrayLiteral`; the analyzer decides whether it's a tuple (semantics.md § Tuples).
+- **Block parameters** are the bracketed list right after the block's `{`, written like a named tuple element (`name: Type`, the type optional). A `[` there starts the parameter list unless it's a destructuring pattern (`{ [a, b] := t; }`). A block whose first statement is an array literal parenthesises it: `{ ([1, 2]) count; }`. `{ [] … }` is `parse.emptyBlockParameters` (a block without parameters has no brackets), and Smalltalk's `{ :a :b | … }` is `parse.oldBlockParameters`.
 | Precedence (high → low) | Operators |
 |---|---|
 | 5 | `*` `/` `%` `shl` `shr` |

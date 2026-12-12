@@ -55,6 +55,9 @@ enum class NodeKind : uint8_t {
     identifier,
     fieldAccess,
     arrayLiteral,
+    tupleLiteral,
+    destructuring,
+    patternElement,
     blockLiteral,
     blockParam,
     unarySend,
@@ -294,6 +297,8 @@ struct ForStmt : NodeOf<NodeKind::forStmt> {
     std::string variable;
     SourceRange variableRange;
     Node* variableType = nullptr;
+    // `for [k, v] in …`: PatternElements, and `variable` is empty.
+    std::vector<Node*> pattern;
     Node* iterable = nullptr;
     Node* body = nullptr;
 };
@@ -360,6 +365,28 @@ struct FieldAccess : NodeOf<NodeKind::fieldAccess> {
 
 struct ArrayLiteral : NodeOf<NodeKind::arrayLiteral> {
     std::vector<Node*> elements;
+};
+
+// `[count: 3, name: "x"]`: a named tuple (design §3.6, D1). An unnamed `[a, b]` is an
+// ArrayLiteral that the analyzer makes a tuple where one is expected.
+struct TupleLiteral : NodeOf<NodeKind::tupleLiteral> {
+    std::vector<Node*> elements;
+    std::vector<std::string> labels;
+    std::vector<SourceRange> labelRanges;
+};
+
+// One name in a destructuring pattern: `x`, `count: n`, `_` (skips).
+struct PatternElement : NodeOf<NodeKind::patternElement> {
+    std::string label;
+    SourceRange labelRange;
+    std::string name;
+    SourceRange nameRange;
+};
+
+// `[x, y] := value;` (elements are PatternElements).
+struct Destructuring : NodeOf<NodeKind::destructuring> {
+    std::vector<Node*> elements;
+    Node* value = nullptr;
 };
 
 struct BlockParam : NodeOf<NodeKind::blockParam> {

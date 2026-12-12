@@ -651,6 +651,14 @@ void Analyzer::checkExports(const Unit* unit)
         if (type == nullptr || type->kind == TypeKind::error) {
             return true;
         }
+        if (isTuple(type)) {
+            for (const FieldInfo& field : type->record->fields) {
+                if (!visible(field.type)) {
+                    return false;
+                }
+            }
+            return true;
+        }
         switch (type->kind) {
         case TypeKind::record:
             return type->record->origin.module != nullptr || type->record->origin.exported ||

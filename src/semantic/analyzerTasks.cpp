@@ -105,7 +105,7 @@ std::string Analyzer::notShareable(const Type* type)
         for (const FieldInfo& field : type->record->fields) {
             std::string why = notShareable(field.type);
             if (!why.empty()) {
-                return "its field '" + field.name + "' can't be shared: " + why;
+                return std::string(type->record->isTuple ? "its element '" : "its field '") + field.name + "' can't be shared: " + why;
             }
         }
         return "";

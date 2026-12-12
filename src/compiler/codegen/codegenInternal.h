@@ -236,6 +236,16 @@ private:
     llvm::Constant* elementDescriptor(const Type* type);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
+    // Tuples (design §3.6): the same three, element by element.
+    llvm::Function* tupleEquals(const Type* type);
+    llvm::Function* tupleHash(const Type* type);
+    llvm::Function* tuplePrint(const Type* type);
+    llvm::Value* emitTupleLiteral(const Node* node, const sema::SendInfo& send);
+    void emitDestructuring(const Destructuring* statement);
+    // Stores the elements of `tuple` (borrowed) into the pattern's locals.
+    void bindPattern(const std::vector<Node*>& pattern, llvm::Value* tuple, const Type* type, bool declares);
+    // `for [k, v] in …`: bound by emitCollectionLoop once the loop variable holds the element.
+    const ForStmt* loopPattern_ = nullptr;
     // `string (ptr)`: a payload enum's printString, in source form.
     llvm::Function* payloadEnumPrint(const Type* type);
     llvm::Value* valuesEqual(llvm::Value* left, llvm::Value* right, const Type* type);

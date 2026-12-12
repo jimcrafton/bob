@@ -19,7 +19,7 @@ bool isEquatable(const Type* type)
 {
     const Type* base = decay(canonical(type));
     return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character ||
-           (isPayloadEnum(base) && payloadComparable(base));
+           ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
 }
 
 }
@@ -220,9 +220,12 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
                 names += (names.empty() ? "" : ", ") + ("'" + typeName(types[i]) + "'");
             }
         }
+        std::string tupleHint = site->kind == NodeKind::arrayLiteral
+                                    ? ". For a tuple, declare its type ('t: [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
+                                    : "";
         error(site, "sema.mixedElementTypes",
               "these elements have no common type (" + names +
-                  "); every element must convert to one type, or be objects sharing a class or protocol");
+                  "); every element must convert to one type, or be objects sharing a class or protocol" + tupleHint);
         return types_.error();
     }
     if (sawNil) {
@@ -241,6 +244,9 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
 const Type* Analyzer::checkArrayLiteral(const ArrayLiteral* literal, const Type* expected)
 {
     const Type* want = canonical(expected);
+    if (isTuple(want) || (isOptional(want) && isTuple(want->inner))) {
+        return checkTupleLiteral(literal, literal->elements, nullptr, expected);
+    }
     auto checkAll = [&](const Type* element) {
         for (const Node* node : literal->elements) {
             checkArgument(node, element);

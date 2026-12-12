@@ -346,9 +346,17 @@ private:
                 walkExpression(part, noEffect());
             }
             return;
-        case NodeKind::arrayLiteral:
+        case NodeKind::arrayLiteral: {
+            const SendInfo* send = model_.sendOf(node);
+            bool tuple = send != nullptr && send->kind == SendKind::tupleLiteral;
             for (const Node* element : static_cast<const ArrayLiteral*>(node)->elements) {
-                walkExpression(element, escapeEffect("stored in a container"));
+                walkExpression(element, escapeEffect(tuple ? "stored in a tuple" : "stored in a container"));
+            }
+            return;
+        }
+        case NodeKind::tupleLiteral:
+            for (const Node* element : static_cast<const TupleLiteral*>(node)->elements) {
+                walkExpression(element, escapeEffect("stored in a tuple"));
             }
             return;
         case NodeKind::blockLiteral:
@@ -823,6 +831,10 @@ private:
         }
         case NodeKind::expressionStmt:
             walkExpression(static_cast<const ExpressionStmt*>(statement)->expression, noEffect());
+            return;
+        case NodeKind::destructuring:
+            // The pattern's names are untracked aliases, so what goes into the tuple lives on the heap.
+            walkExpression(static_cast<const Destructuring*>(statement)->value, escapeEffect("taken apart by a pattern"));
             return;
         case NodeKind::returnStmt:
             for (const Node* value : static_cast<const ReturnStmt*>(statement)->values) {

@@ -884,6 +884,28 @@ p.position := p.position + p.velocity * dt;
 
 The n-body benchmark written with `real64x2` compiles to the same instructions as the C++ version written with SSE intrinsics.
 
+### How do I answer several values? What are tuples?
+A tuple is a fixed group of values. You write its type the way you write its literal: brackets, with or without names.
+```
+msg divide: a:int32 by: b:int32 -> [quotient: int32, remainder: int32] {
+    return [quotient: a / b, remainder: a % b];
+}
+
+r := self divide: 17 by: 5;
+Console printLine: r.quotient printString;     # 3
+[q, rest] := self divide: 17 by: 5;           # take it apart
+[quotient: q2, remainder: _] := self divide: 9 by: 2;   # names checked in order, _ skips
+[a, b] := [b, a];                             # swap
+for [key, value] in pairs { … }
+```
+- **Named or not.** `[count: 3, name: "x"]` is always a tuple. `[3, "x"]` is a tuple where one is expected (a declared type, an argument, a result); elsewhere it's an array, so `t := [3, "x"]` is an error that tells you to declare the type or name the elements.
+- **Access** is by name: `r.quotient`, and `r.quotient := 4` changes it. On a send, parenthesise: `(self divide: 17 by: 5).quotient`. An unnamed tuple has no `.0`: take it apart instead.
+- **Names are part of the type**, and they're checked in the order they were declared, never matched up. A named tuple converts to the unnamed one with the same element types, not back, except that a literal takes its names from where it's going.
+- **Values:** a tuple is copied like a record. `=`, `printString` (`[quotient: 3, remainder: 2]`) and hashing work when every element allows them, so tuples can be set elements and dictionary keys. Elements may be objects or strings; they're retained and released as usual.
+- **Not for C:** a C signature can't take or return a tuple. Declare a record.
+
+`return a, b;` is an error pointing you to `return [a, b];` with `-> [A, B]`.
+
 ### What are the built-in containers? Are they values or references?
 | Type | Literal and declaration | Notes |
 |---|---|---|
@@ -2000,7 +2022,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 ### G. What's not built yet
 As of 2026-12-10. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** tuples as values; `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
 - **Classes (decided or proposed, Part 8):** inherited class-side messages, `deinit`, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.

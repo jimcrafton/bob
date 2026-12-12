@@ -88,6 +88,8 @@ JSON node:
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |
 | `parse.oldResultType` | the pre-2026-11-29 `[T]` result; the message gives the `-> T` spelling |
+| `parse.invalidPattern` | an array or tuple literal before `:=` that isn't a pattern of names (`[a, 1] := t`) |
+| `parse.unnamedTupleElement` | an element without a label in a named tuple literal (`[count: 1, 2]`) |
 
 ## Lint (`lint/lint.h`, P12-14)
 Style checks on a parsed unit, part of bobSyntax so editors and scripts can run them without the compiler. They're warnings, never errors.
@@ -121,5 +123,13 @@ Unknown names go last, in the order written (and are a compile error, `sema.unkn
 
 A setter send `p count := v` is a `Keyword` node with selector `count:=` (one part range, covering `count :=`), and a setter declaration is a `Message` with kind `setter`.
 
+**Tuples (phase 17).** The codes are:
+- `sema.invalidTuple`: a type mixing named and unnamed elements, or repeating a label;
+- `sema.wrongElementCount`: a literal or pattern with the wrong number of elements;
+- `sema.notATuple`: destructuring something that isn't a tuple;
+- `sema.severalResults`: `return a, b;`.
+
+Label order and named-from-unnamed conversion use `sema.typeMismatch`. A tuple literal's send kind is `tupleLiteral`. Python's `Type.kind` is `"tuple"`, and `Type.elements` gives `(label, Type)` pairs.
+
 ## Node kinds
-`Unit Import Use Namespace Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String Char Bool Nil Self Super Ident FieldAccess Array Block BlockParam Unary Binary Keyword AttributedExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).
+`Unit Import Use Namespace Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String Char Bool Nil Self Super Ident FieldAccess Array TupleLiteral Destructuring PatternElement Block BlockParam Unary Binary Keyword AttributedExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. A `TupleLiteral` has a `labels` property (comma-joined) and its elements as children. A `Destructuring` has children `pattern` (`PatternElement`s, each with `label` and `name`) and `value`. A `For` over a pattern has `pattern` children and no `variable`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).

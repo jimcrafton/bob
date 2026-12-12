@@ -7,6 +7,7 @@ add_library(bobCompiler STATIC
     codegen/codeGenerator.cpp
     codegen/codegenContainers.cpp
     codegen/codegenValues.cpp
+    codegen/codegenTuples.cpp
     codegen/codegenCompileTime.cpp
     codegen/codegenClosures.cpp
     codegen/codegenReflection.cpp

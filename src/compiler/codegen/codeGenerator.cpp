@@ -990,6 +990,18 @@ llvm::StructType* Generator::structType(const sema::RecordInfo* record)
     if (it != structs_.end()) {
         return it->second;
     }
+    if (record->isTuple) {
+        std::vector<llvm::Type*> elements;
+        std::vector<unsigned> slots;
+        for (const sema::FieldInfo& field : record->fields) {
+            slots.push_back(static_cast<unsigned>(elements.size()));
+            elements.push_back(llvmType(field.type));
+        }
+        llvm::StructType* tuple = llvm::StructType::get(context_, elements);
+        structs_[record] = tuple;
+        recordSlots_[record] = std::move(slots);
+        return tuple;
+    }
     llvm::StructType* type = llvm::StructType::create(context_, "record." + record->name);
     structs_[record] = type;
     // `@[align: n]` becomes a zero-size `[0 x <n x i8>]` member (LLVM aligns a
@@ -1471,6 +1483,9 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::forStmt:
         emitFor(static_cast<const ForStmt*>(statement));
         break;
+    case NodeKind::destructuring:
+        emitDestructuring(static_cast<const Destructuring*>(statement));
+        break;
     case NodeKind::breakStmt:
         waitForGroups(loops_.size(), false);
         builder_.CreateBr(loops_.back().breakTarget);
@@ -1529,6 +1544,7 @@ void Generator::emitFor(const ForStmt* statement)
     const sema::LocalInfo* local = model_.localOf(statement);
     const auto& statements = static_cast<const StatementGroup*>(statement->body)->statements;
     if (const sema::SendInfo* each = model_.sendOf(statement); each != nullptr && each->kind == SendKind::collectionRange) {
+        loopPattern_ = statement->pattern.empty() ? nullptr : statement;
         emitCollectionLoop(statement->iterable, each->operandType, {local}, statements, "for");
         return;
     }
@@ -1854,7 +1870,8 @@ llvm::Value* Generator::emit(const Node* expression)
         return emitLiteral(expression);
     case NodeKind::interpolatedString:
         return emitInterpolatedString(static_cast<const InterpolatedString*>(expression));
-    case NodeKind::arrayLiteral: {
+    case NodeKind::arrayLiteral:
+    case NodeKind::tupleLiteral: {
         const sema::SendInfo* send = model_.sendOf(expression);
         return send != nullptr ? emitSend(expression, *send) : nullptr;
     }
@@ -1933,6 +1950,13 @@ llvm::Value* Generator::emit(const Node* expression)
             return builder_.CreateLoad(llvmType(model_.fieldOf(access)->type), spill, access->field);
         }
         const sema::FieldInfo* field = model_.fieldOf(access);
+        if (record->isTuple) {
+            // An element of a tuple value (a result, say): the tuple lives to the statement's end, the element is retained.
+            llvm::Value* tuple = emitAs(access->receiver, model_.typeOf(access->receiver));
+            llvm::Value* element = builder_.CreateExtractValue(tuple, {recordSlot(record, field->index)}, access->field);
+            retainValue(element, field->type);
+            return element;
+        }
         llvm::Value* member = builder_.CreateExtractValue(emit(access->receiver), {recordSlot(record, field->index)}, access->field);
         return field->bitWidth != 0 ? extractBits(member, field) : member;
     }
@@ -2000,7 +2024,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         auto binary = static_cast<const BinarySend*>(node);
         llvm::Value* left = emitAs(binary->receiver, type);
         llvm::Value* right = emitAs(binary->argument, type);
-        if (sema::isPayloadEnum(type)) {
+        if (sema::isPayloadEnum(type) || sema::isTuple(type)) {
             llvm::Value* equal = valuesEqual(left, right, type);
             return send.op == "=" ? equal : builder_.CreateNot(equal);
         }
