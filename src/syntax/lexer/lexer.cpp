@@ -40,6 +40,7 @@ TokenKind reservedWordKind(std::string_view word)
         {"in", TokenKind::kwIn},             {"loop", TokenKind::kwLoop},   {"break", TokenKind::kwBreak},
         {"continue", TokenKind::kwContinue}, {"case", TokenKind::kwCase},   {"shl", TokenKind::kwShl},
         {"shr", TokenKind::kwShr},           {"xor", TokenKind::kwXor},     {"fail", TokenKind::kwFail},
+        {"defer", TokenKind::kwDefer},
     };
     for (const Entry& entry : reserved) {
         if (entry.word == word) {

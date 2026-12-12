@@ -131,6 +131,11 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
         error(decl->selectorRange, "sema.cannotExtend", "an extension can't add 'init'; it runs when an object is created, so it belongs in the class");
         return;
     }
+    if (decl->selector == "destroy") {
+        error(decl->selectorRange, "sema.cannotExtend",
+              "an extension can't add 'destroy'; it runs when an object goes away, so it belongs in the class");
+        return;
+    }
     if (decl->messageKind == MessageKind::setter) {
         if (!isClass(type)) {
             unsupported(decl, "a setter on a value type (its 'self' is a copy)", "@[mutating], phase 23");

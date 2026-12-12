@@ -58,6 +58,8 @@ struct FunctionContext {
     // `error { }` block (inGuard), whether its checks are compiled, and the guard.
     int contractPart = 0;
     bool inGuard = false;
+    // Inside a `defer` body (design §5.6 item 4.6): nothing in it may leave the scope.
+    int inDefer = 0;
     // Inside an `ifFailed:` block: a `fail` there passes a failure on (error-return traces).
     int inFailureHandler = 0;
     bool checksEnabled = true;
@@ -155,6 +157,7 @@ private:
     void checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen);
     // Construction (analyzerConstruction.cpp).
     MessageInfo* declareInit(ClassInfo* info, const MessageDecl* decl, bool isStatic);
+    MessageInfo* declareDestroy(ClassInfo* info, const MessageDecl* decl, bool isStatic);
     void addCopyMessage(ClassInfo* info);
     // Whether `x: C;` can build one with every field defaulted; marks required fields.
     bool resolveDefaultable(ClassInfo* info);
@@ -436,8 +439,17 @@ private:
     // The element type of a literal's elements: one type they all convert to, or a shared class or protocol.
     const Type* mergeElementTypes(const std::vector<const Type*>& types, const Node* site);
 
-    void pushScope() { scopes_.emplace_back(); }
-    void popScope() { scopes_.pop_back(); }
+    // `owner` keys the variables declared in it (LocalInfo::scope): the statement list,
+    // or the for loop, whose end releases them. Null keeps the enclosing scope's key.
+    void pushScope(const void* owner = nullptr);
+    // Variables declared from here on in the innermost scope get `owner` (a binding declared
+    // before keeps its own key, such as a lock's value, which the scope mustn't release).
+    void keyScope(const void* owner);
+    void popScope()
+    {
+        scopes_.pop_back();
+        scopeOwners_.pop_back();
+    }
     LocalInfo* declareLocal(const std::string& name, const Type* type, const Node* decl, SourceRange nameRange);
     LocalInfo* lookupLocal(const std::string& name);
     const LocalInfo* rootLocal(const Node* node) const;
@@ -461,6 +473,7 @@ private:
     const Unit* unit_ = nullptr;
     FunctionContext context_;
     std::vector<std::unordered_map<std::string, LocalInfo*>> scopes_;
+    std::vector<const void*> scopeOwners_;
     std::vector<OverflowMode> overflow_;
     OverflowMode unitOverflow_ = OverflowMode::trap;
     // The unit header's `@[reflect: level]`, the default for its classes.
@@ -585,6 +598,20 @@ private:
     // Override families and protocol implementations share a calling convention (slotFailureType).
     void resolveFailureSlots();
     void checkFail(const FailStmt* statement);
+    void checkDefer(const DeferStmt* statement);
+    void checkDeferBody(const DeferStmt* statement, const Type* errorType);
+    // `defer ifFailed { [e] … }` is checked once its message's failure types are known
+    // (after the body, or the section for one there), in the scopes it was written in.
+    struct PendingDefer {
+        const DeferStmt* defer;
+        std::vector<std::unordered_map<std::string, LocalInfo*>> scopes;
+        std::vector<const void*> owners;
+        FunctionContext context;
+        std::vector<OverflowMode> overflow;
+        int unsafeDepth;
+    };
+    std::vector<PendingDefer> pendingDefers_;
+    void resolvePendingDefers(const MessageInfo* message, bool inSection);
     // After a send of `target` is recorded: its failure goes to the enclosing
     // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
     // An @[async] send doesn't fail: its Task carries the failure, to `wait`. Answers the send's type.

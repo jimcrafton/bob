@@ -19,7 +19,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 | punctuation | `:=` `:` `;` `,` `.` `(` `)` `{` `}` `[` `]` `@[` | |
 | comments | `# …` to end of line, `#{ … }#` block (not nested) | trivia |
 
-**Reserved words** (never identifiers): `return fail self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
+**Reserved words** (never identifiers): `return fail defer self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
 **Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
@@ -91,6 +91,7 @@ The selector is every label plus `:` (`toString:isFat:`). For later parameters, 
 statementList = { statement }                 # ';' required between statements, optional before '}'
 statement   = [attributes] ( 'return' [expression {',' expression}] ';'
                            | 'fail' expression ';'                          # design §5.6 item 4
+                           | 'defer' ['ifFailed'] block [';']              # DeferStmt, design §5.6 item 4.6
                            | ifStatement | whileStatement | forStatement | loopStatement | caseStatement
                            | ('break' | 'continue') ';'
                            | keywordPart type [':=' expression] ';'         # explicit declaration
@@ -117,6 +118,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **`of`** is not reserved (`array of: Part` must keep working). After a `case` subject, the identifier `of` followed by `{` ends the subject instead of being read as a unary send.
 - **Case labels** are members, constants or parenthesised ranges: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
 - **`fail value;`** takes its value like `return`, and the value is required. `fail;` is `parse.failValue`. The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
+- **`defer { … }` and `defer ifFailed { [e] … }`** parse into a `DeferStmt` whose `block` is a `BlockLiteral` and whose `onFailure` says whether `ifFailed` was written. `defer` is reserved (phase 18); `ifFailed` is read as part of the statement only right after `defer` and before `{`, so it stays an ordinary name elsewhere. A `defer` without its braced body is `parse.deferBody`. A plain `defer` with a parameter, or a `defer ifFailed` with more than one, is `parse.deferParameters`. The analyzer checks the rest (docs/semantics.md, "defer").
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
 - **Setter sends.** When the target is a unary send, `r count := v;` is the setter send. The parser makes it an `ExpressionStmt` holding a `KeywordSend` with receiver `r`, selector `count:=`, one part range covering `count :=`, and the argument `v`, so `r` is evaluated once. Any other target (`a + b := 3`, `p at: 1 := v`) is `parse.invalidAssignmentTarget`.
 - **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.)

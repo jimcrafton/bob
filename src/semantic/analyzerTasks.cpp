@@ -478,12 +478,13 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
         error(param, "sema.typeMismatch", "the parameter of 'Tasks run:' is the task group, a 'Tasks'");
     }
     BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
+    pushScope(literal);
     LocalInfo* group = declareLocal(param->name, types_.taskGroup(), param, param->range);
     group->readOnly = true;
     info->params.push_back(group);
     model_.localRefs[param->id] = group;
     taskGroupHomes_[group] = context_.block;
+    keyScope(&literal->statements);
     const Type* value = checkBlockValue(literal->statements, expected, false);
     popScope();
     remember(literal, value);
@@ -624,7 +625,7 @@ const Type* Analyzer::checkTaskWait(const KeywordSend* send, const Type* type, c
         }
         if (none) {
             newBlockInfo(literal, true);
-            pushScope();
+            pushScope(&literal->statements);
             checkStatements(literal->statements);
             popScope();
             remember(literal, types_.voidType());

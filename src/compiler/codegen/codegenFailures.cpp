@@ -153,7 +153,8 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
 
 void Generator::enterErrorSection(llvm::Value* owned)
 {
-    waitForGroups(0, true);
+    FailingExit failing{owned, message_->sectionErrorType};
+    leaveScopes(0, &failing);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
     }
@@ -237,7 +238,35 @@ void Generator::emitFail(const FailStmt* statement)
         return;
     }
     const Type* returnType = message_->returnType;
+    FailingExit failing{value, message_->failureType};
+    failingExit_ = &failing;
     emitReturn(returnType->kind == TypeKind::voidType ? nullptr : defaultValue(returnType), false);
+    failingExit_ = nullptr;
+}
+
+// A defer's body, emitted at each exit of its scope; `failing` is set on a failure exit.
+void Generator::emitDefer(const DeferStmt* defer, const FailingExit* failing)
+{
+    if (defer->onFailure && failing == nullptr) {
+        return;
+    }
+    auto literal = static_cast<const BlockLiteral*>(defer->block);
+    const sema::BlockInfo* info = model_.blockOf(literal);
+    if (defer->onFailure && info != nullptr && !info->params.empty()) {
+        const sema::LocalInfo* bound = info->params[0];
+        if (!isStackOnly(bound)) {
+            retainValue(failing->value, failing->type);
+        }
+        storeLocal(bound, failing->value);
+    }
+    // Its own exits aren't failures of the scope it cleans up.
+    const FailingExit* saved = failingExit_;
+    failingExit_ = nullptr;
+    size_t mark = temporaries_.size();
+    emitStatements(literal->statements);
+    flushTemporaries(mark);
+    failingExit_ = saved;
+    ensureLiveBlock();
 }
 
 bool Generator::runsPost(const sema::MessageInfo* message)

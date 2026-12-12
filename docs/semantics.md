@@ -144,6 +144,14 @@ There's no `new` (design §4.3a).
   - `x: C;` is `sema.uninitializedReference` when C has required fields, and the error shows the constructor to write.
   - A *private* required field is an error at its declaration, because nothing outside the class could set it.
 - **`msg init { … }`** takes no arguments and returns nothing (`sema.invalidInit` otherwise, also for `init:` selectors). It runs automatically for each class that declares one, superclass first. It sees every field and can set private ones. It isn't a message you can send.
+- **`msg destroy { … }`** (phase 18, proposals-classes §1.5) runs when the object goes away: the last strong reference goes, or, for a stack object, its variable's scope ends.
+  - No arguments, no result, an instance message, not `@[static]` or `@[async]` (`sema.invalidDestroy`), at most one per class (`sema.redeclared`), not in a protocol, and not added by an extension to another type (`sema.cannotExtend`; a same-unit `extends` of the class is part of the class).
+  - Each class's own `destroy` runs, subclass first, while every field is still set; then the fields are released (each class's `destroy` doesn't need to call `super`).
+  - It can't be sent (`sema.destroyNotSendable`) and isn't listed or reachable by reflection. To release early, give the class its own message (`close`) and have `destroy` skip what's already released.
+  - It can't fail out (`sema.entryCantFail`); a failing send in it needs `ifFailed:` or its own `error` section.
+  - It can't keep `self` (`sema.destroyKeepsSelf`): storing it, returning it or passing it to something that keeps it. Inside it, weak references to the object already read nil.
+  - A class whose chain has a `destroy` has no generated `copy`: `a copy` is `sema.noCopy` (declare a `copy` that makes a real duplicate). Reached through a base class without one, the generated copy traps (`copied an object whose class has a 'destroy'`, exit 101).
+  - Interfaces carry it, so a module's class keeps its rules in importers; the module's generated destroy function runs it. `File` closes its handle the same way, in its built-in destroy.
 - **`copy`** is generated for every class that doesn't declare its own:
   - It makes a new object of the receiver's dynamic class with the same field values. References and strings are shared and retained, not deep-copied.
   - It then runs `init` again.
@@ -156,10 +164,10 @@ There's no `new` (design §4.3a).
   - Nothing it's assigned to escapes. Escaping means it's stored into a field or container, returned, passed to a block, used as a key, captured by a heap closure, held by a weak or unowned variable, or passed to a message that keeps that parameter or `self`.
   - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run.
   - No `init` in the class chain keeps `self`.
-  - Every variable it's assigned to is declared in the same function and the same loop body. That lets the next pass of a loop, or the frame's exit, reuse the memory safely.
+  - Every variable it's assigned to is declared in the same function and the same loop body, in its variable's scope or one inside it. That lets the end of the scope destroy it, and the next pass of a loop reuse the memory, safely.
   - The object is at most 4 KB (larger ones need `@[stack]`).
 - Everything else goes on the heap, including `copy` and other message results, which are built inside the message.
-- **No reference counting on stack objects.** A local whose every assignment is a stack object, nil, or another such local (`SemanticModel::stackOnlyLocals`) gets no retain or release calls at all: not on stores, loads, `ifNotNil:` bindings or function exit. A stack object reached some other way (as `self` inside its own messages, or through a parameter) still sees the ordinary calls, but it carries the immortal flag, so they return at once. It never appears in the leak report. Its fields are released when the function returns, or when a loop runs its declaration again.
+- **No reference counting on stack objects.** A local whose every assignment is a stack object, nil, or another such local (`SemanticModel::stackOnlyLocals`) gets no retain or release calls at all: not on stores, loads, `ifNotNil:` bindings or function exit. A stack object reached some other way (as `self` inside its own messages, or through a parameter) still sees the ordinary calls, but it carries the immortal flag, so they return at once. It never appears in the leak report. It's destroyed (its `destroy` runs and its fields are released) when its variable's scope ends, or when a loop runs its declaration again.
 - `@[stack] x := C f: …;` *requires* stack placement: if the object escapes, it's `sema.stackEscape` at the point where it escapes, with the reason. `@[heap]` keeps it on the heap.
 - Both attributes apply only to declarations that create an object (`sema.invalidAttribute` otherwise). Records and other values already live in the variable.
 
@@ -223,11 +231,20 @@ There's no `new` (design §4.3a).
 - Message results and `new` are owned (+1).
 - An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends.
 - Assignments retain the new value and release the old one.
-- A function releases its class-typed locals when it returns. Variables declared in a loop release their previous value on each new declaration.
+- A variable is released when its scope ends (phase 18, "Scope exit" below), by any route out of it. Variables declared in a loop are released at the end of each pass.
 - Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source.
-- When the count reaches 0, the class's `destroy` releases the object's reference fields and the memory is freed.
+- When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
-- An `ifNotNil:` binding is released when its block ends, unless a block captures it.
+- An `ifNotNil:` binding, a case payload binding and an `ifFailed:` error are released when their block ends, like any variable of that scope.
+
+**Scope exit** (phase 18, design §6.1)
+- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`ifTrue:`, `do:`, `ifNotNil:`, `ifFailed:`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
+- When the scope is left, by falling off its end, `return`, `fail`, a failure going to the `error` section, `break` or `continue`, its `defer`s run (below), then its variables are released and its stack objects destroyed, in reverse order of declaration. Leaving several scopes at once does this for each, innermost first, and leaves each `Tasks run:` group (waiting for it) and `use:` lock in between.
+- The body's own variables go when it's left, before the `error` section or `post` runs (neither can see them).
+- A value a scope produces (the last expression of an inlined block, a returned value) is taken (+1) before the scope's variables go.
+- Captured variables: a closure that copies a variable keeps its own reference, so the variable still goes at the end of its scope. One shared with heap closures lives in a box: the scope lets go of its box (getting a fresh one if the scope runs again), and the value lives as long as the closures. Only a variable that a block on the stack reads in place (`SemanticModel::stackCapturedLocals`) lives until the message returns, since the block may still be called.
+- The value a `use:` binds is moved back into its field when the lock opens, not released.
+- A scope's variables are zero once it's cleaned up, so a later exit or the function's own release finds nothing left.
 
 **Weak and unowned references** (phase 8)
 - `@[weak]` and `@[unowned]` go on a class field or on a variable's declaration: `@[weak] parent: Node?;`, `@[weak] me := self;`, `@[unowned] owner: Customer;`. Neither keeps its object alive.
@@ -1331,7 +1348,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - `e` (optional) is read-only and has the body's failure type. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
   - A failing send inside the section must have `ifFailed:`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
-- **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`. They handle failures in their section instead.
+- **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
 - **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed:` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
 - **Overrides are inferred.** An override may fail where the message it overrides doesn't, and the other way round.
@@ -1351,7 +1368,7 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 **Code generation.** A message whose family fails (`slotFailureType`) takes a hidden last parameter, a pointer to the caller's slot `{ i1 failed, E error }`. Nothing unwinds. A send that can't fail (a non-failing member, called directly) still passes a slot but doesn't test it.
 - **The caller** clears `failed` before the call and tests it after.
   - On failure it moves the error into the handler's parameter (or releases an unused object error) and runs the handler inline, its value joining the result in a phi.
-  - Or it does what `return` does (the pending temporaries, `Tasks run:` groups and locks the code leaves), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
+  - Or it does what `return` does (the scopes it leaves, with their defers, and the pending temporaries), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
 - **`fail` that leaves** stores the error (+1 for objects), sets `failed`, and returns a zero result through the normal exit, which releases the locals.
 - **`perform:`** of a failing message passes a slot of its own and traps (`unhandledFailure`, "a message sent through perform: failed"), since reflection has no caller to give the failure to.
 - **The model:**
@@ -1359,6 +1376,19 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed:` handler and bound local, and whether it goes to the section;
   - `SendKind::failureHandler` for the outer node of `send ifFailed: { … }`;
   - in Python, `Message.failure`.
+
+### `defer` (phase 18, design §5.6 item 4.6)
+```
+base := self pages: count;
+defer ifFailed { [e] self free: base; }      # only when the scope is left by a failure
+file := self open: path;
+defer { file close; }                        # every exit, in reverse
+```
+- **`defer { … }`** runs when its scope (see "Scope exit") is left by any route. **`defer ifFailed { … }`** runs only on a failure exit: a `fail` that leaves the message, or a failure going to the `error` section (a failing send nothing handles at the send, or a `fail` in the body). An `ifFailed:` handler that returns is an ordinary return.
+- **Order:** the defers reached in a scope run in reverse, before its variables are released. They read variables as they are at the exit, not when the `defer` ran. A body's defers run before its `error` section. A defer in a loop body runs at the end of every pass.
+- **`[e]`** in `defer ifFailed` is the error leaving the scope, read-only: the body's failure type (`sectionErrorType`) in a message with an `error` section, otherwise (and in the section) the message's. It's typed once the message's failure types are known, after the body or the section is checked. Where nothing can fail, a `defer ifFailed` is the warning `sema.deferNeverFails`, as it is in a block that runs as its own function.
+- **The body can't leave** (`sema.deferLeaves`): no `return`, `fail`, or `break`/`continue` out of it (loops inside it are fine). A failing send in it must have `ifFailed:` (`sema.unhandledFailure`). In a `pre`/`post` it's `sema.contractChanges`. Otherwise it's checked like the code around it, `@[noalloc]` included.
+- **Code generation:** the code keeps a stack of open scopes, each with the defers reached in it. Each exit emits, for every scope it leaves (innermost first), its defers, the releases of its variables and the destroys of its stack objects, and between scopes the `Tasks run:` waits and lock releases. A failure exit passes its owned error to `defer ifFailed`, which binds `[e]` with its own reference. A defer's body is emitted once per exit.
 
 ### Error-return traces (design §5.6 item 4, decision 1)
 A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:

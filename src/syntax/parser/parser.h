@@ -88,6 +88,7 @@ private:
     ast::Node* parseStatement(std::vector<ast::Attribute*> attributes);
     ast::Node* parseReturn(uint32_t begin);
     ast::Node* parseFail(uint32_t begin);
+    ast::Node* parseDefer(uint32_t begin);
     bool atErrorSection() const;
     ast::Node* parseErrorSection(uint32_t begin);
     bool atContractSection() const;

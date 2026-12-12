@@ -137,7 +137,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
         OpenGroup open{nullptr, nullptr, nullptr, loops_.size()};
         open.kind = OpenGroup::Kind::semaphore;
         open.lock = held;
-        groups_.push_back(open);
+        pushGroup(open);
         llvm::Value* value = body(static_cast<const BlockLiteral*>(keyword->arguments[0]));
         groups_.pop_back();
         if (!blockTerminated()) {
@@ -212,7 +212,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
 
     if (op == "mutex use:" || op == "spinLock use:") {
         moveIn(open.local);
-        groups_.push_back(open);
+        pushGroup(open);
         llvm::Value* answer = body(static_cast<const BlockLiteral*>(keyword->arguments[0]));
         groups_.pop_back();
         if (!blockTerminated()) {
@@ -226,7 +226,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     llvm::BasicBlock* test = llvm::BasicBlock::Create(context_, "mutex.test", function_);
     llvm::BasicBlock* park = llvm::BasicBlock::Create(context_, "mutex.park", function_);
     llvm::BasicBlock* run = llvm::BasicBlock::Create(context_, "mutex.run", function_);
-    groups_.push_back(open);
+    pushGroup(open);
     builder_.CreateBr(test);
     builder_.SetInsertPoint(test);
     moveIn(open.local);

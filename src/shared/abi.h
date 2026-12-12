@@ -101,6 +101,8 @@ enum class TrapReason : int32_t {
     contractFailed = 25,   // a plain `pre`/`post` check was false (design §5.6 item 3); reported by bobContractFailed
     // design §6.9 step 2
     nulInCString = 26,     // a string passed to C holds a NUL, which would cut it short there
+    // phase 18
+    destroyCopy = 27,      // `copy` of a class with a `destroy`, reached through a base class without one
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

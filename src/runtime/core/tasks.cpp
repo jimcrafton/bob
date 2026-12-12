@@ -684,6 +684,17 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::shareableCopy));
 }
 
+// The generated `copy` of a class with a `destroy`, reached through a base class without one.
+[[noreturn]] void bobDestroyCopyTrap(const char* className, const char* destroyingClass)
+{
+    writeError("bob: '");
+    writeError(className);
+    writeError("' can't be copied: '");
+    writeError(destroyingClass);
+    writeError("' has a 'destroy', and two copies would both release what it holds\n");
+    bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::destroyCopy));
+}
+
 bool bobTaskIsDone(void* object)
 {
     return static_cast<BobTask*>(object)->done != 0;

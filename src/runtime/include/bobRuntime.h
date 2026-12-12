@@ -158,6 +158,8 @@ void bobDeferredQueue(void* item, void* object, void (*run)(void* object));
 int64_t bobDeferredRun();
 // The generated `copy` of a shareable class that would share a field that isn't shareable.
 [[noreturn]] void bobShareableCopyTrap(const char* className, const char* fieldName);
+// The generated `copy` of a class whose chain has a `destroy` (two copies would free one resource).
+[[noreturn]] void bobDestroyCopyTrap(const char* className, const char* destroyingClass);
 
 // Strings: 16-byte BobStr values (objectModel.h), passed by address so the C ABI
 // is the same everywhere; zeroed is the empty string. Arguments are borrowed;

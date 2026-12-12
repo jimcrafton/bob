@@ -693,6 +693,34 @@ TEST(Parser, PrivateSectionTakesMessages)
     EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
 }
 
+TEST(Parser, Defer)
+{
+    auto parsed = parse("{ class C { msg go {\n"
+                        "  defer { self close; }\n"
+                        "  defer ifFailed { [e] self undo; }\n"
+                        "  defer ifFailed { self undo; } } } }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto body = static_cast<bob::ast::StatementGroup*>(static_cast<bob::ast::MessageDecl*>(classDecl->members[0])->body);
+    ASSERT_EQ(body->statements.size(), 3u);
+    auto plain = bob::ast::nodeCast<bob::ast::DeferStmt>(body->statements[0]);
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(plain->onFailure);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(plain->block)->statements.size(), 1u);
+    auto failing = static_cast<bob::ast::DeferStmt*>(body->statements[1]);
+    EXPECT_TRUE(failing->onFailure);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(failing->block)->params.size(), 1u);
+    EXPECT_TRUE(static_cast<bob::ast::DeferStmt*>(body->statements[2])->onFailure);
+
+    // `defer` is reserved; `ifFailed` stays an ordinary name elsewhere.
+    EXPECT_GT(parse("{ class C { msg go { defer := 1; } } }")->diagnostics.errorCount(), 0u);
+    EXPECT_EQ(parse("{ class C { msg go { ifFailed := 1; } } }")->diagnostics.errorCount(), 0u);
+    auto noBody = parse("{ class C { msg go { defer self close; } } }");
+    EXPECT_NE(noBody->diagnosticsText().find("parse.deferBody"), std::string::npos) << noBody->diagnosticsText();
+    auto params = parse("{ class C { msg go { defer { [e] self close; } } } }");
+    EXPECT_NE(params->diagnosticsText().find("parse.deferParameters"), std::string::npos) << params->diagnosticsText();
+}
+
 TEST(Parser, Tuples)
 {
     auto parsed = parse("{ class C { msg go -> [count: int32, name: string] {\n"

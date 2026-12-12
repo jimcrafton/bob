@@ -187,12 +187,20 @@ void Analyzer::run(const Unit* unit)
     }
 
     finalizePendingContainers();
+    resolvePendingDefers(nullptr, false);
     checkFailingMessages();
     checkExports(unit);
     checkReflector(unit);
     if (diagnostics_.errorCount() == 0) {
         analyzeEscapes(model_, diagnostics_);
         checkCapturedAlignment();
+        for (const auto& message : model_.messages) {
+            if (message->isDestroy && message->selfEscapes && !message->imported) {
+                error(message->decl->selectorRange, "sema.destroyKeepsSelf",
+                      "'destroy' can't keep 'self' (store it, return it or hand it to something that keeps it): the object is "
+                      "going away, and a reference kept now would point at it after it's gone");
+            }
+        }
     }
     if (diagnostics_.errorCount() == 0) {
         analyzeEffects(model_, diagnostics_, checkInterruptHandlers());
@@ -858,6 +866,9 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     if (decl->selector == "init" || decl->selector.rfind("init:", 0) == 0) {
         return declareInit(info, decl, isStatic);
     }
+    if (decl->selector == "destroy") {
+        return declareDestroy(info, decl, isStatic);
+    }
     auto& table = isStatic ? info->classMethods : info->methods;
     if (decl->selector == "class" || (!isStatic && decl->selector == "isOnStack")) {
         error(decl->selectorRange, "sema.reservedSelector", "'" + decl->selector + "' is built in (reflection) and can't be declared");
@@ -1109,6 +1120,9 @@ void Analyzer::completeClass(ClassInfo* info)
                 copy->second->copyShares = unshareableField(info);
             }
         }
+        if (auto copy = info->methods.find("copy"); copy != info->methods.end() && copy->second->isCopy && copy->second->owner == info) {
+            copy->second->copyDestroys = info->destroyingClass();
+        }
         if (info->superclass != nullptr) {
             info->slotSelectors = info->superclass->slotSelectors;
         }
@@ -1147,6 +1161,7 @@ void Analyzer::checkFieldInitializers(ClassInfo* info)
     context_ = FunctionContext{initializer, nullptr, &initializer->locals, false, 0};
     overflow_ = {initializer->overflow};
     scopes_.clear();
+    scopeOwners_.clear();
     pushScope();
     for (FieldInfo& field : info->fields) {
         if (field.owner != info || field.initializer == nullptr || field.type == types_.error()) {
@@ -1325,6 +1340,11 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         else if (setter) {
             error(selectorRange, "sema.unknownMessage", "'" + info->name + "' has no setter '" + fieldName + " :=' and no public field '" + fieldName + "'");
         }
+        else if (selector == "destroy" && info->destroyingClass() != nullptr) {
+            error(selectorRange, "sema.destroyNotSendable",
+                  "'destroy' runs by itself when the last owner lets go; nothing sends it. To release a resource early, give the class a "
+                  "message that does it (such as 'close'), and have 'destroy' skip what's already released");
+        }
         else {
             error(selectorRange, "sema.unknownMessage", "'" + info->name + "' doesn't understand '" + selector + "'");
         }
@@ -1380,6 +1400,12 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     }
     if (target->isCopy && info->isShareable) {
         checkShareableCopy(selectorRange, info);
+    }
+    if (const ClassInfo* destroying = target->isCopy ? info->destroyingClass() : nullptr) {
+        error(selectorRange, "sema.noCopy",
+              "'" + info->name + "' can't be copied: '" + destroying->name +
+                  "' has a 'destroy', and two copies would both release what it holds; declare a 'copy' message that "
+                  "makes a real duplicate, or share the one object");
     }
     // Queued on the receiver's work item; `Interrupts runDeferred` runs it later.
     if (target->isDeferred) {
@@ -1451,7 +1477,7 @@ const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* rec
             continue;
         }
         BlockInfo* info = newBlockInfo(literal, true);
-        pushScope();
+        pushScope(&literal->statements);
         if (notNil) {
             auto param = static_cast<const BlockParam*>(literal->params[0]);
             const Type* declared = param->type != nullptr ? resolveType(param->type) : nullptr;
@@ -1498,7 +1524,7 @@ bool Analyzer::checkInlinedEach(const Node* argument, const char* selector, cons
         }
     }
     BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     LocalInfo* local = declareLocal(param->name, type, param, param->range);
     local->readOnly = true;
     info->params.push_back(local);
@@ -2076,9 +2102,11 @@ void Analyzer::ensureChecked(MessageInfo* message)
     state = 1;
     FunctionContext savedContext = context_;
     auto savedScopes = std::move(scopes_);
+    auto savedOwners = std::move(scopeOwners_);
     auto savedOverflow = std::move(overflow_);
     int savedUnsafe = unsafeDepth_;
     scopes_.clear();
+    scopeOwners_.clear();
     overflow_.clear();
     unsafeDepth_ = message->decl != nullptr && hasAttribute(message->decl, "unsafe") ? 1 : 0;
 
@@ -2087,6 +2115,7 @@ void Analyzer::ensureChecked(MessageInfo* message)
 
     context_ = savedContext;
     scopes_ = std::move(savedScopes);
+    scopeOwners_ = std::move(savedOwners);
     overflow_ = std::move(savedOverflow);
     unsafeDepth_ = savedUnsafe;
     state = 2;
@@ -2128,7 +2157,11 @@ void Analyzer::checkMessage(MessageInfo* message)
             layOutContractFrame(message, first);
             context_.narrowed.clear();
         }
+        // The body's own variables go when it's left, before the section or post runs.
+        keyScope(&body->statements);
         checkStatements(body->statements);
+        scopeOwners_.back() = nullptr;
+        resolvePendingDefers(message, false);
         if (message->returnType != types_.voidType() && message->returnType != types_.error() && !message->contractOnly &&
             !alwaysReturns(body->statements)) {
             error(message->decl->selectorRange, "sema.missingReturn",
@@ -2170,6 +2203,7 @@ void Analyzer::checkMessage(MessageInfo* message)
                 scopes_.back()[param->name] = param;
             }
             checkErrorSection(message);
+            resolvePendingDefers(message, true);
             scopes_.back() = std::move(bodyScope);
         }
     }
@@ -2219,7 +2253,7 @@ void Analyzer::checkGroup(const Node* node)
     overflow_.push_back(overflowFrom(group, overflow(), {"overflow", "unsafe"}));
     bool unsafe = hasAttribute(group, "unsafe");
     unsafeDepth_ += unsafe ? 1 : 0;
-    pushScope();
+    pushScope(&group->statements);
     checkStatements(group->statements);
     popScope();
     unsafeDepth_ -= unsafe ? 1 : 0;
@@ -2371,6 +2405,9 @@ void Analyzer::checkStatement(const Node* statement)
     case NodeKind::failStmt:
         checkFail(static_cast<const FailStmt*>(statement));
         break;
+    case NodeKind::deferStmt:
+        checkDefer(static_cast<const DeferStmt*>(statement));
+        break;
     case NodeKind::errorSection:
         // Checked after the body (checkErrorSection); one elsewhere is a parse error.
         break;
@@ -2384,7 +2421,10 @@ void Analyzer::checkStatement(const Node* statement)
         break;
     case NodeKind::breakStmt:
     case NodeKind::continueStmt:
-        if (context_.loopDepth == 0) {
+        if (context_.loopDepth == 0 && context_.inDefer > 0) {
+            error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't leave with 'break' or 'continue'");
+        }
+        else if (context_.loopDepth == 0) {
             error(statement, "sema.jumpOutsideLoop",
                   std::string("'") + (statement->kind == NodeKind::breakStmt ? "break" : "continue") + "' is only valid inside a loop");
         }
@@ -2537,6 +2577,13 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 
 void Analyzer::checkReturn(const ReturnStmt* statement)
 {
+    if (context_.inDefer > 0) {
+        error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't 'return'");
+        for (const Node* value : statement->values) {
+            check(value, nullptr);
+        }
+        return;
+    }
     if (context_.returnsFromBlock) {
         checkBlockReturn(statement);
         return;
@@ -2648,7 +2695,7 @@ const Type* Analyzer::inferBlockResult(const BlockLiteral* block, const Type* la
 
 void Analyzer::checkFor(const ForStmt* statement)
 {
-    pushScope();
+    pushScope(statement);
     const Type* declared = statement->variableType != nullptr ? resolveType(statement->variableType) : nullptr;
     const Type* elementType = types_.error();
     auto interval = nodeCast<KeywordSend>(statement->iterable);
@@ -2806,7 +2853,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
             beginBranch();
-            pushScope();
+            pushScope(&body->statements);
             checkStatements(body->statements);
             popScope();
         }
@@ -4002,11 +4049,12 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
     context_.blockReturns = &returns;
     context_.loopDepth = 0;
+    context_.inDefer = 0;
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
         it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
     }
-    pushScope();
+    pushScope(&block->statements);
 
     std::vector<const Type*> params;
     bool paramsOk = true;
@@ -4040,6 +4088,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
 
     popScope();
     scopes_.resize(savedScopes);
+    scopeOwners_.resize(savedScopes);
     context_ = savedContext;
     closeClosure(block);
 
@@ -4194,7 +4243,7 @@ const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selec
         return types_.error();
     }
     newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     const Type* value = checkBlockValue(literal->statements, expected, false);
     popScope();
     remember(literal, value);
@@ -4239,7 +4288,7 @@ const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
         elementType = declared;
     }
     BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     LocalInfo* local = declareLocal(param->name, elementType, param, param->range);
     local->readOnly = true;
     info->params.push_back(local);
@@ -4262,7 +4311,7 @@ const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Typ
         return types_.error();
     }
     newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     ++context_.loopDepth;
     checkStatements(literal->statements);
     --context_.loopDepth;
@@ -4274,6 +4323,22 @@ const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Typ
 
 // ---------------------------------------------------------------------------
 // scopes and flow
+
+void Analyzer::pushScope(const void* owner)
+{
+    const void* outer = scopeOwners_.empty() ? nullptr : scopeOwners_.back();
+    if (owner != nullptr && owner != outer) {
+        model_.scopeParents.emplace(owner, outer);
+    }
+    scopes_.emplace_back();
+    scopeOwners_.push_back(owner != nullptr ? owner : outer);
+}
+
+void Analyzer::keyScope(const void* owner)
+{
+    model_.scopeParents.emplace(owner, scopeOwners_.back());
+    scopeOwners_.back() = owner;
+}
 
 LocalInfo* Analyzer::declareLocal(const std::string& name, const Type* type, const Node* decl, SourceRange nameRange)
 {
@@ -4288,6 +4353,7 @@ LocalInfo* Analyzer::declareLocal(const std::string& name, const Type* type, con
     local->type = type;
     local->decl = decl;
     local->owner = context_.block;
+    local->scope = scopeOwners_.empty() ? nullptr : scopeOwners_.back();
     local->index = static_cast<uint32_t>(context_.locals->size());
     LocalInfo* raw = local.get();
     context_.locals->push_back(raw);

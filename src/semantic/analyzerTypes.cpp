@@ -1190,7 +1190,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
             beginBranch();
-            pushScope();
+            pushScope(&body->statements);
             checkStatements(body->statements);
             popScope();
         }
@@ -1306,7 +1306,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
         auto body = nodeCast<BlockLiteral>(entry->body);
         if (body != nullptr) {
             beginBranch();
-            pushScope();
+            pushScope(&body->statements);
             if (!body->params.empty()) {
                 bindCasePayload(body, labelFailed ? std::vector<const EnumMemberInfo*>() : labels, info);
             }

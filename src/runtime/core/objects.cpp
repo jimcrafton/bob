@@ -187,9 +187,11 @@ void bobPin(void* object)
     countLive(-1, -static_cast<int64_t>(size));
 }
 
+// Once destroyed, an object's count stays 0: a `destroy` message that retains and
+// releases `self` can't bring it back or destroy it a second time.
 void bobRetain(void* object)
 {
-    if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectImmortal) == 0) {
+    if (object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & (bobObjectImmortal | bobObjectDestroyed)) == 0) {
         atomic::fetchAdd(&static_cast<BobObjectHeader*>(object)->refCount, 1);
     }
 }
@@ -200,7 +202,7 @@ void bobRelease(void* object)
         return;
     }
     auto* header = static_cast<BobObjectHeader*>(object);
-    if ((header->flags & bobObjectImmortal) != 0) {
+    if ((header->flags & (bobObjectImmortal | bobObjectDestroyed)) != 0) {
         return;
     }
     if (atomic::fetchAdd(&header->refCount, static_cast<uint32_t>(-1)) != 1) {

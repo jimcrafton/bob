@@ -134,6 +134,31 @@ private:
     // `runPost`: a normal return runs the message's compiled `post` first; a failure doesn't.
     void emitReturn(llvm::Value* value, bool runPost = true);
 
+    // Variable scopes (docs/semantics.md, "Scope exit"): each open statement list or for
+    // loop, innermost last, with the `defer`s reached in it so far. Leaving a scope runs
+    // its defers in reverse, then releases its variables and destroys its stack objects.
+    struct CodeScope {
+        const void* key;
+        std::vector<const ast::DeferStmt*> defers;
+    };
+    // The error a failure exit leaves with, for `defer ifFailed { [e] … }` (owned by the exit).
+    struct FailingExit {
+        llvm::Value* value;
+        const Type* type;
+    };
+    std::vector<CodeScope> scopes_;
+    // The current function's variables in declaration order (scopes release them in reverse).
+    std::vector<const sema::LocalInfo*> functionLocals_;
+    const FailingExit* failingExit_ = nullptr;
+    void openScope(const void* key);
+    void closeScope();
+    void cleanScope(size_t index, const FailingExit* failing);
+    // Every exit: clean the scopes from the innermost down to `depth`, leaving the task
+    // groups and locks opened in them on the way, innermost first.
+    void leaveScopes(size_t depth, const FailingExit* failing);
+    void emitDefer(const ast::DeferStmt* defer, const FailingExit* failing);
+    void pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget);
+
     // LLVM 23's getTerminator() asserts a well-formed block instead of
     // returning null, so this works on both 22 and 23.
     bool blockTerminated() const
@@ -393,9 +418,12 @@ private:
         const Type* valueType = nullptr;
         // spinLock: the slot holding the flags to restore (whether interrupts were on).
         llvm::Value* flags = nullptr;
+        // How many scopes were open when it began: its body is scope `scopes`.
+        size_t scopes = 0;
     };
     std::vector<OpenGroup> groups_;
-    void waitForGroups(size_t loopsKept, bool all);
+    void pushGroup(OpenGroup open);
+    void leaveGroup(const OpenGroup& open);
     // ---- @[atomic], @[mutex] and Semaphore (codegenLocks.cpp) ----
     llvm::Value* emitLockSend(const Node* node, const sema::SendInfo& send);
     llvm::GlobalVariable* interruptSlot(const sema::MessageInfo* handler);
@@ -532,6 +560,7 @@ private:
     struct StackSlot {
         llvm::AllocaInst* object;
         llvm::AllocaInst* built;
+        const sema::LocalInfo* local;
         const sema::ClassInfo* classInfo;
     };
     std::unordered_map<ast::NodeId, StackSlot> stackSlots_;
@@ -561,6 +590,7 @@ private:
     struct LoopTargets {
         llvm::BasicBlock* breakTarget;
         llvm::BasicBlock* continueTarget;
+        size_t scopes;
     };
     std::vector<LoopTargets> loops_;
 };

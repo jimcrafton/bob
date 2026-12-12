@@ -907,6 +907,31 @@ Node* Parser::parseFail(uint32_t begin)
     return statement;
 }
 
+Node* Parser::parseDefer(uint32_t begin)
+{
+    advance();
+    DeferStmt* statement = make<DeferStmt>(begin);
+    if (atWord("ifFailed") && at(TokenKind::leftBrace, 1)) {
+        advance();
+        statement->onFailure = true;
+    }
+    if (!at(TokenKind::leftBrace)) {
+        fail(current().range, "parse.deferBody", "'defer' needs a body in braces: 'defer { file close; }' or 'defer ifFailed { [e] … }'");
+    }
+    auto block = static_cast<BlockLiteral*>(parseBlockLiteral());
+    if (!statement->onFailure && !block->params.empty()) {
+        diagnostics_.error(block->params[0]->range, "parse.deferParameters",
+                           "a plain 'defer' has no parameters; 'defer ifFailed { [e] … }' sees the error");
+    }
+    else if (block->params.size() > 1) {
+        diagnostics_.error(block->params[1]->range, "parse.deferParameters", "'defer ifFailed' has one parameter, the error: 'defer ifFailed { [e] … }'");
+    }
+    statement->block = block;
+    accept(TokenKind::semicolon);
+    statement->range = rangeFrom(begin);
+    return statement;
+}
+
 // ---------------------------------------------------------------------------
 // statements
 
@@ -948,6 +973,9 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
     }
     else if (at(TokenKind::kwFail)) {
         statement = parseFail(begin);
+    }
+    else if (at(TokenKind::kwDefer)) {
+        statement = parseDefer(begin);
     }
     else if (atErrorSection()) {
         statement = parseErrorSection(begin);

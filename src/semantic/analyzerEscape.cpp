@@ -847,6 +847,9 @@ private:
         case NodeKind::errorSection:
             walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false);
             return;
+        case NodeKind::deferStmt:
+            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false);
+            return;
         case NodeKind::contractSection:
             // Its last expression is a statement, never a value; a guard's block is an errorSection inside.
             if (auto block = nodeCast<BlockLiteral>(static_cast<const ContractSection*>(statement)->block)) {
@@ -1027,6 +1030,11 @@ private:
                     why = "it's assigned to '" + other->name + "', which outlives " +
                           (site.scope.loops.empty() ? std::string("the frame") : std::string("one pass of the loop"));
                 }
+                else if (!model_.scopeWithin(other->scope, site.local->scope)) {
+                    // A stack object is destroyed at the end of its variable's scope.
+                    where = site.statement;
+                    why = "it's assigned to '" + other->name + "', which outlives the statements that declare '" + site.local->name + "'";
+                }
             }
             uint64_t size = 16;
             for (const FieldInfo& field : site.classInfo->fields) {
@@ -1155,6 +1163,9 @@ private:
     void findBoxedLocals()
     {
         for (const auto& block : model_.blockInfos) {
+            if (!block->inlined && model_.stackBlocks.count(block.get()) != 0) {
+                model_.stackCapturedLocals.insert(block->captures.begin(), block->captures.end());
+            }
             // A started block copies its captures, so they need no shared box.
             if (block->inlined || model_.stackBlocks.count(block.get()) != 0 || model_.startedBlocks.count(block.get()) != 0) {
                 continue;

@@ -155,8 +155,10 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
     }
     FunctionContext savedContext = context_;
     auto savedScopes = std::move(scopes_);
+    auto savedOwners = std::move(scopeOwners_);
     auto savedOverflow = std::move(overflow_);
     scopes_.clear();
+    scopeOwners_.clear();
     context_ = FunctionContext{item->context, nullptr, &item->context->locals, false, 0};
     context_.compileTime = true;
     overflow_ = {unitOverflow_};
@@ -171,6 +173,7 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
     popScope();
     context_ = savedContext;
     scopes_ = std::move(savedScopes);
+    scopeOwners_ = std::move(savedOwners);
     overflow_ = std::move(savedOverflow);
     item->type = type;
     if (context_.message != nullptr) {

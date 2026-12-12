@@ -69,6 +69,8 @@ const char* reasonText(int32_t reason)
         return "a contract failed";
     case bob::abi::TrapReason::nulInCString:
         return "a string passed to C contains a NUL";
+    case bob::abi::TrapReason::destroyCopy:
+        return "copied an object whose class has a 'destroy'";
     }
     return "unknown trap";
 }

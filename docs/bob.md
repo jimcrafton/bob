@@ -959,7 +959,7 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited, `deinit` and `@[mutating]` messages on value types. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited and `@[mutating]` messages on value types. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1247,14 +1247,32 @@ A **slice**, `slice of: T`, is a pointer plus a count: a bounds-checked view of 
 Layouts follow C's rules, and `T meta size` and `T meta alignment` tell you the result. Heap storage is only 16-byte aligned, so a type that needs more can't be a class field or a container element (`sema.alignTooLarge`).
 
 ### What is `@[noalloc]`?
-**Not yet built.** It's a proposal (`proposals.md` §1): a message marked `@[noalloc]` would be checked, through everything it calls, to never allocate, retain or release. Today the same check already runs, inferred, on interrupt handlers and `Platform` hooks (Part 15).
+A message marked `@[noalloc]` is checked, through everything it calls, to never allocate, retain or release a heap object (phase 16). Interrupt handlers and `Platform` hooks get the same check without the attribute. Part 15 has the details and an example.
 
 ### How do I clean up resources other than memory?
-Explicitly, for now. bob has no destructor you can write: when an object's last reference goes, its fields are released and its memory is freed, and nothing else runs. The one built-in exception is `File`, which closes its handle then.
+Two ways, depending on whether the resource has an owner.
 
-So a class that owns something else (a lock, a handle from C, a DMA buffer, a socket) gives it a message such as `close` or `release`, and the code that owns the object calls it. Where a failure could skip the call, put it in both paths, or in the message's `error { }` section. COM objects work the same way: you send them `release` yourself (Part 15).
+**A class that owns it gets a `destroy`.** It runs when the object goes away: when its last reference goes, or, for an object on the stack, when its variable's scope ends. It runs before the fields are released, so they're all still there:
+```
+class Socket {
+    private { handle: int64; }
+    msg destroy { Net close: handle; }
+}
+```
+Every path cleans up, failures included, and nothing is written where the object is used. In a class hierarchy each class's own `destroy` runs, subclass first. You can't send `destroy`, and it can't fail out or keep `self`. A class with a `destroy` has no automatic `copy`, since two copies would both release the one resource: write a `copy` that makes a real duplicate if you need one. `File` closes its handle this way.
 
-`deinit`, a message run when the last reference goes, is decided and planned (`proposals-classes.md` §1.5). It will run before the fields are released, and `File`'s close will move into it.
+**Anything else gets a `defer`.** It runs when the enclosing block is left, by any route (falling off the end, `return`, `fail`, `break`, `continue`), in reverse order:
+```
+base := self pages: count;
+defer ifFailed { [e] self free: base; }      # only if this block is left by a failure
+file := self open: path;
+defer { file close; }                        # always
+…
+return base;                                 # success: the pages are handed over
+```
+`defer ifFailed` runs only when the block is left by a failure; `[e]` is the error. Use `defer` for what has no owning class: raw pages, borrowed handles, C memory, and actions that aren't resources at all (restoring a setting, re-enabling interrupts). A defer's body can't leave its block itself.
+
+Variables are released, and stack objects destroyed, when the block that declares them ends, after its defers: `{ f := Socket …; … }` closes the socket at the `}`.
 
 ---
 
@@ -1939,6 +1957,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `out of memory` | the allocator has nothing left |
 | `message not understood` | a reflective send the object doesn't implement |
 | `unowned reference to a destroyed object` | reading an `@[unowned]` after its object went |
+| `copied an object whose class has a 'destroy'` | `copy` through a base class, of an object whose class has a `destroy` |
 | `reflection mismatch` | a reflective send with the wrong argument types |
 | `invalid pointer (null or misaligned)` | `asPointer` on zero or a misaligned address, or calling a nil C function pointer |
 | `a contract failed` | a `pre`, `post` or `check that:` that is false (printed with the check and its place) |
@@ -2023,7 +2042,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-10. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** inherited class-side messages, `deinit`, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** inherited class-side messages, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

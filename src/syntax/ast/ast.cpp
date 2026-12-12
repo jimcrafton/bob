@@ -110,6 +110,8 @@ const char* nodeKindName(NodeKind kind)
         return "Return";
     case NodeKind::failStmt:
         return "Fail";
+    case NodeKind::deferStmt:
+        return "Defer";
     case NodeKind::errorSection:
         return "ErrorSection";
     case NodeKind::contractSection:
@@ -301,6 +303,9 @@ std::vector<ChildRef> childrenOf(const Node* node)
         break;
     case NodeKind::failStmt:
         addOne(out, "value", static_cast<const FailStmt*>(node)->value);
+        break;
+    case NodeKind::deferStmt:
+        addOne(out, "block", static_cast<const DeferStmt*>(node)->block);
         break;
     case NodeKind::errorSection:
         addOne(out, "block", static_cast<const ErrorSection*>(node)->block);
@@ -615,6 +620,9 @@ std::vector<Property> propertiesOf(const Node* node)
     }
     case NodeKind::contractSection:
         out.push_back({"part", static_cast<const ContractSection*>(node)->isPost ? "post" : "pre"});
+        break;
+    case NodeKind::deferStmt:
+        out.push_back({"when", static_cast<const DeferStmt*>(node)->onFailure ? "ifFailed" : "always"});
         break;
     case NodeKind::ifStmt:
     case NodeKind::whileStmt:

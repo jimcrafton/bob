@@ -17,7 +17,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 1.2 | `@[override]` mandatory | Recommended |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight |
 | 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove |
-| 1.5 | `deinit` | **Decided (user):** implement |
+| 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** implement; named `destroy` (2026-12-11). **Built in phase 18** (2026-12-11) |
 | 1.6 | Two protocols with the same default | Likely bug, fix |
 | 1.7–1.11 | `super` to protocol defaults, overrides during `init`, abstract messages, covariant results, interface diffing | Open |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
@@ -39,7 +39,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | Phase | Contents | Sections | Size | Depends on |
 |---|---|---|---|---|
 | 14 | Setters: `p count := v`, setter declarations (`msg count := v:T`), `sema.setterSyntax` with a fix-it, pointer `contents :=`. **Fix:** two protocols with the same default | 2.6, 1.6 | medium | — |
-| 15 | `deinit`, with the copy rule (`sema.noCopy`); `File`'s close moves into its `deinit` | 1.5 | medium | — |
+| 15 | `destroy`, with the copy rule (`sema.noCopy`); `File`'s close moves into its `destroy` | 1.5 | medium | — |
 | 16 | `@[mutating]` messages on value types, with write-back through accessor sends; prove it with `incr`/`decr` in an extension | Part 4 (mutating messages) | medium | 14 |
 | 17 | Class-side inheritance (rule 1.3a), mandatory `@[override]`, generated accessors and setters as overridable messages | 1.3, 1.2, 2.5 | medium-large | 14 |
 | 18 | `supports:` with narrowing, for protocols and classes; `case` over classes with binding and completeness checks, alongside `checkPayloadEnumCase`; rewrite `errorHandling.bob`'s `code` tags | 3, 3.1 | medium | — (Phase 13 is built) |
@@ -74,7 +74,7 @@ Phase 13 built tagged unions as **enums with payloads** (proposals.md §3, decid
 | Abstract | No; use a protocol | No; use protocols | Pure virtual | `abstract` |
 | Construction | Generated field-keyword constructor, then automatic `init` chain | Designated/convenience `init`, two-phase | Constructors, member-init lists | Named, virtual constructors, manual `inherited` |
 | Virtual call during construction | Reaches the subclass override | Not allowed until phase 1 is done | Reaches the base's version | Reaches the subclass override |
-| Destruction | No user hook | `deinit` | Virtual destructor | Virtual `Destroy` |
+| Destruction | No user hook | `deinit` (bob: `destroy`) | Virtual destructor | Virtual `Destroy` |
 | Class-side polymorphism | None (not even inherited, see 1.3) | `class func`, metatypes | None | Virtual class methods, `class of T` |
 
 Construction (`codeGenerator.cpp`, lines 443–505):
@@ -116,7 +116,7 @@ Why:
 - adding a base message silently overrides any matching subclass message;
 - an override inherits contracts, its failure family and its async-ness, so readers need to see it.
 
-Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `deinit` or `copy`. Spell it `override msg` if common attributes become keywords. A fix-it migrates existing code.
+Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `copy`. Spell it `override msg` if common attributes become keywords. A fix-it migrates existing code.
 
 ## 1.3 Class-side inheritance (decided: implement)
 **Today.** `checkClassSideSend` (`analyzer.cpp:1059`) looks only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
@@ -138,19 +138,21 @@ design.md lists it, but no code reads it. Unknown attributes also seem to be acc
 - **Or remove** it from design.md, since class-hierarchy analysis already knows which messages are overridden.
 - **Either way,** add `sema.unknownAttribute`.
 
-## 1.5 `deinit` (decided: implement)
-**Today.** The generated `destroy` (`codeGenerator.cpp`, from line 443) only releases fields, with `File` hard-coded to close its handle. `bobRelease` (`objects.cpp:197`) sets `bobObjectDestroyed`, then calls `isa->destroy`.
+## 1.5 `destroy` (decided; built in phase 18)
+**Named `destroy` (the user, 2026-12-11).** Proposed as Swift's `deinit`. `deinit` describes the pairing with `init`, not what happens. `release` was rejected because ARC and COM already use it for a count decrement that bob code sends (`target release`). `dispose`, `finalize` and `dealloc` were rejected for their .NET, garbage-collector and memory-freeing connotations. `destroy` says what happens (Delphi's destructor is `Destroy`). The cost is that the unary selector `destroy` is reserved: nothing can send it, so a wrapper around `DestroyWindow` names its message differently (`close`).
+
+**Today.** The generated destroy function (`codeGenerator.cpp`, from line 443) only releases fields, with `File` hard-coded to close its handle. `bobRelease` (`objects.cpp:197`) sets `bobObjectDestroyed`, then calls `isa->destroy`.
 
 ```
 class DmaBuffer {
     private { address: uint64; pages: uint64; }
-    msg deinit { @[unsafe] (Pages free: address count: pages); }
+    msg destroy { @[unsafe] (Pages free: address count: pages); }
 }
 ```
 - **Shape:** no arguments, no result, at most one per class, can't be sent. It is the mirror of `init`.
 - **Order:** subclass first, then each superclass, then the fields are released.
 - **Not allowed:** in protocols, `@[static]`, `@[async]`, private, or failing out. An `error { }` section must handle every failure.
-- **`self` can't escape** (`sema.deinitKeepsSelf`). This reuses the per-message summary of what a message keeps.
+- **`self` can't escape** (`sema.destroyKeepsSelf`). This reuses the per-message summary of what a message keeps.
 - **When it runs:**
   - on the thread that drops the last strong reference;
   - for a `@[shareable]` object, without a turn;
@@ -158,17 +160,17 @@ class DmaBuffer {
   
   It doesn't run for cycles, objects alive at exit, or immortal objects, and never in interrupt handlers. Weak references read `nil` during it.
 - **Implementation:**
-  1. sema: `declareDeinit` next to `declareInit`;
-  2. codegen: a `deinits` chain mirroring `inits` (`codeGenerator.cpp:495`), called in `destroy` before the fields are released;
+  1. sema: `declareDestroy` next to `declareInit`;
+  2. codegen: a chain of user `destroy` messages mirroring `inits` (`codeGenerator.cpp:495`), called in the generated destroy function before the fields are released;
   3. runtime: `bobRetain`/`bobRelease` do nothing once `bobObjectDestroyed` is set, so a temporary retain of `self` can't destroy it twice. The mask becomes `immortal | destroyed`, at no cost;
-  4. `File`'s special case becomes its own `deinit`.
-- **Copy rule (with `deinit`).** A class whose chain has a `deinit` gets no generated shallow `copy`. Otherwise two copies would free the same resource. It declares its own `copy`, or copying it is `sema.noCopy`.
+  4. `File`'s special case becomes its own `destroy`.
+- **Copy rule (with `destroy`).** A class whose chain has a `destroy` gets no generated shallow `copy`. Otherwise two copies would free the same resource. It declares its own `copy`, or copying it is `sema.noCopy`.
 - **Tests:**
   - order through three levels;
   - stack objects on `return`/`break` paths;
   - weak references read `nil`;
   - a send to `self` doesn't double-destroy;
-  - `sema.deinitKeepsSelf`;
+  - `sema.destroyKeepsSelf`;
   - a DLL class;
   - a `@[shareable]` class;
   - the copy rule.
@@ -385,7 +387,7 @@ extends int64 {
 # Part 5: What this makes bob, and a guiding principle
 
 ## What's distinctive and what isn't
-**Catch-up, not unique:** `deinit`, `@[override]`, class-side inheritance, `@[final]`, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
+**Catch-up, not unique:** `destroy`, `@[override]`, class-side inheritance, `@[final]`, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
 
 **Uncommon, and worth presenting in the Book of Bob:**
 1. **Built-in types defined in bob, loaded into the compiler and executable there.** This isn't a first. Nim already declares `+` on `int` in its `system` module, bound to a compiler built-in (the `magic` pragma, like `@[intrinsic:]`), and runs code at compile time in a VM. bob's addition is the Smalltalk framing: primitives are receivers with declared messages, the same model as user classes.

@@ -57,6 +57,56 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     return raw;
 }
 
+// `msg destroy { ... }` (proposals-classes §1.5): no parameters, no result, instance side.
+// The generated destroy function runs it (subclass first) when the last strong
+// reference goes, before the fields are released; nobody can send it.
+MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, bool isStatic)
+{
+    if (info->isProtocol) {
+        error(decl->selectorRange, "sema.invalidDestroy", "a protocol can't declare 'destroy'; declare it in the class that holds what it releases");
+        return nullptr;
+    }
+    if (isStatic || hasAttribute(decl, "async") || !decl->params.empty() || decl->returnType != nullptr) {
+        error(decl->selectorRange, "sema.invalidDestroy",
+              "'destroy' takes no arguments, returns nothing and isn't @[static] or @[async]; it runs by itself when the last "
+              "owner of the object lets go");
+        return nullptr;
+    }
+    if (info->destroyMessage != nullptr) {
+        error(decl->selectorRange, "sema.redeclared", "'" + info->name + "' already declares 'destroy'");
+        return nullptr;
+    }
+    if (decl->body == nullptr && !importing()) {
+        error(decl->selectorRange, "sema.missingBody", "'destroy' needs a body");
+    }
+    auto message = std::make_unique<MessageInfo>();
+    message->selector = "destroy";
+    message->decl = decl;
+    message->owner = info;
+    message->isInstance = true;
+    message->isDestroy = true;
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "unsafe", "noalloc", "allocates"});
+    message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
+    message->origin = info->origin;
+    applyNoalloc(message.get(), decl, info->noalloc);
+    auto self = std::make_unique<LocalInfo>();
+    self->name = "self";
+    self->type = info->type;
+    self->isParameter = true;
+    self->readOnly = true;
+    message->self = self.get();
+    message->locals.push_back(self.get());
+    model_.locals.push_back(std::move(self));
+    message->returnType = types_.voidType();
+    info->destroyMessage = message.get();
+    if (importing()) {
+        applyInterfaceAttributes(message.get(), decl);
+    }
+    MessageInfo* raw = message.get();
+    model_.messages.push_back(std::move(message));
+    return raw;
+}
+
 // Every concrete class gets `copy` (unless it declares one): an instance
 // message with its own vtable slot, so `a copy` copies the dynamic class.
 void Analyzer::addCopyMessage(ClassInfo* info)

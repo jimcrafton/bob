@@ -745,7 +745,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 return types_.error();
             }
             BlockInfo* info = newBlockInfo(literal, true);
-            pushScope();
+            pushScope(&literal->statements);
             const Type* bound[] = {type->key, value};
             for (size_t i = 0; i < 2; ++i) {
                 auto param = static_cast<const BlockParam*>(literal->params[i]);

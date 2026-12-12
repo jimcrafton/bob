@@ -242,10 +242,11 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
             error(param, "sema.typeMismatch", "the parameter is the value of '" + field->name + "', a '" + typeName(field->type) + "'");
         }
         BlockInfo* info = newBlockInfo(literal, true);
-        pushScope();
+        pushScope(literal);
         LocalInfo* value = declareLocal(param->name, field->type, param, param->range);
         info->params.push_back(value);
         model_.localRefs[param->id] = value;
+        keyScope(&literal->statements);
         return literal;
     };
     const Type* result = types_.error();
@@ -321,7 +322,7 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
             return types_.error();
         }
         newBlockInfo(literal, true);
-        pushScope();
+        pushScope(&literal->statements);
         const Type* result = checkBlockValue(literal->statements, expected, false);
         popScope();
         remember(literal, result);

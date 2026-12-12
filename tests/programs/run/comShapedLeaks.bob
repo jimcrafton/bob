@@ -1,8 +1,8 @@
 # expect-exit: 0
 # The shape of examples/direct2d/text.bob without Windows: "interfaces" are plain-data
 # handles bob doesn't reference count, released by hand. Each acquisition step is made to
-# fail in turn, and every path must leave the live count at 0. This is the regression test
-# for scoped cleanup (defer / deinit, docs/roadmap.md phase 18).
+# fail in turn, and every path must leave the live count at 0. Each release is a `defer`
+# written next to its acquisition (phase 18), so no failure path repeats the releases.
 program comShapedLeaks, 0.1.0
 {
     record Handle { id: int64; }
@@ -27,33 +27,25 @@ program comShapedLeaks, 0.1.0
         # Owns the two factories (steps 1 and 2); everything below borrows them.
         @[static] msg draw: live:Live failAt:int64 -> int64 {
             factory := live acquire: 1 failAt: failAt ifFailed: { [e] return e; };
-            writer := live acquire: 2 failAt: failAt ifFailed: { [e]
-                live release: factory;
-                return e;
-            };
-            status := self target: live failAt: failAt;
-            live release: writer;
-            live release: factory;
-            return status;
+            defer { live release: factory; }
+            writer := live acquire: 2 failAt: failAt ifFailed: { [e] return e; };
+            defer { live release: writer; }
+            return self target: live failAt: failAt;
         }
 
         # Owns the render target (step 3).
         @[static] msg target: live:Live failAt:int64 -> int64 {
             target := live acquire: 3 failAt: failAt ifFailed: { [e] return e; };
-            status := self paint: live failAt: failAt;
-            live release: target;
-            return status;
+            defer { live release: target; }
+            return self paint: live failAt: failAt;
         }
 
         # Owns the brush and the text format (steps 4 and 5).
         @[static] msg paint: live:Live failAt:int64 -> int64 {
             ink := live acquire: 4 failAt: failAt ifFailed: { [e] return e; };
-            format := live acquire: 5 failAt: failAt ifFailed: { [e]
-                live release: ink;
-                return e;
-            };
-            live release: format;
-            live release: ink;
+            defer { live release: ink; }
+            format := live acquire: 5 failAt: failAt ifFailed: { [e] return e; };
+            defer { live release: format; }
             return 0;
         }
 

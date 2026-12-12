@@ -940,6 +940,68 @@ TEST_F(Modules, TuplesCrossModules)
     }
 }
 
+// A module class's `destroy` runs when an importer's last reference goes (P18-02); its
+// interface keeps 'destroy', so the importer can't copy the class or send destroy.
+TEST_F(Modules, DestroyCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    for (bool bobDll : {false, true}) {
+        SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
+        write("pool.bob", std::string(bobDll ? "lib" : "module") +
+                              " pool, 1.0.0\n{\n    interface {\n"
+                              "        class Counter { public { open: int64 := 0; } }\n"
+                              "        class Handle {\n"
+                              "            public { counter: Counter; }\n"
+                              "            msg destroy { counter open := counter open - 1; }\n"
+                              "        }\n"
+                              "        extends pool {\n"
+                              "            @[static] msg take: c:Counter -> Handle {\n"
+                              "                c open := c open + 1;\n"
+                              "                defer { c open := c open + 10; }\n"
+                              "                return Handle counter: c;\n"
+                              "            }\n"
+                              "        }\n    }\n}\n");
+        std::string output;
+        ASSERT_EQ(buildWith("pool.bob", bobDll, output), 0) << output;
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("pool.bobi"));
+        ASSERT_TRUE(static_cast<bool>(written));
+        std::string interface((*written)->getBuffer());
+        EXPECT_NE(interface.find("msg destroy"), std::string::npos) << interface;
+        write("app.bob", "program app, 1.0.0\nimport pool;\n{\n    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                         "            c: Counter;\n"
+                         "            {\n"
+                         "                h := pool take: c;\n"
+                         "                check that: c open = 11;\n"
+                         "            }\n"
+                         "            check that: c open = 10;\n"
+                         "            return 0;\n        }\n    }\n}\n");
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+
+        write("bad.bob", "program bad, 1.0.0\nimport pool;\n{\n    extends bad {\n        @[static] msg main: args:array -> int32 {\n"
+                         "            c: Counter;\n"
+                         "            h := pool take: c;\n"
+                         "            other := h copy;\n"
+                         "            h destroy;\n"
+                         "            return 0;\n        }\n    }\n}\n");
+        EXPECT_NE(buildWith("bad.bob", false, output), 0);
+        EXPECT_NE(output.find("sema.noCopy"), std::string::npos) << output;
+        EXPECT_NE(output.find("sema.destroyNotSendable"), std::string::npos) << output;
+    }
+}
+
 // A static module linked into a bob DLL and into the program that imports the DLL has a
 // copy of its classes in each image (P11-20): class identity matches the copies by name
 // and interface fingerprint, so `=`, `isKindOf:` and `Class named:` see one class.

@@ -97,6 +97,16 @@ const FieldInfo* ClassInfo::field(std::string_view fieldName) const
     return nullptr;
 }
 
+const ClassInfo* ClassInfo::destroyingClass() const
+{
+    for (const ClassInfo* c = this; c != nullptr; c = c->superclass) {
+        if (c->destroyMessage != nullptr) {
+            return c;
+        }
+    }
+    return nullptr;
+}
+
 bool ClassInfo::isKindOf(const ClassInfo* other) const
 {
     if (other == this) {
@@ -197,6 +207,21 @@ ConstantInfo* SemanticModel::constantNamed(std::string_view name) const
 EnumInfo* SemanticModel::enumNamed(std::string_view name) const
 {
     return findNamed(enums, name);
+}
+
+bool SemanticModel::scopeWithin(const void* scope, const void* outer) const
+{
+    while (scope != outer) {
+        if (scope == nullptr) {
+            return false;
+        }
+        auto found = scopeParents.find(scope);
+        if (found == scopeParents.end()) {
+            return false;
+        }
+        scope = found->second;
+    }
+    return true;
 }
 
 const NamedTypeInfo* SemanticModel::namedType(std::string_view name) const

@@ -17,7 +17,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 15 | Setters: `p count := v` | PC 2.6 | — | — |
 | 16 | `@[noalloc]` | NA §1; PC Part 4 | D2 | — |
 | 17 | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
-| 18 | Scoped cleanup: `deinit` and `defer` | PC 1.5; ER §2.1 | D3 | — |
+| 18 | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
 | 19 | Syntax revisions | SR §1, §2, §3 | D4–D8 | — |
 | 20 | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
@@ -85,10 +85,11 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 18 — scoped cleanup
 | ID | Task |
 |---|---|
-| P18-01 | `deinit` (PC 1.5): `declareDeinit`, a `deinits` chain run in `destroy` before fields are released, the runtime's `destroyed` guard in retain/release, `sema.deinitKeepsSelf`, the restrictions |
-| P18-02 | Copy rule (`sema.noCopy`); `File`'s special case becomes its own `deinit` |
-| P18-03 | `defer` and the error-only form, or `ensure:` (D3), on the codegen's existing "every exit" path; runs before ARC releases what it mentions |
-| P18-04 | Tests (deinit order through three levels, stack objects on `return`/`break`, weak reads nil, no double destroy, a DLL class, a `@[shareable]` class; `defer` on `return`/`fail`/section/`break`/`continue`, nested, in loops); the P14-06 COM-shaped test rewritten with `defer`; docs |
+| P18-01 | `msg destroy` in the analyzer (PC 1.5): `declareDestroy`, at most one per class, no arguments/result/`@[static]`/`@[async]`, not in protocols or extensions of other types (`sema.invalidDestroy`, `sema.cannotExtend`); can't be sent (`sema.destroyNotSendable`), fail out (`sema.entryCantFail`) or keep `self` (`sema.destroyKeepsSelf`); written to interfaces. **Built 2026-12-11** |
+| P18-02 | `destroy` in codegen and the runtime: the generated destroy function runs each class's `destroy`, subclass first, before releasing fields; `bobRetain`/`bobRelease` ignore a destroyed object, so a `destroy` that touches `self` can't revive it or destroy it twice; works across a static module and a bob DLL. `File`'s close stays its built-in destroy (File is synthesized, not written in bob). **Built 2026-12-11** |
+| P18-03 | Copy rule: a class whose chain has a `destroy` gets no generated `copy` (`sema.noCopy`); through a base class the generated copy traps (`destroyCopy`, `bobDestroyCopyTrap`). **Built 2026-12-11** |
+| P18-04 | Scope exit (design §6.1) and `defer` (D3): every local is released, and every stack object destroyed, when its scope ends, by any exit (`LocalInfo::scope`, codegen's scope stack, one unwind for `return`/`fail`/section/`break`/`continue` interleaved with task groups and locks); stack placement requires aliases to stay within the scope; `defer { }` / `defer ifFailed { [e] }` (parser, `sema.deferLeaves`, `sema.deferNeverFails`, `[e]` typed after the body). **Built 2026-12-11** |
+| P18-05 | Tests (`run/destroy.bob`, `run/deferCleanup.bob`, `run/scopeExit.bob`, `run/trapDestroyCopy.bob`, Parser.Defer, Semantic.Destroy, Semantic.Defer, Modules.DestroyCrossModules); docs (semantics, grammar, bob.md). **Built 2026-12-11** |
 
 ### Phase 19 — syntax revisions (gate: D4–D8)
 | ID | Task | Source |
@@ -112,7 +113,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P21-01 | Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
-| P21-02 | Owned COM references whose `deinit` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
+| P21-02 | Owned COM references whose `destroy` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
 | P21-03 | Owned Win32 handles from `RAIIFreeAttribute` (the free function is already read at `metadataImporter.cpp`) |
 | P21-04 | Naming: lower-camel first keyword, Hungarian parameter names renamed (D11) |
 | P21-05 | Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
@@ -150,7 +151,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 |---|---|
 | P26-01 | `Thread current` and `ThreadId` |
 | P26-02 | Dedicated tasks with `ThreadOptions` (`name:`, `stackSize:`, then `priority:`, `affinity:`, `apartment:`) |
-| P26-03 | Native handles: borrowed on dedicated tasks, then owned (`deinit` closes) |
+| P26-03 | Native handles: borrowed on dedicated tasks, then owned (`destroy` closes) |
 | P26-04 | `@[threadLocal]` on hosted targets |
 
 ### Phase 27 — privacy and class rules
@@ -196,7 +197,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 |---|---|---|---|
 | D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | **Decided 2026-12-11** (user): brackets shaped like the type; named literals always a tuple, unnamed only where a tuple is expected (the context rule); destructuring `[x, y] := …` (also in `for`, `_` skips, labels checked in order); `.name` access, no `.0` for now; structural types, named → unnamed converts. Details in `design.md` §3.6 |
 | D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | **Decided 2026-12-11** (user): block parameters of `@[noalloc]` messages are pass-through (Swift `rethrows` style); stored blocks need `@[noalloc]` on the block type, named or inline; noalloc → plain converts, not the reverse. Details in `proposals.md` §1.9 |
-| D3 | `defer` + an error-only form, or `ensure:` | P18-03 | `defer` and an error-only form (ER §2.1) |
+| D3 | `defer` + an error-only form, or `ensure:` | P18-04 | **Decided 2026-12-11** (user): `defer { … }` on every exit of its scope and `defer ifFailed { … }` (optional `[e]`) only on a failure exit, in reverse, before ARC releases locals; the body can't leave; scope-level, not message-level; no `ensure:`. Details in `design.md` §5.6 item 4, decision 6 |
 | D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | Discuss |
 | D5 | `unsafe` as a keyword; blocks inheriting the region | P19-02 | Inheritance yes |
 | D6 | Unit-level `msg` and `main:` | P19-03 | Discuss |

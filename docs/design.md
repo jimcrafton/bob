@@ -823,6 +823,27 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
           - Kernels: Linux oops kills the task; microkernels restart driver processes.
           
           Bob belongs with Swift, Rust and Zig.
+   6. **Scoped cleanup: `defer` (D3).** **[Decided 2026-12-11]** **Built 2026-12-11** in phase 18 (P18-04).
+      ```
+      file := self open: path;                 # fails with LoadError
+      defer { file close; }                    # every exit, in reverse order
+      base := self pages: count;
+      defer ifFailed { self free: base; }      # only if the scope is left by a failure
+      …
+      return base;                             # success: the pages are handed over
+      ```
+      - **`defer { … }`** runs when its enclosing scope exits by any route: falling off the end, `return`, `fail`, a failing send going to the section or out of the message, `break`, `continue`. Braces are mandatory, as for every control body. `defer` becomes a reserved word.
+      - **`defer ifFailed { … }`** runs only when the scope is left by a failure: a `fail`, or a failing send nothing handles at the send, whether the failure goes to the `error` section or out of the message. An `ifFailed:` handler that ends in `return` is an ordinary return, so it doesn't count. An optional `[e]` sees the error, as in an `ifFailed:` block. `ifFailed` is a contextual word here (like `of` after a `case` subject), so no second reserved word is needed.
+      - **Scope, not message** (Swift, Zig; not Go). In a loop body it runs every iteration, and nothing piles up at run time.
+      - **Order:** defers run in reverse, and only those that were reached. They see locals as they are at exit, not copies taken at the `defer`. They run before ARC releases the scope's locals. The `error` section can't see body locals, so the body's defers run before the section.
+      - **The body can't leave:** no `return`, `fail`, or `break`/`continue` out of it. A failing send inside needs `ifFailed:`, as inside a section. In a contract a `defer` is `sema.contractChanges`. Elsewhere its body is checked like other code (`@[noalloc]` included).
+      - **Its place next to `destroy`:** a resource with a type of its own gets an owning class whose `destroy` frees it (`File`, and owned COM pointers and handles in phase 21). ARC then cleans up on every path, failure included, with nothing written at the use site. `defer` is for what has no owner: raw pages, borrowed handles, C memory in freestanding code, and actions that aren't resources (restoring state, re-enabling interrupts, counters). It's cleanup without declaring a class.
+      - **Rejected:**
+        - `{ … } ensure: { … }` / `ifCurtailed:` nest one level per resource (`use:` stays for the cases where a block reads best).
+        - Letting the `error` section see body locals that are definitely assigned covers only failures and is fiddly to analyze.
+        - A success-only form (D's `scope(success)`) is rarely used; code before `return` does the job.
+        - Go's message-level `defer` piles up in loops.
+        - A separate keyword (`errdefer`, `undo`) costs a second reserved word.
 5. **Thread blocks.** Blocks as the unit of concurrency, possibly combined with error blocks. Sketch:
    ```
    t := { self crunch: chunk } fork;            # runs on another thread
@@ -1723,7 +1744,8 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 | 15 ✅ | Setters (`proposals-classes.md` 2.6): `p count := v`, `msg count := n:T`, computed properties, protocol setters satisfied by public fields, pointer and port `contents :=` | **Done 2026-12-11** (tracker P15-01..04): `sema.setterSyntax` with a fix-it, `bobc --fix`, the repository migrated with it; 461/461 tests |
 | 16 ✅ | `@[noalloc]` (`proposals.md` §1): a proven promise that a message never allocates or touches a reference count; class and unit defaults; protocol and override contracts; interrupt handlers and Platform hooks are noalloc; pass-through block parameters and `@[noalloc]` block types (D2) | A fixed-array ring, a driver callback and a pass-through iterator, clean at -O0 and -O2, across modules. **Done 2026-12-11** (tracker P16-01..05): clean messages compile with no retain or release (borrow mode), `bobc --explain-effects`; 466/466 tests |
 | 17 ✅ | Tuples and multiple results (§3.6 D1): `[count: int32, name: string]` and `[int32, string]` as types and literals, the context rule for unnamed literals, `.name` access, destructuring `[x, y] := v` and `for [k, v] in …`, named converts to unnamed | Several results from one message, swapping, tuples in containers, as keys and across a bob DLL, leak-free at -O0 and -O2. **Done 2026-12-11** (tracker P17-01..05): tuples are interned anonymous records; `=`, printing, hashing, compile-time constants, reflection `perform:`; C signatures refuse them; 471/471 tests |
-| 18–30 (planned) | See `docs/roadmap.md`: `deinit`/`defer` (18), syntax revisions (19), errors (20), bobimport ownership (21), freestanding showcase (22), `@[mutating]` (23), class-side inheritance and `@[override]` (24), `supports:` and class `case` (25), threads (26, 30), privacy (27), `@[open]` across modules (28), `core.scalar` (29) | Per phase in the roadmap; the tracker has a row per task |
+| 18 ✅ | Scoped cleanup: `msg destroy` (proposals-classes §1.5), scope-exit release (§6.1) and `defer { }` / `defer ifFailed { [e] }` (§5.6 item 4.6, D3) | Destroy order through three levels, stack objects destroyed on every exit, defers on every exit kind, across a static module and a bob DLL, leak-free at -O0 and -O2. **Done 2026-12-11** (tracker P18-01..05): every local is released and every stack object destroyed when its scope ends; `bobRetain`/`bobRelease` ignore destroyed objects; no generated `copy` with a `destroy`; COM-shaped test rewritten with `defer` |
+| 19–30 (planned) | See `docs/roadmap.md`: syntax revisions (19), errors (20), bobimport ownership (21), freestanding showcase (22), `@[mutating]` (23), class-side inheritance and `@[override]` (24), `supports:` and class `case` (25), threads (26, 30), privacy (27), `@[open]` across modules (28), `core.scalar` (29) | Per phase in the roadmap; the tracker has a row per task |
 
 ---
 

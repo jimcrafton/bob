@@ -124,6 +124,8 @@ struct LocalInfo {
     const BlockInfo* owner = nullptr;
     // Some block captures it by reference (loads of references are then retained).
     bool captured = false;
+    // The statement list (or for loop) whose end releases it; null = the message's own scope.
+    const void* scope = nullptr;
     // `@[align: n] buffer: …;`: the least alignment of the variable's storage (0 = its type's).
     uint64_t align = 0;
 };
@@ -173,10 +175,15 @@ struct MessageInfo {
     LocalInfo* self = nullptr;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;
+    // `msg destroy { }`: run by the generated destroy function (subclass first) before fields are released; not sendable.
+    bool isDestroy = false;
     // The generated `copy` (no declaration): a shallow copy, then `init`.
     bool isCopy = false;
     // A @[shareable] class's generated `copy` that would share this field, which
     // isn't shareable, between the copy and the original: it traps instead.
+    // The generated `copy` of a class whose chain has a `destroy`, reached through a base
+    // class without one: it traps (the class that has the destroy).
+    const ClassInfo* copyDestroys = nullptr;
     const FieldInfo* copyShares = nullptr;
     // A field's generated getter or setter (`count`, `count:=`), made a message when it
     // satisfies a protocol requirement: a plain load or store of this field.
@@ -303,6 +310,9 @@ struct ClassInfo {
     // Context for field initializers, which run when an object is constructed.
     MessageInfo* initializer = nullptr;
     MessageInfo* initMessage = nullptr;
+    MessageInfo* destroyMessage = nullptr;
+    // This class or an ancestor declares `destroy`: it gets no generated `copy`.
+    const ClassInfo* destroyingClass() const;
     // `x: C;` can construct one with every field defaulted (no required fields).
     bool defaultable = false;
     int defaultState = 0;
@@ -770,6 +780,10 @@ public:
     std::unordered_map<ast::NodeId, const ClassInfo*> defaultObjects;
     // Allocation statements whose object goes on the stack, keyed by the statement.
     std::unordered_map<ast::NodeId, StackObject> stackObjects;
+    // Each variable scope (LocalInfo::scope) to the scope around it; the message's own is null.
+    std::unordered_map<const void*, const void*> scopeParents;
+    // `scope` is `outer` or nested inside it.
+    bool scopeWithin(const void* scope, const void* outer) const;
     std::vector<std::unique_ptr<ConstantInfo>> constants;
     // Imported modules, in load order (dependencies first).
     std::vector<std::unique_ptr<ModuleInfo>> modules;
@@ -807,6 +821,9 @@ public:
     // Mutable variables captured by a heap closure: they live in a heap box that
     // the frame and the closures share, so every one sees the same variable.
     std::unordered_set<const LocalInfo*> boxedLocals;
+    // Variables a block on the stack reads in place (by address): they live until the
+    // function returns rather than to the end of their scope (docs/semantics.md "Scope exit").
+    std::unordered_set<const LocalInfo*> stackCapturedLocals;
     // Functions the effect analysis proved never allocate, whatever they're given (proposals
     // §1.3 R2): nothing in them or what they call can drop a reference, so their reference
     // reads are borrowed (+0) and the generator emits no retain or release in them.

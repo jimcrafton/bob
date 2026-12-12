@@ -716,6 +716,70 @@ TEST(Semantic, Setters)
     }
 }
 
+TEST(Semantic, Destroy)
+{
+    const char* classes = "class R { public { n: int64 := 0; } msg destroy { n := 0; } }\n"
+                          "class S inherits R { msg destroy { n := 1; } }\n"
+                          "class Plain { public { n: int64 := 0; } }\n";
+    auto good = analyzeMain("r: R;\ns: S;\npl: Plain;\nq := pl copy;\nreturn 0;", "", classes);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* classes;
+    };
+    const Case cases[] = {
+        {"return 0;", "sema.invalidDestroy", "class K { msg destroy -> int64 { return 1; } }\n"},
+        {"return 0;", "sema.invalidDestroy", "class K { @[static] msg destroy { } }\n"},
+        {"return 0;", "sema.invalidDestroy", "@[protocol] class P { msg destroy { } }\n"},
+        {"return 0;", "sema.redeclared", "class K { msg destroy { } msg destroy { } }\n"},
+        {"return 0;", "sema.cannotExtend", "record P { x: int64; }\nextends P { msg destroy { } }\n"},
+        {"k: K;\nk destroy;\nreturn 0;", "sema.destroyNotSendable", "class K { msg destroy { } }\n"},
+        {"k: K;\nc := k copy;\nreturn 0;", "sema.noCopy", "class K { msg destroy { } }\n"},
+        {"k: L;\nc := k copy;\nreturn 0;", "sema.noCopy", "class K { msg destroy { } }\nclass L inherits K { }\n"},
+        {"return 0;", "sema.destroyKeepsSelf", "class K { public { other: K?; } msg destroy { other := self; } }\n"},
+        {"return 0;", "sema.entryCantFail", "class K { msg destroy { fail 1; } }\n"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.classes);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.classes << c.body << "\n" << a->text();
+    }
+}
+
+TEST(Semantic, Defer)
+{
+    const char* extra = "@[static] msg risky: n:int64 -> int64 { if n > 1 { fail \"big\"; } return n; }\n"
+                        "@[static] msg guarded: n:int64 -> int64 {\n"
+                        "    defer ifFailed { [e] check that: e bytes count > 0; }\n"
+                        "    v := self risky: n;\n"
+                        "    return v;\n"
+                        "    error { [e] fail e; }\n"
+                        "}\n";
+    auto good = analyzeMain("defer { n := 1; }\nn := 0;\nv := self guarded: 2 ifFailed: { [e] 0 };\nreturn 0;", extra);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* body;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"defer { return 1; }\nreturn 0;", "sema.deferLeaves"},
+        {"for i in 1 to: 3 { defer { break; } }\nreturn 0;", "sema.deferLeaves"},
+        {"defer { v := self risky: 1; }\nreturn 0;", "sema.unhandledFailure"},
+        {"defer ifFailed { [e] x := e; }\nreturn 0;", "sema.deferNeverFails"},
+        {"b := { defer ifFailed { x := 1; }; };\nreturn 0;", "sema.deferNeverFails"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, extra);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+    }
+    auto failing = analyzeMain("return 0;", "@[static] msg f { defer { fail 1; } }\n");
+    EXPECT_TRUE(failing->hasCode("sema.deferLeaves")) << failing->text();
+    auto contract = analyzeMain("return 0;", "@[static] msg f: n:int64 { pre { defer { }; check that: n > 0; } }\n");
+    EXPECT_TRUE(contract->hasCode("sema.contractChanges")) << contract->text();
+}
+
 TEST(Semantic, Tuples)
 {
     const char* extra = "@[static] msg pair -> [count: int32, name: string] { return [count: 1, name: \"a\"]; }\n"

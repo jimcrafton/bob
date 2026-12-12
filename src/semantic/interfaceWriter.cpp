@@ -559,6 +559,9 @@ private:
         if (info.initMessage != nullptr) {
             out_ << "        " << signature(*info.initMessage, false) << ";\n";
         }
+        if (info.destroyMessage != nullptr) {
+            out_ << "        " << signature(*info.destroyMessage, false) << ";\n";
+        }
         out_ << "    }\n";
     }
 

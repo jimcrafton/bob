@@ -443,6 +443,12 @@ void Generator::emitClass(const sema::ClassInfo* info)
     // destroy: release the object's reference fields
     function_ = destroyFunctions_.at(info);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
+    // Each class's own `destroy`, subclass first, while every field is still set.
+    for (const sema::ClassInfo* c = info; c != nullptr; c = c->superclass) {
+        if (c->destroyMessage != nullptr) {
+            builder_.CreateCall(functions_.at(c->destroyMessage), {function_->getArg(0)});
+        }
+    }
     if (info == model_.fileClass) {
         // The built-in File closes its handle when its last owner lets go (design §10.3).
         llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
@@ -583,6 +589,7 @@ void Generator::allocateStackObjects(const sema::MessageInfo* message, const sem
         slot.object->setAlignment(llvm::Align(16));
         slot.built = entryAlloca(builder_.getInt1Ty(), object.local->name + ".built");
         slot.classInfo = object.classInfo;
+        slot.local = object.local;
         builder_.CreateStore(builder_.getFalse(), slot.built);
         stackSlots_[id] = slot;
     }
@@ -693,6 +700,13 @@ void Generator::emitCopy(const sema::MessageInfo* message)
         llvm::Type* ptr = builder_.getPtrTy();
         builder_.CreateCall(runtimeFunction("bobShareableCopyTrap", builder_.getVoidTy(), {ptr, ptr}),
                             {builder_.CreateGlobalString(info->name, "copy.class"), builder_.CreateGlobalString(message->copyShares->name, "copy.field")});
+        builder_.CreateUnreachable();
+        return;
+    }
+    if (message->copyDestroys != nullptr) {
+        llvm::Type* ptr = builder_.getPtrTy();
+        builder_.CreateCall(runtimeFunction("bobDestroyCopyTrap", builder_.getVoidTy(), {ptr, ptr}),
+                            {builder_.CreateGlobalString(info->name, "copy.class"), builder_.CreateGlobalString(message->copyDestroys->name, "copy.destroys")});
         builder_.CreateUnreachable();
         return;
     }
@@ -856,11 +870,104 @@ void Generator::releaseLocals()
     destroyStackObjects();
 }
 
-// Every exit from a function: release pending temporaries (they stay listed for
-// other paths) and owned locals, then return.
+void Generator::openScope(const void* key)
+{
+    scopes_.push_back({key, {}});
+}
+
+void Generator::closeScope()
+{
+    if (!blockTerminated()) {
+        cleanScope(scopes_.size() - 1, nullptr);
+    }
+    scopes_.pop_back();
+}
+
+void Generator::pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget)
+{
+    loops_.push_back({breakTarget, continueTarget, scopes_.size()});
+}
+
+// A scope's variables are zero again once it's cleaned, so a later exit (or the
+// function's own release of its variables) finds nothing left to release.
+void Generator::cleanScope(size_t index, const FailingExit* failing)
+{
+    const void* key = scopes_[index].key;
+    std::vector<const DeferStmt*> defers = scopes_[index].defers;
+    for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
+        emitDefer(*it, failing);
+    }
+    if (key == nullptr) {
+        return;
+    }
+    for (auto it = functionLocals_.rbegin(); it != functionLocals_.rend(); ++it) {
+        const sema::LocalInfo* local = *it;
+        if (local->scope != key) {
+            continue;
+        }
+        for (auto& [id, slot] : stackSlots_) {
+            if (slot.local != local) {
+                continue;
+            }
+            llvm::BasicBlock* drop = llvm::BasicBlock::Create(context_, "scope.destroy", function_);
+            llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "scope.destroyed", function_);
+            builder_.CreateCondBr(builder_.CreateLoad(builder_.getInt1Ty(), slot.built), drop, done);
+            builder_.SetInsertPoint(drop);
+            builder_.CreateCall(destroyFunctions_.at(slot.classInfo), {slot.object});
+            builder_.CreateStore(builder_.getFalse(), slot.built);
+            builder_.CreateBr(done);
+            builder_.SetInsertPoint(done);
+        }
+        auto slot = slots_.find(local);
+        if (slot == slots_.end() || local->isParameter || frameLocals_.count(local) != 0) {
+            continue;
+        }
+        // A boxed variable: the frame lets go of its box (closures keep their own reference);
+        // a scope that can run again gets a fresh one.
+        if (isBoxed(local)) {
+            if (!sema::needsCleanup(local->type)) {
+                continue;
+            }
+            if (index == 0) {
+                builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot->second)});
+                builder_.CreateStore(llvm::ConstantPointerNull::get(builder_.getPtrTy()), slot->second);
+            }
+            else {
+                allocateBox(local);
+            }
+            continue;
+        }
+        // A block on the stack reads it in place, possibly later: it lives until the function returns.
+        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || !sema::needsCleanup(local->type)) {
+            continue;
+        }
+        llvm::Type* type = llvmType(local->type);
+        dropHeld(builder_.CreateLoad(type, slot->second), local->type, local->ownership);
+        builder_.CreateStore(llvm::Constant::getNullValue(type), slot->second);
+    }
+}
+
+void Generator::leaveScopes(size_t depth, const FailingExit* failing)
+{
+    size_t group = groups_.size();
+    for (size_t i = scopes_.size(); i-- > depth;) {
+        cleanScope(i, failing);
+        while (group > 0 && groups_[group - 1].scopes >= i) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+    if (depth == 0) {
+        while (group > 0) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+}
+
+// Every exit from a function: leave its open scopes, release pending temporaries
+// (they stay listed for other paths) and owned locals, then return.
 void Generator::emitReturn(llvm::Value* value, bool runPost)
 {
-    waitForGroups(0, true);
+    leaveScopes(0, failingExit_);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
     }
@@ -898,6 +1005,9 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     environment_ = nullptr;
     slots_.clear();
     loops_.clear();
+    scopes_.clear();
+    failingExit_ = nullptr;
+    functionLocals_.assign(locals.begin(), locals.end());
     groups_.clear();
     temporaries_.clear();
     contractFrames_.clear();
@@ -1310,9 +1420,11 @@ void Generator::ensureLiveBlock()
 
 void Generator::emitStatements(const std::vector<Node*>& statements)
 {
+    openScope(&statements);
     for (const Node* statement : statements) {
         emitStatement(statement);
     }
+    closeScope();
 }
 
 void Generator::emitGroup(const Node* group)
@@ -1442,6 +1554,9 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::failStmt:
         emitFail(static_cast<const FailStmt*>(statement));
         break;
+    case NodeKind::deferStmt:
+        scopes_.back().defers.push_back(static_cast<const DeferStmt*>(statement));
+        break;
     case NodeKind::ifStmt:
         emitIf(static_cast<const IfStmt*>(statement));
         break;
@@ -1456,7 +1571,7 @@ void Generator::emitStatement(const Node* statement)
         flushTemporaries(mark);
         builder_.CreateCondBr(test, body, exit);
         builder_.SetInsertPoint(body);
-        loops_.push_back({exit, condition});
+        pushLoop(exit, condition);
         emitGroup(loop->body);
         loops_.pop_back();
         if (!blockTerminated()) {
@@ -1471,7 +1586,7 @@ void Generator::emitStatement(const Node* statement)
         llvm::BasicBlock* exit = llvm::BasicBlock::Create(context_, "loop.end", function_);
         builder_.CreateBr(body);
         builder_.SetInsertPoint(body);
-        loops_.push_back({exit, body});
+        pushLoop(exit, body);
         emitGroup(loop->body);
         loops_.pop_back();
         if (!blockTerminated()) {
@@ -1481,17 +1596,19 @@ void Generator::emitStatement(const Node* statement)
         break;
     }
     case NodeKind::forStmt:
+        openScope(statement);
         emitFor(static_cast<const ForStmt*>(statement));
+        closeScope();
         break;
     case NodeKind::destructuring:
         emitDestructuring(static_cast<const Destructuring*>(statement));
         break;
     case NodeKind::breakStmt:
-        waitForGroups(loops_.size(), false);
+        leaveScopes(loops_.back().scopes, nullptr);
         builder_.CreateBr(loops_.back().breakTarget);
         break;
     case NodeKind::continueStmt:
-        waitForGroups(loops_.size(), false);
+        leaveScopes(loops_.back().scopes, nullptr);
         builder_.CreateBr(loops_.back().continueTarget);
         break;
     case NodeKind::caseStmt:
@@ -1586,7 +1703,7 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     builder_.CreateCondBr(nonEmpty, body, exit);
 
     builder_.SetInsertPoint(body);
-    loops_.push_back({exit, step});
+    pushLoop(exit, step);
     emitStatements(statements);
     loops_.pop_back();
     if (!blockTerminated()) {
@@ -1656,11 +1773,6 @@ void Generator::emitCase(const CaseStmt* statement)
         size_t mark = temporaries_.size();
         emitStatements(body->statements);
         flushTemporaries(mark);
-        if (bound != nullptr && !bound->captured && !isStackOnly(bound) && sema::needsCleanup(bound->type) && !blockTerminated()) {
-            llvm::Value* slot = addressOf(bound);
-            releaseValue(builder_.CreateLoad(llvmType(bound->type), slot), bound->type);
-            builder_.CreateStore(llvm::Constant::getNullValue(llvmType(bound->type)), slot);
-        }
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
@@ -2349,6 +2461,12 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::Value* savedEnvironment = environment_;
     auto savedSlots = std::move(slots_);
     auto savedLoops = std::move(loops_);
+    auto savedScopes = std::move(scopes_);
+    scopes_.clear();
+    auto savedFunctionLocals = std::move(functionLocals_);
+    functionLocals_.assign(info->locals.begin(), info->locals.end());
+    const FailingExit* savedFailingExit = failingExit_;
+    failingExit_ = nullptr;
     auto savedGroups = std::move(groups_);
     groups_.clear();
     auto savedTemporaries = std::move(temporaries_);
@@ -2401,6 +2519,9 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_ = savedEnvironment;
     slots_ = std::move(savedSlots);
     loops_ = std::move(savedLoops);
+    scopes_ = std::move(savedScopes);
+    functionLocals_ = std::move(savedFunctionLocals);
+    failingExit_ = savedFailingExit;
     groups_ = std::move(savedGroups);
     temporaries_ = std::move(savedTemporaries);
     stackSlots_ = std::move(savedStack);
@@ -2422,14 +2543,15 @@ llvm::Value* Generator::emitInlinedBody(const BlockLiteral* literal, const Type*
         emitStatements(statements);
         return nullptr;
     }
+    openScope(&statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         emitStatement(statements[i]);
     }
     ensureLiveBlock();
-    if (sema::needsCleanup(resultType)) {
-        return emitOwnedAs(last->expression, resultType);
-    }
-    return emitAs(last->expression, resultType);
+    // The value is computed (owned) before the scope's variables go.
+    llvm::Value* value = sema::needsCleanup(resultType) ? emitOwnedAs(last->expression, resultType) : emitAs(last->expression, resultType);
+    closeScope();
+    return value;
 }
 
 llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType)
@@ -2515,7 +2637,7 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
     builder_.CreateCondBr(more, body, exit);
 
     builder_.SetInsertPoint(body);
-    loops_.push_back({exit, increment});
+    pushLoop(exit, increment);
     emitStatements(literal->statements);
     loops_.pop_back();
     if (!blockTerminated()) {

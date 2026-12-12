@@ -583,14 +583,6 @@ llvm::Value* Generator::emitInlinedIfNil(const KeywordSend* send, const sema::Se
                 emitStatements(literal->statements);
             }
             flushTemporaries(mark);
-            // The binding's scope ends with the block: let go of the object now,
-            // so a weak reference sees it destroyed when the last owner drops it.
-            const sema::LocalInfo* bound = forNil ? nullptr : model_.blockOf(literal)->params[0];
-            if (bound != nullptr && !bound->captured && !isStackOnly(bound) && sema::needsCleanup(bound->type) && !blockTerminated()) {
-                llvm::Value* slot = addressOf(bound);
-                releaseValue(builder_.CreateLoad(llvmType(bound->type), slot), bound->type);
-                builder_.CreateStore(llvm::Constant::getNullValue(llvmType(bound->type)), slot);
-            }
         }
         if (!blockTerminated()) {
             if (wantsValue) {
@@ -766,7 +758,7 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     }
     builder_.SetInsertPoint(run);
     store(local, widen(element, elementType, local->type));
-    loops_.push_back({exit, step});
+    pushLoop(exit, step);
     emitStatements(body);
     loops_.pop_back();
     if (!blockTerminated()) {

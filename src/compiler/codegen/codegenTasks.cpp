@@ -229,19 +229,19 @@ void Generator::emitAsyncStart(const sema::MessageInfo* message)
 
 // Waits for (and frees) the open groups a jump leaves: those begun inside the
 // innermost `loopsKept` loops' bodies, or every one for a return.
-void Generator::waitForGroups(size_t loopsKept, bool all)
+void Generator::pushGroup(OpenGroup open)
 {
-    llvm::Function* wait = runtimeFunction("bobTaskGroupWait", builder_.getVoidTy(), {builder_.getPtrTy()});
-    for (auto it = groups_.rbegin(); it != groups_.rend(); ++it) {
-        if (!all && it->loops < loopsKept) {
-            break;
-        }
-        if (it->kind == OpenGroup::Kind::group) {
-            builder_.CreateCall(wait, {it->group});
-        }
-        else {
-            leaveLockScope(*it);
-        }
+    open.scopes = scopes_.size();
+    groups_.push_back(open);
+}
+
+void Generator::leaveGroup(const OpenGroup& open)
+{
+    if (open.kind == OpenGroup::Kind::group) {
+        builder_.CreateCall(runtimeFunction("bobTaskGroupWait", builder_.getVoidTy(), {builder_.getPtrTy()}), {open.group});
+    }
+    else {
+        leaveLockScope(open);
     }
 }
 
@@ -255,7 +255,7 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         llvm::Value* pool = send.op == "run:on:" ? emitAs(keyword->arguments[1], model_.types.taskPool()) : nullptr;
         llvm::Value* poolArgument = pool != nullptr ? pool : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr));
         llvm::Value* group = builder_.CreateCall(runtimeFunction("bobTaskGroupCreate", ptr, {ptr}), {poolArgument}, "group");
-        groups_.push_back({model_.blockOf(literal)->params[0], group, pool, loops_.size()});
+        pushGroup({model_.blockOf(literal)->params[0], group, pool, loops_.size()});
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
         llvm::Value* value = nullptr;

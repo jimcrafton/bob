@@ -97,6 +97,11 @@ void Analyzer::checkFail(const FailStmt* statement)
               "code around it can test, or handle the failure inside the block");
         return;
     }
+    if (context_.inDefer > 0) {
+        check(statement->value, nullptr);
+        error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't 'fail'");
+        return;
+    }
     if (inPlainContract()) {
         check(statement->value, nullptr);
         error(statement, "sema.failInContract",
@@ -282,6 +287,10 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
         return;
     }
     std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
+    if (context_.inDefer > 0) {
+        error(send, "sema.unhandledFailure", sent + ", and a 'defer' body can't leave its scope, so handle it here with 'ifFailed: { [e] … }'");
+        return;
+    }
     if (context_.block != nullptr || message == nullptr) {
         error(send, "sema.unhandledFailure",
               sent + ", and this block runs as its own function, so the failure can't reach the message's 'error' section; handle it here "
@@ -363,7 +372,7 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
         return;
     }
     BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     LocalInfo* bound = nullptr;
     if (!literal->params.empty()) {
         auto param = static_cast<const BlockParam*>(literal->params[0]);
@@ -396,6 +405,100 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
     noteTraceSite(failingSend, abi::TraceKind::caught);
 }
 
+// `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6).
+void Analyzer::checkDefer(const DeferStmt* statement)
+{
+    auto literal = nodeCast<BlockLiteral>(statement->block);
+    if (literal == nullptr) {
+        return;
+    }
+    if (context_.contractPart != 0) {
+        error(statement, "sema.contractChanges", "a contract only checks; a 'defer' in it would change something when it ends");
+        return;
+    }
+    if (statement->onFailure && (context_.block != nullptr || context_.message == nullptr)) {
+        diagnostics_.warning(statement->range, "sema.deferNeverFails",
+                             "a block that isn't inlined can't fail, so this 'defer ifFailed' never runs");
+    }
+    else if (statement->onFailure && !literal->params.empty()) {
+        pendingDefers_.push_back({statement, scopes_, scopeOwners_, context_, overflow_, unsafeDepth_});
+        return;
+    }
+    checkDeferBody(statement, types_.error());
+}
+
+void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
+{
+    auto literal = static_cast<const BlockLiteral*>(statement->block);
+    BlockInfo* info = newBlockInfo(literal, true);
+    int savedLoops = context_.loopDepth;
+    context_.loopDepth = 0;
+    ++context_.inDefer;
+    pushScope(&literal->statements);
+    if (!literal->params.empty()) {
+        auto param = static_cast<const BlockParam*>(literal->params[0]);
+        if (param->type != nullptr) {
+            const Type* declared = resolveType(param->type);
+            if (declared != types_.error() && errorType != types_.error() && canonical(declared) != canonical(errorType)) {
+                error(param, "sema.typeMismatch", "the parameter is the error leaving the scope, a '" + typeName(errorType) + "'");
+            }
+        }
+        LocalInfo* bound = declareLocal(param->name, errorType, param, param->range);
+        bound->readOnly = true;
+        info->params.push_back(bound);
+        model_.localRefs[param->id] = bound;
+    }
+    checkStatements(literal->statements);
+    popScope();
+    --context_.inDefer;
+    context_.loopDepth = savedLoops;
+    remember(literal, types_.voidType());
+}
+
+// A body's failures go to its section when there is one; the section's (and a body's
+// without one) leave the message.
+void Analyzer::resolvePendingDefers(const MessageInfo* message, bool inSection)
+{
+    std::vector<PendingDefer> ready;
+    for (auto it = pendingDefers_.begin(); it != pendingDefers_.end();) {
+        if (message == nullptr || (it->context.message == message && it->context.inErrorSection == inSection)) {
+            ready.push_back(std::move(*it));
+            it = pendingDefers_.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+    if (ready.empty()) {
+        return;
+    }
+    const Type* type = message == nullptr                                  ? nullptr
+                       : !inSection && message->errorSection != nullptr ? message->sectionErrorType
+                                                                         : message->failureType;
+    auto savedScopes = std::move(scopes_);
+    auto savedOwners = std::move(scopeOwners_);
+    FunctionContext savedContext = context_;
+    auto savedOverflow = std::move(overflow_);
+    int savedUnsafe = unsafeDepth_;
+    for (PendingDefer& pending : ready) {
+        scopes_ = std::move(pending.scopes);
+        scopeOwners_ = std::move(pending.owners);
+        context_ = pending.context;
+        overflow_ = std::move(pending.overflow);
+        unsafeDepth_ = pending.unsafeDepth;
+        if (type == nullptr) {
+            diagnostics_.warning(pending.defer->range, "sema.deferNeverFails",
+                                 "nothing leaves this scope by failing, so this 'defer ifFailed' never runs");
+        }
+        checkDeferBody(pending.defer, type != nullptr ? type : types_.error());
+    }
+    scopes_ = std::move(savedScopes);
+    scopeOwners_ = std::move(savedOwners);
+    context_ = savedContext;
+    overflow_ = std::move(savedOverflow);
+    unsafeDepth_ = savedUnsafe;
+}
+
 void Analyzer::checkErrorSection(MessageInfo* message)
 {
     const ErrorSection* section = message->errorSection;
@@ -411,7 +514,7 @@ void Analyzer::checkErrorSection(MessageInfo* message)
         type = types_.error();
     }
     context_.inErrorSection = true;
-    pushScope();
+    pushScope(&literal->statements);
     std::string name = " error";
     const Node* declaration = section;
     SourceRange nameRange = section->range;
@@ -493,6 +596,10 @@ void Analyzer::checkFailingMessages()
                 entry(message, "is @[deferred], run later by 'Interrupts runDeferred'");
                 continue;
             }
+            if (message->isDestroy) {
+                entry(message, "runs by itself when the object goes away");
+                continue;
+            }
             if (message->isInit) {
                 entry(message, "runs automatically after construction");
                 continue;
@@ -516,7 +623,7 @@ void Analyzer::resolveFailureSlots()
     std::vector<MessageInfo*> members;
     for (const auto& owned : model_.messages) {
         MessageInfo* message = owned.get();
-        if (message->owner != nullptr && message->isInstance && !message->isGenerated() && !message->isInit) {
+        if (message->owner != nullptr && message->isInstance && !message->isGenerated() && !message->isInit && !message->isDestroy) {
             parent[message] = message;
             members.push_back(message);
         }

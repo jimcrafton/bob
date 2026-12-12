@@ -32,6 +32,7 @@ enum class NodeKind : uint8_t {
     assignment,
     returnStmt,
     failStmt,
+    deferStmt,
     errorSection,
     contractSection,
     expressionStmt,
@@ -257,6 +258,13 @@ struct ReturnStmt : NodeOf<NodeKind::returnStmt> {
 // `fail value;` (design §5.6 item 4).
 struct FailStmt : NodeOf<NodeKind::failStmt> {
     Node* value = nullptr;
+};
+
+// `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6): `block` is a
+// BlockLiteral, with at most one parameter (the error) when `onFailure`.
+struct DeferStmt : NodeOf<NodeKind::deferStmt> {
+    bool onFailure = false;
+    Node* block = nullptr;
 };
 
 // `error { [e] … }` among a message body's top-level statements; `block` is a

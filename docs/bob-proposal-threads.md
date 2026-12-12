@@ -140,11 +140,11 @@ h := Thread current nativeHandle;    # current thread
 
 ### 7.3 Owned
 ```
-owned := t duplicateNativeHandle;    # class NativeThread, closes in deinit
+owned := t duplicateNativeHandle;    # class NativeThread, closes in destroy
 ```
 - Win32: either `DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(), &out, 0, FALSE, DUPLICATE_SAME_ACCESS)`, or `OpenThread(access, FALSE, id)` with explicit access rights. Both give a real handle that must be closed with `CloseHandle`. Duplicating the pseudo handle is also the documented way for a thread to get a real handle to itself.
 - POSIX: `pthread_t` has no reference count. The owned wrapper keeps the thread from being detached or joined while it lives. **[Open]** Whether POSIX needs an owned form at all.
-- Use it when the other API keeps the handle, or when the handle must outlive the task. It fits the owned-handle-with-`deinit` direction from the errors-and-resources review.
+- Use it when the other API keeps the handle, or when the handle must outlive the task. It fits the owned-handle-with-`destroy` direction from the errors-and-resources review.
 
 ### 7.4 Pool threads
 A pool task can move to another worker at every suspension point. So `Thread current nativeHandle` inside a pool task is meaningful only until the next suspension. Two options:

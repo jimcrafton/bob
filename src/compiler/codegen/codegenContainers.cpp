@@ -770,7 +770,7 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         llvm::Value* tuple = builder_.CreateLoad(llvmType(locals[0]->type), addressOf(locals[0]));
         bindPattern(pattern->pattern, tuple, locals[0]->type, false);
     }
-    loops_.push_back({exit, step});
+    pushLoop(exit, step);
     size_t mark = temporaries_.size();
     emitStatements(body);
     flushTemporaries(mark);
