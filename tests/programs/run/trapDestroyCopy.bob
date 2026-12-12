@@ -1,0 +1,21 @@
+# expect-exit: 101
+# expect-stderr: bob: 'Owner' can't be copied: 'Owner' has a 'destroy'
+# A class with a `destroy` has no copy (P18-03). Copying it through a base class the compiler
+# allows `copy` on reaches its generated copy, which traps instead of making two owners.
+program trapDestroyCopy, 0.1.0
+{
+    class Thing { public { n: int64 := 0; } }
+    class Owner inherits Thing {
+        msg destroy { n := 0; }
+    }
+
+    extends trapDestroyCopy {
+        @[static] msg duplicate: t:Thing -> Thing { return t copy; }
+
+        @[static] msg main -> int32 {
+            o: Owner;
+            c := self duplicate: o;
+            return 0;
+        }
+    }
+}

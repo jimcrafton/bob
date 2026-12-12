@@ -1,0 +1,169 @@
+# expect-exit: 0
+# `destroy` (proposals-classes §1.5) and scope-exit release (docs/semantics.md "Scope exit"):
+# each class's destroy runs subclass first, before its fields go; a variable is released,
+# and a stack object destroyed, when its scope ends, by any route out of it.
+program destroy, 0.1.0
+{
+    class Log {
+        public { text: string := ""; @[weak] watched: Watched?; }
+        msg add: s:string { text := text + s; }
+    }
+
+    # Each level of the chain says when its destroy runs; a field outlives all of them.
+    class Tag {
+        public { log: Log; name: string; }
+        msg destroy { log add: "t" + name; }
+    }
+    class Base {
+        public { log: Log; name: string; tag: Tag?; }
+        msg destroy { log add: "a" + name; }
+    }
+    class Middle inherits Base {
+        msg destroy { log add: "b" + name; }
+    }
+    class Leaf inherits Middle {
+        msg destroy { log add: "c" + name; }
+    }
+
+    # A destroy that sends to self, keeps self in a local and reads a weak reference to it.
+    class Watched {
+        public { log: Log; }
+        msg note { log add: "n"; }
+        msg destroy {
+            me := self;
+            me note;
+            self note;
+            if log watched = nil {
+                log add: "w";
+            }
+            else {
+                log add: "W";
+            }
+        }
+    }
+
+
+    enum Bad { tooBig; }
+
+    extends destroy {
+        @[static] msg chain: log:Log {
+            leaf := Leaf log: log name: "1" tag: (Tag log: log name: "1");
+            log add: "|";
+        }
+
+        @[static] msg nested: log:Log {
+            outer := Base log: log name: "o" tag: nil;
+            {
+                inner := Base log: log name: "i" tag: nil;
+                log add: "-";
+            }
+            log add: "+";
+        }
+
+        @[static] msg branch: log:Log taken:bool {
+            if taken {
+                x := Base log: log name: "x" tag: nil;
+                log add: ".";
+            }
+            else {
+                y := Base log: log name: "y" tag: nil;
+            }
+            log add: ";";
+        }
+
+        @[static] msg early: log:Log stop:bool -> int64 {
+            a := Base log: log name: "a" tag: nil;
+            if stop {
+                b := Base log: log name: "b" tag: nil;
+                return 1;
+            }
+            return 2;
+        }
+
+        @[static] msg loops: log:Log {
+            for i in 1 to: 4 {
+                each := Base log: log name: "\(i)" tag: nil;
+                if i = 2 {
+                    continue;
+                }
+                if i = 4 {
+                    break;
+                }
+                log add: ",";
+            }
+            log add: "!";
+        }
+
+        @[static] msg check: log:Log n:int64 -> int64 {
+            held := Base log: log name: "f" tag: nil;
+            if n > 1 {
+                inner := Base log: log name: "g" tag: nil;
+                fail Bad tooBig;
+            }
+            return n;
+        }
+
+        @[static] msg section: log:Log -> int64 {
+            held := Base log: log name: "s" tag: nil;
+            v := self check: log n: 5;
+            return v;
+            error { [e]
+                log add: "E";
+                return 0;
+            }
+        }
+
+        @[static] msg heap: log:Log -> Base {
+            kept := Base log: log name: "h" tag: nil;
+            return kept;
+        }
+
+        @[static] msg main -> int32 {
+            log: Log;
+            self chain: log;
+            check that: log text = "|c1b1a1t1";
+
+            log text := "";
+            self nested: log;
+            check that: log text = "-ai+ao";
+
+            log text := "";
+            self branch: log taken: true;
+            self branch: log taken: false;
+            check that: log text = ".ax;ay;";
+
+            log text := "";
+            self early: log stop: true;
+            self early: log stop: false;
+            check that: log text = "abaaaa";
+
+            log text := "";
+            self loops: log;
+            check that: log text = ",a1a2,a3a4!";
+
+            log text := "";
+            self check: log n: 3 ifFailed: { [e] log add: "?"; 0 };
+            check that: log text = "agaf?";
+
+            log text := "";
+            self section: log;
+            check that: log text = "agafasE";
+
+            log text := "";
+            {
+                h := self heap: log;
+                log add: "<";
+            }
+            check that: log text = "<ah";
+
+            log text := "";
+            {
+                w := Watched log: log;
+                log watched := w;
+            }
+            check that: log watched = nil;
+            check that: log text = "nnw";
+            return 0;
+        }
+    }
+}

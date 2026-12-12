@@ -1,0 +1,113 @@
+# expect-exit: 0
+# Scope exit (docs/semantics.md "Scope exit") with the things that share a scope's exits: a
+# stack object kept by an outer variable moves to the heap; a value leaves an inlined block
+# before its variables go; a `Tasks run:` body and a mutex `use:` body release theirs and
+# run their defers before the group waits or the lock opens.
+program scopeExit, 0.1.0
+{
+    class Log {
+        public { text: string := ""; }
+        msg add: s:string { text := text + s; }
+    }
+    class Res {
+        public { name: string; log: Log; }
+        msg destroy { log add: "~" + name; }
+    }
+    # A shareable class whose destroy reports to another shareable object.
+    @[shareable] class Tally {
+        public { closed: int64 := 0; }
+        msg close: n:int64 { closed := n; }
+    }
+    @[shareable] class Pool {
+        public { tally: Tally; total: int64 := 0; }
+        msg bump { total := total + 1; }
+        msg destroy { tally close: total; }
+    }
+
+    # Keeps a closure past the scope that made it.
+    class Keeper {
+        public { saved: { -> string }?; }
+    }
+
+    class Guarded {
+        private { @[mutex] items: array of: int64; }
+        msg push: n:int64 log:Log {
+            items use: { [a]
+                defer { log add: "u"; }
+                r := Res name: "m" log: log;
+                if n < 0 {
+                    return;
+                }
+                a add: n;
+            };
+            log add: "p";
+        }
+    }
+    extends scopeExit {
+        @[static] msg main -> int32 {
+            log: Log;
+            outer: Res? := nil;
+            {
+                b := Res name: "b" log: log;
+                outer := b;
+            }
+            check that: log text = "";
+            outer := nil;
+            check that: log text = "~b";
+
+            log text := "";
+            flag := true;
+            kept := flag ifTrue: {
+                r := Res name: "r" log: log;
+                r
+            } ifFalse: {
+                Res name: "q" log: log
+            };
+            check that: log text = "" and kept name = "r";
+
+            log text := "";
+            total := Tasks run: { [group]
+                defer { log add: "g"; }
+                t := Res name: "t" log: log;
+                group start: { 1 };
+                5
+            };
+            check that: total = 5;
+            check that: log text = "g~t";
+
+            log text := "";
+            g: Guarded;
+            g push: 1 log: log;
+            g push: -1 log: log;
+            check that: log text = "u~mpu~m";
+
+            # Captured by the started blocks (each keeps its own copy): the pool goes
+            # once the group has waited and the scope ends.
+            tally: Tally;
+            {
+                pool := Pool tally: tally;
+                Tasks run: { [group]
+                    for i in 1 to: 8 {
+                        group start: { pool bump; };
+                    }
+                };
+            }
+            check that: tally closed = 8;
+
+            # A variable shared with a closure (a box): the scope lets go of its box, and
+            # the object lives as long as the closure does.
+            log text := "";
+            keeper: Keeper;
+            {
+                shared := Res name: "s1" log: log;
+                shared := Res name: "s2" log: log;
+                keeper saved := { shared name };
+            }
+            check that: log text = "~s1";
+            check that: (keeper saved ifNil: { "" } ifNotNil: { [f] f value }) = "s2";
+            keeper saved := nil;
+            check that: log text = "~s1~s2";
+            return 0;
+        }
+    }
+}

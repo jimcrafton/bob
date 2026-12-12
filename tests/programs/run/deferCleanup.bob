@@ -1,0 +1,179 @@
+# expect-exit: 0
+# `defer { … }` and `defer ifFailed { [e] … }` (design §5.6 item 4.6): they run when their
+# scope is left by any route, in reverse, only those reached; ifFailed only on a failure.
+program deferCleanup, 0.1.0
+{
+    class Log {
+        public { text: string := ""; }
+        msg add: s:string { text := text + s; }
+    }
+
+    enum Bad { tooBig; }
+
+    class Problem { public { text: string; } }
+
+    extends deferCleanup {
+        @[static] msg plain: log:Log {
+            defer { log add: "1"; }
+            defer { log add: "2"; }
+            log add: "b";
+        }
+
+        @[static] msg early: log:Log stop:bool -> int64 {
+            defer { log add: "x"; }
+            if stop {
+                defer { log add: "i"; }
+                return 1;
+            }
+            defer { log add: "y"; }
+            return 2;
+        }
+
+        @[static] msg seesExit: log:Log -> int64 {
+            n := 1;
+            defer { log add: "\(n)"; }
+            n := 7;
+            return n;
+        }
+
+        @[static] msg loops: log:Log {
+            for i in 1 to: 4 {
+                defer { log add: "\(i)"; }
+                if i = 2 {
+                    continue;
+                }
+                if i = 4 {
+                    break;
+                }
+                log add: ".";
+            }
+            n := 0;
+            while true {
+                defer { log add: "w"; }
+                n := n + 1;
+                if n = 2 {
+                    break;
+                }
+            }
+            3 timesRepeat: { defer { log add: "t"; }; };
+            log add: "!";
+        }
+
+        @[static] msg risky: log:Log n:int64 -> int64 {
+            defer { log add: "d"; }
+            defer ifFailed { log add: "F"; }
+            defer ifFailed { [e]
+                case e of {
+                    Bad tooBig: { log add: "B"; }
+                }
+            }
+            if n > 2 {
+                fail Bad tooBig;
+            }
+            return n;
+        }
+
+        @[static] msg failsWithObject: log:Log n:int64 -> int64 {
+            defer ifFailed { [e] log add: e text; }
+            if n > 2 {
+                fail Problem text: "P";
+            }
+            return n;
+        }
+
+        @[static] msg section: log:Log n:int64 -> int64 {
+            defer { log add: "s"; }
+            defer ifFailed { [e] log add: "f"; }
+            v := self risky: log n: n;
+            return v;
+            error { [e]
+                defer { log add: "S"; }
+                defer ifFailed { log add: "never"; }
+                log add: "E";
+                return 0;
+            }
+        }
+
+        @[static] msg passOn: log:Log -> int64 {
+            v := self risky: log n: 9;
+            return v;
+            error { [e]
+                defer ifFailed { [again] log add: "p"; }
+                fail e;
+            }
+        }
+
+        @[static] msg inlined: log:Log flag:bool {
+            flag ifTrue: {
+                defer { log add: "T"; }
+                log add: "t";
+            };
+            v := self risky: log n: 5 ifFailed: { [e]
+                defer { log add: "h"; }
+                0
+            };
+            log add: "\(v)";
+        }
+
+        @[static] msg block: log:Log {
+            run := { [k:int64]
+                defer { log add: "k"; }
+                log add: "\(k)";
+            };
+            run value: 1;
+            run value: 2;
+        }
+
+        @[static] msg main -> int32 {
+            log: Log;
+            self plain: log;
+            check that: log text = "b21";
+
+            log text := "";
+            self early: log stop: true;
+            self early: log stop: false;
+            check that: log text = "ixyx";
+
+            log text := "";
+            self seesExit: log;
+            check that: log text = "7";
+
+            log text := "";
+            self loops: log;
+            check that: log text = ".12.34wwttt!";
+
+            log text := "";
+            self risky: log n: 1 ifFailed: { [e] 0 };
+            check that: log text = "d";
+
+            log text := "";
+            self risky: log n: 3 ifFailed: { [e] 0 };
+            check that: log text = "BFd";
+
+            log text := "";
+            self failsWithObject: log n: 5 ifFailed: { [e] 0 };
+            check that: log text = "P";
+
+            log text := "";
+            self section: log n: 1;
+            check that: log text = "ds";
+
+            log text := "";
+            self section: log n: 4;
+            check that: log text = "BFdfsES";
+
+            log text := "";
+            self passOn: log ifFailed: { [e] 0 };
+            check that: log text = "BFdp";
+
+            log text := "";
+            self inlined: log flag: true;
+            check that: log text = "tTBFdh0";
+
+            log text := "";
+            self block: log;
+            check that: log text = "1k2k";
+            return 0;
+        }
+    }
+}
