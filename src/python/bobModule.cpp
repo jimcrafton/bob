@@ -257,6 +257,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
+        .def_property_readonly("is_init", [](const Message& x) { return x.info->isInit; }, "Its class's 'init': runs once when an object is made")
+        .def_property_readonly("is_destroy", [](const Message& x) { return x.info->isDestroy; }, "Its class's 'destroy': runs once when the object goes away")
         .def_property_readonly("is_extern", [](const Message& x) { return x.info->externC; }, "A C import or export (@[extern: \"C\"])")
         .def_property_readonly("is_noalloc", [](const Message& x) { return x.info->noalloc; },
                                "Promised never to allocate: @[noalloc] on it, its class or unit, or required (protocol, override, interrupt)")
@@ -325,6 +327,12 @@ PYBIND11_MODULE(bob, m)
             }
             return result;
         }, "Every field, inherited ones first (see Field.owner)")
+        .def_property_readonly("init", [](const Class& c) -> std::optional<Message> {
+            return c.info->initMessage != nullptr ? std::optional<Message>(Message{c.session, c.info->initMessage}) : std::nullopt;
+        }, "Its own 'init', or None (not in messages: nothing sends it)")
+        .def_property_readonly("destroy", [](const Class& c) -> std::optional<Message> {
+            return c.info->destroyMessage != nullptr ? std::optional<Message>(Message{c.session, c.info->destroyMessage}) : std::nullopt;
+        }, "Its own 'destroy', or None (not in messages: nothing sends it)")
         .def_property_readonly("messages", [](const Class& c) { return messagesOf(c.session, c.info->methodList, true); },
                                "Its own instance messages, in order")
         .def_property_readonly("class_messages", [](const Class& c) {

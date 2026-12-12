@@ -91,6 +91,11 @@ void taskMain(void* argument)
     else {
         task->run(task);
     }
+    // Let go of what the block captured before reporting done, so a `wait` that returns
+    // finds them released (docs/semantics.md "Scope exit").
+    void* environment = task->environment;
+    task->environment = nullptr;
+    bobRelease(environment);
     atomic::fetchAdd(&tasksFinishing, 1);
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);

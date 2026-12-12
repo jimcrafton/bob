@@ -243,6 +243,7 @@ There's no `new` (design §4.3a).
 - The body's own variables go when it's left, before the `error` section or `post` runs (neither can see them).
 - A value a scope produces (the last expression of an inlined block, a returned value) is taken (+1) before the scope's variables go.
 - Captured variables: a closure that copies a variable keeps its own reference, so the variable still goes at the end of its scope. One shared with heap closures lives in a box: the scope lets go of its box (getting a fresh one if the scope runs again), and the value lives as long as the closures. Only a variable that a block on the stack reads in place (`SemanticModel::stackCapturedLocals`) lives until the message returns, since the block may still be called.
+- A started task lets go of what its block captured as soon as the block returns, before it reports done; so once a `wait` (or the end of `Tasks run:`) returns, nothing a finished task captured is still held by it, and an object whose last reference was a task's copy has been destroyed.
 - The value a `use:` binds is moved back into its field when the lock opens, not released.
 - A scope's variables are zero once it's cleaned up, so a later exit or the function's own release finds nothing left.
 

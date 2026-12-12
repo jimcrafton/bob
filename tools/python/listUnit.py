@@ -34,6 +34,9 @@ def main():
         for field in cls.fields:
             lock = f" @[{field.lock}]" if field.lock else ""
             print(f"  field{lock} {field.name}: {field.type}")
+        for special in (cls.init, cls.destroy):
+            if special:
+                print(f"  msg {special.selector}  ({len(special.sends)} sends)")
         for message in cls.class_messages + cls.messages:
             parts = ["msg" if message.is_instance else "class msg", message.selector]
             parts += [f"{p.name}:{p.type}" for p in message.parameters]

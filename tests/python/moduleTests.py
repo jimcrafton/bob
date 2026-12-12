@@ -90,6 +90,25 @@ check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32,
 check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
       "a tuple's elements")
 
+# init and destroy (phase 18): reached through the class, not in its messages.
+cleanup = bob.analyze_source('program p, 1.0.0 { class Log { public { text: string; } msg add: s:string { text := text + s; } } '
+                             'class Base { public { log: Log; } msg init { log add: "i"; } msg destroy { log add: "d"; } } '
+                             'class Leaf inherits Base { msg destroy { log add: "l"; } } class Plain { } '
+                             'extends p { @[static] msg main: args:array -> int32 { return 0; } } }')
+base = cleanup.class_named("Base") if cleanup.ok else None
+leaf = cleanup.class_named("Leaf") if cleanup.ok else None
+plain = cleanup.class_named("Plain") if cleanup.ok else None
+check(base is not None and base.init is not None and base.init.is_init and not base.init.is_destroy, "Base has an init")
+check(base is not None and base.destroy is not None and base.destroy.is_destroy and base.destroy.owner == base, "Base has a destroy")
+check(base is not None and [m.selector for m in base.messages] == [], "init and destroy aren't in messages")
+check(base is not None and [s.selector for s in base.destroy.sends] == ["add:"], "a destroy's sends: " +
+      repr([s.selector for s in base.destroy.sends] if base and base.destroy else None))
+check(base is not None and base.destroy.failure is None and base.destroy.line == 1, "a destroy can't fail and has a position")
+check(leaf is not None and leaf.init is None and leaf.destroy is not None and leaf.destroy != base.destroy, "Leaf has its own destroy only")
+check(plain is not None and plain.init is None and plain.destroy is None, "Plain has neither")
+destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
+check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
+
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")
 check(shapes.kind == "module" and shapes.ok, "a module: " + "; ".join(str(d) for d in shapes.diagnostics))
