@@ -1,0 +1,86 @@
+# expect-exit: 0
+# @[noalloc] (phase 16): messages the compiler proves never allocate or touch a reference
+# count. A block parameter is pass-through: `each:` is noalloc when its block is, and
+# ordinary code may still hand it one that allocates. A @[noalloc] block type can be
+# stored and called from noalloc code. Clean messages read references borrowed (+0);
+# the run ends with no leak report.
+program noalloc, 0.1.0
+{
+    @[noalloc] type ByteHandler := { uint8 };
+
+    # A fixed ring: storing and reading never allocates.
+    class Ring {
+        private { data: array of: int32 by: [0 to: 15]; head: int32; }
+        public { count: int32; name: string := "ring"; }
+
+        @[noalloc] msg add: v:int32 {
+            data at: head put: v;
+            head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 };
+            count := count + 1;
+        }
+
+        @[noalloc] msg each: f:{ int32 } {
+            0 to: count - 1 do: { [i] f value: (data at: i); };
+        }
+
+        @[noalloc] msg sum -> int32 {
+            total := 0;
+            self each: { [v] total := total + v; };
+            return total;
+        }
+
+        # 'n' borrows 'name': no retain, no release.
+        @[noalloc] msg nameLength -> int64 {
+            n := name;
+            return n bytes count;
+        }
+    }
+
+    class Device {
+        public { onByte: ByteHandler := { [b] }; received: int32; }
+
+        @[noalloc] msg receive: b:uint8 {
+            onByte value: b;
+            received := received + 1;
+        }
+    }
+
+    class Node {
+        public { label: string := ""; next: Node?; }
+
+        # Not declared, but proven: its reads are borrowed too.
+        msg labelBytes -> int64 {
+            here := label bytes count;
+            return next ifNil: { here } ifNotNil: { [n] here + n labelBytes };
+        }
+    }
+
+    extends noalloc {
+        @[static] msg main: args:array -> int32 {
+            r: Ring;
+            1 to: 5 do: { [i] r add: i; };
+            check that: r sum = 15;
+
+            # Ordinary code may pass an allocating block: the call then allocates.
+            seen: array of: string;
+            r each: { [v] seen add: v printString; };
+            check that: seen count = 5 and (seen at: 4) = "5";
+            check that: r nameLength = 4;
+
+            d: Device;
+            total := 0;
+            d onByte := { [b] total := total + b asInt32; };
+            d receive: 3u8;
+            d receive: 4u8;
+            check that: total = 7 and d received = 2;
+            plain: { uint8 } := d onByte;
+            plain value: 1u8;
+            check that: total = 8;
+
+            tail := Node label: "tail" next: nil;
+            head := Node label: "head!" next: tail;
+            check that: head labelBytes = 9;
+            return 0;
+        }
+    }
+}
