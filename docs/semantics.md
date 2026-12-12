@@ -679,7 +679,8 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - Interfaces spell them as written (`p:[pointer to: uint32]`, `volatilePointer to: dev.Regs`). As parameters they need the brackets, like any type message.
 
 **Unsafe regions**
-- `@[unsafe]` marks a message, a `{ }` block, a single statement or a parenthesised expression (`@[unsafe] (p contents)`). Blocks written inside one are inside it too. There's no module-level unsafe.
+- The contextual keyword `unsafe` marks a message (`unsafe msg …`, after any attributes: `@[static] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe (p contents)`, with attributes `@[overflow: wrap] unsafe (…)`). It's a keyword only directly before `msg`, `{` or `(`; anywhere else `unsafe` is an ordinary name. Blocks written inside a region are inside it too, C function pointer blocks included. There's no module-level unsafe. `unsafe { … }` is a statement; for a value write `unsafe ( … )` (`parse.unsafeBlockValue`).
+- The old attribute `@[unsafe]` is a migration error (`parse.unsafeAttribute`) whose fix-it moves it to the keyword (`@[static, unsafe] msg` → `@[static] unsafe msg`); the construct is still treated as unsafe, so nothing else is reported. `bobc --fix` applies it, even though it's a parse error.
 - These need one (`sema.unsafeRequired`):
   - making a pointer: `address`, `asPointer`, `asPointer:`;
   - reaching memory through one: `contents`, `contents :=`, `p.x`;
@@ -753,7 +754,7 @@ record Parts { low: uint32; high: int32; }
 q: Quad;                                  # zeroed, like every record
 q.whole := 0x0000000500000007;
 q.parts.high := -1;                       # writing a field needs no unsafe
-x := @[unsafe] (q.parts.low);             # reading one does
+x := unsafe (q.parts.low);                # reading one does
 r := Quad whole: 42;                      # created from one field, the rest zero
 ```
 - **Fields** are plain data, as in every record. So reading the wrong one gives meaningless bits but can't break memory safety: no reference count, no pointer the program trusts.
@@ -965,7 +966,7 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 ## Freestanding programs (phase 9f, design §6.4)
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
+    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
     msg freePages: pages:[pointer to: uint8] count:uint64 { … }
     msg write: bytes:[slice of: uint8] stream:int32 { … }
     msg halt: reason:int32 { … }

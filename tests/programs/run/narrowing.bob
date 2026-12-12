@@ -34,7 +34,7 @@ program narrowing, 0.1.0
             return list value;
         }
 
-        @[static, unsafe] msg length: list:[pointer to: Node]? -> int32 {
+        @[static] unsafe msg length: list:[pointer to: Node]? -> int32 {
             n := 0;
             cursor := list;
             while cursor <> nil {
@@ -82,7 +82,7 @@ program narrowing, 0.1.0
             n2.value := 20;
             n1: Node;
             n1.value := 10;
-            @[unsafe] {
+            unsafe {
                 n2.next := n3 address;
                 n1.next := n2 address;
                 check that: (self length: n1 address) = 60;

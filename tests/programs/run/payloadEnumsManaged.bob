@@ -117,7 +117,7 @@ program payloadEnumsManaged, 0.1.0
             check that: maybeConn <> nil;
             check that: (self describe: (Conn maybe: nil)) = -1;
 
-            @[unsafe] {
+            unsafe {
                 grown := self cGrow: (Big span: (Span start: 1 length: 2));
                 (grown span) ifNotNil: { [s] check that: s.start = 2 and s.length = 3; } ifNil: { check that: false; };
                 ((self cGrow: (Big wide: 21)) wide) ifNotNil: { [w] check that: w = 42; } ifNil: { check that: false; };

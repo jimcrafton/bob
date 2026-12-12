@@ -517,6 +517,9 @@ std::vector<Property> propertiesOf(const Node* node)
         if (n->body == nullptr) {
             out.push_back({"required", "true"});
         }
+        if (n->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
         break;
     }
     case NodeKind::messageParam: {
@@ -624,6 +627,16 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::deferStmt:
         out.push_back({"when", static_cast<const DeferStmt*>(node)->onFailure ? "ifFailed" : "always"});
         break;
+    case NodeKind::statementGroup:
+        if (static_cast<const StatementGroup*>(node)->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
+        break;
+    case NodeKind::attributedExpr:
+        if (static_cast<const AttributedExpr*>(node)->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
+        break;
     case NodeKind::ifStmt:
     case NodeKind::whileStmt:
     case NodeKind::loopStmt:
@@ -636,7 +649,6 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::failStmt:
     case NodeKind::errorSection:
     case NodeKind::expressionStmt:
-    case NodeKind::statementGroup:
     case NodeKind::nilLiteral:
     case NodeKind::selfExpr:
     case NodeKind::superExpr:
@@ -645,7 +657,6 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::interpolatedString:
     case NodeKind::blockLiteral:
     case NodeKind::caseEntry:
-    case NodeKind::attributedExpr:
     case NodeKind::optionalType:
     case NodeKind::tupleType:
     case NodeKind::error:

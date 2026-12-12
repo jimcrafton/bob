@@ -237,6 +237,7 @@ struct MessageDecl : NodeOf<NodeKind::messageDecl> {
     std::vector<Node*> params;
     Node* returnType = nullptr;
     Node* body = nullptr;
+    bool unsafe = false;
 };
 
 struct VariableDecl : NodeOf<NodeKind::variableDecl> {
@@ -287,6 +288,7 @@ struct ExpressionStmt : NodeOf<NodeKind::expressionStmt> {
 
 struct StatementGroup : NodeOf<NodeKind::statementGroup> {
     std::vector<Node*> statements;
+    bool unsafe = false;
 };
 
 // `elseBody` is a StatementGroup, another IfStmt (`else if`), or null.
@@ -441,8 +443,10 @@ struct CaseStmt : NodeOf<NodeKind::caseStmt> {
     Node* elseBody = nullptr;
 };
 
+// `@[overflow: wrap] (e)`, `unsafe (e)` or both: `@[overflow: wrap] unsafe (e)`.
 struct AttributedExpr : NodeOf<NodeKind::attributedExpr> {
     Node* expression = nullptr;
+    bool unsafe = false;
 };
 
 struct TypeName : NodeOf<NodeKind::typeName> {

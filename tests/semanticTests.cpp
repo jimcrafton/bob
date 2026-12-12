@@ -95,7 +95,7 @@ TEST(Semantic, ProtocolDefaultsClashUnlessOneRefinesTheOther)
 
 TEST(Semantic, UnknownAttributesAreErrors)
 {
-    auto a = analyzeMain("@[unsafe] { x := 1; } return 0;", "@[static, inline] msg f -> int32 { return 1; }\n",
+    auto a = analyzeMain("unsafe { x := 1; } return 0;", "@[static, inline] msg f -> int32 { return 1; }\n",
                          "@[final] class C { public { @[atomic] n: int64 := 0; } }\n");
     EXPECT_TRUE(a->hasCode("sema.unknownAttribute")) << a->text();
     EXPECT_NE(a->text().find("'@[final]' isn't an attribute bob knows"), std::string::npos) << a->text();
@@ -207,7 +207,7 @@ TEST(Semantic, UntypedConstantsAdaptAndCheckTheirValue)
 
 TEST(Semantic, OpaqueHandlesAreTheirOwnNeverNullTypes)
 {
-    auto a = analyzeMain("w := @[unsafe] (Window fromValue: 1);\n"
+    auto a = analyzeMain("w := unsafe (Window fromValue: 1);\n"
                          "forged := Window fromValue: 2;\n"
                          "w ifNotNil: { [h]\n"
                          "    d: Device := h;\n"
@@ -234,23 +234,23 @@ TEST(Semantic, HandleBasesAndCFunctionCalls)
                         "extends HGDIOBJ { msg bits -> uint64 { return self value; } }\n"
                         "@[alias] type Measure := cFunction { [pointer to: uint16]? -> int32 };\n"
                         "@[alias] type Strict := cFunction { [pointer to: uint16] -> int32 };\n";
-    auto good = analyzeMain("b := @[unsafe] (HBRUSH fromValue: 8);\n"
+    auto good = analyzeMain("b := unsafe (HBRUSH fromValue: 8);\n"
                             "b ifNotNil: { [h] o: HGDIOBJ := h; n := h bits; };\n"
                             "general: HGDIOBJ? := b;\n"
                             "m: [Measure]? := nil;\n"
                             "s: string? := nil;\n"
-                            "@[unsafe] { m value: \"text\"; m value: s; m value: nil; }\n"
+                            "unsafe { m value: \"text\"; m value: s; m value: nil; }\n"
                             "return 0;",
                             "", items);
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
 
-    auto bad = analyzeMain("g := @[unsafe] (HGDIOBJ fromValue: 8);\n"
+    auto bad = analyzeMain("g := unsafe (HGDIOBJ fromValue: 8);\n"
                            "g ifNotNil: { [h] b: HBRUSH := h; };\n"
                            "m: [Measure]? := nil;\n"
                            "m value: \"text\";\n"
                            "t: [Strict]? := nil;\n"
                            "s: string? := nil;\n"
-                           "@[unsafe] (t value: s);\n"
+                           "unsafe (t value: s);\n"
                            "return 0;",
                            "", std::string(items) + "record Rec { a: int32; }\ntype Odd := opaque inherits Rec;\ntype Count := [pointer to: int32]? inherits HGDIOBJ;\n");
     std::string text = bad->text();
@@ -706,7 +706,7 @@ TEST(Semantic, Setters)
         {"return 0;", "extends int64 { msg twice := v:int64 { } }", "sema.unsupported", "a setter on a value type"},
         {"return 0;", "class Wrong implements Framed { public { frame: int32; } }", "sema.missingRequiredMessage", "'frame:='"},
         {"return 0;", "class Shy implements Framed { private { frame: int64; } }", "sema.missingRequiredMessage", "'frame'"},
-        {"p: pointer to: int32 := @[unsafe] (8 asPointer);\n@[unsafe] { p contents: 1; }\nreturn 0;", "", "sema.setterSyntax",
+        {"p: pointer to: int32 := unsafe (8 asPointer);\nunsafe { p contents: 1; }\nreturn 0;", "", "sema.setterSyntax",
          "write the setter as 'contents := …'"},
     };
     for (const Case& c : cases) {
@@ -896,7 +896,7 @@ TEST(Semantic, NarrowingStopsWhereTheValueCouldChange)
         EXPECT_TRUE(a->hasCode("sema.optionalReceiver")) << body << "\n" << a->text();
     }
     // A local whose address is taken is never narrowed: unsafe code could store nil through it.
-    auto addressed = analyzeMain("n: int32? := 5;\n@[unsafe] { where := n address; }\nif n <> nil { m := n + 1; }\nreturn 0;");
+    auto addressed = analyzeMain("n: int32? := 5;\nunsafe { where := n address; }\nif n <> nil { m := n + 1; }\nreturn 0;");
     EXPECT_EQ(addressed->diagnostics.errorCount(), 2u) << addressed->text();
     EXPECT_TRUE(addressed->hasCode("sema.optionalReceiver")) << addressed->text();
     // Fields aren't narrowed: a send could change them.
@@ -1488,13 +1488,13 @@ TEST(Semantic, ContainersOfBlocks)
 TEST(Semantic, PointerRules)
 {
     auto a = analyzeMain("x: int32 := 1;\nunguarded := x address;\nb: Box;\n"
-                         "@[unsafe] {\n"
+                         "unsafe {\n"
                          "  ok := x address;\n  t: Tight;\n  tb := t.b address;\n  s: string := \"a\";\n  sp := s address;\n"
                          "  needs: pointer to: int32;\n  nope := 5 asPointer;\n"
                          "  v: volatilePointer to: int32 := ok asPointer;\n  back: pointer to: int32 := v asPointer;\n  sl := v slice: 2;\n"
                          "  never := ok = nil;\n"
                          "}\nreturn 0;",
-                         "@[static] @[unsafe] msg param: n:int32 -> int32 { p := n address; return 0; }",
+                         "@[static] unsafe msg param: n:int32 -> int32 { p := n address; return 0; }",
                          "@[packed] record Tight { a: uint8; b: uint32; }\nrecord Holds { p: pointer to: uint32; }\n"
                          "record Fine { p: [pointer to: uint32]?; }\nclass Box { public { n: int32 := 1; } }\n"
                          "class Strings { public { p: [pointer to: string]?; } }");
@@ -1516,15 +1516,15 @@ TEST(Semantic, PointerRules)
 TEST(Semantic, PointersToLocalsCantOutliveTheFrame)
 {
     auto a = analyzeMain("return self fine - 4;",
-                         "@[static] @[unsafe] msg leak -> pointer to: int32 { x: int32 := 1; return x address; }\n"
-                         "@[static] @[unsafe] msg stash: b:Box { x: int32 := 1; b keep := x address; }\n"
-                         "@[static] @[unsafe] msg derived -> pointer to: int32 { x: int32 := 1; px := x address; return px advancedBy: 0; }\n"
-                         "@[static] @[unsafe] msg keeper: p:[pointer to: int32] { all: array of: [pointer to: int32]; all add: p; }\n"
-                         "@[static] @[unsafe] msg passes { x: int32 := 1; self keeper: x address; }\n"
-                         "@[static] @[unsafe] msg capture -> { -> int32 } { x: int32 := 1; px := x address; return { px contents }; }\n"
-                         "@[static] @[unsafe] msg reader: p:[pointer to: int32] -> int32 { return p contents; }\n"
-                         "@[static] @[unsafe] msg fine -> int32 { x: int32 := 4; return self reader: x address; }\n"
-                         "@[static] @[unsafe] msg fromMemory: m:[pointer to: [pointer to: int32]] -> pointer to: int32 { return m contents; }",
+                         "@[static] unsafe msg leak -> pointer to: int32 { x: int32 := 1; return x address; }\n"
+                         "@[static] unsafe msg stash: b:Box { x: int32 := 1; b keep := x address; }\n"
+                         "@[static] unsafe msg derived -> pointer to: int32 { x: int32 := 1; px := x address; return px advancedBy: 0; }\n"
+                         "@[static] unsafe msg keeper: p:[pointer to: int32] { all: array of: [pointer to: int32]; all add: p; }\n"
+                         "@[static] unsafe msg passes { x: int32 := 1; self keeper: x address; }\n"
+                         "@[static] unsafe msg capture -> { -> int32 } { x: int32 := 1; px := x address; return { px contents }; }\n"
+                         "@[static] unsafe msg reader: p:[pointer to: int32] -> int32 { return p contents; }\n"
+                         "@[static] unsafe msg fine -> int32 { x: int32 := 4; return self reader: x address; }\n"
+                         "@[static] unsafe msg fromMemory: m:[pointer to: [pointer to: int32]] -> pointer to: int32 { return m contents; }",
                          "class Box { public { keep: [pointer to: int32]?; } }");
     auto count = [&](const char* text) {
         size_t n = 0;
@@ -1568,7 +1568,7 @@ TEST(Semantic, AlignmentRules)
 TEST(Semantic, ExternCRules)
 {
     auto a = analyzeMain("n := 3;\nt := self tick;\nf: Op := { [x] x + n };\ng: Op := { [x] x * 2 };\nr := g value: 1;\nmissing: Op;\n"
-                         "@[unsafe] { ok := (self tick) asInt32 + (g value: 2); }\nreturn 0;",
+                         "unsafe { ok := (self tick) asInt32 + (g value: 2); }\nreturn 0;",
                          "@[extern: \"C\", symbol: \"GetTickCount\"] msg tick -> uint32;\n"
                          "@[extern: \"C\"] msg takesString: s:string { }\n"
                          "@[extern: \"C\"] msg takesSlice: s:[slice of: uint8];\n"
@@ -1597,12 +1597,30 @@ TEST(Semantic, ExternCRules)
     EXPECT_EQ(localNamed(*a, "g")->type->name, "cFunction { int32 -> int32 }");
 }
 
+// Blocks written inside an unsafe region are inside it, C function pointer blocks included
+// (design §6.4 item 6); the same block outside one isn't.
+TEST(Semantic, BlocksInsideAnUnsafeRegionAreInsideIt)
+{
+    auto a = analyzeMain("unsafe {\n"
+                         "    f: Op := { [x] v := x; ((v address) contents) + 1 };\n"
+                         "    r := f value: 3;\n"
+                         "    (r > 0) ifTrue: { r := (r address) contents; };\n"
+                         "}\n"
+                         "h: Op := { [x] v := x; (v address) contents };\n"
+                         "return 0;",
+                         "", "type Op := cFunction { int32 -> int32 };");
+    EXPECT_EQ(a->diagnostics.errorCount(), 1u) << a->text();
+    EXPECT_NE(a->text().find("'address' works with raw memory, so it needs an unsafe region: 'unsafe msg', 'unsafe { … }' or 'unsafe ( … )'"),
+              std::string::npos)
+        << a->text();
+}
+
 TEST(Semantic, PortAndCpuRules)
 {
     auto a = analyzeMain("com: port of: uint8 := 0x3F8 asPort;\n"
-                         "@[unsafe] { q: port of: uint16 := 0x1F0 asPort; w := q contents; r := com asPort: uint32; s := com advancedBy: 1; }\n"
+                         "unsafe { q: port of: uint16 := 0x1F0 asPort; w := q contents; r := com asPort: uint32; s := com advancedBy: 1; }\n"
                          "n := com asUInt16;\nv := com contents;\ncom contents := 1;\nt := com advancedBy: 2;\nloose := 5 asPort;\n"
-                         "big: port of: uint16 := @[unsafe] (70000 asPort);\n"
+                         "big: port of: uint16 := unsafe (70000 asPort);\n"
                          "Cpu halt;\nx := Cpu cr3;\nCpu pause;\nc := Cpu timestamp;\nid := Cpu cpuid: 7 subleaf: 0;\nb := id.ebx;\n"
                          "Cpu reboot;\nreturn 0;",
                          "", "record Ports { a: port of: uint8; }\ntype Signed := port of: int16;\ntype Wide := port of: uint64;");
@@ -1666,7 +1684,7 @@ TEST(Semantic, InterruptHandlerDeclarations)
 
 TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
 {
-    const std::string handler = "@[unsafe] @[interrupt, static] msg tick: frame:[pointer to: InterruptFrame] { ";
+    const std::string handler = "@[interrupt, static] unsafe msg tick: frame:[pointer to: InterruptFrame] { ";
     auto analyzeHandler = [&](const std::string& body, const std::string& more = "") {
         return analyzeMain("return 0;", "",
                            "class C { public { n: int32; } }\n"
@@ -1883,7 +1901,7 @@ TEST(Semantic, BoundInterruptHandlers)
 TEST(Semantic, PlatformHooks)
 {
     const std::string hooks = "extends Platform {\n"
-                              "    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { return (count * 4096) asPointer; }\n"
+                              "    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { return (count * 4096) asPointer; }\n"
                               "    msg freePages: pages:[pointer to: uint8] count:uint64 { }\n"
                               "    msg write: bytes:[slice of: uint8] stream:int32 { for b in bytes { } }\n"
                               "    msg halt: reason:int32 { Cpu pause; }\n"
@@ -2557,7 +2575,7 @@ TEST(Semantic, UnionRules)
     // Writing needs no unsafe, at any depth, and neither does creating one.
     auto writes = analyzeMain("q: Quad; q.whole := 5; q.parts.high := -1; r := Quad whole: 7; return 0;", "", quad);
     EXPECT_EQ(writes->diagnostics.errorCount(), 0u) << writes->text();
-    auto unsafeRead = analyzeMain("q: Quad; x := @[unsafe] (q.parts.low); return 0;", "", quad);
+    auto unsafeRead = analyzeMain("q: Quad; x := unsafe (q.parts.low); return 0;", "", quad);
     EXPECT_EQ(unsafeRead->diagnostics.errorCount(), 0u) << unsafeRead->text();
 }
 
@@ -2574,7 +2592,7 @@ TEST(Semantic, BitFieldRules)
         {"f: Flags; f.ready := 8; return 0;", flags, "sema.literalOutOfRange", "'ready' is a 3-bit field, so it holds 0 to 7"},
         {"f: Flags; f.mode := -17; return 0;", flags, "sema.literalOutOfRange", "holds -16 to 15"},
         {"f := Flags ready: 9 mode: 0; return 0;", flags, "sema.literalOutOfRange", "holds 0 to 7"},
-        {"f: Flags; p := @[unsafe] (f.ready address); return 0;", flags, "sema.bitFieldAddress", "is a bit-field, part of a byte"},
+        {"f: Flags; p := unsafe (f.ready address); return 0;", flags, "sema.bitFieldAddress", "is a bit-field, part of a byte"},
         {"return 0;", "record R { @[bits: 3] b: bool; }", "sema.invalidAttribute", "a bit-field holds an integer"},
         {"return 0;", "record R { @[bits: 33] b: uint32; }", "sema.invalidAttribute", "takes a width from 1 to 32"},
         {"return 0;", "record R { @[bits: 0] b: uint32; }", "sema.invalidAttribute", "takes a width from 1 to 32"},
@@ -2603,7 +2621,7 @@ TEST(Semantic, LibraryLoading)
     EXPECT_NE(unknown->text().find("'Library' doesn't understand 'unload:'"), std::string::npos) << unknown->text();
 
     // A freestanding program maps a DLL's bytes itself (P12-20); each profile has its own message.
-    const std::string load = kernelEntry + std::string("\n@[static, unsafe] msg load: p:[pointer to: uint8] -> int32 { ");
+    const std::string load = kernelEntry + std::string("\n@[static] unsafe msg load: p:[pointer to: uint8] -> int32 { ");
     auto fromBytes = analyzeFreestanding("", load + "lib := Library loadImage: (p slice: 4) ifFailed: { [e] return 1; }; return 0; }");
     EXPECT_EQ(fromBytes->diagnostics.errorCount(), 0u) << fromBytes->text();
     auto byPath = analyzeFreestanding("", load + "lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; return 0; }");

@@ -31,7 +31,7 @@ program uefiInterrupts, 0.1.0
     }
 
     class Serial {
-        @[static, unsafe] msg put: b:uint8 {
+        @[static] unsafe msg put: b:uint8 {
             data: port of: uint8 := 0x3F8 asPort;
             lineStatus := data advancedBy: 5;
             while (lineStatus contents and 0x20) = 0 {
@@ -42,7 +42,7 @@ program uefiInterrupts, 0.1.0
 
         @[static] msg send: text:string {
             for b in text bytes {
-                @[unsafe] (Serial put: b);
+                unsafe (Serial put: b);
             }
         }
     }
@@ -79,7 +79,7 @@ program uefiInterrupts, 0.1.0
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
+        unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * 4096 > heapBase + heapPages * 4096 {
@@ -89,13 +89,13 @@ program uefiInterrupts, 0.1.0
             return start asPointer;
         }
 
-        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+        unsafe msg write: bytes:[slice of: uint8] stream:int32 {
             for b in bytes {
                 Serial put: b;
             }
         }
 
-        @[unsafe] msg halt: reason:int32 {
+        unsafe msg halt: reason:int32 {
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := reason asUInt32;
         }
@@ -106,13 +106,13 @@ program uefiInterrupts, 0.1.0
             return ok ifTrue: { 0 } ifFalse: { id };
         }
 
-        @[static, unsafe] msg raise: entry:uint64 code:uint64 -> bool {
+        @[static] unsafe msg raise: entry:uint64 code:uint64 -> bool {
             return (Asm bobTestRaiseInterrupt: entry errorCode: code withErrorCode: 1) = 0;
         }
 
         @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
             reserved := false;
-            @[unsafe] {
+            unsafe {
                 base: uint64 := heapBase;
                 table.bootServices ifNotNil: { [boot]
                     boot.allocatePages ifNotNil: { [allocate]
@@ -133,7 +133,7 @@ program uefiInterrupts, 0.1.0
             failures: uint32 := 0;
             entry: uint64 := 0;
             # Three interrupts before normal code catches up: the work is queued once.
-            @[unsafe] {
+            unsafe {
                 entry := kb interruptEntry: "key";
                 again := kb interruptEntry: "key";
                 ok := (self raise: entry code: 10) and (self raise: entry code: 20) and (self raise: entry code: 30);
@@ -144,7 +144,7 @@ program uefiInterrupts, 0.1.0
             failures := failures + (self check: ran = 1 and kb runs = 1 and kb handled = 60 and kb pending = 0 id: 3);
 
             # Once it has run, the next interrupt queues it again.
-            @[unsafe] {
+            unsafe {
                 failures := failures + (self check: (self raise: entry code: 5) id: 4);
             }
             again := Interrupts runDeferred;
@@ -154,7 +154,7 @@ program uefiInterrupts, 0.1.0
             if failures = 0 {
                 Serial send: "interrupts ok\n";
             }
-            @[unsafe] {
+            unsafe {
                 exit: port of: uint32 := 0xF4 asPort;
                 exit contents := failures;
             }

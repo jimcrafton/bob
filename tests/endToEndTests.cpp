@@ -351,7 +351,7 @@ TEST_F(EndToEnd, PortsAndCpuMessagesAreFixedInlineAsm)
 
 TEST_F(EndToEnd, LintWarnsAndFixesInPlace)
 {
-    const std::string source = "program tidy\r\n{\r\n    extends tidy {\r\n        @[unsafe] @[static] msg go -> int32 {\r\n"
+    const std::string source = "program tidy\r\n{\r\n    extends tidy {\r\n        @[noalloc] @[static] unsafe msg go -> int32 {\r\n"
                                "            if (1 > 0) { return 1; }\r\n            return 0;\r\n        }\r\n"
                                "        @[static] msg main: args:array -> int32 { return 0; }\r\n    }\r\n}\r\n";
     std::string path = workPath("tidy.bob");
@@ -372,7 +372,7 @@ TEST_F(EndToEnd, LintWarnsAndFixesInPlace)
     };
     std::string warned;
     EXPECT_EQ(runDriver(bob::driver::LintMode::warn, warned), 0) << warned;
-    EXPECT_NE(warned.find("warning: write a declaration's attributes as one group, in the canonical order: '@[static, unsafe]' [lint.attributeGroups]"),
+    EXPECT_NE(warned.find("warning: write a declaration's attributes as one group, in the canonical order: '@[static, noalloc]' [lint.attributeGroups]"),
               std::string::npos)
         << warned;
     EXPECT_NE(warned.find("[lint.conditionParentheses]"), std::string::npos) << warned;
@@ -383,7 +383,7 @@ TEST_F(EndToEnd, LintWarnsAndFixesInPlace)
     auto rewritten = llvm::MemoryBuffer::getFile(path, false);
     ASSERT_TRUE(rewritten);
     std::string text((*rewritten)->getBuffer());
-    EXPECT_NE(text.find("        @[static, unsafe] msg go -> int32 {\r\n            if 1 > 0 { return 1; }\r\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("        @[static, noalloc] unsafe msg go -> int32 {\r\n            if 1 > 0 { return 1; }\r\n"), std::string::npos) << text;
 
     std::string again;
     EXPECT_EQ(runDriver(bob::driver::LintMode::warn, again), 0);
@@ -466,7 +466,7 @@ TEST_F(EndToEnd, CompileTimeFailuresAreCompileErrors)
     // A C import that only the final link supplies: compile-time code can't call it.
     // (Merely sitting beside a constant is fine: boundInterrupts.bob, uefiInterrupts.bob.)
     output = compileSource(workPath(""), "class Asm { @[extern: \"C\"] msg bobTestNoted -> uint64; }\n@[constant] SEEN: uint64 := self read;",
-                           "@[static] msg read -> uint64 { return @[unsafe] (Asm bobTestNoted); }", exitCode);
+                           "@[static] msg read -> uint64 { return unsafe (Asm bobTestNoted); }", exitCode);
     EXPECT_NE(exitCode, 0);
     EXPECT_NE(output.find("couldn't run constant 'SEEN': it trapped: a call to a C function that only the final program links in "
                           "('bobTestNoted' comes from an object or library linked into the final program"),
@@ -1102,7 +1102,7 @@ TEST_F(Modules, VariadicCFunction)
                          "    }\n"
                          "    extends formats {\n        @[static] msg main: args:array -> int32 {\n"
                          "            buffer: array of: uint8 by: [0 to: 127];\n"
-                         "            @[unsafe] {\n"
+                         "            unsafe {\n"
                          "                p: pointer to: uint8 := (buffer address) asPointer;\n"
                          "                n := Crt sprintf: p format: \"%d|%.2f|%s|%u|%.1f|%d\" a: -42 b: 3.14159 c: \"bob\" d: 200 e: 2.5 f: -7;\n"
                          "                check that: (string fromCString: p count: n) = \"-42|3.14|bob|200|2.5|-7\";\n"
@@ -1138,8 +1138,8 @@ TEST_F(Modules, DllWithCExports)
                          "            @[extern: \"C\"] msg mathShape: s:Shape -> int32 {\n"
                          "                case s of { Shape point: { [p] return p.x + p.y; } Shape size: { [n] return n asInt32; } } else { return -1; }\n"
                          "            }\n"
-                         "            @[extern: \"C\"] msg mathBits: b:Bits -> uint64 { return @[unsafe] (b.integer); }\n"
-                         "            @[extern: \"C\"] msg mathApply: f:Op x:int32 -> int32 { return @[unsafe] (f value: x); }\n"
+                         "            @[extern: \"C\"] msg mathBits: b:Bits -> uint64 { return unsafe (b.integer); }\n"
+                         "            @[extern: \"C\"] msg mathApply: f:Op x:int32 -> int32 { return unsafe (f value: x); }\n"
                          "            @[extern: \"C\"] msg mathTag: t:[pointer to: Tag]? w:Wide -> int32 { return w.a asInt32; }\n"
                          "            @[extern: \"C\"] msg mathGreeting -> int32 { s := \"hello\" + \", \" + \"world\"; return s bytes count asInt32; }\n"
                          "        }\n    }\n}\n");
@@ -1256,19 +1256,19 @@ TEST_F(Modules, ImportLibrariesFromDefFiles)
     };
 
     // @[links:] with the .def next to the source.
-    write("app.bob", program("@[links: \"user32\"]", "(@[unsafe] (User32 GetSystemMetrics: 0))"));
+    write("app.bob", program("@[links: \"user32\"]", "(unsafe (User32 GetSystemMetrics: 0))"));
     ASSERT_EQ(build("app.bob", output), 0) << output;
     EXPECT_TRUE(llvm::sys::fs::exists(workPath("user32.lib")));
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
 
     // A .def input instead.
-    write("app.bob", program("", "(@[unsafe] (User32 GetSystemMetrics: 0))"));
+    write("app.bob", program("", "(unsafe (User32 GetSystemMetrics: 0))"));
     ASSERT_EQ(build("app.bob", output, false, {}, {workPath("user32.def")}), 0) << output;
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
 
     // A module built with the .def records it; its importer links it unasked.
     write("screen.bob", "module screen, 1.0.0\n{\n    interface {\n" + user32 +
-                            "        extends screen { @[static] msg width -> int32 { return @[unsafe] (User32 GetSystemMetrics: 0); } }\n"
+                            "        extends screen { @[static] msg width -> int32 { return unsafe (User32 GetSystemMetrics: 0); } }\n"
                             "    }\n}\n");
     ASSERT_EQ(build("screen.bob", output, false, {}, {workPath("user32.def")}), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("screen.bobi"));
@@ -1296,7 +1296,7 @@ TEST_F(Modules, UnionsInAnInterface)
     write("words.bob", "module words, 1.0.0\n{\n    interface {\n"
                        "        record Halves { low: uint16; high: uint16; }\n"
                        "        @[union, align: 8] record Word { halves: Halves; whole: uint32; }\n"
-                       "        extends words { @[static] msg swap: w:Word -> Word { @[unsafe] { return Word whole: (w.whole shr 16) + (w.whole shl 16); } } }\n"
+                       "        extends words { @[static] msg swap: w:Word -> Word { unsafe { return Word whole: (w.whole shr 16) + (w.whole shl 16); } } }\n"
                        "    }\n}\n");
     ASSERT_EQ(build("words.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("words.bobi"));
@@ -1308,7 +1308,7 @@ TEST_F(Modules, UnionsInAnInterface)
                       "            w: Word;\n"
                       "            w.halves.low := 1;\n"
                       "            s := words swap: w;\n"
-                      "            @[unsafe] { check that: s.halves.high = 1 and s.halves.low = 0 and Word meta size = 8; }\n"
+                      "            unsafe { check that: s.halves.high = 1 and s.halves.low = 0 and Word meta size = 8; }\n"
                       "            return 0;\n"
                       "        }\n    }\n}\n");
     ASSERT_EQ(build("user.bob", output), 0) << output;
@@ -1354,7 +1354,7 @@ TEST_F(Modules, CFunctionsInAnInterface)
                       "        type Op := cFunction { int32 -> int32 };\n"
                       "        class C { @[extern: \"C\"] msg memset: dst:[pointer to: uint8] value:int32 count:uint64 -> [pointer to: uint8]?; }\n"
                       "        extends clib {\n"
-                      "            @[extern: \"C\"] msg clibTwice: f:Op x:int32 -> int32 { return @[unsafe] (f value: (f value: x)); }\n"
+                      "            @[extern: \"C\"] msg clibTwice: f:Op x:int32 -> int32 { return unsafe (f value: (f value: x)); }\n"
                       "        }\n    }\n}\n");
     ASSERT_EQ(build("clib.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("clib.bobi"));
@@ -1366,7 +1366,7 @@ TEST_F(Modules, CFunctionsInAnInterface)
     write("useC.bob", "program useC, 1.0.0\nimport clib;\n{\n    extends useC {\n"
                       "        @[static] msg main: args:array -> int32 {\n"
                       "            b: array of: uint8 by: [0 to: 1];\n"
-                      "            @[unsafe] { C memset: b address asPointer value: 3 count: 2; }\n"
+                      "            unsafe { C memset: b address asPointer value: 3 count: 2; }\n"
                       "            n := clib clibTwice: { [x] x + 1 } x: (b at: 1);\n"
                       "            return (n = 5) ifTrue: { 0 } ifFalse: { 1 };\n"
                       "        }\n    }\n}\n");
@@ -1382,7 +1382,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     write("asmProgram.bob", std::string("program asmProgram, 1.0.0\n{\n") + asmClass +
                                 "    extends asmProgram {\n"
                                 "        @[static] msg main: args:array -> int32 {\n"
-                                "            return @[unsafe] ((Asm bobTestAddTwo: 40 b: 2) = 42) ifTrue: { 0 } ifFalse: { 1 };\n"
+                                "            return unsafe ((Asm bobTestAddTwo: 40 b: 2) = 42) ifTrue: { 0 } ifFalse: { 1 };\n"
                                 "        }\n    }\n}\n");
     ASSERT_EQ(build("asmProgram.bob", output, false, {BOB_TEST_ASM_OBJECT}), 0) << output;
     EXPECT_EQ(runExe(workPath("asmProgram.exe")).exitCode, 0);
@@ -1391,7 +1391,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     write("asmLib.bob", std::string("module asmLib, 1.0.0\n{\n    interface {\n") + asmClass +
                             "        record Device { status: port of: uint8; }\n"
                             "        extends asmLib {\n"
-                            "            @[static] msg addTwo: a:int64 b:int64 -> int64 { return @[unsafe] (Asm bobTestAddTwo: a b: b); }\n"
+                            "            @[static] msg addTwo: a:int64 b:int64 -> int64 { return unsafe (Asm bobTestAddTwo: a b: b); }\n"
                             "            @[static] msg statusOf: d:Device -> uint16 { return d.status asUInt16; }\n"
                             "        }\n    }\n}\n");
     ASSERT_EQ(build("asmLib.bob", output, false, {BOB_TEST_ASM_OBJECT}), 0) << output;
@@ -1401,7 +1401,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     EXPECT_NE(bobi.find("status: port of: uint8;"), std::string::npos) << bobi;
     write("useAsm.bob", "program useAsm, 1.0.0\nimport asmLib;\n{\n    extends useAsm {\n"
                         "        @[static] msg main: args:array -> int32 {\n"
-                        "            d := asmLib.Device status: @[unsafe] (0x64 asPort);\n"
+                        "            d := asmLib.Device status: unsafe (0x64 asPort);\n"
                         "            return ((asmLib addTwo: 5 b: 6) = 11 and (asmLib statusOf: d) = 0x64) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "        }\n    }\n}\n");
     ASSERT_EQ(build("useAsm.bob", output), 0) << output;
@@ -1505,7 +1505,7 @@ TEST_F(Modules, PointersInAnInterface)
     write("dev.bob", "module dev, 1.0.0\n{\n    interface {\n"
                      "        record Regs { id: uint32; next: [pointer to: Regs]?; }\n"
                      "        class Device { public { regs: volatilePointer to: Regs; window: slice of: uint8; } }\n"
-                     "        extends dev { @[static] @[unsafe] msg read: p:[pointer to: uint32] -> uint32 { return p contents; } }\n"
+                     "        extends dev { @[static] unsafe msg read: p:[pointer to: uint32] -> uint32 { return p contents; } }\n"
                      "    }\n}\n");
     ASSERT_EQ(build("dev.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("dev.bobi"));
@@ -1516,7 +1516,7 @@ TEST_F(Modules, PointersInAnInterface)
     EXPECT_NE(bobi.find("msg read: p:[pointer to: uint32] -> uint32;"), std::string::npos) << bobi;
     write("useDev.bob", "program useDev, 1.0.0\nimport dev;\n{\n    extends useDev {\n"
                         "        @[static] msg main: args:array -> int32 {\n"
-                        "            n: uint32 := 3;\n            got: uint32 := @[unsafe] (dev read: n address);\n"
+                        "            n: uint32 := 3;\n            got: uint32 := unsafe (dev read: n address);\n"
                         "            return (got = 3) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "        }\n    }\n}\n");
     ASSERT_EQ(build("useDev.bob", output), 0) << output;

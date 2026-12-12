@@ -60,7 +60,7 @@ keywordPart = keywordSelector | identifier ':'
 
 ## Messages
 ```
-message     = 'msg' pattern ['->' type] ( body | ';' )             # ';' = required (protocol) message
+message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator keywordPart paramType                # binary:  msg + other:Point
             | keywordPart keywordPart paramType                   # keyword: msg at: i:int64
@@ -95,6 +95,7 @@ statement   = [attributes] ( 'return' [expression {',' expression}] ';'
                            | ifStatement | whileStatement | forStatement | loopStatement | caseStatement
                            | ('break' | 'continue') ';'
                            | keywordPart type [':=' expression] ';'         # explicit declaration
+                           | 'unsafe' block [';']                          # StatementGroup::unsafe
                            | blockStatement
                            | pattern ':=' expression ';'                    # Destructuring
                            | expression [':=' expression] ';' )             # target: identifier, field access or unary send (setter)
@@ -132,7 +133,8 @@ binaryExpr  = unaryExpr { binaryOp unaryExpr }                       # precedenc
 unaryExpr   = postfix { identifier }                                 # unary sends bind tightest
 postfix     = primary { '.' identifier }                             # field access / qualification
 primary     = literal | identifier | 'self' | 'super' | 'nil' | 'true' | 'false'
-            | '-' number | '(' expression ')' | block | array | attributes '(' expression ')'
+            | '-' number | '(' expression ')' | block | array
+            | [attributes] ['unsafe'] '(' expression ')'                    # AttributedExpr (at least one of the two)
             | interpolated
 interpolated = stringHead expression { stringMiddle expression } stringTail   # InterpolatedString: its parts, empty text pieces left out
 block       = '{' [ '[' blockParam {',' blockParam} ']' ] statementList '}'
@@ -182,6 +184,11 @@ attributes  = '@[' [attribute {',' attribute}] ']' { '@[' … ']' }
 attribute   = name [':' binaryExpr] | name '.' … keywordSelector binaryExpr      # static, align: 16, reflect.requires: invoke
 ```
 Attributes attach to the unit, items, class members, fields, statements (including groups), and parenthesised expressions.
+
+## `unsafe`
+`unsafe` is a contextual keyword (design §6.4 item 6, D5): only directly before `msg`, `{` (at the start of a statement) or `(` in an expression, after any attributes (`@[static] unsafe msg`, `@[overflow: wrap] unsafe (a + b)`). Anywhere else it's an ordinary identifier, so a variable, selector or unit may be called `unsafe`. It sets `unsafe` on the `MessageDecl`, `StatementGroup` or `AttributedExpr` (an `AttributedExpr` may have no attributes). `unsafe { … }` followed by a message on the same line is `parse.unsafeBlockValue`: it's a statement, not a block value.
+
+The old attribute `@[unsafe]` (with no value) is `parse.unsafeAttribute`. The parser drops it from the attribute list, sets the flag as the keyword would, and attaches fix-its: a lone `@[unsafe]` directly before the construct becomes `unsafe`; otherwise `unsafe` (with its comma, or the whole `@[unsafe]` group and the spaces after it) is removed and `unsafe ` inserted before `msg`, `{` or `(`. Before anything else there's no fix-it.
 
 ## Error recovery
 Every list (items, class/record/extends members, fields, enum members, statements, case entries) recovers independently. On a syntax error the parser reports one diagnostic, skips to the next `;` or the end of a balanced `{ … }` at the same level, and records an `Error` node covering the skipped text. The rest of the file is still parsed and the tree is always complete.

@@ -61,6 +61,10 @@ private:
     void parseList(std::vector<ast::Node*>& out, ParseOne parseOne);
 
     std::vector<ast::Attribute*> parseAttributes();
+    bool takeOldUnsafe(std::vector<ast::Attribute*>& attributes);
+    bool atUnsafeMessage(size_t ahead = 0) const;
+    ast::Node* parseUnsafeGroup(uint32_t begin);
+    ast::Node* parseAttributedExpr(uint32_t begin, std::vector<ast::Attribute*> attributes, bool unsafe);
     ast::Node* parseAttributeValue();
     std::string parseQualifiedName(SourceRange* range);
     std::string parseVersion();
@@ -80,7 +84,7 @@ private:
     ast::Node* parseField();
     ast::Node* parseGroupMember(ast::Visibility visibility);
     bool attributedMessageAhead() const;
-    ast::Node* parseMessage();
+    ast::Node* parseMessage(bool unsafe = false);
     ast::Node* parseTypeNameNode();
     void parseTypeNameList(std::vector<ast::Node*>& out);
     void parseDeclNameAndStorage(std::string& name, SourceRange& nameRange, ast::Node*& storage, const char* what);
@@ -141,6 +145,12 @@ private:
     size_t pos_ = 0;
     uint32_t lastEnd_ = 0;
     ast::Node* pendingPrimary_ = nullptr;
+    struct OldUnsafe {
+        const ast::Attribute* attribute = nullptr;
+        SourceRange removal;
+        bool wholeGroup = false;
+    };
+    std::vector<OldUnsafe> oldUnsafe_;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

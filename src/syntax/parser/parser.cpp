@@ -260,9 +260,14 @@ std::vector<Attribute*> Parser::parseAttributes()
 {
     std::vector<Attribute*> out;
     while (at(TokenKind::attributeOpen)) {
-        advance();
+        uint32_t groupBegin = advance().range.begin;
+        size_t groupFirst = out.size();
+        std::vector<SourceRange> commas;
         if (!at(TokenKind::rightBracket)) {
             do {
+                if (out.size() > groupFirst) {
+                    commas.push_back(tokens_[pos_ - 1].range);
+                }
                 uint32_t begin = current().range.begin;
                 Attribute* attribute = make<Attribute>(begin);
                 while (true) {
@@ -286,9 +291,62 @@ std::vector<Attribute*> Parser::parseAttributes()
                 out.push_back(attribute);
             } while (accept(TokenKind::comma));
         }
-        expect(TokenKind::rightBracket, "']' to close the attribute list");
+        const Token& close = expect(TokenKind::rightBracket, "']' to close the attribute list");
+        for (size_t i = groupFirst; i < out.size(); ++i) {
+            if (out[i]->name != "unsafe" || out[i]->value != nullptr) {
+                continue;
+            }
+            size_t index = i - groupFirst;
+            OldUnsafe old{out[i], {}, false};
+            if (out.size() - groupFirst == 1) {
+                old.removal = {groupBegin, close.range.end};
+                old.wholeGroup = true;
+            }
+            else if (index > 0) {
+                old.removal = {commas[index - 1].begin, out[i]->range.end};
+            }
+            else {
+                old.removal = {out[i]->range.begin, out[i + 1]->range.begin};
+            }
+            oldUnsafe_.push_back(old);
+        }
     }
     return out;
+}
+
+// `@[unsafe]` became the keyword `unsafe` (design §6.4 item 6, D5): report it with the
+// fix-it, drop it from `attributes`, and tell the caller to treat the construct as unsafe.
+bool Parser::takeOldUnsafe(std::vector<Attribute*>& attributes)
+{
+    bool found = false;
+    for (auto it = attributes.begin(); it != attributes.end();) {
+        auto old = std::find_if(oldUnsafe_.begin(), oldUnsafe_.end(), [&](const OldUnsafe& entry) { return entry.attribute == *it; });
+        if (old == oldUnsafe_.end()) {
+            ++it;
+            continue;
+        }
+        found = true;
+        const Token& construct = current();
+        bool placeable = construct.kind == TokenKind::leftBrace || construct.kind == TokenKind::leftParen || atWord("msg");
+        std::vector<FixIt> fixIts;
+        if (placeable && old->wholeGroup && old->removal.end == lastEnd_) {
+            fixIts.push_back({old->removal, "unsafe"});
+        }
+        else if (placeable) {
+            SourceRange removal = old->removal;
+            while (removal.end < text_.size() && (text_[removal.end] == ' ' || text_[removal.end] == '\t')) {
+                ++removal.end;
+            }
+            fixIts.push_back({removal, ""});
+            fixIts.push_back({{construct.range.begin, construct.range.begin}, "unsafe "});
+        }
+        diagnostics_.error((*it)->range, "parse.unsafeAttribute",
+                           "'@[unsafe]' is now the keyword 'unsafe', written just before what it marks: 'unsafe { … }', 'unsafe ( … )' or 'unsafe msg …'",
+                           std::move(fixIts));
+        oldUnsafe_.erase(old);
+        it = attributes.erase(it);
+    }
+    return found;
 }
 
 Node* Parser::parseAttributeValue()
@@ -414,6 +472,7 @@ Node* Parser::parseUnitItem()
     }
 
     Node* item = nullptr;
+    bool oldUnsafe = (atWord("msg") || atUnsafeMessage()) && takeOldUnsafe(attributes);
     if ((atWord("interface") || atWord("implementation")) && at(TokenKind::leftBrace, 1)) {
         item = parseUnitSection();
     }
@@ -436,8 +495,9 @@ Node* Parser::parseUnitItem()
     else if (atWord("extends") && at(TokenKind::identifier, 1)) {
         item = parseExtends();
     }
-    else if (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1))) {
-        item = parseMessage();
+    else if (atUnsafeMessage() ||
+             (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1)))) {
+        item = parseMessage(oldUnsafe);
         diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageOutsideClass",
                            "messages must be declared inside a class or an 'extends' block");
     }
@@ -530,8 +590,8 @@ Node* Parser::parseClassMember()
         group->range = rangeFrom(begin);
         member = group;
     }
-    else if (atWord("msg")) {
-        member = parseMessage();
+    else if (atWord("msg") || atUnsafeMessage()) {
+        member = parseMessage(takeOldUnsafe(attributes));
     }
     else {
         failExpected("'public {', 'private {' or 'msg' in the class body");
@@ -544,7 +604,7 @@ Node* Parser::parseClassMember()
 // A `private { }` group holds fields and private messages; a `public { }` one only fields.
 Node* Parser::parseGroupMember(Visibility visibility)
 {
-    if (!atWord("msg") && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
+    if (!atWord("msg") && !atUnsafeMessage() && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
         return parseField();
     }
     uint32_t begin = current().range.begin;
@@ -556,7 +616,7 @@ Node* Parser::parseGroupMember(Visibility visibility)
         diagnostics_.error(current().range, "parse.messageInPublic",
                            "messages are public already; write 'msg' outside 'public { }', or in 'private { }' to make it private");
     }
-    Node* member = parseMessage();
+    Node* member = parseMessage(takeOldUnsafe(attributes));
     member->attributes = std::move(attributes);
     member->range.begin = begin;
     return member;
@@ -580,7 +640,7 @@ bool Parser::attributedMessageAhead() const
             --depth;
             if (depth == 0) {
                 const Token& next = peek(offset + 1);
-                return next.kind == TokenKind::identifier && next.text == "msg";
+                return (next.kind == TokenKind::identifier && next.text == "msg") || atUnsafeMessage(offset + 1);
             }
         }
     }
@@ -642,10 +702,10 @@ Node* Parser::parseExtends()
         if (at(TokenKind::attributeOpen)) {
             attributes = parseAttributes();
         }
-        if (!atWord("msg")) {
+        if (!atWord("msg") && !atUnsafeMessage()) {
             failExpected("'msg' in the extends body");
         }
-        Node* member = parseMessage();
+        Node* member = parseMessage(takeOldUnsafe(attributes));
         member->attributes = std::move(attributes);
         member->range.begin = memberBegin;
         return member;
@@ -721,10 +781,21 @@ Node* Parser::parseTypeAlias()
     return decl;
 }
 
-Node* Parser::parseMessage()
+bool Parser::atUnsafeMessage(size_t ahead) const
 {
-    uint32_t begin = advance().range.begin;
+    return atWord("unsafe", ahead) && atWord("msg", ahead + 1);
+}
+
+Node* Parser::parseMessage(bool unsafe)
+{
+    uint32_t begin = current().range.begin;
+    if (atWord("unsafe")) {
+        advance();
+        unsafe = true;
+    }
+    advance();
     MessageDecl* decl = make<MessageDecl>(begin);
+    decl->unsafe = unsafe;
     std::vector<std::string> names;
     auto addParam = [&](std::string label, SourceRange labelRange, std::string name, SourceRange nameRange, uint32_t paramBegin) {
         if (std::find(names.begin(), names.end(), name) != names.end()) {
@@ -948,6 +1019,7 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
         }
         attributes.insert(attributes.end(), more.begin(), more.end());
     }
+    bool oldUnsafe = takeOldUnsafe(attributes);
 
     Node* statement = nullptr;
     if (at(TokenKind::kwReturn)) {
@@ -988,11 +1060,17 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
         diagnostics_.error(statement->range, "parse.misplacedSection",
                            "a 'pre { }' or 'post { }' section goes at the top level of a message body, not inside a block or statement");
     }
+    else if (atWord("unsafe") && at(TokenKind::leftBrace, 1)) {
+        statement = parseUnsafeGroup(begin);
+    }
     else if (atKeywordPart()) {
         statement = parseVariableDecl(begin);
     }
     else if (at(TokenKind::leftBrace)) {
         statement = parseBlockStatement(begin);
+        if (oldUnsafe && statement->kind == NodeKind::statementGroup) {
+            static_cast<StatementGroup*>(statement)->unsafe = true;
+        }
     }
     else if (atDestructuring()) {
         statement = parseDestructuring(begin);
@@ -1072,6 +1150,20 @@ Node* Parser::parseBlockStatement(uint32_t begin)
     accept(TokenKind::semicolon);
     group->range = rangeFrom(begin);
     return group;
+}
+
+// `unsafe { … }` (design §6.4 item 6): a statement group whose code may use raw memory.
+Node* Parser::parseUnsafeGroup(uint32_t begin)
+{
+    advance();
+    Node* statement = parseBlockStatement(begin);
+    if (statement->kind != NodeKind::statementGroup) {
+        diagnostics_.error(statement->range, "parse.unsafeBlockValue",
+                           "'unsafe { … }' is a statement group, not a block value; for a value write 'unsafe ( … )'");
+        return statement;
+    }
+    static_cast<StatementGroup*>(statement)->unsafe = true;
+    return statement;
 }
 
 Node* Parser::parseExpressionStatement(uint32_t begin)
@@ -1500,6 +1592,10 @@ Node* Parser::parsePrimary()
         return node;
     }
     case TokenKind::identifier: {
+        if (token.text == "unsafe" && at(TokenKind::leftParen, 1)) {
+            advance();
+            return parseAttributedExpr(begin, {}, true);
+        }
         advance();
         Identifier* identifier = make<Identifier>(begin);
         identifier->name = std::string(token.text);
@@ -1536,22 +1632,33 @@ Node* Parser::parsePrimary()
         return parseArrayLiteral();
     case TokenKind::attributeOpen: {
         std::vector<Attribute*> attributes = parseAttributes();
-        expect(TokenKind::leftParen, "'(' after expression attributes, as in '@[overflow: wrap] (a + b)'");
-        ValueRestorer<bool> caseMode(caseLabelMode_, false);
-        ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
-        ValueRestorer<bool> condition(conditionMode_, false);
-        ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
-        AttributedExpr* expression = make<AttributedExpr>(begin);
-        expression->attributes = std::move(attributes);
-        expression->expression = parseExpression();
-        expect(TokenKind::rightParen, "')'");
-        expression->range = rangeFrom(begin);
-        return expression;
+        bool unsafe = takeOldUnsafe(attributes);
+        if (atWord("unsafe") && at(TokenKind::leftParen, 1)) {
+            advance();
+            unsafe = true;
+        }
+        return parseAttributedExpr(begin, std::move(attributes), unsafe);
     }
     default:
         break;
     }
     failExpected("an expression");
+}
+
+Node* Parser::parseAttributedExpr(uint32_t begin, std::vector<Attribute*> attributes, bool unsafe)
+{
+    expect(TokenKind::leftParen, "'(' after expression attributes, as in '@[overflow: wrap] (a + b)'");
+    ValueRestorer<bool> caseMode(caseLabelMode_, false);
+    ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    AttributedExpr* expression = make<AttributedExpr>(begin);
+    expression->attributes = std::move(attributes);
+    expression->unsafe = unsafe;
+    expression->expression = parseExpression();
+    expect(TokenKind::rightParen, "')'");
+    expression->range = rangeFrom(begin);
+    return expression;
 }
 
 Node* Parser::parseNumber(bool negative, uint32_t begin)

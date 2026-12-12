@@ -65,7 +65,7 @@ program bitFields, 0.1.0
             check that: p.kind = 0 and p.length = 4095 and p.version = 9;
 
             # Through a pointer, as hardware registers are reached.
-            @[unsafe] {
+            unsafe {
                 q := f address;
                 q.mode := 1;
                 check that: q.ready = 5 and f.mode = 1;

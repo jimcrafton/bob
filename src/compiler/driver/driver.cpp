@@ -271,6 +271,9 @@ int Driver::runBobSource(const DriverOptions& options)
             diagnostics.warning(finding.range, finding.code, finding.message);
         }
     }
+    if (options.fix && diagnostics.errorCount() > 0) {
+        return applyFixIts(options, diagnostics, file);
+    }
     if (diagnostics.errorCount() > 0 || options.syntaxOnly || options.dumpTokens || options.dumpAst != AstDumpFormat::none) {
         return reportDiagnostics(diagnostics, file);
     }

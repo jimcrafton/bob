@@ -6,7 +6,7 @@ program pointers, 0.1.0
     record Node { value: int32; next: [pointer to: Node]?; }
 
     extends pointers {
-        @[static, unsafe] msg bump: p:[pointer to: int32] { p contents := p contents + 1; }
+        @[static] unsafe msg bump: p:[pointer to: int32] { p contents := p contents + 1; }
 
         # A slice is used in safe code: bounds-checked indexing and iteration.
         @[static] msg total: bytes:[slice of: uint8] -> int64 {
@@ -15,7 +15,7 @@ program pointers, 0.1.0
             return sum;
         }
 
-        @[static, unsafe] msg length: list:[pointer to: Node]? -> int32 {
+        @[static] unsafe msg length: list:[pointer to: Node]? -> int32 {
             n := 0;
             cursor := list;
             while cursor <> nil {
@@ -28,14 +28,14 @@ program pointers, 0.1.0
         @[static] msg main: args:array -> int32 {
             # Address of a local, load and store, passed to a message that doesn't keep it.
             x: int32 := 41;
-            @[unsafe] (self bump: x address);
+            unsafe (self bump: x address);
             check that: x = 42;
 
             # Fields through a pointer, also nested, without loading the whole record.
             r: Regs;
             f: Frame;
             f.data at: 3 put: 9;
-            @[unsafe] {
+            unsafe {
                 q := r address;
                 q.id := 7;
                 q.eoi := q.id + 1;
@@ -45,7 +45,7 @@ program pointers, 0.1.0
             check that: r.id = 7 and r.eoi = 8 and f.hdr.id = 5;
 
             # Reinterpret a record as bytes, then a bounds-checked slice over it.
-            bytes := @[unsafe] ((f address asPointer: uint8) slice: f meta size);
+            bytes := unsafe ((f address asPointer: uint8) slice: f meta size);
             check that: bytes count = 16 and (self total: bytes) = 14;
             check that: (bytes at: 11) = 9;
             bytes at: 12 put: 4;
@@ -54,7 +54,7 @@ program pointers, 0.1.0
             # Through an address and back; pointers compare by identity.
             same := false;
             nothing := false;
-            @[unsafe] {
+            unsafe {
                 q := r address;
                 address := q asUIntPtr;
                 back: pointer to: Regs := address asPointer;
@@ -70,7 +70,7 @@ program pointers, 0.1.0
 
             # advancedBy: counts elements.
             pair: array of: uint32 by: [0 to: 1];
-            @[unsafe] {
+            unsafe {
                 first: pointer to: uint32 := pair address asPointer;
                 (first advancedBy: 1) contents := 77;
             }
@@ -82,7 +82,7 @@ program pointers, 0.1.0
             b: Node;
             a: Node;
             count := 0;
-            @[unsafe] {
+            unsafe {
                 b.next := c address;
                 a.next := b address;
                 count := self length: a address;

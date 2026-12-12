@@ -927,7 +927,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         for (int n = 2; !selectors.insert(head + (taken == 0 ? "" : ":")).second; ++n) {
             head = selector + std::to_string(n);
         }
-        std::string declaration = "@[unsafe] msg " + head;
+        std::string declaration = "unsafe msg " + head;
         std::string prelude;
         std::vector<std::string> arguments = {"self"};
         bool ok = true;

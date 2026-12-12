@@ -25,7 +25,7 @@ program handleBases, 0.1.0
         }
 
         @[static] msg main: args:array -> int32 {
-            brush := @[unsafe] (HSOLID fromValue: 21);
+            brush := unsafe (HSOLID fromValue: 21);
             check that: (self bitsOf: brush) = 21;
             check that: (self bitsOf: nil) = 0;
             check that: HGDIOBJ none = nil;
@@ -38,7 +38,7 @@ program handleBases, 0.1.0
             # Calls through optional C function fields, and strings converted for C at the call.
             table := Table twice: { [n] n * 2 } measure: { [wide, narrow]
                 count: int64 := 0;
-                @[unsafe] {
+                unsafe {
                     wide ifNotNil: { [p]
                         while (p advancedBy: count) contents <> 0 {
                             count := count + 1;
@@ -54,7 +54,7 @@ program handleBases, 0.1.0
                 }
                 return count;
             } missing: nil;
-            @[unsafe] {
+            unsafe {
                 check that: (table.twice value: 21) = 42;
                 check that: (table.measure value: "héllo" value: "héllo") = 5006;
                 maybe: string? := nil;

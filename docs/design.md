@@ -45,7 +45,7 @@ Non-goals (for now)
 | Lexer/Parser | Hand-written recursive descent, ~5k lines | Keep the hand-written approach and rewrite it cleanly for the revised grammar |
 | Grammar | `program`/`lib`/`module` + version, `namespace`, `class`/`record`/`extends`, `public`/`private` scope blocks, `@[flags]`, `msg` declarations, `[T]` return types (now `-> T`, §3.6), `#` comments, `#{ }#` block comments, `:=` | Keep almost all of it (see §3) |
 | Keyword sends | `f add: 3 @num2: 5` | Drop the `@` and use Smalltalk-style keyword tokens (see §3.4) |
-| Entry point | `extends <program> { @[static] msg main: args:array -> int32 }` | Keep |
+| Entry point | `extends <program> { @[static] msg main: args:array -> int32 }` | Keep. **D6 (decided 2026-12-12, planned for phase 19):** written at unit level, `msg main: args:array -> int32 { … }`, without the wrapper or `@[static]` (§3.6) |
 | Runtime | C API (`Runtime_*`), no CRT, kernel32/user32/shell32 only, own `memset`/`memcpy`, `_fltused`, `/GS-`, custom entry point | Keep the strategy. Remove `<functional>`/`<string>` from the runtime (they drag in the CRT/STL). Add `__chkstk`, `memmove`, `memcmp` |
 | Type descriptors | `Runtime_TypeDescriptor` enum, duplicated in compiler and runtime | Generate one shared header for both sides |
 | Containers | Type-erased arrays/hashtables/dictionaries keyed by type descriptor | Keep type-erased runtime containers. The compiler infers element types and passes stride/type info (§4.5) |
@@ -220,6 +220,20 @@ extends Point {
   msg toString: t:int32 isFat:bool -> string    # compact form, still valid
   ```
   Parsing: after a keyword token in a message declaration, a second keyword token (`value:`) means "rename". A type name means "compact". Parameter names must be unique within a declaration.
+- **Parenthesised parameter bindings and one bracket rule (D7).** **[Decided 2026-12-12, the user's call; planned for phase 19, P19-05; replaces the two forms above]** Every part of a declaration is `label: ( binding )`:
+  ```
+  msg firstOver: (limit: int32) among: (values: array of: int32)   # selector firstOver:among:
+  msg toString: (t: int32) isFat: (bool)                           # (bool): the name is the label, isFat
+  msg at: (address: uint64) put: (value: uint64) width: (int64)
+  msg + (other: Point) -> Point
+  msg count := (n: int64)
+  ```
+  - **Outside the parentheses is the selector**, always; inside is the parameter, spelled like a local (`name: Type`), or just a type when the name is the label. A binding starts with `name:` and a type never does, so it's unambiguous. Before, the same `x:` was a label or a name depending on what followed (46 of the repository's 129 multi-part declarations rename, 83 are compact; SR §1.2).
+  - **The `)` ends the type**, so parameter types lose their brackets (`(values: array of: int32)`, not `values:[array of: int32]`; 49 declarations had them only for this; SR §1.3).
+  - **One bracket rule for types:** brackets group a type message inside another type, as an argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or before `?` (`[array of: int32]?`), and nowhere else. Fields, locals, results, parameters and aliases write a type bare; a plain name never needs them (`FileOpen?`, not `[FileOpen]?`).
+  - Call sites, block parameters (`{ [a: int32] … }`), block types and the Python bindings are unchanged.
+  - **Migration:** the old forms are migration errors with fix-its; the repository is converted from the diagnostics, and the interface writer and bobimport write the new form.
+  - **Rejected:** Objective-C's `at: (int64) i` (type before name, unlike every other declaration); always naming the parameter (`isFat: (isFat: bool)`); keeping the old form with better docs.
 - **Result type: `-> T`.** **[Decided and built 2026-11-29; replaces `[T]`]**
   ```
   msg size -> int32 { … }
@@ -237,6 +251,16 @@ extends Point {
   - **Why `->`.** It reads as "returns" in C++11 trailing return types, Rust, Swift, Python and TypeScript, and before that in ML and Haskell. bob has no `->` in expressions (pointer fields use `q.id`), so it can't be read as C's member access. In expressions `-` followed by `>` is never valid today, so the new token breaks nothing.
   - **Rejected:** `^T` (it's Smalltalk's return statement, and bob already has `return`); keeping `[T]` and only dropping the redundant outer pair (doesn't fix the block-type collision).
   - **Migration:** the old `[T]` result is `parse.oldResultType`, showing the new spelling. The old form still parses into the same tree, and the diagnostic carries its exact range, so a rewrite can be driven by the parser. The interface writer and bobimport write the new form, so `.bobi` files and generated modules follow on their own. On 2026-11-29 every `.bob` file in the repository was converted from the parser's diagnostics, and the bob code inside the C++ tests and the docs by a checked text rewrite. A few deliberate old spellings remain: the old-form parser tests, the history notes in this document and `grammar.md`, and the syntax review.
+- **Unit-level messages (D6).** **[Decided 2026-12-12, the user's call; planned for phase 19, P19-03]** A `msg` written directly at unit level (in a module, inside its `interface { }` or `implementation { }` section) is the unit's own message, class-side by nature, since there's no instance of a unit. This replaces the `extends <unit> { … }` wrapper and the compulsory `@[static]` on every program message (373 `@[static]` in the repository, most of them this case; SR §2).
+  - Reached as now: `self greet: x` inside the unit, `geometry quadrantOf: p` from outside. `self` stays required: every send has a visible receiver, and unit messages aren't free functions.
+  - They may sit anywhere among the unit's classes, records and constants. Namespaces still can't hold messages (`sema.invalidNamespace`). Attributes work as before (`@[extern: "C"]`, `@[noalloc]`, `@[compiletime]`, `unsafe msg`).
+  - `extends <unit> { … }` and `@[static]` on a unit-level message become migration errors with fix-its, and the repository is converted from the diagnostics; the interface writer and bobimport write the new form. `extends Platform`, `extends` of any type, and `@[static]` on a class's messages are unchanged (class-side messages are phase 24).
+  - **`main` is unchanged:** `msg main: args:array -> int32`, `msg main -> int32`, or the reflector form, always with its declared result and `return`. Rejected: an optional result defaulting to exit code 0, an exception to the "no result" rule (D16) that would save only a `return 0;`.
+- **A send with no declared result answers its receiver (D16).** **[Decided 2026-12-12, the user's call; planned for phase 19]** Everything returns something. `msg reset { … }` answers the object it was sent to, as in Smalltalk. A block without `return` (D4, §5.5) answers itself, because calling a block is a send of `value`/`value:` to it, so it's the same rule, not a second one.
+  - **The type comes from the call site:** the send's value has the receiver's static type, so `(shape moveBy: 3) area` works on a `Circle`, and `b value: 1` for a `b: { int32 }` has type `{ int32 }`. No "Self" type and no recursive block types are needed.
+  - **Free at run time:** the caller already holds the receiver, so the callee returns nothing and the caller uses its own reference (no retain or release).
+  - **Exceptions, which still answer nothing:** C imports and exports (`@[extern: "C"]`), `@[interrupt]` and `@[deferred]` messages, `init` and `destroy` (nothing sends them). `@[async]` messages still answer a `Task`, and `{ … } start` a bare `Task`.
+  - **To settle when building:** using the value of an in-place block (`ifTrue: { … }`) that has no `return` would mean building a block object only to hand it back, so it's a compile error; record messages answer the copy that was `self` until `@[mutating]` (phase 23) says otherwise. Without cascades (§3.4), chaining keyword sends needs parentheses, so the main gain is uniformity rather than chaining.
 - **Tuples (D1).** **[Decided 2026-12-11]** The type is already `[int32, string]` / `[count: int32, name: string]` (above).
   ```
   msg pos -> [int32, int32] { return [x, y]; }                  # unnamed: a tuple because one is expected
@@ -258,7 +282,7 @@ extends Point {
 Attributes can attach to declarations (module, class, record, message, field, variable), to a `{ }` statement block, or to a parenthesised expression `@[...] ( expr )`. Where several apply, the innermost wins.
 
 **[Decided and built 2026-11-29, P12-14, from the syntax review] One spelling.** The grammar still accepts stacked groups in any order. The canonical form is:
-- one group per declaration, in a fixed order: role, C interop, storage, layout, then checking switches (`@[static, unsafe]`);
+- one group per declaration, in a fixed order: role, C interop, storage, layout, then checking switches (`@[static, noalloc]`);
 - `if` / `while` conditions without wrapping parentheses.
 
 The order is the one interfaces are written in. `bobc --lint` reports departures and `--lint=fix` rewrites them; the order and codes are in `docs/tooling.md` "Lint". It's a lint, not a grammar rule, so existing code keeps compiling.
@@ -688,6 +712,12 @@ Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`seal
   - **`return` never unwinds the stack.** In an inlined block it leaves the message, since the block is the message's own code. **[Decided 2026-11-30, the user's call]** In any other block it leaves that block, like a C++ lambda or a Swift closure. `return x;` gives the block's result, so it must match the block's result type, and an inferred block's result is the common type of its returns and its last expression. This replaces "`return` only in inlined blocks" (`sema.returnInBlock`), which made an early exit from a loop inside a block need a flag.
     - **The trap it brings** is Swift's `forEach` one: `tree each: { [n] if n = target { return n; } }` written to leave the message only leaves one call of the block. A block with no result rejects `return n;` with a message saying `return` leaves the block, not the message. A bare `return;` there acts like `continue`.
     - **Rejected:** Smalltalk non-local return (needs unwinding, and means nothing once the creating message has returned); a separate keyword or label for leaving a block (Kotlin's `return@forEach`), which adds syntax for what the plain word does.
+  - **[Decided 2026-12-12, the user's call: D4, planned for phase 19, P19-01]** Every block is a function, inlined or not. This replaces the inlined exception above, which made `return` mean two things that the source didn't show (SR §1.1).
+    - **`return` in a block literal leaves that block** and goes back to whoever called it. That's true whether or not the compiler runs the block in place: inlining is an optimisation again and never changes meaning. A value goes further up only when each level returns it (`return Tasks run: { … return x; };`).
+    - **Statement bodies aren't blocks.** The braces of `if`, `while`, `for`, `case` entries, the `error` section and `defer` belong to the statement. `return` there leaves the message, as now. A block follows a selector (`ifTrue: { … }`); a body follows a keyword (`if x { … }`).
+    - **A block answers a value only through `return`.** The "last expression is the value" rule goes, with no exception for one-expression blocks: `{ [x] return x + n; }`. Messages already need `return`, and a block shouldn't get a hidden exception. A block without `return` answers its receiver (D16, §3.6).
+    - **Consequences:** `break` and `continue` in a block can't reach a loop outside it (use `for`); `fail` in any block is `sema.failInBlock`; `x := f ifFailed: { [e] return 2; }` sets `x` to 2 and no longer leaves the message (the migration makes that use an error once, so nothing changes silently).
+    - **Failures (closed 2026-12-12, the user's call).** The `error` section works like a C++ `catch`: `return x;` there swallows the failure and ends the message normally; `fail e;` passes the same failure on (rethrow); `fail other;` passes on a different one. Doing nothing is still `sema.unhandledFailure`, so passing a failure on is always written (`error { [e] fail e; }`, shorter with D10). An `ifFailed:` block's `return` gives the value to use instead and carries on. To leave the message from one particular call (`io.bob` returns 50, 51, 52), turn the failure into `nil` and test it: `more := … ifFailed: { [e] return nil; }; if more = nil { return 51; }`. No guard statement for now; a `guard … else`-style form is left to D8/D10, decided on the code after the D4 migration.
 - **[Built in phase 8] Escaping closures.**
   - Escape is **inferred**, not annotated: the escape analysis that places objects (§4.3a) treats a block literal like an allocation. This replaces the Swift-style `@[escaping]` planned above.
   - A block that stays in its frame keeps a stack environment with no allocation. Any other block is an ARC heap closure.
@@ -784,6 +814,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
      3. **Handling: one optional error block per message** (the user's idea; Eiffel's `rescue` clause is the precedent; written as the body's `error { [e] … }` section, decision 4).
         - A failure from any send in the body that isn't handled at the send goes there. The block **handles** it (its value becomes the message's result) or **passes it on** with `fail e` or `fail` with a converted error. So passing on is explicit, written once per message, and there's no `try`.
         - **`ifFailed: { [e] … }` on a single send** still works and comes first, for when one failure has an obvious fallback or needs converting. Today's `File … ifFailed:` is this form.
+          - **Spelling: `ifFailed { [e] … }`, no colon (decided 2026-12-12, D8.2, the user's call; provisional, to revisit once it has been used in practice).** The handler is a clause the parser attaches to the send in front of it, the same word as `defer ifFailed { }`, so it can never merge into a selector: `v := t wait: 10 seconds ifTimedOut: { return 0; } ifFailed { [e] return 9; };` is the message `wait:ifTimedOut:` plus a handler. The rule: a word with a colon is part of a message; a bare word directly before `{` is part of the language (`defer ifFailed {`, `unsafe {`). It binds where `ifFailed:` did, to the whole send before it; parentheses narrow it. The old `ifFailed:` is a migration error with a fix-it; the analyzer's suffix splitting and `sema.ifFailedSelector` go, and a selector ending in `ifFailed:` is ordinary again. Not chosen: hardening `ifFailed:` (fixes the compiler's ambiguity, not the reader's), `catch:` (suggests unwinding), `else:` (vague). **Revisit if** the colon/no-colon difference proves too easy to miss when reading or writing code.
         - **No unions for errors** (the user's decision). Everything that reaches the block has one type, so `e` is an ordinary value (`case e of` on an enum, fields of a record).
           - A body with sends that fail with different types is a compile error at the second one, pointing to `ifFailed:` to convert it there.
           - Object errors may share a base class or protocol, as mixed array literals do (`TimeoutError` and `RefusedError` reach the block as `NetworkError`). That's ordinary class typing, not a union.
@@ -895,7 +926,7 @@ Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a s
 
 ### 6.3 Safety rules
 - Bounds checks on all indexed access. The optimiser elides them when it can prove the index is in range.
-- No pointer arithmetic, raw pointers or reinterpretation outside `@[unsafe]` blocks/messages.
+- No pointer arithmetic, raw pointers or reinterpretation outside `unsafe` blocks/messages.
 - No use-after-free in safe code (ARC + no raw pointers).
 - Uninitialised reads are impossible (definite-initialisation analysis, or zero init).
 
@@ -906,7 +937,7 @@ Allocator: start on `HeapAlloc` (as scratch-lang does), then replace it with a s
 #### Freestanding hooks **[Decided 2026-11-28, built in phase 9f]**
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }   # nil → "out of memory" trap
+    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }      # nil → "out of memory" trap
     msg freePages: pages:[pointer to: uint8] count:uint64 { … }
     msg write: bytes:[slice of: uint8] stream:int32 { … }                    # traps' messages, leak reports
     msg halt: reason:int32 { … }                                              # after a trap
@@ -942,19 +973,19 @@ Sources: [Rust panic handler](https://doc.rust-lang.org/nomicon/panic-handler.ht
 The guiding requirement was **reliability first, then understandability**. The design came out of a survey of how other systems languages handle raw pointers (the comparison and sources are below).
 
 ```
-@[unsafe] msg acknowledgeInterrupt {
+unsafe msg acknowledgeInterrupt {
     apic: volatilePointer to: ApicRegs := 0xFEE00000 asPointer;  # traps if null or misaligned
     apic.eoi := 0;                       # exactly one 32-bit volatile store
 }
 
-@[unsafe] msg firstEntry: table:[pointer to: Table]? -> uint32 {
+unsafe msg firstEntry: table:[pointer to: Table]? -> uint32 {
     table ifNil: { return 0; };
     return table.entries contents;       # non-null inside, checked once
 }
 
 msg sum: frame:Frame -> uint32 {
-    raw: pointer to: uint8 := @[unsafe] (frame address asPointer);
-    bytes := @[unsafe] (raw slice: frame meta size);
+    raw: pointer to: uint8 := unsafe (frame address asPointer);
+    bytes := unsafe (raw slice: frame meta size);
     total: uint32 := 0;
     for b in bytes { total := total + b; }   # bounds-checked, outside unsafe
     return total;
@@ -969,7 +1000,8 @@ msg sum: frame:Frame -> uint32 {
    - Class instances and their fields have no `address`, since ARC could free them.
    - Fields of `@[packed]` records have no `address`, since the pointer would be unaligned.
 5. **Checked conversions.** `n asPointer` (integer to pointer) and `p asPointer` (reinterpret) take the target type from context, or from `asPointer: T`. They trap (`invalid pointer`) on address 0 or on misalignment for the target type. Converting to an optional pointer gives nil for 0. `p asUIntPtr` gives the address.
-6. **Small, visible unsafe regions.** `@[unsafe]` marks a message, a `{ }` block, a single statement or a parenthesised expression, never a whole module. Pointer values can be held and passed in ordinary code. Making one (`address`, `asPointer`, `slice:`) and using one (`contents`, `contents :=`, `p.x`, `advancedBy:`) needs `unsafe`.
+6. **Small, visible unsafe regions.** `unsafe` marks a message, a `{ }` group or a parenthesised expression, never a whole module (before phase 19, `@[unsafe]`, which could also mark a single statement). Pointer values can be held and passed in ordinary code. Making one (`address`, `asPointer`, `slice:`) and using one (`contents`, `contents :=`, `p.x`, `advancedBy:`) needs `unsafe`. Blocks written inside a region are inside it (built in phase 9), C-function-pointer blocks included.
+   - **`unsafe` becomes a contextual keyword (D5).** **[Decided 2026-12-12, the user's call; built 2026-12-12, P19-02: `parse.unsafeAttribute` with fix-its, applied by `bobc --fix` (which now also applies parse-level fix-its); the statement-level form went with the attribute]** `unsafe { … }`, `unsafe (expr)` and `unsafe msg …` (after any attribute group: `@[static] unsafe msg …`) replace `@[unsafe]`. It's a boundary that changes what code may do, not metadata, so it reads as a keyword, as in Rust, C# and Swift 6.2. It's a keyword only before `{`, `(` or `msg`, none of which is valid after a name today, so a variable, selector or program called `unsafe` still works. `@[unsafe]` becomes a migration error with a fix-it (like `sema.setterSyntax`), and the repository's uses are converted from the diagnostics. The redundant `@[unsafe] ( … )` wrappers inside the window procedures of `examples/win32/hello.bob` and `examples/direct2d/text.bob` go (SR §2 read them as evidence that blocks don't inherit the region; they always did).
 7. **Names that read well.** Load and store are `p contents` / `p contents := v` (a setter, phase 15), because `value` already means "run this block". Field access goes through the pointer, so it's `p.x`, not `(p contents).x`.
 8. **Records hold optional pointers.** Records start zero-filled, so a pointer field in a record (or a fixed-array element) must be `[pointer to: T]?`, as with `Class`. Class fields and locals can hold non-null pointers.
 
@@ -1015,7 +1047,7 @@ class Kernel {
     @[extern: "C", symbol: "qsort"] msg sort: base:[pointer to: int32] count:uintptr size:uintptr by:CompareFn;
 }
 
-@[unsafe] {
+unsafe {
     h := Kernel GetStdHandle: 4294967284u32;
     Kernel sort: buf count: n size: 4 by: { [a, b] a contents - b contents };   # captures nothing: a plain C function
 }
@@ -1028,7 +1060,7 @@ extends hello {
 **Decisions**
 1. **Imports are message declarations without a body**, like a protocol's required messages, so there's no new syntax. `@[extern: "C"]` makes the message class-side (a C function has no `self`). The C symbol is the first keyword; later keywords are bob labels only, and arguments are passed in order. `@[symbol: "…"]` names the symbol instead. Linking stays as §11.2 decided (import libraries, `.def` files), nothing in the source.
 2. **Exports are the same declaration with a body**: the message is also defined under its C name with the C ABI (UEFI's `efi_main` in 9f). bob code calls it like any message.
-3. **Every call to an imported C function needs `@[unsafe]`**, because the compiler can't check the declaration against the real function, and a mismatch is silent memory corruption. Safe APIs are bob wrappers.
+3. **Every call to an imported C function needs `unsafe`**, because the compiler can't check the declaration against the real function, and a mismatch is silent memory corruption. Safe APIs are bob wrappers.
 4. **Only C types cross** (`sema.notCType`): integers, reals, `bool` (C `_Bool`), `char`, enums, records of plain data (C layout), pointers, C functions, and optional pointers and C functions (nil is 0). Not classes, strings, containers, blocks, slices or other optionals; a slice is passed as `s pointer` and `s count`.
 5. **`cFunction { T… -> R }` is a C function pointer**: the block-type shape behind a word, so it can't be mistaken for an ARC closure. It's never null; `[cFunction { … }]?` is the nullable one. A record field or fixed-array element must be the optional one. A named cFunction type is an alias, like a named block type. It's called with `value:` inside `unsafe`.
 6. **A block literal that captures nothing becomes a cFunction** where one is expected (Swift's `@convention(c)`). Using a local, a parameter or `self` from around it is `sema.cFunctionCaptures`; it may use constants and send class-side messages. Code is never freed, so a callback C keeps can't dangle. Per-call state goes through the C API's context pointer. This answers §5.6's question about capture-free blocks.
@@ -1066,12 +1098,12 @@ extends hello {
 ```
 record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
-@[unsafe] msg put: c:uint8 on:Uart {
+unsafe msg put: c:uint8 on:Uart {
     while ((on.lineStatus contents) and 0x20) = 0 { Cpu pause; }   # one `in al, dx` per test
     on.data contents := c;                                         # one `out dx, al`
 }
 
-@[unsafe] msg enterKernel {
+unsafe msg enterKernel {
     Cpu disableInterrupts;
     Cpu loadIdt: idt address asUIntPtr limit: 4095;
     efer := Cpu readMsr: 0xC0000080;
@@ -1165,7 +1197,7 @@ Left out for now: `swapgs` and interrupts from user mode, IST stacks, saving the
    - **`@[spinLock]` fields** hold plain data only: numbers, enums, records, fixed arrays and optionals of them, nothing reference counted. The handler touches them, so they can't allocate.
      - `f use: { [v] … }` in normal code saves the flags, turns interrupts off, takes the spin word, runs, and restores everything on every exit. In a handler, interrupts are already off, so it only takes the spin word.
      - Only under `--profile=freestanding|uefi` (my call), because `cli` is privileged.
-     - Not `@[unsafe]` (my call): the compiler enforces the rules, so nothing is left to vouch for.
+     - Not `unsafe` (my call): the compiler enforces the rules, so nothing is left to vouch for.
      - It counts as protected for the inferred shareable rule (stage 6), ready for more processors.
    - **Deferred work, the DPC/`k_work` way:** `@[deferred] msg keysReady { … }` is an instance message with no parameters and no result.
      - Sending it, from a handler or anywhere, queues the object's preallocated work item. A second send before it runs does nothing, as with Windows DPCs and Zephyr work items. Details travel through `@[atomic]`/`@[spinLock]` fields, never through arguments, which would need slots that can fill up or be overwritten. This replaces §10.4 decision 6's argument-copying direction.
@@ -1471,6 +1503,8 @@ slots := Semaphore count: 4;                       # slots use: { … }
 **Decisions** (each one was taken with the user, one at a time)
 1. **Starting work: `{ … } start` → a `Task`; `t wait` → its result.** Not `fork`, which reads as Unix `fork()`; not `spawn`/`join`, which are jargon. `{ … } value` still runs a block in place, so the two can't be confused.
 2. **No function colouring.** There is no `await`. `@[async]` on a message makes a send start it and answer a `Task`; the caller decides when to `wait`. `wait` blocks the calling thread. Later the runtime can make `wait` inside a task suspend a lightweight task instead of an OS thread (as Go's goroutines and Java's virtual threads do) without any source change.
+   - **The send is marked: `async` (decided 2026-12-12, D8.1, the user's call).** A send of an `@[async]` message is written with the prefix word `async`: `first := async account withdraw: 20;`. Without it the send is an error with a fix-it that adds it; `async` before a plain send is an error too, so it never means "start this on the pool" (that is `{ … } start` or `pool start:`). It's a prefix because a postfix word would parse as a unary send to the last argument. It marks where the scheduling changes, so a reader can tell `withdraw:` (queued, answers a `Task`) from `deposit:` (runs now) without looking up the declaration. Sends to `self` that are queued (§10.4 item 6) take it too. If D10 brings a call-site prefix for failures, `async` goes outermost, since the failure belongs to the `wait`, not the send.
+   - **Why this isn't colouring.** Swift and Python split programs in two because the *waiting* side is marked and only allowed in an async function, so the colour spreads up through every caller's signature. `async` marks the *starting* side, as Go's `go f()` does. Two rules keep it that way: `async` at a send requires nothing of the enclosing message (no declared effect, nothing inherited by callers), and waiting is never marked (no `await`; `wait`, `wait:` and `wait:ifTimedOut:` stay ordinary messages that work anywhere).
 3. **Timeouts are values.** `wait: d` answers an optional; `wait: d ifTimedOut: { … }` takes the block's value. A timeout doesn't stop the task: it keeps running, and can be waited for again. `t isDone` polls. Cancelling is a separate, cooperative feature, to be designed later.
 4. **`Duration`** is a distinct `int64` of nanoseconds, made by unary messages on integers: `n nanoseconds`, `microseconds`, `milliseconds`, `seconds`. `d asNanoseconds` gets the number back. A bare number can't be passed as one by mistake.
 5. **Data-race freedom, inferred.** Only *shareable* things cross between tasks: values (numbers, strings, containers and records of shareable things, which are copy-on-write with atomic counts), `Task`s, `Duration`s, `@[shareable]` objects and, later, immutable objects. A started block may read captured variables (it gets a copy) but not assign them. Capturing or passing a mutable class instance is an error that says how to fix it. This is Swift 6's `Sendable` and Pony's guarantee, but without annotations.
@@ -1512,11 +1546,11 @@ slots := Semaphore count: 4;                       # slots use: { … }
      - **Direction for stage 6 (VMS-style):**
        - **Superseded by §6.8 decision 8** (2026-11-28): handlers belong to objects, and deferred work is a `@[deferred]` message with no arguments, queued at most once.
        - **The main answer is a deferred send,** like a VMS fork block, a Windows DPC or a Linux bottom half. An `@[async]` send from a handler would copy its arguments into a pre-reserved slot, push lock-free onto the object's queue and answer nothing. It runs once the interrupt has returned and the object is free. It needs something to drain the queue under the freestanding profile.
-       - **The fallback is holding the object with interrupts masked**, VMS `$SETAST`/IPL and `spin_lock_irqsave`, as the `@[unsafe]` `@[spinLock]` form. Not chosen: an ordinary base with checks only on overrides, which inherited messages would bypass (Java's `synchronized` pitfall).
+       - **The fallback is holding the object with interrupts masked**, VMS `$SETAST`/IPL and `spin_lock_irqsave`, as the `unsafe` `@[spinLock]` form. Not chosen: an ordinary base with checks only on overrides, which inherited messages would bypass (Java's `synchronized` pitfall).
 7. **Low-level primitives own what they protect and are used through blocks.** They are storage attributes, like `@[weak]`:
    - `@[atomic]` on integer, `bool` and pointer fields or captured locals. Reads are atomic loads and `:=` is an atomic store. `add:`, `compare:swap:` and `exchange:` read-modify-write. `x := x + 1` on one is an error pointing to `add:`.
    - `@[mutex]`: the field can be reached only inside `use: { [v] … }` or `waitUntil: { [v] cond } then: { [v] … }`. The lock is released on every exit, including `return` and `break`, and the block parameter can't escape. The condition variable is built in: the runtime re-checks the condition, so there are no lost wake-ups and no `if`-instead-of-`while` bugs.
-   - `@[spinLock]` is the kernel form: `@[unsafe]`, with the interrupt-handler rules.
+   - `@[spinLock]` is the kernel form: `unsafe`, with the interrupt-handler rules.
    - `Semaphore count: n` with `use:` (and `acquire`/`release`) is a class, because it guards a number of uses rather than data.
    - Not parameters, results or container elements, which would copy them. Share them inside an object.
    - **How such an object crosses [decided 2026-11-28]: inferred.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` is shareable, with no attribute. Its messages run on many tasks at once and take no turn; the fields can only be reached through atomic operations and `use:`. One plain field left makes passing the object to a task the usual `sema.notShareable`, naming the field. Not chosen: an explicit class attribute (`@[concurrent] class`), or allowing the fields only inside `@[shareable]` classes with turn-skipping messages.
@@ -1692,6 +1726,7 @@ use rpc := io.net.rpc;              # an alias:               rpc.Call
 - **Clashes.** After the code's own namespaces and the unit's top level, names chosen by `use … { … }` come first, then names opened by `use x;` together with imported modules' top-level names. Two different declarations at the same step are `sema.ambiguousName`, which shows the qualified spellings. So naming the one you want in a `use … { … }` list settles a clash.
 - **Names are distinct per namespace.** The same name can be declared in two namespaces of one unit. Symbols, reflection's `qualifiedName` and `Class named:` use the full path: `class.io.net.Socket`, `"io.net.Socket"`.
 - **Interfaces** write each exported declaration inside its namespace block, and every reference fully qualified (`io.net.Socket`).
+- **The rule, stated once (decided 2026-12-12, D8.3, the user's call):** `import` brings a module into the program; `use` only shortens names. `use` never loads anything, and `import` never opens a namespace. The rule goes at the top of the book's modules chapter and next to both productions in grammar.md. Two diagnostics point the other way: `use x;` where no import provides `x` adds "did you mean `import x`?", and `import x;` where `x` is one of the unit's own namespaces adds "namespaces are opened with `use`". Not chosen: renaming `use` to `open` (OCaml, F#), which would give "open" two unrelated meanings next to `@[open]` (D15) and collide with `File open:`.
 - **Rejected:** opening a namespace for one message or block (C++'s block-scoped `using`): lookup that changes from message to message makes it hard to tell where a name comes from, and it can be added later without breaking anything. Reusing `import` to open a namespace: one statement would both load a module and change lookup, and `import kernel.mm` would be ambiguous between a dotted module and a namespace. Open by default (option (b)), which is how imports work: the user preferred C++'s explicit opening.
 ### 11.6 Repository layout
 As built through phase 1 (build instructions: `docs/building.md`):

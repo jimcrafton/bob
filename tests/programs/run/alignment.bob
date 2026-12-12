@@ -27,7 +27,7 @@ program alignment, 0.1.0
             lineOk := false;
             offsetOk := false;
             nestedOk := false;
-            @[unsafe] {
+            unsafe {
                 pageOk := (buffer address asUIntPtr and 4095) = 0;
                 lineOk := (line address asUIntPtr and 63) = 0;
                 offsetOk := (s.b address asUIntPtr) - (s address asUIntPtr) = 16;

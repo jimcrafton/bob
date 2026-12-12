@@ -317,8 +317,8 @@ void Analyzer::noteCall(const Node* site, const MessageInfo* target)
         else if (unsafeDepth_ == 0) {
             error(site, "sema.unsafeRequired",
                   "'" + target->cSymbol +
-                      "' is a C function the compiler can't check against its real declaration, so calling it needs an unsafe region: mark "
-                      "the message, a '{ }' block or a parenthesised expression '@[unsafe]'");
+                      "' is a C function the compiler can't check against its real declaration, so calling it needs an unsafe region: "
+                      "'unsafe msg', 'unsafe { … }' or 'unsafe ( … )'");
         }
     }
     if (context_.message != nullptr) {

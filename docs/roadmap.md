@@ -18,7 +18,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 16 | `@[noalloc]` | NA §1; PC Part 4 | D2 | — |
 | 17 | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
 | 18 | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
-| 19 | Syntax revisions | SR §1, §2, §3 | D4–D8 | — |
+| 19 | Syntax revisions | SR §1, §2, §3 | D4–D8, D16 | — |
 | 20 | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
@@ -94,12 +94,13 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 19 — syntax revisions (gate: D4–D8)
 | ID | Task | Source |
 |---|---|---|
-| P19-01 | `return` lexical: one rule for every block (D4) | SR §1.1 |
-| P19-02 | Blocks inside an `@[unsafe]` region inherit it; `unsafe` as a keyword (D5) | SR §2 |
-| P19-03 | Unit-level `msg` and `main:`, so programs drop the `extends <program>` wrapper and most `@[static]` (D6) | SR §2 |
-| P19-04 | `case` as an expression | SR §3, §6 |
-| P19-05 | Parameter bindings and one bracket rule for types (D7) | SR §1.2, §1.3 |
-| P19-06 | Call-site mark for async sends; failure handler spelling; `import`/`use` rule in the docs (D8) | SR §1.4, §1.5, §1.7 |
+| P19-01 | Every block is a function (D4): `return` leaves the block, statement bodies leave the message, explicit `return` for a block's value; migrate `ifFailed: { return … }` uses | SR §1.1 |
+| P19-02 ✅ | **Done 2026-12-12.** `unsafe` as a contextual keyword (`unsafe { }`, `unsafe (expr)`, `unsafe msg`), `@[unsafe]` a migration error with a fix-it, repository converted; drop the redundant wrappers in the Win32 and Direct2D examples; a test for a C-function-pointer block inheriting the region (D5; inheritance itself built in phase 9) | SR §2 |
+| P19-03 | Unit-level `msg` (D6): programs and modules drop the `extends <unit>` wrapper and the compulsory `@[static]`; old spellings migration errors with fix-its; repository, interface writer and bobimport converted; `main` unchanged | SR §2 |
+| P19-04 | `case` as an expression (gate: D17) | SR §3, §6 |
+| P19-05 | Parenthesised parameter bindings `label: (name: Type)` / `label: (Type)` and one bracket rule for types (D7); old forms migration errors with fix-its; repository, interface writer and bobimport converted | SR §1.2, §1.3 |
+| P19-06 | Call-site mark for async sends (`async x foo`, missing or misplaced mark an error with a fix-it; repository converted); failure handler `ifFailed { }` without the colon (parser clause, `ifFailed:` a migration error with a fix-it, analyzer suffix splitting and `sema.ifFailedSelector` removed, repository converted); `import`/`use` rule in the docs plus "did you mean `import x`?" / "namespaces are opened with `use`" hints (D8) | SR §1.4, §1.5, §1.7 |
+| P19-07 | A send with no declared result answers its receiver, messages and blocks (D16) | design §3.6 |
 
 ### Phase 20 — errors
 | ID | Task |
@@ -198,11 +199,13 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | **Decided 2026-12-11** (user): brackets shaped like the type; named literals always a tuple, unnamed only where a tuple is expected (the context rule); destructuring `[x, y] := …` (also in `for`, `_` skips, labels checked in order); `.name` access, no `.0` for now; structural types, named → unnamed converts. Details in `design.md` §3.6 |
 | D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | **Decided 2026-12-11** (user): block parameters of `@[noalloc]` messages are pass-through (Swift `rethrows` style); stored blocks need `@[noalloc]` on the block type, named or inline; noalloc → plain converts, not the reverse. Details in `proposals.md` §1.9 |
 | D3 | `defer` + an error-only form, or `ensure:` | P18-04 | **Decided 2026-12-11** (user): `defer { … }` on every exit of its scope and `defer ifFailed { … }` (optional `[e]`) only on a failure exit, in reverse, before ARC releases locals; the body can't leave; scope-level, not message-level; no `ensure:`. Details in `design.md` §5.6 item 4, decision 6 |
-| D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | Discuss |
-| D5 | `unsafe` as a keyword; blocks inheriting the region | P19-02 | Inheritance yes |
-| D6 | Unit-level `msg` and `main:` | P19-03 | Discuss |
-| D7 | Parenthesised parameter bindings; one bracket rule for types | P19-05 | Discuss |
-| D8 | Async mark at the call site; failure handler spelling | P19-06 | Discuss |
+| D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | **Decided 2026-12-12** (user): every block is a function, inlined or not; `return` in a block literal leaves the block, in a statement body (`if`, `for`, `case`, `error`, `defer`) the message; a block answers a value only through `return` (no last-expression rule). Failures: the `error` section is a catch (`return x` swallows, `fail e` passes it on); one call's own exit is `ifFailed: { [e] return nil; }` then `if v = nil { return … }`; a guard statement is left to D8/D10. Details in `design.md` §5.5 |
+| D16 | What a send with no declared result answers | P19-07 | **Decided 2026-12-12** (user): its receiver, for messages and blocks alike (one rule; the type comes from the call site); C, interrupt, deferred, `init`, `destroy` still answer nothing. Details in `design.md` §3.6 |
+| D5 | `unsafe` as a keyword; blocks inheriting the region | P19-02 | **Decided 2026-12-12** (user): `unsafe` is a contextual keyword (before `{`, `(` or `msg`) replacing `@[unsafe]`, whose old spelling is a migration error with a fix-it; inheritance was already built (phase 9), and the examples' redundant wrappers go. Details in `design.md` §6.4 item 6 |
+| D6 | Unit-level `msg` and `main:` | P19-03 | **Decided 2026-12-12** (user): a `msg` at unit level is the unit's own (class-side) message, replacing `extends <unit>` and the compulsory `@[static]` (migration errors with fix-its); `self` stays required; `main` keeps its declared `-> int32` (no optional result). Details in `design.md` §3.6 |
+| D7 | Parenthesised parameter bindings; one bracket rule for types | P19-05 | **Decided 2026-12-12** (user): every declaration part is `label: (name: Type)` or `label: (Type)` (name = label); outside the parentheses is the selector; brackets only group a type message inside another type (as an argument or before `?`). Details in `design.md` §3.6 |
+| D8 | Async mark at the call site; failure handler spelling | P19-06 | **D8.1 decided 2026-12-12** (user): an `@[async]` send is written `async x foo` (prefix; missing it, or putting it on a plain send, is an error with a fix-it); not colouring, because nothing is required of the enclosing message and waiting is never marked. Details in `design.md` §10.4 decision 2. **D8.2 decided 2026-12-12, provisional** (user): the handler is `ifFailed { [e] … }`, no colon, a clause on the send like `defer ifFailed`; colon = message part, bare word before `{` = language form; revisit after use in practice. Details in `design.md` §5.6 item 4. **D8.3 decided 2026-12-12** (user): keep `import` and `use`; state the rule ("`import` brings a module in; `use` only shortens names") in §11.5a, the book and grammar.md, with two diagnostics pointing the other way; not `open` (clashes with D15). Details in `design.md` §11.5a |
+| D17 | `case` as an expression under D4: how an arm gives the expression its value, when `return` in a statement body leaves the message | P19-04 | Discuss (raised 2026-12-12 while planning phase 19) |
 | D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | Discuss |
 | D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | Discuss |
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | Discuss |

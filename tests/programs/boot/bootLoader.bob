@@ -128,7 +128,7 @@ program bootLoader, 0.1.0
     record EntrySlot { entry: [KernelEntry]?; }
 
     class Serial {
-        @[static, unsafe] msg put: b:uint8 {
+        @[static] unsafe msg put: b:uint8 {
             data: port of: uint8 := 0x3F8 asPort;
             lineStatus := data advancedBy: 5;
             while (lineStatus contents and 0x20) = 0 {
@@ -139,14 +139,14 @@ program bootLoader, 0.1.0
 
         @[static] msg send: text:string {
             for b in text bytes {
-                @[unsafe] (Serial put: b);
+                unsafe (Serial put: b);
             }
         }
     }
 
     # Little-endian fields of the kernel file, read a byte at a time (PE fields aren't all aligned).
     class Bytes {
-        @[static, unsafe] msg at: address:uint64 width:int64 -> uint64 {
+        @[static] unsafe msg at: address:uint64 width:int64 -> uint64 {
             value: uint64 := 0;
             for i in 0 to: width - 1 {
                 p: pointer to: uint8 := (address + i asUInt64) asPointer;
@@ -155,14 +155,14 @@ program bootLoader, 0.1.0
             return value;
         }
 
-        @[static, unsafe] msg at: address:uint64 put: value:uint64 width:int64 {
+        @[static] unsafe msg at: address:uint64 put: value:uint64 width:int64 {
             for i in 0 to: width - 1 {
                 p: pointer to: uint8 := (address + i asUInt64) asPointer;
                 p contents := ((value shr (i asUInt64 * 8)) and 0xFF) asUInt8;
             }
         }
 
-        @[static, unsafe] msg copy: count:uint64 from: source:uint64 to: target:uint64 {
+        @[static] unsafe msg copy: count:uint64 from: source:uint64 to: target:uint64 {
             for i in 0 to: count asInt64 - 1 {
                 s: pointer to: uint8 := (source + i asUInt64) asPointer;
                 t: pointer to: uint8 := (target + i asUInt64) asPointer;
@@ -170,7 +170,7 @@ program bootLoader, 0.1.0
             }
         }
 
-        @[static, unsafe] msg zero: count:uint64 at: target:uint64 {
+        @[static] unsafe msg zero: count:uint64 at: target:uint64 {
             for i in 0 to: count asInt64 - 1 {
                 t: pointer to: uint8 := (target + i asUInt64) asPointer;
                 t contents := 0;
@@ -179,7 +179,7 @@ program bootLoader, 0.1.0
     }
 
     extends Platform {
-        @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? {
+        unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? {
             next: pointer to: uint64 := loaderHeap asPointer;
             start := next contents;
             if start + count * pageSize > loaderHeap + loaderHeapPages * pageSize {
@@ -189,13 +189,13 @@ program bootLoader, 0.1.0
             return start asPointer;
         }
 
-        @[unsafe] msg write: bytes:[slice of: uint8] stream:int32 {
+        unsafe msg write: bytes:[slice of: uint8] stream:int32 {
             for b in bytes {
                 Serial put: b;
             }
         }
 
-        @[unsafe] msg halt: reason:int32 {
+        unsafe msg halt: reason:int32 {
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := reason asUInt32;
         }
@@ -205,7 +205,7 @@ program bootLoader, 0.1.0
         # Stops QEMU (isa-debug-exit) with `code`, after saying why. On real hardware the
         # port does nothing, and after ExitBootServices there's no firmware to return to,
         # so it never returns.
-        @[static, unsafe] msg abort: why:string code:uint32 -> uintptr {
+        @[static] unsafe msg abort: why:string code:uint32 -> uintptr {
             Serial send: "loader: " + why + "\n";
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := code;
@@ -215,7 +215,7 @@ program bootLoader, 0.1.0
             }
         }
 
-        @[static, unsafe] msg pages: count:uint64 at:uint64 using:[pointer to: BootServices] -> uint64 {
+        @[static] unsafe msg pages: count:uint64 at:uint64 using:[pointer to: BootServices] -> uint64 {
             found: uint64 := at;
             status: uint64 := 1;
             using.allocatePages ifNotNil: { [allocate]
@@ -224,7 +224,7 @@ program bootLoader, 0.1.0
             return status = 0 ifTrue: { found } ifFalse: { 0 };
         }
 
-        @[static, unsafe] msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] -> uint64 {
+        @[static] unsafe msg protocol: guid:Guid on:uint64 using:[pointer to: BootServices] -> uint64 {
             id := guid;
             found: uint64 := 0;
             status: uint64 := 1;
@@ -234,11 +234,11 @@ program bootLoader, 0.1.0
             return status = 0 ifTrue: { found } ifFalse: { 0 };
         }
 
-        @[static, unsafe] msg free: pages:uint64 count:uint64 using:[pointer to: BootServices] {
+        @[static] unsafe msg free: pages:uint64 count:uint64 using:[pointer to: BootServices] {
             using.freePages ifNotNil: { [release] release value: pages value: count; };
         }
 
-        @[static, unsafe] msg close: file:uint64 {
+        @[static] unsafe msg close: file:uint64 {
             handle: pointer to: FileProtocol := file asPointer;
             handle.close ifNotNil: { [close] close value: file; };
         }
@@ -246,7 +246,7 @@ program bootLoader, 0.1.0
         # Reads the whole file `name` from the root of the device the loader came from
         # into fresh pages: answers their address, and the size in `size`. Whatever it
         # opened is closed on every path.
-        @[static, unsafe] msg read: name:string from:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] -> uint64 {
+        @[static] unsafe msg read: name:string from:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] -> uint64 {
             fsAddress := self protocol: simpleFileSystemProtocol on: from using: using;
             if fsAddress = 0 {
                 fail LoadError noFileSystem;
@@ -274,7 +274,7 @@ program bootLoader, 0.1.0
 
         # Opens `name` in `directory` for reading. The name goes to the firmware as
         # nul-terminated UCS-2, in a page given back once the file is open.
-        @[static, unsafe] msg open: name:string from: directory:uint64 using:[pointer to: BootServices] -> uint64 {
+        @[static] unsafe msg open: name:string from: directory:uint64 using:[pointer to: BootServices] -> uint64 {
             if name bytes count >= (pageSize / 2) asInt64 {
                 fail LoadError notFound;
             }
@@ -302,7 +302,7 @@ program bootLoader, 0.1.0
         }
 
         # Reads all of the open `file` into fresh pages; they're given back if the read comes up short.
-        @[static, unsafe] msg readAll: file:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] -> uint64 {
+        @[static] unsafe msg readAll: file:uint64 using:[pointer to: BootServices] size:[pointer to: uint64] -> uint64 {
             handle: pointer to: FileProtocol := file asPointer;
             length: uint64 := 0;
             status: uint64 := 1;
@@ -339,7 +339,7 @@ program bootLoader, 0.1.0
 
         # Lays the PE image in `file` out in fresh pages and relocates it there: answers
         # its base (0 on failure) and the entry point and size in `entry` and `size`.
-        @[static, unsafe] msg load: file:uint64 using:[pointer to: BootServices] entry:[pointer to: uint64] size:[pointer to: uint64] -> uint64 {
+        @[static] unsafe msg load: file:uint64 using:[pointer to: BootServices] entry:[pointer to: uint64] size:[pointer to: uint64] -> uint64 {
             if (Bytes at: file width: 2) <> 0x5A4D {
                 return 0;
             }
@@ -404,15 +404,15 @@ program bootLoader, 0.1.0
 
         @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
             result: uintptr := 1;
-            @[unsafe] {
+            unsafe {
                 table.bootServices ifNotNil: { [boot] result := self start: image using: boot; };
             }
             return result;
         }
 
-        @[static, unsafe] msg start: image:uintptr using:[pointer to: BootServices] -> uintptr {
+        @[static] unsafe msg start: image:uintptr using:[pointer to: BootServices] -> uintptr {
             boot := using;
-            @[unsafe] {
+            unsafe {
                 # The loader's heap, so its strings have somewhere to live.
                 if (self pages: loaderHeapPages at: loaderHeap using: boot) <> loaderHeap {
                     return 1;

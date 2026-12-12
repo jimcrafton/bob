@@ -901,7 +901,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1580,7 +1580,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
@@ -2108,7 +2108,7 @@ void Analyzer::ensureChecked(MessageInfo* message)
     scopes_.clear();
     scopeOwners_.clear();
     overflow_.clear();
-    unsafeDepth_ = message->decl != nullptr && hasAttribute(message->decl, "unsafe") ? 1 : 0;
+    unsafeDepth_ = message->decl != nullptr && message->decl->unsafe ? 1 : 0;
 
     LookupScope scope(*this, message->origin);
     checkMessage(message);
@@ -2250,13 +2250,12 @@ void Analyzer::checkGroup(const Node* node)
     if (group == nullptr) {
         return;
     }
-    overflow_.push_back(overflowFrom(group, overflow(), {"overflow", "unsafe"}));
-    bool unsafe = hasAttribute(group, "unsafe");
-    unsafeDepth_ += unsafe ? 1 : 0;
+    overflow_.push_back(overflowFrom(group, overflow(), {"overflow"}));
+    unsafeDepth_ += group->unsafe ? 1 : 0;
     pushScope(&group->statements);
     checkStatements(group->statements);
     popScope();
-    unsafeDepth_ -= unsafe ? 1 : 0;
+    unsafeDepth_ -= group->unsafe ? 1 : 0;
     overflow_.pop_back();
 }
 
@@ -2266,8 +2265,7 @@ bool Analyzer::requireUnsafe(const Node* site, const std::string& what, const ch
         return true;
     }
     error(site, "sema.unsafeRequired",
-          what + " " + why + ", so it needs an unsafe region: mark the message, a '{ }' block or a parenthesised "
-                 "expression '@[unsafe]'");
+          what + " " + why + ", so it needs an unsafe region: 'unsafe msg', 'unsafe { … }' or 'unsafe ( … )'");
     return false;
 }
 
@@ -2282,20 +2280,8 @@ void Analyzer::checkCondition(const Node* condition, const char* statement)
 
 void Analyzer::checkStatement(const Node* statement)
 {
-    if (statement->kind != NodeKind::statementGroup && unsafeStatement_ != statement && hasAttribute(statement, "unsafe")) {
-        const Node* saved = unsafeStatement_;
-        unsafeStatement_ = statement;
-        ++unsafeDepth_;
-        checkStatement(statement);
-        --unsafeDepth_;
-        unsafeStatement_ = saved;
-        return;
-    }
     if (statement->kind != NodeKind::statementGroup) {
         for (const Attribute* attribute : statement->attributes) {
-            if (attribute->name == "unsafe" && attribute->value == nullptr) {
-                continue;
-            }
             bool placement = (attribute->name == "stack" || attribute->name == "heap") && attribute->value == nullptr;
             bool declaration = statement->kind == NodeKind::variableDecl ||
                                (statement->kind == NodeKind::assignment && nodeCast<Identifier>(static_cast<const Assignment*>(statement)->target) != nullptr);
@@ -3098,11 +3084,10 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
             type = checkCompileTimeExpression(attributed, expected);
             break;
         }
-        overflow_.push_back(overflowFrom(attributed, overflow(), {"overflow", "unsafe"}));
-        bool unsafe = hasAttribute(attributed, "unsafe");
-        unsafeDepth_ += unsafe ? 1 : 0;
+        overflow_.push_back(overflowFrom(attributed, overflow(), {"overflow"}));
+        unsafeDepth_ += attributed->unsafe ? 1 : 0;
         type = check(attributed->expression, expected);
-        unsafeDepth_ -= unsafe ? 1 : 0;
+        unsafeDepth_ -= attributed->unsafe ? 1 : 0;
         overflow_.pop_back();
         break;
     }
@@ -4010,11 +3995,7 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
         return types_.voidType();
     }
     bool wantsValue = hasExpectation && expected != nullptr && expected != types_.voidType();
-    // `{ [q] @[unsafe] (…) }`: the attribute is on the statement, which isn't checked as one.
-    bool unsafe = hasAttribute(last, "unsafe");
-    unsafeDepth_ += unsafe ? 1 : 0;
     const Type* type = check(last->expression, wantsValue || isValueType(expected) ? expected : nullptr);
-    unsafeDepth_ -= unsafe ? 1 : 0;
     if (wantsValue) {
         requireAssignable(last->expression, type, expected, "produce");
         return expected;
@@ -4151,8 +4132,8 @@ const Type* Analyzer::checkCFunctionInvoke(const Node* send, const Type* cFuncti
     }
     if (unsafeDepth_ == 0) {
         error(send, "sema.unsafeRequired",
-              "a C function pointer may point anywhere, so calling it needs an unsafe region: mark the message, a '{ }' block or a "
-              "parenthesised expression '@[unsafe]'");
+              "a C function pointer may point anywhere, so calling it needs an unsafe region: 'unsafe msg', 'unsafe { … }' or "
+              "'unsafe ( … )'");
     }
     addSend(send, SendKind::cFunctionInvoke, "value", cFunction, cFunction->result);
     return cFunction->result;

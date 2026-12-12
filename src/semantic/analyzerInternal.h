@@ -484,12 +484,11 @@ private:
     void applyNoalloc(MessageInfo* message, const MessageDecl* decl, bool byDefault);
     // Overrides and protocol implementations of a @[noalloc] message are @[noalloc] too.
     void inheritNoalloc(ClassInfo* info);
-    // Inside `@[unsafe]` (a message, a `{ }` group or a parenthesised expression) when > 0.
+    // Inside `unsafe` (a message, a `{ }` group or a parenthesised expression) when > 0.
     int unsafeDepth_ = 0;
     // The field access an assignment writes (and, in `u.a.b := v`, each one under it): a
     // @[union]'s field may be written there without unsafe, since nothing is read.
     const Node* unionWriteTarget_ = nullptr;
-    const Node* unsafeStatement_ = nullptr;
     // Raw pointer operations need an unsafe region (design §6.5); false (with an error) outside one.
     bool requireUnsafe(const Node* site, const std::string& what, const char* why = "works with raw memory");
     // I/O port and `Cpu` messages (analyzerHardware.cpp); null when the send isn't one.

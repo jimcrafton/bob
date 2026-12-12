@@ -346,9 +346,9 @@ An attribute is a note to the compiler, written before what it applies to:
 @[constant] LIMIT := 100;
 @[overflow: wrap] { hash := hash * 31 + b; }
 ```
-They attach to units, declarations, statements, statement groups, and parenthesised expressions. When several apply, the innermost wins. Several go in one group, in a canonical order (`@[static, unsafe]`), which `bobc --lint` checks and `--lint=fix` applies.
+They attach to units, declarations, statements, statement groups, and parenthesised expressions. When several apply, the innermost wins. Several go in one group, in a canonical order (`@[static, noalloc]`), which `bobc --lint` checks and `--lint=fix` applies.
 
-The ones you'll meet first: `static` (a class-side message), `constant`, `protocol`, `unsafe`, `overflow:`, `weak`, `reflect:`, `extern: "C"`, `async` and `shareable`. Appendix C lists them all.
+The ones you'll meet first: `static` (a class-side message), `constant`, `protocol`, `overflow:`, `weak`, `reflect:`, `extern: "C"`, `async` and `shareable`. Appendix C lists them all.
 
 ---
 
@@ -854,7 +854,7 @@ record Flags {
     @[bits: 7] count: uint32;      # bits 3-9
 }
 ```
-Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `@[unsafe]`. Bit-fields follow MSVC's layout, and writing one changes only its bits.
+Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `unsafe`. Bit-fields follow MSVC's layout, and writing one changes only its bits.
 
 ### Does bob have SIMD vectors?
 Yes, four types of real lanes, written as values with ordinary operators instead of intrinsics:
@@ -1222,9 +1222,9 @@ In bob that almost always means a reference cycle you need to break with `@[weak
 bob's runtime has its own allocator, not the C runtime's `malloc`. It gives each thread its own heap with no locking, sorts blocks into size classes, returns empty memory to the OS, and counts what's live for the leak report. **Every block is zeroed** before it's handed out. That's a deliberate safety measure, and it's why a new object or container never holds stale data. On a freestanding system the same allocator takes its pages from your `Platform` hooks (Part 15).
 
 ### Can I use raw pointers? What are slices?
-Yes, inside `@[unsafe]` code:
+Yes, inside `unsafe` code:
 ```
-@[unsafe] {
+unsafe {
     p: pointer to: uint32 := counter address;
     p contents := 5;
     q := p advancedBy: 1;
@@ -1511,7 +1511,7 @@ Ordinary objects, blocks and pointers aren't. The error says which part of a val
 ```
 error: … its field 'cache' can't be shared: … [sema.notShareable]
 ```
-There are no mutable globals, so nothing else can reach two tasks at once. Code inside `@[unsafe]` is outside the check.
+There are no mutable globals, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
 
 ### What about mutexes and condition variables?
 They're fields, so data and its lock can't be separated:
@@ -1634,7 +1634,7 @@ The parameter carries nothing at run time; declaring it is the permission. A mod
 ## Part 14: Safety and `unsafe`
 
 ### What does safe bob code guarantee?
-Code outside `@[unsafe]` can't corrupt memory, and the rules behind that are each covered somewhere in this book. Collected:
+Code outside `unsafe` can't corrupt memory, and the rules behind that are each covered somewhere in this book. Collected:
 - **No null.** A reference, pointer or handle is never nil unless its type is optional, and an optional must be tested or unwrapped before use (Part 7). A pointer the program makes from a number is checked: `asPointer` traps on zero or misalignment.
 - **No uninitialised memory.** Every variable starts with a value; new objects and every heap block are zeroed (Part 9). A type with no zero value (an object, a block, a pointer) must be given one.
 - **Bounds.** Arrays, slices, strings' `bytes at:` and vector lanes are checked. A fixed array indexed by its own range needs no check.
@@ -1644,8 +1644,8 @@ Code outside `@[unsafe]` can't corrupt memory, and the rules behind that are eac
 
 A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
 
-### What does `@[unsafe]` unlock?
-`@[unsafe]` goes on a message, a `{ }` block, a statement or a parenthesised expression, and blocks inside it count too. There's no unsafe module. Inside it, and only there, you can:
+### What does `unsafe` unlock?
+`unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[static] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
 - make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
 - make a slice from a pointer (`slice:`); using a slice is safe;
 - read a field of a `@[union]` record (writing one is safe);
@@ -1679,7 +1679,7 @@ Declare the C function as a message without a body:
     extends io {
         @[extern: "C"] msg GetSystemMetrics: index:int32 -> int32;
         …
-        width := @[unsafe] (self GetSystemMetrics: 0);
+        width := unsafe (self GetSystemMetrics: 0);
     }
 }
 ```
@@ -1720,7 +1720,7 @@ type ID2D1SolidColorBrush
 ```
 What bobimport makes of it (`bobimport.md`):
 - **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. Each COM interface is such a handle, inheriting its base interface down to `IUnknown`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
-- **One `@[unsafe]` message per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object and **fails with the `HRESULT`**. Other methods answer what C does. Each interface also gets `@[static] msg iid -> GUID`.
+- **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object and **fails with the `HRESULT`**. Other methods answer what C does. Each interface also gets `@[static] msg iid -> GUID`.
 - **No reference counting.** bob doesn't count COM objects; you send `release` yourself, as C does.
 
 ```
@@ -1766,7 +1766,7 @@ So treat a DLL's interface like a C++ library's ABI: bump the DLL's version when
 A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
+    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
     msg freePages: pages:[pointer to: uint8] count:uint64 { … }
     msg write: bytes:[slice of: uint8] stream:int32 { … }
     msg halt: reason:int32 { … }
@@ -1791,8 +1791,8 @@ Ports are typed values, and instructions are messages to `Cpu`:
 ```
 record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
-com1 := @[unsafe] (self uartAt: 0x3F8);
-@[unsafe] {
+com1 := unsafe (self uartAt: 0x3F8);
+unsafe {
     com1.data contents := 65;               # out
     status := com1.lineStatus contents;     # in
     Cpu disableInterrupts;
@@ -1811,7 +1811,7 @@ class Timer {
         @[atomic] ticks: uint64 := 0;
         @[spinLock] last: Ticks;
     }
-    @[interrupt, unsafe] msg fire: frame:[pointer to: InterruptFrame] {
+    @[interrupt] unsafe msg fire: frame:[pointer to: InterruptFrame] {
         ticks add: 1;
         last use: { [t] t.count := t.count + 1; };
         self report;                            # deferred: runs later, outside the interrupt
@@ -1869,7 +1869,7 @@ errs.bob:5:13: error: 'n' is a parameter and can't be assigned [sema.assignToRea
 The code's prefix says which stage found it: `lex.` (characters), `parse.` (grammar), `sema.` (meaning and types), `compiletime.` (code run while compiling) and `lint.` (style). Messages try to say what to write instead, and errors from an old spelling show the new one (`parse.oldResultType`). Appendix B lists the common codes.
 
 ### Is there a linter?
-`bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, unsafe]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
+`bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
 The compiler's front end is two libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser) and `bobSemantic` (the analyzer and its model of types, names and sends). Formatters, linters, language servers and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
@@ -1932,7 +1932,8 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
-| `sema.unsafeRequired` | the operation needs an `@[unsafe]` region |
+| `sema.unsafeRequired` | the operation needs an `unsafe` region |
+| `parse.unsafeAttribute` | the old `@[unsafe]` spelling; `bobc --fix` moves it to the keyword |
 | `sema.pointerEscapes`, `sema.stackEscape` | a pointer or `@[stack]` object outlives its frame |
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
@@ -2003,7 +2004,8 @@ In canonical order (the order `--lint=fix` writes them):
 | `reflect: level` | class, unit | reflection level | 13 |
 | `overflow: trap \| wrap \| saturate` | unit, message, group, expression | arithmetic overflow mode | 4 |
 | `contracts: on \| off` | unit, class, message | plain `pre`/`post` checks | 6 |
-| `unsafe` | message, block, statement, expression | allows pointers, C calls, privileged instructions | 14 |
+
+`unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
 `keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame` and `interface` are written by the compiler into interface files; you don't write them.
 
@@ -2030,7 +2032,7 @@ In canonical order (the order `--lint=fix` writes them):
 - `string` is UTF-8 and has no `length`: choose `bytes`, `codepoints` or `graphemes`.
 - No exceptions: failing messages are checked at compile time, like `std::expected` that you can't ignore.
 - No headers and no preprocessor: modules export an interface, generated by the compiler.
-- Pointers, C calls and casts exist, inside `@[unsafe]`. Layout is controllable (`@[packed]`, `@[align:]`, `@[union]`, `@[bits:]`).
+- Pointers, C calls and casts exist, inside `unsafe`. Layout is controllable (`@[packed]`, `@[align:]`, `@[union]`, `@[bits:]`).
 - No templates. Containers are generic and inferred; block parameters are inferred from use.
 
 ### F. bob for Swift and Objective-C programmers

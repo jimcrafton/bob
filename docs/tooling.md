@@ -88,6 +88,8 @@ JSON node:
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |
 | `parse.oldResultType` | the pre-2026-11-29 `[T]` result; the message gives the `-> T` spelling |
+| `parse.unsafeAttribute` | the pre-phase-19 `@[unsafe]`; fix-its move it to the `unsafe` keyword (grammar.md § `unsafe`) |
+| `parse.unsafeBlockValue` | `unsafe { … }` used as a block value; write `unsafe ( … )` |
 | `parse.invalidPattern` | an array or tuple literal before `:=` that isn't a pattern of names (`[a, 1] := t`) |
 | `parse.unnamedTupleElement` | an element without a label in a named tuple literal (`[count: 1, 2]`) |
 | `parse.deferBody` | `defer` without a braced body |
@@ -105,7 +107,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 
 | Code | Finding | Fix |
 |---|---|---|
-| `lint.attributeGroups` | a declaration, statement or expression with several `@[…]` groups | one group, in the canonical order: `@[unsafe] @[static]` → `@[static, unsafe]` |
+| `lint.attributeGroups` | a declaration, statement or expression with several `@[…]` groups | one group, in the canonical order: `@[noalloc] @[static]` → `@[static, noalloc]` |
 | `lint.attributeOrder` | one group out of order | the canonical order: `@[async, static]` → `@[static, async]` |
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
@@ -114,7 +116,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
-5. checking and compiling: `keeps fails abiFails contract contractFrame reflect overflow contracts unsafe`.
+5. checking and compiling: `keeps fails abiFails contract contractFrame reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
 
 Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 

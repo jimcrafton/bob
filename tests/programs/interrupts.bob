@@ -14,12 +14,12 @@ program interrupts, 0.1.0
             return (half * 4.0) asUInt64;
         }
 
-        @[static, interrupt: 14, unsafe] msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 {
+        @[static, interrupt: 14] unsafe msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 {
             sane := frame.cs <> 0 and frame.ss <> 0 and frame.rsp <> 0 and frame.rip <> 0;
             Asm bobTestNote: (sane ifTrue: { errorCode } ifFalse: { 0 });
         }
 
-        @[static, interrupt, unsafe] msg timer: frame:[pointer to: InterruptFrame] {
+        @[static, interrupt] unsafe msg timer: frame:[pointer to: InterruptFrame] {
             Asm bobTestNote: (Kernel scaled: 21);
         }
     }
@@ -27,7 +27,7 @@ program interrupts, 0.1.0
     extends interrupts {
         @[static] msg main: args:array -> int32 {
             failures := 0;
-            @[unsafe] {
+            unsafe {
                 kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "pageFault") errorCode: 5 withErrorCode: 1;
                 failures := failures + ((kept = 0 and Asm bobTestNoted = 5) ifTrue: { 0 } ifFalse: { 1 });
                 kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "timer") errorCode: 0 withErrorCode: 0;

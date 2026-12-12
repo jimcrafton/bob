@@ -247,7 +247,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     ASSERT_EQ(build("win32.bob", output), 0) << output << result.moduleSource;
     EXPECT_TRUE(llvm::sys::fs::exists(path("user32.lib")));
     write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array -> int32 {\n"
-                        "            @[unsafe] {\n"
+                        "            unsafe {\n"
                         "                width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
                         "                process := Kernel32 GetCurrentProcessId;\n"
                         "                ticks := Kernel32 GetTickCount64;\n"
@@ -368,9 +368,9 @@ TEST_F(Import, MetadataBindsComInterfaces)
     EXPECT_TRUE(has(text, "@[static] msg iid -> GUID { return GUID data1: 0 data2: 0 data3: 0 data4: 192 data5: 1174405120; }")) << text;
     // A struct answer comes back through a pointer after `this`, as MSVC's member ABI has it.
     EXPECT_TRUE(has(text, "getColor: [cFunction { ID2D1SolidColorBrush, [pointer to: D2D1_COLOR_F]? -> [pointer to: D2D1_COLOR_F]? }]?;")) << text;
-    EXPECT_TRUE(has(text, "@[unsafe] msg getColor -> D2D1_COLOR_F {")) << text;
+    EXPECT_TRUE(has(text, "unsafe msg getColor -> D2D1_COLOR_F {")) << text;
     // A const struct pointer is taken by value; the object C hands back is the answer.
-    EXPECT_TRUE(has(text, "@[unsafe] msg setColor: color:D2D1_COLOR_F {")) << text;
+    EXPECT_TRUE(has(text, "unsafe msg setColor: color:D2D1_COLOR_F {")) << text;
     EXPECT_TRUE(has(text, "@[constant] D2D1_FACTORY_TYPE_MULTI_THREADED := 1;")) << text;
     EXPECT_TRUE(has(text, "@[links: \"gdi32, kernel32, d2d1\"]")) << text;
     // C's HMODULE and HINSTANCE are one type and name each other: the second bound is an alias.

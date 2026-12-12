@@ -5,7 +5,7 @@ program hardware, 0.1.0
     record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
     extends hardware {
-        @[static, unsafe] msg uartAt: base:uint16 -> Uart {
+        @[static] unsafe msg uartAt: base:uint16 -> Uart {
             data: port of: uint8 := base asPort;
             return Uart data: data lineStatus: (data advancedBy: 5);
         }
@@ -13,11 +13,11 @@ program hardware, 0.1.0
         @[static] msg main: args:array -> int32 {
             empty: Uart;
             check that: empty.data asUInt16 = 0;
-            com1 := @[unsafe] (self uartAt: 0x3F8);
+            com1 := unsafe (self uartAt: 0x3F8);
             check that: com1.data asUInt16 = 0x3F8 and com1.lineStatus asUInt16 = 0x3FD;
-            wide: port of: uint32 := @[unsafe] (com1.data asPort);
+            wide: port of: uint32 := unsafe (com1.data asPort);
             check that: wide asUInt16 = 0x3F8;
-            narrow := @[unsafe] (0x80 asPort: uint16);
+            narrow := unsafe (0x80 asPort: uint16);
             check that: narrow asUInt16 = 128;
 
             # cpuid, timestamp and pause work in user mode too, so they need no unsafe region.

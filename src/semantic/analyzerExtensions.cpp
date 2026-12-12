@@ -169,7 +169,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->extension = extension;
     message->isInstance = !isStatic;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin

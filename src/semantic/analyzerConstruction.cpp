@@ -35,7 +35,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "unsafe", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -85,7 +85,7 @@ MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, 
     message->owner = info;
     message->isInstance = true;
     message->isDestroy = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "unsafe", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);

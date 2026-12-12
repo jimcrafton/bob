@@ -1,5 +1,7 @@
 #include "syntaxTestSupport.h"
 
+#include "lint/lint.h"
+
 #include <gtest/gtest.h>
 
 using bobTest::dumpFirstItem;
@@ -92,6 +94,55 @@ TEST(Parser, BlockTypeParametersMayBeBracketed)
     std::string dump = expectClean("f: { [pointer to: uint8]?, int32 -> { int32 -> int32 } };");
     EXPECT_NE(dump.find("param: Optional\n      inner: TypeMessage selector=to:"), std::string::npos) << dump;
     EXPECT_NE(dump.find("result: BlockType\n      param: Type name=int32\n      result: Type name=int32"), std::string::npos) << dump;
+}
+
+TEST(Parser, UnsafeIsAContextualKeyword)
+{
+    std::string group = expectClean("unsafe { x := p contents; }");
+    EXPECT_NE(group.find("Group unsafe=true"), std::string::npos) << group;
+    std::string value = expectClean("x := unsafe (p contents);");
+    EXPECT_NE(value.find("AttributedExpr unsafe=true"), std::string::npos) << value;
+    std::string both = expectClean("x := @[overflow: wrap] unsafe (a + b);");
+    EXPECT_NE(both.find("AttributedExpr unsafe=true"), std::string::npos) << both;
+    EXPECT_NE(both.find("overflow"), std::string::npos) << both;
+    std::string wrapped = expectClean("@[overflow: wrap] unsafe { x := a + b; }");
+    EXPECT_NE(wrapped.find("Group unsafe=true"), std::string::npos) << wrapped;
+
+    // Anywhere else it's an ordinary name.
+    std::string name = expectClean("unsafe := w unsafe + 1;");
+    EXPECT_EQ(name.find("unsafe=true"), std::string::npos) << name;
+
+    auto parsed = parse("{ class C {\n@[static] unsafe msg go { }\nunsafe msg unsafe { }\nmsg plain { }\nprivate { unsafe msg hidden { } }\n} }\n");
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
+    EXPECT_NE(dump.find("selector=go kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("selector=unsafe kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("selector=hidden kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_EQ(dump.find("selector=plain kind=unary unsafe=true"), std::string::npos) << dump;
+}
+
+TEST(Parser, OldUnsafeAttributeIsAMigrationErrorWithAFix)
+{
+    const std::string source = "{ class C {\n@[static, unsafe] msg go { @[unsafe] { }\nx := @[unsafe] (y); }\n@[unsafe] @[static] msg two { }\n"
+                               "@[unsafe, static] msg three { }\n} }\n";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t reported = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.unsafeAttribute");
+        ++reported;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(reported, 5u);
+    EXPECT_EQ(bob::lint::applyEdits(source, edits),
+              "{ class C {\n@[static] unsafe msg go { unsafe { }\nx := unsafe (y); }\n@[static] unsafe msg two { }\n"
+              "@[static] unsafe msg three { }\n} }\n");
+    // The construct is still treated as unsafe, so the old spelling causes no other errors.
+    std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
+    EXPECT_NE(dump.find("selector=two kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("Group unsafe=true"), std::string::npos) << dump;
 }
 
 TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)

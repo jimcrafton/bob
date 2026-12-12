@@ -15,7 +15,7 @@ program boundInterrupts, 0.1.0
         private { @[atomic] sawFrame: bool := false; }
 
         # The stub passes the bound Device as self.
-        @[interrupt, unsafe] msg irq: frame:[pointer to: InterruptFrame] {
+        @[interrupt] unsafe msg irq: frame:[pointer to: InterruptFrame] {
             ticks add: 1;
             self note: frame.rip;
         }
@@ -36,7 +36,7 @@ program boundInterrupts, 0.1.0
         @[static] msg main: args:array -> int32 {
             failures := 0;
             device: Device;
-            @[unsafe] {
+            unsafe {
                 entry := device interruptEntry: "irq";
                 again := device interruptEntry: "irq";
                 kept := 0i64;
