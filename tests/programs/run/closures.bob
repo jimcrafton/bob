@@ -90,7 +90,7 @@ program closures, 0.1.0
             scale := 4;
             check that: (button press: 7) = 28;
             check that: button hover = -1;
-            button onHover: { scale + 100 };
+            button onHover := { scale + 100 };
             check that: button hover = 104;
 
             # each pass of the loop declares a new `x`

@@ -10,7 +10,7 @@ program weakRefs, 0.1.0
             children: array of: TreeNode;
         }
         msg add: child:TreeNode {
-            child parent: self;
+            child parent := self;
             children add: child;
         }
         msg parentName -> string {
@@ -32,7 +32,7 @@ program weakRefs, 0.1.0
         msg wire {
             @[weak] me := self;
             onPress := {
-                me ifNil: { -1 } ifNotNil: { [b] b clicks: b clicks + 1; b clicks }
+                me ifNil: { -1 } ifNotNil: { [b] b clicks := b clicks + 1; b clicks }
             };
         }
         msg press -> int32 {

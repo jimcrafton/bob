@@ -134,7 +134,7 @@ program bootLoader, 0.1.0
             while (lineStatus contents and 0x20) = 0 {
                 Cpu pause;
             }
-            data contents: b;
+            data contents := b;
         }
 
         @[static] msg send: text:string {
@@ -158,7 +158,7 @@ program bootLoader, 0.1.0
         @[static, unsafe] msg at: address:uint64 put: value:uint64 width:int64 {
             for i in 0 to: width - 1 {
                 p: pointer to: uint8 := (address + i asUInt64) asPointer;
-                p contents: ((value shr (i asUInt64 * 8)) and 0xFF) asUInt8;
+                p contents := ((value shr (i asUInt64 * 8)) and 0xFF) asUInt8;
             }
         }
 
@@ -166,14 +166,14 @@ program bootLoader, 0.1.0
             for i in 0 to: count asInt64 - 1 {
                 s: pointer to: uint8 := (source + i asUInt64) asPointer;
                 t: pointer to: uint8 := (target + i asUInt64) asPointer;
-                t contents: s contents;
+                t contents := s contents;
             }
         }
 
         @[static, unsafe] msg zero: count:uint64 at: target:uint64 {
             for i in 0 to: count asInt64 - 1 {
                 t: pointer to: uint8 := (target + i asUInt64) asPointer;
-                t contents: 0;
+                t contents := 0;
             }
         }
     }
@@ -185,7 +185,7 @@ program bootLoader, 0.1.0
             if start + count * pageSize > loaderHeap + loaderHeapPages * pageSize {
                 return nil;
             }
-            next contents: start + count * pageSize;
+            next contents := start + count * pageSize;
             return start asPointer;
         }
 
@@ -197,7 +197,7 @@ program bootLoader, 0.1.0
 
         @[unsafe] msg halt: reason:int32 {
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: reason asUInt32;
+            exit contents := reason asUInt32;
         }
     }
 
@@ -208,7 +208,7 @@ program bootLoader, 0.1.0
         @[static, unsafe] msg abort: why:string code:uint32 -> uintptr {
             Serial send: "loader: " + why + "\n";
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: code;
+            exit contents := code;
             loop {
                 Cpu disableInterrupts;
                 Cpu halt;
@@ -333,7 +333,7 @@ program bootLoader, 0.1.0
                 self free: buffer count: count using: using;
                 fail LoadError shortRead;
             }
-            size contents: got;
+            size contents := got;
             return buffer;
         }
 
@@ -397,8 +397,8 @@ program bootLoader, 0.1.0
                 }
                 offset := offset + blockSize;
             }
-            entry contents: base + entryRva;
-            size contents: imageSize;
+            entry contents := base + entryRva;
+            size contents := imageSize;
             return base;
         }
 
@@ -418,7 +418,7 @@ program bootLoader, 0.1.0
                     return 1;
                 }
                 next: pointer to: uint64 := loaderHeap asPointer;
-                next contents: loaderHeap + pageSize;
+                next contents := loaderHeap + pageSize;
                 Serial send: "loader: bob bootloader\n";
 
                 loaded := self protocol: loadedImageProtocol on: image using: boot;
@@ -461,7 +461,7 @@ program bootLoader, 0.1.0
                         return self abort: "too many modules for the module table" code: 10;
                     }
                     module: pointer to: Module := (modules + moduleCount * moduleSlot) asPointer;
-                    module contents: (Module base: bytes size: moduleSize);
+                    module contents := (Module base: bytes size: moduleSize);
                     moduleCount := moduleCount + 1;
                     Serial send: "loader: read " + name + ", " + moduleSize printString + " bytes\n";
                 }
@@ -486,7 +486,7 @@ program bootLoader, 0.1.0
                 }
 
                 info: pointer to: BootInfo := infoPage asPointer;
-                info contents: (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
+                info contents := (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
                                          memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize
                                          modules: modules moduleCount: moduleCount);
                 Serial send: "loader: leaving boot services\n";
@@ -518,7 +518,7 @@ program bootLoader, 0.1.0
                 slot := EntrySlot entry: nil;
                 address: uint64 := entry;
                 place: pointer to: uint64 := slot address asPointer;
-                place contents: address;
+                place contents := address;
                 slot.entry ifNotNil: { [start] result := start value: infoPage; };
                 return self abort: "the kernel returned" code: 8;
             }

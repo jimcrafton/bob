@@ -35,9 +35,10 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "unsafe"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "unsafe", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
+    applyNoalloc(message.get(), decl, info->noalloc);
     auto self = std::make_unique<LocalInfo>();
     self->name = "self";
     self->type = info->type;
@@ -83,6 +84,63 @@ void Analyzer::addCopyMessage(ClassInfo* info)
     model_.locals.push_back(std::move(self));
     MessageInfo* raw = message.get();
     info->methods["copy"] = raw;
+    info->methodList.push_back(raw);
+    checkState_[raw] = 2;
+    model_.messages.push_back(std::move(message));
+}
+
+// A public field satisfies a protocol's required getter `x -> T` or setter `x := v:T`
+// when its type is T, and the requirement has no contract and can't fail.
+const FieldInfo* Analyzer::accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const
+{
+    bool setter = isSetterSelector(required->selector);
+    if (required->contractOnly || required->failureType != nullptr || (setter ? required->params.size() != 1 : !required->params.empty())) {
+        return nullptr;
+    }
+    const FieldInfo* field = info->field(setter ? setterField(required->selector) : required->selector);
+    if (field == nullptr || !field->isPublic || field->isMutex || field->isSpinLock || field->isHidden) {
+        return nullptr;
+    }
+    const Type* wanted = setter ? required->params[0]->type : required->returnType;
+    return canonical(wanted) == canonical(field->type) ? field : nullptr;
+}
+
+void Analyzer::addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field)
+{
+    auto message = std::make_unique<MessageInfo>();
+    message->selector = required->selector;
+    message->owner = info;
+    message->isInstance = true;
+    message->accessorField = field;
+    message->overflow = unitOverflow_;
+    message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(required->selector);
+    message->origin = info->origin;
+    message->imported = info->origin.module != nullptr;
+    auto self = std::make_unique<LocalInfo>();
+    self->name = "self";
+    self->type = info->type;
+    self->isParameter = true;
+    self->readOnly = true;
+    message->self = self.get();
+    message->locals.push_back(self.get());
+    model_.locals.push_back(std::move(self));
+    if (isSetterSelector(required->selector)) {
+        auto value = std::make_unique<LocalInfo>();
+        value->name = "value";
+        value->type = field->type;
+        value->isParameter = true;
+        value->readOnly = true;
+        value->index = 1;
+        message->params.push_back(value.get());
+        message->locals.push_back(value.get());
+        model_.locals.push_back(std::move(value));
+        message->returnType = types_.voidType();
+    }
+    else {
+        message->returnType = field->type;
+    }
+    MessageInfo* raw = message.get();
+    info->methods[raw->selector] = raw;
     info->methodList.push_back(raw);
     checkState_[raw] = 2;
     model_.messages.push_back(std::move(message));

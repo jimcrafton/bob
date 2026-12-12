@@ -154,7 +154,7 @@ const Type* Analyzer::checkPointerUnary(const UnarySend* send, const Type* recei
         }
         error(send->selectorRange, "sema.unknownMessage",
               "'" + typeName(type) + "' doesn't understand '" + selector +
-                  "'; a pointer understands contents, contents:, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+                  "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
         return types_.error();
     }
     if (isSlice(type)) {
@@ -197,9 +197,12 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
     if (!isPointer(type)) {
         return nullptr;
     }
-    if (selector == "contents:") {
+    if (selector == "contents:" || selector == "contents:=") {
+        if (selector == "contents:") {
+            reportSetterSyntax(selectorRange, "contents");
+        }
         checkArgument(send->arguments[0], type->inner);
-        if (!requireUnsafe(send, "'contents:'")) {
+        if (!requireUnsafe(send, "'contents :='")) {
             return types_.error();
         }
         addSend(send, SendKind::pointerStore, selector, type, types_.voidType());
@@ -245,7 +248,7 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
     }
     error(selectorRange, "sema.unknownMessage",
           "'" + typeName(type) + "' doesn't understand '" + selector +
-              "'; a pointer understands contents, contents:, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+              "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
     return types_.error();
 }
 

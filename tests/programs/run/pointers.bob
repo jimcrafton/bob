@@ -6,7 +6,7 @@ program pointers, 0.1.0
     record Node { value: int32; next: [pointer to: Node]?; }
 
     extends pointers {
-        @[static, unsafe] msg bump: p:[pointer to: int32] { p contents: p contents + 1; }
+        @[static, unsafe] msg bump: p:[pointer to: int32] { p contents := p contents + 1; }
 
         # A slice is used in safe code: bounds-checked indexing and iteration.
         @[static] msg total: bytes:[slice of: uint8] -> int64 {
@@ -72,7 +72,7 @@ program pointers, 0.1.0
             pair: array of: uint32 by: [0 to: 1];
             @[unsafe] {
                 first: pointer to: uint32 := pair address asPointer;
-                (first advancedBy: 1) contents: 77;
+                (first advancedBy: 1) contents := 77;
             }
             check that: (pair at: 1) = 77;
 

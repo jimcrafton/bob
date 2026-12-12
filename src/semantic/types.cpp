@@ -176,6 +176,9 @@ const Type* TypeTable::blockShape(const Type* type)
         parts.push_back(blockShape(param));
     }
     parts.push_back(blockShape(type->result));
+    if (type->noalloc) {
+        parts.push_back(nullptr);
+    }
     auto it = blockShapes_.find(parts);
     if (it != blockShapes_.end()) {
         return it->second;
@@ -377,14 +380,24 @@ Type* TypeTable::pendingContainer(TypeKind kind)
     return own(std::move(type));
 }
 
-const Type* TypeTable::block(std::vector<const Type*> params, const Type* result)
+const Type* TypeTable::block(std::vector<const Type*> params, const Type* result, bool noalloc)
 {
     Type type{TypeKind::block, ""};
     type.params = std::move(params);
     type.result = result;
     type.arityKnown = true;
+    type.noalloc = noalloc;
     type.name = blockTypeName(&type);
     return own(std::move(type));
+}
+
+const Type* TypeTable::noallocBlock(const Type* type)
+{
+    type = canonical(type);
+    if (type->noalloc) {
+        return type;
+    }
+    return block(type->params, type->result, true);
 }
 
 Type* TypeTable::pendingBlock()
@@ -884,7 +897,7 @@ std::string blockTypeName(const Type* type)
     if (type->pending && !type->arityKnown && type->result == nullptr) {
         return "block";
     }
-    std::string name = "{";
+    std::string name = type->noalloc ? "@[noalloc] {" : "{";
     for (size_t i = 0; i < type->params.size(); ++i) {
         name += (i == 0 ? " " : ", ") + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
     }
@@ -905,7 +918,7 @@ bool canWiden(const Type* from, const Type* to)
         return false;
     }
     if (isBlock(from) && isBlock(to)) {
-        return sameBlockShape(from, to);
+        return sameBlockShape(from, to) && (from->noalloc || !to->noalloc);
     }
     if (from->kind == TypeKind::nilType) {
         return isOptional(to);

@@ -70,7 +70,7 @@ program construction, 0.1.0
             check that: trace steps = 1212 and copied size = 1 and copied doubled = 2;
             check that: copied <> base and copied log = trace;
             other := ann copy;
-            other name: "bob";
+            other name := "bob";
             check that: ann name = "ann" and other name = "bob";
 
             for i in 1 to: 100 {

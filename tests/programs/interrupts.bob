@@ -4,7 +4,7 @@ program interrupts, 0.1.0
     # in user mode with a fake CPU frame (iretq to the same privilege level).
     class Asm {
         @[extern: "C"] msg bobTestRaiseInterrupt: stub:uint64 errorCode:uint64 withErrorCode:uint64 -> int64;
-        @[extern: "C"] msg bobTestNote: value:uint64;
+        @[extern: "C", noalloc] msg bobTestNote: value:uint64;
         @[extern: "C"] msg bobTestNoted -> uint64;
     }
 

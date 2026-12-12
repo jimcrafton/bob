@@ -8,13 +8,13 @@ program hardwareInstructions, 0.1.0
             while ((status contents) and 0x20) = 0 {
                 Cpu pause;
             }
-            data contents: c;
+            data contents := c;
         }
 
         @[static, unsafe] msg kernelBits {
             wordPort: port of: uint16 := 0x1F0 asPort;
             longPort: port of: uint32 := 0xCF8 asPort;
-            longPort contents: 0x80000000;
+            longPort contents := 0x80000000;
             sector := wordPort contents;
             pci := longPort contents;
             Cpu disableInterrupts;

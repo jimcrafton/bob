@@ -513,7 +513,7 @@ void Analyzer::resolveFailureSlots()
     std::vector<MessageInfo*> members;
     for (const auto& owned : model_.messages) {
         MessageInfo* message = owned.get();
-        if (message->owner != nullptr && message->isInstance && !message->isCopy && !message->isInit) {
+        if (message->owner != nullptr && message->isInstance && !message->isGenerated() && !message->isInit) {
             parent[message] = message;
             members.push_back(message);
         }

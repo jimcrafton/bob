@@ -282,6 +282,9 @@ void Analyzer::declareNamedType(const TypeAliasDecl* decl)
         if (attribute->name == "alias" && attribute->value == nullptr) {
             info->isAlias = true;
         }
+        else if (attribute->name == "noalloc" && attribute->value == nullptr) {
+            info->noalloc = true;
+        }
         else {
             unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a type", "a later phase");
         }
@@ -356,6 +359,14 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
         }
         else {
             unsupported(decl->type, "a distinct named type of '" + typeName(base) + "' (use '@[alias]', or a record)", "a later phase");
+        }
+    }
+    if (info->noalloc && type != types_.error()) {
+        if (isBlock(type) && !type->pending) {
+            type = types_.noallocBlock(type);
+        }
+        else {
+            error(decl->nameRange, "sema.invalidAttribute", "'@[noalloc]' on a type applies to a block type, such as '@[noalloc] type Handler := { uint8 };'");
         }
     }
     info->resolving = false;

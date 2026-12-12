@@ -284,4 +284,49 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
     return out;
 }
 
+std::string explainEffects(const SemanticModel& model, const SourceFile& file)
+{
+    struct Line {
+        uint32_t offset;
+        std::string text;
+    };
+    std::vector<Line> lines;
+    for (const auto& message : model.messages) {
+        const MessageDecl* decl = message->decl;
+        if (decl == nullptr || message->imported || message->compileTimeOnly || message->isRequired) {
+            continue;
+        }
+        LineColumn at = file.lineColumn(decl->selectorRange.begin);
+        std::string name = message->owner != nullptr ? message->owner->name + " " + message->selector
+                           : message->extension != nullptr ? message->extension->type->name + " " + message->selector
+                                                           : message->selector;
+        std::string text = file.path() + ":" + std::to_string(at.line) + ":" + std::to_string(at.column) + ": '" + name + "' -> ";
+        std::string runs;
+        for (size_t i = 0; i < message->runsBlockParam.size() && i < message->params.size(); ++i) {
+            if (message->runsBlockParam[i]) {
+                runs += (runs.empty() ? "'" : ", '") + message->params[i]->name + "'";
+            }
+        }
+        if (message->mayAllocate) {
+            text += "may allocate: " + message->allocationReason;
+        }
+        else {
+            text += std::string("noalloc (") + (message->noalloc ? "declared" : "inferred") + ")";
+            if (!runs.empty()) {
+                text += ", if the blocks it runs are: " + runs;
+            }
+            else if (model.borrowedMessages.count(message.get()) != 0) {
+                text += ", borrows its references (no retain or release)";
+            }
+        }
+        lines.push_back({decl->selectorRange.begin, text});
+    }
+    std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.offset < b.offset; });
+    std::string out;
+    for (const Line& line : lines) {
+        out += line.text + "\n";
+    }
+    return out;
+}
+
 }

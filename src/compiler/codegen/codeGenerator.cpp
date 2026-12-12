@@ -644,6 +644,44 @@ void Generator::destroyStackObjects()
 
 // The generated `copy`: a new object of the same class with the same field
 // values (references shared, so each one is retained), then `init`.
+// A field's getter or setter as a function, for a protocol's witness table:
+// parameters arrive borrowed, a result leaves owned.
+void Generator::emitFieldAccessor(const sema::MessageInfo* message)
+{
+    const sema::FieldInfo* field = message->accessorField;
+    function_ = functions_.at(message);
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
+    llvm::Value* address = fieldAddress(function_->getArg(0), field);
+    if (message->params.empty()) {
+        llvm::Value* value = nullptr;
+        if (field->ownership != sema::Ownership::strong) {
+            value = loadHeld(address, field->type, field->ownership, field->name);
+        }
+        else if (field->isAtomic) {
+            value = atomicLoad(address, field->type);
+        }
+        else {
+            value = builder_.CreateLoad(llvmType(field->type), address);
+            if (sema::needsCleanup(field->type)) {
+                retainValue(value, field->type);
+            }
+        }
+        builder_.CreateRet(value);
+        return;
+    }
+    llvm::Value* value = function_->getArg(1);
+    if (sema::needsCleanup(field->type)) {
+        retainValue(value, field->type);
+    }
+    if (field->isAtomic) {
+        atomicStore(value, address);
+    }
+    else {
+        storeHeld(address, value, field->type, field->ownership);
+    }
+    builder_.CreateRetVoid();
+}
+
 void Generator::emitCopy(const sema::MessageInfo* message)
 {
     const sema::ClassInfo* info = message->owner;
@@ -1142,11 +1180,18 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitCopy(message);
         return;
     }
+    if (message->accessorField != nullptr) {
+        emitFieldAccessor(message);
+        return;
+    }
     if (message->externImport) {
         emitExternImport(message);
         return;
     }
     beginFunction(functions_.at(message), message, message->locals);
+    if (model_.borrowedMessages.count(message) != 0) {
+        borrowedFunctions_.insert(function_);
+    }
     unsigned offset = 0;
     if (message->isInstance) {
         builder_.CreateStore(function_->getArg(0), slots_.at(message->self));
@@ -2296,6 +2341,9 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
 
     const Type* blockType = info->type;
     function_ = llvm::Function::Create(blockFunctionType(blockType), llvm::GlobalValue::InternalLinkage, info->symbolName, module_.get());
+    if (model_.borrowedBlocks.count(info) != 0) {
+        borrowedFunctions_.insert(function_);
+    }
     block_ = info;
     environment_ = function_->getArg(0);
     environment_->setName("env");

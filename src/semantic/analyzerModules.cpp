@@ -742,7 +742,7 @@ void Analyzer::checkExports(const Unit* unit)
             }
         }
         for (const auto& message : model_.messages) {
-            if (message->owner == info.get() && !message->isCopy && message.get() != info->initializer) {
+            if (message->owner == info.get() && !message->isGenerated() && message.get() != info->initializer) {
                 checkMessage(message.get(), "'" + info->name + " ");
             }
         }

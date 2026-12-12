@@ -50,14 +50,14 @@ program stackObjects, 0.1.0
 
         @[static] msg main: args:array -> int32 {
             @[stack] label := Label text: "a";
-            label child name: "x";
+            label child name := "x";
             check that: label describe = "a/x";
 
             # the slot is reused on every pass: the previous object's fields are released first
             names := "";
             for i in 1 to: 1000 {
                 @[stack] l := Label text: i printString parts: [i printString];
-                l child name: "c" + i printString;
+                l child name := "c" + i printString;
                 if i % 250 = 0 {
                     names := names + l describe + ";";
                 }

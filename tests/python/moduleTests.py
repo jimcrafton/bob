@@ -61,6 +61,21 @@ check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is
 bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array -> int32 { return "x"; } } }')
 check(not bad.ok and bad.diagnostics[0].code == "sema.typeMismatch" and bad.diagnostics[0].line == 1, "a type error")
 
+# A fix-it: the old setter form `b n: 1` becomes `b n := 1` (phase 15).
+old = 'program p, 1.0.0 { class B { public { n: int64; } } extends p { @[static] msg main: args:array -> int32 { b: B; b n: 1; return 0; } } }'
+fixes = bob.analyze_source(old).diagnostics[0].fix_its
+check(len(fixes) == 1 and old[fixes[0][0]:fixes[0][1]] == "n:" and fixes[0][2] == "n :=", "a setter fix-it: " + repr(fixes))
+
+# Allocation effects (phase 16): declared and inferred noalloc, pass-through blocks, reasons.
+effects = bob.analyze(programs + "/run/noalloc.bob")
+ring = effects.class_named("Ring") if effects.ok else None
+check(ring is not None and ring.message("sum").is_noalloc and not ring.message("sum").may_allocate, "Ring sum is proven noalloc")
+check(ring is not None and ring.message("each:").runs_blocks == ["f"], "each: runs its block 'f'")
+labels = effects.class_named("Node").message("labelBytes") if effects.ok else None
+check(labels is not None and not labels.is_noalloc and not labels.may_allocate, "labelBytes is inferred noalloc")
+main = [m for m in effects.messages if m.selector == "main:"] if effects.ok else []
+check(len(main) == 1 and main[0].may_allocate and main[0].allocation_reason.startswith("main: "), "main may allocate, with a reason")
+
 # A payload enum (phase 13): its payload members and their types.
 tokens = bob.analyze_source('program p, 1.0.0 { enum Token { number: int64; open; } '
                             'extends p { @[static] msg main: args:array -> int32 { t := Token number: 1; return 0; } } }')

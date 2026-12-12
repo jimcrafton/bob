@@ -131,6 +131,15 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
         error(decl->selectorRange, "sema.cannotExtend", "an extension can't add 'init'; it runs when an object is created, so it belongs in the class");
         return;
     }
+    if (decl->messageKind == MessageKind::setter) {
+        if (!isClass(type)) {
+            unsupported(decl, "a setter on a value type (its 'self' is a copy)", "@[mutating], phase 23");
+            return;
+        }
+        if (!checkSetterDecl(decl, isStatic)) {
+            return;
+        }
+    }
     auto& table = isStatic ? extension->classMethods : extension->methods;
     auto existing = table.find(decl->selector);
     if (existing != table.end()) {
@@ -154,7 +163,8 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->decl = decl;
     message->extension = extension;
     message->isInstance = !isStatic;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async", "fails", "abiFails", "contracts"});
+    message->overflow =
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "unsafe", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -168,7 +178,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
             c = '_';
         }
     }
-    message->symbolName = "bob." + unitProgram_->name + ".ext." + typePart + (isStatic ? ".class." : ".") + decl->selector;
+    message->symbolName = "bob." + unitProgram_->name + ".ext." + typePart + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
     message->origin = currentOrigin();
     if (message->isInstance) {
         auto self = std::make_unique<LocalInfo>();
@@ -182,6 +192,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     }
     declareParams(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -215,8 +226,7 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
         if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy") {
             return true;
         }
-        bool setter = selector.back() == ':' && selector.find(':') == selector.size() - 1;
-        return info->field(setter ? selector.substr(0, selector.size() - 1) : selector) != nullptr;
+        return info->field(isSetterSelector(selector) ? setterField(selector) : selector) != nullptr;
     }
     if (classSide) {
         if (type->kind == TypeKind::record) {

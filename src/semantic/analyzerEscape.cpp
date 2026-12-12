@@ -154,8 +154,9 @@ public:
     {
         for (const auto& message : model_.messages) {
             // Imported messages keep the summary their interface recorded.
-            if (!message->imported) {
-                message->paramEscapes.assign(message->params.size(), false);
+            if (!message->imported || message->accessorField != nullptr) {
+                // A generated setter stores its argument into the field.
+                message->paramEscapes.assign(message->params.size(), message->accessorField != nullptr);
             }
         }
         bool changed = true;

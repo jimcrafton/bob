@@ -116,6 +116,9 @@ struct Type {
     const Type* result = nullptr;
     bool pending = false;
     bool arityKnown = false;
+    // block: `@[noalloc] { … }` (proposals §1.9): running it never allocates. Converts to
+    // the plain shape, never the reverse.
+    bool noalloc = false;
 
     // classType: the class or protocol (instances are references); meta of a
     // class uses `instance`.
@@ -210,7 +213,9 @@ public:
     // A container whose element (and key) types are still to be inferred.
     Type* pendingContainer(TypeKind kind);
 
-    const Type* block(std::vector<const Type*> params, const Type* result);
+    const Type* block(std::vector<const Type*> params, const Type* result, bool noalloc = false);
+    // The same shape, `@[noalloc]`.
+    const Type* noallocBlock(const Type* block);
     // A fresh, mutable block type whose shape is filled in by inference.
     Type* pendingBlock();
 

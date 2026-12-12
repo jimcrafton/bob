@@ -12,8 +12,8 @@ program leakCycle, 0.1.0
         @[static] msg main: args:array -> int32 {
             a: Node;
             b: Node;
-            a other: b;
-            b other: a;
+            a other := b;
+            b other := a;
             return 0;
         }
     }

@@ -782,6 +782,20 @@ Node* Parser::parseMessage()
         }
         decl->selectorRange = rangeFrom(selectorBegin);
     }
+    else if (at(TokenKind::identifier) && at(TokenKind::assign, 1)) {
+        const Token& name = advance();
+        const Token& assign = advance();
+        decl->messageKind = MessageKind::setter;
+        decl->selector = std::string(name.text) + ":=";
+        decl->selectorRange = {name.range.begin, assign.range.end};
+        if (!atKeywordPart()) {
+            failExpected("the setter's parameter 'name:Type'");
+        }
+        uint32_t paramBegin = current().range.begin;
+        SourceRange paramRange;
+        std::string param = takeKeywordPart(&paramRange);
+        addParam("", {}, param, paramRange, paramBegin);
+    }
     else if (at(TokenKind::identifier)) {
         const Token& name = advance();
         decl->messageKind = MessageKind::unary;
@@ -1033,8 +1047,22 @@ Node* Parser::parseExpressionStatement(uint32_t begin)
 {
     Node* expression = parseExpression();
     if (at(TokenKind::assign)) {
+        if (auto unary = nodeCast<UnarySend>(expression)) {
+            const Token& assign = advance();
+            KeywordSend* setter = make<KeywordSend>(begin);
+            setter->receiver = unary->receiver;
+            setter->selector = unary->selector + ":=";
+            setter->partRanges.push_back({unary->selectorRange.begin, assign.range.end});
+            setter->arguments.push_back(parseExpression());
+            setter->range = rangeFrom(begin);
+            ExpressionStmt* statement = make<ExpressionStmt>(begin);
+            statement->expression = setter;
+            expectTerminator();
+            statement->range = rangeFrom(begin);
+            return statement;
+        }
         if (expression->kind != NodeKind::identifier && expression->kind != NodeKind::fieldAccess) {
-            fail(expression->range, "parse.invalidAssignmentTarget", "only a variable or a field can be assigned to");
+            fail(expression->range, "parse.invalidAssignmentTarget", "only a variable, a field or a unary send (a setter) can be assigned to");
         }
         advance();
         Assignment* assignment = make<Assignment>(begin);
@@ -1284,8 +1312,9 @@ Node* Parser::parseUnaryExpression()
         if (caseSubjectMode_ && atWord("of") && at(TokenKind::leftBrace, 1)) {
             break;
         }
-        // `name :=` starts the next statement (a forgotten ';'), never a unary send.
-        if (at(TokenKind::identifier) && !at(TokenKind::assign, 1)) {
+        // `name :=` on a new line starts the next statement (a forgotten ';'); on
+        // the same line it's a setter's selector (`p count := v`).
+        if (at(TokenKind::identifier) && (!at(TokenKind::assign, 1) || !newlineBefore(current()))) {
             const Token& selector = advance();
             UnarySend* send = make<UnarySend>(receiver->range.begin);
             send->receiver = receiver;
@@ -1589,6 +1618,17 @@ Node* Parser::parseTypeTerm()
     }
     if (at(TokenKind::leftBrace)) {
         return parseOptionalSuffix(parseBlockType(), begin);
+    }
+    // `@[noalloc] { uint8 }`: attributes of a block type.
+    if (at(TokenKind::attributeOpen)) {
+        std::vector<Attribute*> attributes = parseAttributes();
+        if (!at(TokenKind::leftBrace)) {
+            failExpected("a block type after the attributes, as in '@[noalloc] { uint8 }'");
+        }
+        Node* block = parseBlockType();
+        block->attributes = std::move(attributes);
+        block->range = rangeFrom(begin);
+        return parseOptionalSuffix(block, begin);
     }
     if (at(TokenKind::integerLiteral) || at(TokenKind::realLiteral) || at(TokenKind::charLiteral) ||
         (atOperator("-") && (at(TokenKind::integerLiteral, 1) || at(TokenKind::realLiteral, 1)))) {

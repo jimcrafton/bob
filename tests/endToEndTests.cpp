@@ -694,6 +694,129 @@ TEST_F(Modules, PayloadEnumInInterface)
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
 }
 
+// Setters (phase 15) cross a static module and a bob DLL: the interface writes custom
+// setters as `msg name := v:T;`, a public field satisfies a protocol's getter and setter on
+// both sides, and a setter's symbol (`…level:set`) links and exports.
+TEST_F(Modules, SettersCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("meters.bob", "lib meters, 1.0.0\n{\n    interface {\n"
+                        "        @[protocol] class Framed { msg frame -> string; msg frame := f:string; }\n"
+                        "        class Box implements Framed { public { frame: string := \"\"; } }\n"
+                        "        class Gauge {\n"
+                        "            private { raw: int64; }\n"
+                        "            msg level -> int64 { return raw / 10; }\n"
+                        "            msg level := n:int64 { raw := n * 10; }\n"
+                        "        }\n"
+                        "        extends meters {\n"
+                        "            @[static] msg set: f:Framed to: s:string { f frame := s; }\n"
+                        "            @[static] msg read: f:Framed -> string { return f frame; }\n"
+                        "        }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport meters;\n{\n"
+                     "    class Label implements Framed { public { frame: string := \"\"; } }\n"
+                     "    extends app {\n        @[static] msg main: args:array -> int32 {\n"
+                     "            b: Box;\n            b frame := \"box\";\n"
+                     "            g: Gauge;\n            g level := 4;\n            g level := g level + 1;\n"
+                     "            l: Label;\n            meters set: l to: \"label \" + b frame;\n"
+                     "            meters set: b to: \"set in the module\";\n"
+                     "            f: Framed := l;\n"
+                     "            check that: g level = 5;\n"
+                     "            check that: f frame = \"label box\" and (meters read: l) = \"label box\";\n"
+                     "            check that: b frame = \"set in the module\" and (meters read: b) = b frame;\n"
+                     "            return 0;\n        }\n    }\n}\n");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("meters.bob", bobDll, output), 0) << output;
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("meters.bobi"));
+        ASSERT_TRUE(static_cast<bool>(written));
+        std::string interface = std::string((*written)->getBuffer());
+        EXPECT_NE(interface.find("msg level := n:int64;"), std::string::npos) << interface;
+        EXPECT_EQ(interface.find("msg frame := f:string;", interface.find("class Box")), std::string::npos) << interface;
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+}
+
+// `@[noalloc]` crosses modules through the interface: declared messages (not inferred ones),
+// protocol contracts and @[noalloc] block types. An importer's noalloc code may call only
+// what the module declared @[noalloc].
+TEST_F(Modules, NoallocCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("sensors.bob", "lib sensors, 1.0.0\n{\n    interface {\n"
+                         "        @[noalloc] type Tick := { int64 };\n"
+                         "        @[protocol] class Sink { @[noalloc] msg put: v:int64; }\n"
+                         "        class Counter {\n"
+                         "            public { total: int64; }\n"
+                         "            @[noalloc] msg add: v:int64 { total := total + v; }\n"
+                         "            @[noalloc] msg each: f:{ int64 } { f value: total; }\n"
+                         "            msg count -> int64 { return total; }\n"
+                         "        }\n"
+                         "        extends sensors {\n"
+                         "            @[static, noalloc] msg twice: v:int64 -> int64 { return v * 2; }\n"
+                         "            @[static, noalloc] msg fire: t:Tick { t value: 7; }\n"
+                         "        }\n    }\n}\n");
+    write("probe.bob", "program probe, 1.0.0\nimport sensors;\n{\n"
+                       "    class Meter implements Sink { public { sum: int64; } msg put: v:int64 { sum := sum + v; } }\n"
+                       "    class Probe {\n"
+                       "        public { c: Counter; m: Meter; seen: int64; }\n"
+                       "        @[noalloc] msg poke {\n"
+                       "            c add: (sensors twice: 3);\n"
+                       "            c each: { [x] seen := seen + x; };\n"
+                       "            s: Sink := m;\n"
+                       "            s put: 5;\n"
+                       "            sensors fire: { [x] seen := seen + x; };\n"
+                       "        }\n"
+                       "    }\n"
+                       "    extends probe {\n        @[static] msg main: args:array -> int32 {\n"
+                       "            p: Probe;\n            p poke;\n"
+                       "            check that: p c total = 6 and p seen = 13 and p m sum = 5 and p c count = 6;\n"
+                       "            return 0;\n        }\n    }\n}\n");
+    write("bad.bob", "program bad, 1.0.0\nimport sensors;\n{\n"
+                     "    class Probe { public { c: Counter; } @[noalloc] msg poke -> int64 { return c count; } }\n"
+                     "    class Meter implements Sink { msg put: v:int64 { t := v printString; } }\n"
+                     "    extends bad {\n        @[static] msg main: args:array -> int32 { return 0; }\n    }\n}\n");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("sensors.bob", bobDll, output), 0) << output;
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("sensors.bobi"));
+        ASSERT_TRUE(static_cast<bool>(written));
+        std::string interface = std::string((*written)->getBuffer());
+        EXPECT_NE(interface.find("@[noalloc] msg add: v:int64;"), std::string::npos) << interface;
+        EXPECT_NE(interface.find("@[noalloc] { int64 }"), std::string::npos) << interface;
+        EXPECT_EQ(interface.find("@[noalloc] msg count"), std::string::npos) << interface;
+        ASSERT_EQ(buildWith("probe.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("probe.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+        EXPECT_NE(buildWith("bad.bob", false, output), 0);
+        EXPECT_NE(output.find("poke calls 'Counter count' of module 'sensors', which isn't declared @[noalloc] there"), std::string::npos) << output;
+        EXPECT_NE(output.find("'Meter put:' is @[noalloc] but may allocate: put: makes a string"), std::string::npos) << output;
+    }
+}
+
 // Payload enums with managed payloads cross a static module and a bob DLL: built on one
 // side and matched, compared, printed, hashed and released on the other, with no leak.
 TEST_F(Modules, ManagedPayloadEnumsCrossModules)

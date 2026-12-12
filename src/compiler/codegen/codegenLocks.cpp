@@ -63,7 +63,9 @@ void Generator::leaveLockScope(const OpenGroup& open)
     llvm::Type* ptr = builder_.getPtrTy();
     if (open.kind == OpenGroup::Kind::semaphore) {
         builder_.CreateCall(runtimeFunction("bobSemaphoreRelease", builder_.getVoidTy(), {ptr}), {open.lock});
-        builder_.CreateCall(releaseFunction_, {open.lock});
+        if (!borrowing()) {
+            builder_.CreateCall(releaseFunction_, {open.lock});
+        }
         return;
     }
     llvm::Type* type = llvmType(open.valueType);
@@ -77,7 +79,9 @@ void Generator::leaveLockScope(const OpenGroup& open)
     else {
         builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {open.lock});
     }
-    builder_.CreateCall(releaseFunction_, {open.group});
+    if (!borrowing()) {
+        builder_.CreateCall(releaseFunction_, {open.group});
+    }
 }
 
 llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& send)
@@ -126,7 +130,9 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     if (op == "semaphore use:") {
         // Held for the block, which could reassign the variable it came from.
         llvm::Value* held = emitAs(receiver, semaphore);
-        builder_.CreateCall(retainFunction_, {held});
+        if (!borrowing()) {
+            builder_.CreateCall(retainFunction_, {held});
+        }
         builder_.CreateCall(runtimeFunction("bobSemaphoreAcquire", none, {ptr}), {held});
         OpenGroup open{nullptr, nullptr, nullptr, loops_.size()};
         open.kind = OpenGroup::Kind::semaphore;
@@ -180,7 +186,9 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     }
 
     // A @[mutex] or @[spinLock] field: the object is held until the lock is let go.
-    builder_.CreateCall(retainFunction_, {object});
+    if (!borrowing()) {
+        builder_.CreateCall(retainFunction_, {object});
+    }
     llvm::Value* lock = mutexAddress(object, field);
     llvm::Value* value = fieldAddress(object, field);
     llvm::Value* name = builder_.CreateGlobalString(field->name, "lock.name");

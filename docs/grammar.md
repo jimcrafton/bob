@@ -65,6 +65,7 @@ pattern     = identifier                                          # unary:   msg
             | binaryOperator keywordPart paramType                # binary:  msg + other:Point
             | keywordPart keywordPart paramType                   # keyword: msg at: i:int64
               { keywordPart [keywordPart] paramType }             #          put: value:int32  (rename) | isFat:bool (compact)
+            | identifier ':=' keywordPart paramType               # setter:  msg count := n:int64
 paramType   = typeTerm                                            # no unbracketed type messages, see below
 body        = '{' { statement | errorSection | contractSection } '}'   # at most one of each section
 errorSection = 'error' block [';']                                # block: '{' ['[' blockParam ']'] statementList '}'
@@ -81,6 +82,8 @@ contractSection = ('pre' | 'post') '{' ['[' blockParam ']'] { statement | errorS
 
 The selector is every label plus `:` (`toString:isFat:`). For later parameters, a second keyword part means "rename" (`put: value:T` gives label `put`, name `value`). Otherwise the label is also the name. Duplicate parameter names are an error.
 
+**A setter** (`msg count := n:int64`, phase 15) is declared the way it's sent. Its selector is `count:=` and its `MessageDecl` has `messageKind` `setter`. It has exactly one parameter, with no label. Whether it may have a result is the analyzer's rule (`sema.invalidSetter`).
+
 **Parameter types must be simple or bracketed.** `msg sum: nums:[array of: int32]`. Unbracketed, `int32 isFat:` would read as a type message.
 
 ## Statements
@@ -92,7 +95,7 @@ statement   = [attributes] ( 'return' [expression {',' expression}] ';'
                            | ('break' | 'continue') ';'
                            | keywordPart type [':=' expression] ';'         # explicit declaration
                            | blockStatement
-                           | expression [':=' expression] ';' )             # assignment target: identifier or field access
+                           | expression [':=' expression] ';' )             # target: identifier, field access or unary send (setter)
 blockStatement = block                        # statement group, when nothing follows on the same line
                | block messageContinuation    # block receiver: `{ … } fork;`
 
@@ -112,8 +115,9 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **Case labels** are members, constants or parenthesised ranges: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
 - **`fail value;`** takes its value like `return`, and the value is required. `fail;` is `parse.failValue`. The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
+- **Setter sends.** When the target is a unary send, `r count := v;` is the setter send. The parser makes it an `ExpressionStmt` holding a `KeywordSend` with receiver `r`, selector `count:=`, one part range covering `count :=`, and the argument `v`, so `r` is evaluated once. Any other target (`a + b := 3`, `p at: 1 := v`) is `parse.invalidAssignmentTarget`.
 - **Group or block?** A `{ … }` at the start of a statement is a block *receiver* only if a message (identifier, keyword, operator) follows **on the same line** as its closing `}`. Otherwise it's a statement group and the next line starts a new statement. That way `@[overflow: wrap] { … }` followed by `x: int32;` on the next line isn't read as a keyword send. (Control statements aren't affected: their bodies are always statement lists.)
-- **Forgotten `;`.** An identifier followed by `:=` is never consumed as a unary selector, so `x := 1` followed by `y := 2;` reports the missing `;` and continues.
+- **Forgotten `;`.** An identifier followed by `:=` at the start of a line is never consumed as a unary selector, so `x := 1` followed by `y := 2;` on the next line reports the missing `;` and continues. On the same line it's a setter's selector (`p count := 5`).
 
 ## Expressions
 ```
@@ -148,6 +152,7 @@ As in Pascal, `shl` and `shr` bind like multiplication: `1 + x shl 2` is `1 + (x
 type        = typeTerm [ keywordSelector typeTerm { keywordSelector typeTerm } ]   # type message
 typeTerm    = '[' typeList ']' ['?']
             | '{' [type {',' type}] ['->' type] '}' ['?']             # block type
+            | attributes '{' [type {',' type}] ['->' type] '}' ['?']  # attributed block type: @[noalloc] { uint8 }
             | 'cFunction' '{' [type {',' type}] ['->' type] '}' ['?']   # C function pointer (contextual word)
             | qualifiedName ['?']                                   # type name
             | qualifiedName identifier {identifier}                 # constant: Day mon
@@ -157,6 +162,7 @@ typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]
 - One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
 - A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
 - The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
+- Attributes may come before a block type in any type position: `f:@[noalloc] { uint8 }`, `type H := @[noalloc] { uint8 };`, `[@[noalloc] { }]`. They go in `BlockType::attributes`. Anything other than `{` after the attributes is `parse.expected` (`a block type after the attributes, as in '@[noalloc] { uint8 }'`). Which attributes are allowed is the analyzer's call (semantics.md § `@[noalloc]`).
 - `cFunction { int32 -> int32 }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, `Task of: int64`, `Task of: Config fails: ConfigError` and `Task fails: E`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.

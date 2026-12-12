@@ -51,6 +51,8 @@ const char* messageKindName(MessageKind kind)
         return "binary";
     case MessageKind::keyword:
         return "keyword";
+    case MessageKind::setter:
+        return "setter";
     }
     return "unary";
 }

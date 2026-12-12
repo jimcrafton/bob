@@ -69,10 +69,27 @@ std::vector<std::string> selectorParts(const std::string& selector)
             parts.push_back(selector.substr(start));
             break;
         }
-        parts.push_back(selector.substr(start, colon - start + 1));
-        start = colon + 1;
+        size_t end = colon + 1 < selector.size() && selector[colon + 1] == '=' ? colon + 2 : colon + 1;
+        parts.push_back(selector.substr(start, end - start));
+        start = end;
     }
     return parts;
+}
+
+bool isSetterSelector(const std::string& selector)
+{
+    return selector.size() > 2 && selector.compare(selector.size() - 2, 2, ":=") == 0;
+}
+
+std::string setterField(const std::string& selector)
+{
+    return selector.substr(0, selector.size() - 2);
+}
+
+// `count:=` -> `count:set`: an `=` in a symbol would read as an alias in a linker /EXPORT.
+std::string selectorSymbol(const std::string& selector)
+{
+    return isSetterSelector(selector) ? setterField(selector) + ":set" : selector;
 }
 
 // ---------------------------------------------------------------------------
@@ -86,12 +103,18 @@ void Analyzer::run(const Unit* unit)
     model_.freestanding = options_.freestanding;
     model_.errorTraces = options_.errorTraces;
     model_.platform.name = "Platform";
-    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts", "links"});
+    unitOverflow_ = overflowFrom(unit, OverflowMode::trap, {"overflow", "reflect", "contracts", "links", "noalloc"});
     bool contracts = true;
     contractsSetting(unit, contracts);
     for (const Attribute* attribute : unit->attributes) {
         if (attribute->name == "reflect") {
             reflectAttribute(attribute, unitReflect_);
+        }
+        else if (attribute->name == "noalloc") {
+            if (attribute->value != nullptr) {
+                error(attribute, "sema.invalidAttribute", "'@[noalloc]' takes no value");
+            }
+            unitNoalloc_ = true;
         }
         else if (attribute->name == "links") {
             linksAttribute(attribute, model_.links);
@@ -168,12 +191,11 @@ void Analyzer::run(const Unit* unit)
     checkExports(unit);
     checkReflector(unit);
     if (diagnostics_.errorCount() == 0) {
-        checkInterruptHandlers();
-        checkPlatformHooks();
-    }
-    if (diagnostics_.errorCount() == 0) {
         analyzeEscapes(model_, diagnostics_);
         checkCapturedAlignment();
+    }
+    if (diagnostics_.errorCount() == 0) {
+        analyzeEffects(model_, diagnostics_, checkInterruptHandlers());
     }
 
     if (unit->unitKind == UnitKind::program && options_.freestanding) {
@@ -553,10 +575,14 @@ void Analyzer::declareClass(const ClassDecl* decl)
     info->unitName = space_.empty() ? unitProgram_->name : unitProgram_->name + "." + space_;
     info->decl = decl;
     info->reflectLevel = unitReflect_;
+    info->noalloc = unitNoalloc_ && !importing();
     const Attribute* reflect = nullptr;
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "protocol" && attribute->value == nullptr) {
             info->isProtocol = true;
+        }
+        else if ((attribute->name == "noalloc" || attribute->name == "allocates") && attribute->value == nullptr) {
+            info->noalloc = attribute->name == "noalloc";
         }
         else if (attribute->name == "reflect" && reflectAttribute(attribute, info->reflectLevel)) {
             reflect = attribute;
@@ -794,6 +820,33 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
     }
 }
 
+// `p count: v` was the setter before `p count := v` (phase 15).
+void Analyzer::reportSetterSyntax(SourceRange selectorRange, const std::string& name)
+{
+    diagnostics_.error(selectorRange, "sema.setterSyntax", "write the setter as '" + name + " := …'; '" + name + ":' would be an ordinary keyword message",
+                       {FixIt{selectorRange, name + " :="}});
+}
+
+// `msg count := n:T { … }`: an instance message with one parameter and no result.
+bool Analyzer::checkSetterDecl(const MessageDecl* decl, bool isStatic)
+{
+    if (decl->returnType != nullptr) {
+        error(decl->returnType, "sema.invalidSetter", "a setter answers nothing; remove the '->' result");
+        return false;
+    }
+    for (const char* attribute : {"async", "deferred", "interrupt"}) {
+        if (hasAttribute(decl, attribute)) {
+            error(decl->selectorRange, "sema.invalidSetter", std::string("a setter can't be @[") + attribute + "]");
+            return false;
+        }
+    }
+    if (isStatic) {
+        error(decl->selectorRange, "sema.invalidSetter", "a setter is an instance message; there's no class-side state for it to set");
+        return false;
+    }
+    return true;
+}
+
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
     bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
@@ -838,13 +891,16 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->overflow =
         overflowFrom(decl, unitOverflow_,
                      {"overflow", "static", "compiletime", "keeps", "default", "unsafe", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
-                      "fails", "abiFails", "contracts", "contract", "contractFrame"});
+                      "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
-    message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + decl->selector;
+    message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
     message->origin = info->origin;
+    if (decl->messageKind == MessageKind::setter && !checkSetterDecl(decl, isStatic)) {
+        return nullptr;
+    }
 
     if (message->isInstance) {
         auto self = std::make_unique<LocalInfo>();
@@ -861,6 +917,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     applyInterrupt(message.get(), decl);
     applyAsync(message.get(), decl);
     applyDeferred(message.get(), decl);
+    applyNoalloc(message.get(), decl, info->noalloc);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -999,7 +1056,11 @@ void Analyzer::completeClass(ClassInfo* info)
                 MessageInfo* found = info->lookup(selector);
                 if (found == nullptr || found->owner == nullptr || found->owner->isProtocol) {
                     bool otherDefault = found != nullptr && found != declared && found->owner != nullptr && found->owner->isProtocol;
-                    if (declared->isRequired) {
+                    const FieldInfo* backing = found == nullptr || found == declared ? accessorFieldFor(info, declared) : nullptr;
+                    if (declared->isRequired && backing != nullptr) {
+                        addFieldAccessor(info, declared, backing);
+                    }
+                    else if (declared->isRequired) {
                         error(info->decl->nameRange, "sema.missingRequiredMessage",
                               "'" + info->name + "' implements '" + protocol->name + "' but doesn't define the required message '" + selector + "'");
                     }
@@ -1025,7 +1086,7 @@ void Analyzer::completeClass(ClassInfo* info)
                     }
                 }
                 else if (!sameSignature(found, declared)) {
-                    error(found->decl->selectorRange, "sema.overrideMismatch",
+                    error(found->decl != nullptr ? found->decl->selectorRange : info->decl->nameRange, "sema.overrideMismatch",
                           "'" + selector + "' must match the declaration in protocol '" + protocol->name + "'");
                 }
                 else if (found->isAsync) {
@@ -1039,6 +1100,7 @@ void Analyzer::completeClass(ClassInfo* info)
             }
         }
 
+        inheritNoalloc(info);
         addCopyMessage(info);
         if (info->isShareable && info->origin.module == nullptr) {
             checkShareableClass(info);
@@ -1221,9 +1283,17 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
                 })) {
             return handled;
         }
+        if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
+            std::string name = selector.substr(0, selector.size() - 1);
+            const FieldInfo* named = info->isProtocol ? nullptr : info->field(name);
+            if (info->lookup(name + ":=") != nullptr || (named != nullptr && (named->isPublic || canAccessField(named)))) {
+                reportSetterSyntax(selectorRange, name);
+                return checkInstanceSend(send, receiverNode, receiver, name + ":=", arguments, selectorRange);
+            }
+        }
         const FieldInfo* field = nullptr;
-        bool setter =!selector.empty() && selector.back() == ':' && arguments.size() == 1;
-        std::string fieldName = setter ? selector.substr(0, selector.size() - 1) : selector;
+        bool setter = isSetterSelector(selector) && arguments.size() == 1;
+        std::string fieldName = setter ? setterField(selector) : selector;
         if (!info->isProtocol && (arguments.empty() || setter)) {
             field = info->field(fieldName);
         }
@@ -1251,6 +1321,9 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         }
         if (field != nullptr) {
             error(selectorRange, "sema.privateField", "'" + fieldName + "' is a private field of '" + field->owner->name + "'");
+        }
+        else if (setter) {
+            error(selectorRange, "sema.unknownMessage", "'" + info->name + "' has no setter '" + fieldName + " :=' and no public field '" + fieldName + "'");
         }
         else {
             error(selectorRange, "sema.unknownMessage", "'" + info->name + "' doesn't understand '" + selector + "'");
@@ -1482,7 +1555,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
     message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "unsafe", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
-                                                                          "contracts"});
+                                                                          "contracts", "noalloc", "allocates"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();
@@ -1555,6 +1628,14 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     }
 
     applyAsync(message.get(), decl);
+    applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
+    if (platformHook) {
+        // The runtime calls hooks from inside its allocator and its traps.
+        if (hasAttribute(decl, "allocates")) {
+            error(decl->selectorRange, "sema.invalidPlatform", "a Platform hook is always @[noalloc]: the runtime calls it from inside its allocator");
+        }
+        message->noalloc = true;
+    }
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -1682,6 +1763,9 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
         return types_.error();
     }
     if (block->cFunction) {
+        if (!block->attributes.empty()) {
+            error(block->attributes.front(), "sema.invalidAttribute", "a C function type takes no attributes");
+        }
         for (size_t i = 0; i < params.size(); ++i) {
             if (!isCType(params[i])) {
                 error(block->params[i], "sema.notCType", "a C function takes C types, not '" + typeName(params[i]) + "'" + cTypeHint(params[i]));
@@ -1694,7 +1778,16 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
         }
         return types_.cFunction(std::move(params), result);
     }
-    return types_.block(std::move(params), result);
+    bool noalloc = false;
+    for (const Attribute* attribute : block->attributes) {
+        if (attribute->name == "noalloc" && attribute->value == nullptr) {
+            noalloc = true;
+        }
+        else {
+            error(attribute, "sema.invalidAttribute", "a block type takes only '@[noalloc]'");
+        }
+    }
+    return types_.block(std::move(params), result, noalloc);
 }
 
 std::string Analyzer::cTypeHint(const Type* type) const

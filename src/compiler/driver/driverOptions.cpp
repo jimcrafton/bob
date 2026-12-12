@@ -82,6 +82,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--explain-dispatch") {
             options.explainDispatch = true;
         }
+        else if (arg == "--explain-effects") {
+            options.explainEffects = true;
+        }
         else if (arg.size() == 3 && arg.starts_with("-O") && arg[2] >= '0' && arg[2] <= '3') {
             options.optLevel = arg[2] - '0';
         }
@@ -93,6 +96,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         }
         else if (arg == "--lint=fix") {
             options.lint = LintMode::fix;
+        }
+        else if (arg == "--fix") {
+            options.fix = true;
         }
         else if (arg == "-o") {
             if (i + 1 >= args.size()) {
@@ -259,10 +265,12 @@ const char* driverUsage()
            "  --syntax-only           parse a .bob file and report errors, nothing else\n"
            "  --lint                  also warn about style: attribute groups and order, parentheses around conditions\n"
            "  --lint=fix              rewrite the .bob file with those fixes, then stop\n"
+           "  --fix                   rewrite the .bob file with the fixes errors suggest (such as 'p count := v'), then stop\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"
            "  --dump-llvm             print the generated LLVM IR of a .bob file instead of compiling it\n"
            "  --explain-dispatch      report how each message send is compiled (intrinsic, inlined, direct, block call)\n"
+           "  --explain-effects       report whether each message may allocate, and why (@[noalloc])\n"
            "  -v, --verbose           print the link command\n"
            "  --linker=<path>         lld-link to use (default: found at build time, then PATH)\n"
            "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib (default: bobc's directory)\n"

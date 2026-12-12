@@ -109,6 +109,8 @@ enum class MessageKind : uint8_t {
     unary,
     binary,
     keyword,
+    // `msg count := n:T`: selector `count:=`, one parameter, no result.
+    setter,
 };
 
 struct Attribute : NodeOf<NodeKind::attribute> {
@@ -383,6 +385,8 @@ struct BinarySend : NodeOf<NodeKind::binarySend> {
     Node* argument = nullptr;
 };
 
+// A setter send `p count := v` is a KeywordSend with selector `count:=`; its one
+// part range covers `count :=`.
 struct KeywordSend : NodeOf<NodeKind::keywordSend> {
     Node* receiver = nullptr;
     std::string selector;

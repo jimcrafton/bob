@@ -31,6 +31,7 @@ public:
 private:
     int fail(const std::string& message);
     int reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file);
+    int applyFixIts(const DriverOptions& options, const DiagnosticEngine& diagnostics, const SourceFile& file);
     int runBobSource(const DriverOptions& options);
     int produceOutput(const DriverOptions& options, const std::function<std::optional<std::string>(const std::string&)>& emitObject,
                       const std::vector<std::string>& libraries = {}, const std::function<void(struct LinkJob&)>& configure = {});

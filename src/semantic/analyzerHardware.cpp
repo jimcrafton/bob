@@ -83,32 +83,10 @@ struct InterruptViolation {
     bool waits = false;
 };
 
-const char* refCountedKind(const Type* type)
-{
-    type = canonical(type);
-    if (isOptional(type)) {
-        return refCountedKind(type->inner);
-    }
-    if (isClass(type)) {
-        return "uses a class instance";
-    }
-    if (isString(type) || isStringView(type)) {
-        return "makes a string";
-    }
-    if (isDynamicContainer(type)) {
-        return "uses a container";
-    }
-    if (isBlock(type)) {
-        return "uses a block value";
-    }
-    if (type != nullptr && type->kind == TypeKind::fixedArray) {
-        return refCountedKind(type->inner);
-    }
-    return "uses a reference-counted value";
-}
-
-// The handler runs with the interrupted code stopped at any instruction, possibly
-// inside the allocator or a retain/release, neither of which is reentrant.
+// The handler runs with the interrupted code stopped at any instruction: it may touch
+// only its own object's @[atomic] and @[spinLock] fields, and must never wait for what
+// that code may hold. Allocation and reference counting are analyzeEffects' (a handler
+// is @[noalloc]).
 class InterruptChecker {
 public:
     explicit InterruptChecker(const SemanticModel& model) : model_(model) {}
@@ -119,24 +97,12 @@ public:
         if (found != done_.end()) {
             return found->second;
         }
-        if (!active_.insert(message).second || message->externImport) {
+        if (!active_.insert(message).second || message->decl == nullptr || message->decl->body == nullptr || message->imported) {
             return std::nullopt;
         }
-        std::optional<InterruptViolation> result;
-        // A plain field or a wait says what to change; report it before the
-        // reference-counted local it usually comes with.
-        if (message->decl != nullptr && message->decl->body != nullptr) {
-            result = sharing(message->decl->body);
-        }
-        for (const LocalInfo* local : message->locals) {
-            if (result) {
-                break;
-            }
-            if (local->decl != nullptr && needsCleanup(local->type)) {
-                result = InterruptViolation{local->decl, refCountedKind(local->type), {}};
-            }
-        }
-        if (!result && message->decl != nullptr && message->decl->body != nullptr) {
+        // A plain field or a wait in the handler itself comes first: it says what to change.
+        std::optional<InterruptViolation> result = sharing(message->decl->body);
+        if (!result) {
             result = node(message->decl->body);
         }
         active_.erase(message);
@@ -209,37 +175,20 @@ private:
 
     std::optional<InterruptViolation> here(const Node* node)
     {
-        // The object a handler is bound to is pinned: using it needs no retain.
-        if (node->kind == NodeKind::selfExpr) {
-            return std::nullopt;
-        }
-        auto block = model_.blocks.find(node->id);
-        if (block != model_.blocks.end()) {
-            const BlockInfo* info = block->second;
-            if (!info->inlined && model_.cFunctionBlocks.count(info) == 0) {
-                return InterruptViolation{node, "makes a closure", {}};
-            }
-            for (const LocalInfo* local : info->locals) {
-                if (local->decl != nullptr && needsCleanup(local->type)) {
-                    return InterruptViolation{local->decl, refCountedKind(local->type), {}};
-                }
-            }
-        }
-        if (model_.defaultObjects.count(node->id) != 0) {
-            return InterruptViolation{node, "creates an object", {}};
-        }
         auto send = model_.sends.find(node->id);
         if (send != model_.sends.end()) {
-            if (auto violation = sendViolation(node, send->second)) {
-                return violation;
-            }
-        }
-        auto type = model_.expressionTypes.find(node->id);
-        if (type != model_.expressionTypes.end() && type->second != nullptr && type->second->kind != TypeKind::meta &&
-            needsCleanup(type->second)) {
-            return InterruptViolation{node, refCountedKind(type->second), {}};
+            return sendViolation(node, send->second);
         }
         return std::nullopt;
+    }
+
+    std::optional<InterruptViolation> through(const MessageInfo* target)
+    {
+        auto violation = message(target);
+        if (violation) {
+            violation->path.insert(violation->path.begin(), target->selector);
+        }
+        return violation;
     }
 
     std::optional<InterruptViolation> sendViolation(const Node* node, const SendInfo& send)
@@ -260,36 +209,30 @@ private:
         if (send.kind == SendKind::deferredSend) {
             return std::nullopt;
         }
+        const MessageInfo* target = send.target;
+        if (target == nullptr) {
+            return std::nullopt;
+        }
         switch (send.kind) {
-        case SendKind::newObject:
-        case SendKind::constructObject:
-            return InterruptViolation{node, "creates an object", {}};
-        case SendKind::vtableCall:
-        case SendKind::dynamicSend:
-            return InterruptViolation{node, "sends a message dynamically", {}};
         case SendKind::staticCall:
         case SendKind::classStaticCall:
         case SendKind::directMethodCall:
         case SendKind::superCall:
-            break;
-        default:
-            if (send.kind >= SendKind::classOf && send.kind <= SendKind::classNamed) {
-                return InterruptViolation{node, "uses reflection", {}};
+        case SendKind::extensionCall:
+            return through(target);
+        case SendKind::vtableCall:
+            for (const auto& each : model_.messages) {
+                if (each->isInstance && !each->isRequired && each->owner != nullptr && each->selector == target->selector &&
+                    (each->owner->isKindOf(send.classInfo) || each.get() == target)) {
+                    if (auto violation = through(each.get())) {
+                        return violation;
+                    }
+                }
             }
             return std::nullopt;
-        }
-        const MessageInfo* target = send.target;
-        if (target == nullptr || target->externImport) {
+        default:
             return std::nullopt;
         }
-        if (target->decl == nullptr || target->decl->body == nullptr) {
-            return InterruptViolation{node, "calls '" + target->selector + "', whose code is in another module and can't be checked", {}};
-        }
-        auto violation = message(target);
-        if (violation) {
-            violation->path.insert(violation->path.begin(), target->selector);
-        }
-        return violation;
     }
 
     const SemanticModel& model_;
@@ -425,8 +368,9 @@ const Type* Analyzer::checkInterruptEntry(const Node* send, const ClassInfo* inf
     return result;
 }
 
-void Analyzer::checkInterruptHandlers()
+std::unordered_set<const MessageInfo*> Analyzer::checkInterruptHandlers()
 {
+    std::unordered_set<const MessageInfo*> reported;
     InterruptChecker checker(model_);
     for (const auto& message : model_.messages) {
         if (!message->isInterrupt || message->imported) {
@@ -436,6 +380,7 @@ void Analyzer::checkInterruptHandlers()
         if (!violation) {
             continue;
         }
+        reported.insert(message.get());
         std::string chain = message->selector;
         for (const std::string& step : violation->path) {
             chain += " → " + step;
@@ -447,10 +392,10 @@ void Analyzer::checkInterruptHandlers()
             continue;
         }
         error(violation->site, "sema.interruptUnsafe",
-              "interrupt handler '" + message->selector +
-                  "' must not allocate or touch reference counting (an interrupt can arrive in the middle of either): " + chain + " " +
+              "interrupt handler '" + message->selector + "' runs while the interrupted code is stopped at any instruction: " + chain + " " +
                   violation->what);
     }
+    return reported;
 }
 
 namespace {
@@ -546,25 +491,6 @@ void Analyzer::checkPlatformHookSignature(const MessageInfo* message)
     if (!valid) {
         error(decl->selectorRange, "sema.invalidPlatform",
               "the runtime calls '" + message->selector + "' as '" + hook->declaration + "'; declare it that way");
-    }
-}
-
-void Analyzer::checkPlatformHooks()
-{
-    InterruptChecker checker(model_);
-    for (const MessageInfo* message : model_.platform.messages) {
-        auto violation = checker.message(message);
-        if (!violation) {
-            continue;
-        }
-        std::string chain = message->selector;
-        for (const std::string& step : violation->path) {
-            chain += " → " + step;
-        }
-        error(violation->site, "sema.platformUnsafe",
-              "Platform hook '" + message->selector +
-                  "' must not allocate or touch reference counting (the runtime calls it from inside its allocator and its traps): " +
-                  chain + " " + violation->what);
     }
 }
 
@@ -674,7 +600,7 @@ const Type* Analyzer::checkPortUnary(const UnarySend* send, const Type* receiver
         return type->inner;
     }
     error(send->selectorRange, "sema.unknownMessage",
-          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents:, advancedBy:, asPort, asPort: and asUInt16");
+          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents :=, advancedBy:, asPort, asPort: and asUInt16");
     return types_.error();
 }
 
@@ -705,9 +631,12 @@ const Type* Analyzer::checkPortKeyword(const KeywordSend* send, const Type* rece
     if (!isPort(type)) {
         return nullptr;
     }
-    if (selector == "contents:") {
+    if (selector == "contents:" || selector == "contents:=") {
+        if (selector == "contents:") {
+            reportSetterSyntax(send->partRanges[0], "contents");
+        }
         checkArgument(send->arguments[0], type->inner);
-        if (!requireUnsafe(send, "'contents:'", hardwareWhy)) {
+        if (!requireUnsafe(send, "'contents :='", hardwareWhy)) {
             return types_.error();
         }
         addSend(send, SendKind::portOut, selector, type, types_.voidType());
@@ -725,7 +654,7 @@ const Type* Analyzer::checkPortKeyword(const KeywordSend* send, const Type* rece
         check(argument, nullptr);
     }
     error(selectorRange, "sema.unknownMessage",
-          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents:, advancedBy:, asPort, asPort: and asUInt16");
+          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents :=, advancedBy:, asPort, asPort: and asUInt16");
     return types_.error();
 }
 

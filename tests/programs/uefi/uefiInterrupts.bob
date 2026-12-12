@@ -37,7 +37,7 @@ program uefiInterrupts, 0.1.0
             while (lineStatus contents and 0x20) = 0 {
                 Cpu pause;
             }
-            data contents: b;
+            data contents := b;
         }
 
         @[static] msg send: text:string {
@@ -85,7 +85,7 @@ program uefiInterrupts, 0.1.0
             if start + count * 4096 > heapBase + heapPages * 4096 {
                 return nil;
             }
-            next contents: start + count * 4096;
+            next contents := start + count * 4096;
             return start asPointer;
         }
 
@@ -97,7 +97,7 @@ program uefiInterrupts, 0.1.0
 
         @[unsafe] msg halt: reason:int32 {
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: reason asUInt32;
+            exit contents := reason asUInt32;
         }
     }
 
@@ -121,7 +121,7 @@ program uefiInterrupts, 0.1.0
                 };
                 if reserved {
                     next: pointer to: uint64 := heapBase asPointer;
-                    next contents: heapBase + 4096;
+                    next contents := heapBase + 4096;
                 }
             }
             if reserved not {
@@ -156,7 +156,7 @@ program uefiInterrupts, 0.1.0
             }
             @[unsafe] {
                 exit: port of: uint32 := 0xF4 asPort;
-                exit contents: failures;
+                exit contents := failures;
             }
             return 0;
         }

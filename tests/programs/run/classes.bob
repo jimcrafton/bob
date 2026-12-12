@@ -97,7 +97,7 @@ program classes, 0.1.0
             check that: fresh x = 0 and fresh y = 7;
             o := Point origin;
             check that: o x = 0 and o y = 0;
-            fresh x: 5;
+            fresh x := 5;
             check that: fresh x = 5;
 
             b: Bird;

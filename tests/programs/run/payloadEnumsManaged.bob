@@ -47,7 +47,7 @@ program payloadEnumsManaged, 0.1.0
         # The socket would be a stack object, but it escapes in the payload.
         @[static] msg wrap -> Conn {
             s: Socket;
-            s port: 42;
+            s port := 42;
             c := Conn connected: s;
             return c;
         }
@@ -100,10 +100,10 @@ program payloadEnumsManaged, 0.1.0
 
             h := Holder must: (Required connected: (Socket port: 1));
             check that: (h must is: Required connected);
-            h state: (Conn connected: (Socket port: 9));
+            h state := (Conn connected: (Socket port: 9));
             check that: (self describe: h state) = 9;
             g := h state;
-            h state: Conn idle;
+            h state := Conn idle;
             check that: (self describe: g) = 9;
 
             o := Outer inner: (Conn named: "x" + "y");

@@ -99,6 +99,7 @@ private:
     void declareClass(const sema::ClassInfo* info);
     void emitClass(const sema::ClassInfo* info);
     void emitCopy(const sema::MessageInfo* message);
+    void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
     llvm::Value* emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place = nullptr);
     // Stack objects (design §4.3a): slots are made when a function starts, the
@@ -116,6 +117,10 @@ private:
     // reference counting
     void retainValue(llvm::Value* value, const Type* type);
     void releaseValue(llvm::Value* value, const Type* type);
+    // Functions of borrowed messages and blocks (SemanticModel::borrowedMessages): nothing
+    // they run can drop a reference, so they hold every reference at +0, with no retain or release.
+    std::unordered_set<llvm::Function*> borrowedFunctions_;
+    bool borrowing() const { return borrowedFunctions_.count(function_) != 0; }
     bool producesOwned(const Node* node) const;
     llvm::Value* emitOwnedAs(const Node* expression, const Type* target);
     void storeReference(llvm::Value* address, llvm::Value* owned, const Type* type);

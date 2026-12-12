@@ -60,13 +60,16 @@ Why this order:
 | P15-03 | Pointer `contents :=`; `p count: 5` becomes `sema.setterSyntax` with a fix-it; migrate tests, examples, the book |
 | P15-04 | `.bobi` round trip, Python bindings, `semantics.md`, `bob.md` |
 
-### Phase 16 — `@[noalloc]`
+### Phase 16 — `@[noalloc]` (done 2026-12-11)
+Built as below; `semantics.md` § `@[noalloc]` is the spec. Left for later: borrowed returns, borrowed weak reads, non-atomic reference counts, an allocator guard build (`proposals.md` §1.9).
+
 | ID | Task |
 |---|---|
 | P16-01 | `analyzerEffects.cpp`: the `mayAlloc` fixed point over every message and the operation table (NA §1.3); declared `@[noalloc]` is a requirement, with the call path in the error. The interrupt check (P9-05) becomes "`@[interrupt]` implies `@[noalloc]`" plus its own field rules |
 | P16-02 | R2 (no managed stores, no owned results) and the alias rule; codegen borrow mode (no retain/release for aliases and +0 field reads) |
 | P16-03 | Protocol and override contracts; `@[extern:]`/`@[unsafe]` trusted only when declared; `.bobi` writes the declared attribute only; `--explain-effects` |
-| P16-04 | Effects on block-typed parameters (D2); tests (`run/noalloc*.bob`, a negative semantic test per diagnostic, a two-module round trip); docs. Optional: an allocator guard build for trusted code (not named `--check-*`) |
+| P16-04 | Effects on block-typed parameters (D2): pass-through block parameters, `@[noalloc]` block types named and inline |
+| P16-05 | Tests (`run/noalloc.bob`, `Semantic.Noalloc` per diagnostic, `Modules.NoallocCrossModules`, the parser, Python), docs (`semantics.md`, `grammar.md`, `tooling.md`, `bob.md`) |
 
 ### Phase 17 — tuples and multiple results
 | ID | Task |
@@ -189,7 +192,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | # | Question | Blocks | Starting recommendation |
 |---|---|---|---|
 | D1 | Tuple literal (an array literal `[1, "a"]` already uses brackets), destructuring, element access | P17 | Discuss at phase start |
-| D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | Attribute on the type |
+| D2 | How a block type says it's noalloc (`@[noalloc] { int32 -> bool }`?) | P16-04 | **Decided 2026-12-11** (user): block parameters of `@[noalloc]` messages are pass-through (Swift `rethrows` style); stored blocks need `@[noalloc]` on the block type, named or inline; noalloc → plain converts, not the reverse. Details in `proposals.md` §1.9 |
 | D3 | `defer` + an error-only form, or `ensure:` | P18-03 | `defer` and an error-only form (ER §2.1) |
 | D4 | Lexical `return`: (a) always the nearest block, or (b) a separate mark to leave the message | P19-01 | Discuss |
 | D5 | `unsafe` as a keyword; blocks inheriting the region | P19-02 | Inheritance yes |

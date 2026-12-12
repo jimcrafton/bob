@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace py = pybind11;
@@ -93,6 +94,8 @@ struct Diagnostic {
     std::string path;
     uint32_t line = 0;
     uint32_t column = 0;
+    // (begin, end, replacement): byte offsets into the source.
+    std::vector<std::tuple<uint32_t, uint32_t, std::string>> fixIts;
 };
 
 struct Unit {
@@ -188,6 +191,7 @@ PYBIND11_MODULE(bob, m)
         .def_readonly("path", &Diagnostic::path)
         .def_readonly("line", &Diagnostic::line)
         .def_readonly("column", &Diagnostic::column)
+        .def_readonly("fix_its", &Diagnostic::fixIts, "Suggested edits: (begin, end, replacement), byte offsets into the source")
         .def("__str__", [](const Diagnostic& d) {
             return d.path + ":" + std::to_string(d.line) + ":" + std::to_string(d.column) + ": " + d.severity + ": " + d.message + " [" + d.code + "]";
         })
@@ -238,6 +242,21 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
         .def_property_readonly("is_extern", [](const Message& x) { return x.info->externC; }, "A C import or export (@[extern: \"C\"])")
+        .def_property_readonly("is_noalloc", [](const Message& x) { return x.info->noalloc; },
+                               "Promised never to allocate: @[noalloc] on it, its class or unit, or required (protocol, override, interrupt)")
+        .def_property_readonly("may_allocate", [](const Message& x) { return x.info->mayAllocate; },
+                               "What the effect analysis found, given blocks that don't allocate")
+        .def_property_readonly("allocation_reason", [](const Message& x) { return x.info->allocationReason; },
+                               "Why it may allocate ('a → b what'), or empty")
+        .def_property_readonly("runs_blocks", [](const Message& x) {
+            std::vector<std::string> names;
+            for (size_t i = 0; i < x.info->runsBlockParam.size() && i < x.info->params.size(); ++i) {
+                if (x.info->runsBlockParam[i]) {
+                    names.push_back(x.info->params[i]->name);
+                }
+            }
+            return names;
+        }, "The block parameters it runs during the call (pass-through: it allocates if they do)")
         .def_property_readonly("parameters", [](const Message& x) {
             std::vector<Parameter> result;
             for (const sema::LocalInfo* param : x.info->params) {
@@ -365,7 +384,11 @@ PYBIND11_MODULE(bob, m)
             std::vector<Diagnostic> result;
             for (const bob::Diagnostic& d : u.session->diagnostics().diagnostics()) {
                 Location at = locate(u.session, d.range.begin);
-                result.push_back(Diagnostic{bob::severityName(d.severity), d.code, d.message, u.session->file().path(), at.line, at.column});
+                Diagnostic diagnostic{bob::severityName(d.severity), d.code, d.message, u.session->file().path(), at.line, at.column};
+                for (const bob::FixIt& fix : d.fixIts) {
+                    diagnostic.fixIts.emplace_back(fix.range.begin, fix.range.end, fix.replacement);
+                }
+                result.push_back(std::move(diagnostic));
             }
             return result;
         })

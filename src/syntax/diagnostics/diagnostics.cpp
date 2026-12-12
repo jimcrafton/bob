@@ -28,6 +28,12 @@ void DiagnosticEngine::error(SourceRange range, std::string code, std::string me
     report(Severity::error, range, std::move(code), std::move(message));
 }
 
+void DiagnosticEngine::error(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts)
+{
+    report(Severity::error, range, std::move(code), std::move(message));
+    diagnostics_.back().fixIts = std::move(fixIts);
+}
+
 void DiagnosticEngine::warning(SourceRange range, std::string code, std::string message)
 {
     report(Severity::warning, range, std::move(code), std::move(message));
@@ -60,6 +66,10 @@ std::string DiagnosticEngine::format(const SourceFile& file) const
         out += "^";
         out += std::string(width - 1, '~');
         out += "\n";
+        for (const FixIt& fix : diagnostic.fixIts) {
+            out += "    fix: replace '" + std::string(file.text().substr(fix.range.begin, fix.range.end - fix.range.begin)) + "' with '" +
+                   fix.replacement + "'\n";
+        }
     }
     return out;
 }

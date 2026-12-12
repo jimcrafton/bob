@@ -44,7 +44,7 @@ program alignment, 0.1.0
 
             # Up to 16-byte alignment fits heap storage: objects, containers, optionals.
             k: Keeper;
-            k spaced: s;
+            k spaced := s;
             list: array of: Spaced;
             list add: s;
             list add: SAMPLE;

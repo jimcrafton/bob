@@ -19,7 +19,7 @@ constexpr std::string_view canonicalOrder[] = {
     "interface", "depends", "reflector", "static", "compiletime", "constant", "async", "interrupt", "deferred", "protocol", "default", "private",
     "shareable", "extensionsInside", "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "dll", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
     "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "reflect",
-    "overflow", "contracts", "unsafe",
+    "noalloc", "allocates", "overflow", "contracts", "unsafe",
 };
 
 class Linter {

@@ -24,7 +24,7 @@ The analyzer decides everything: every expression's type, how each send is dispa
 
   Both dumps are built only from these, so they're always complete.
 - **Navigable.** Nodes have `parent` links (set by `parseUnit`) and stable `id`s (`arena->byId(id)`). `ast::findInnermostNode(root, offset)` finds the node under a cursor.
-- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text.
+- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text. Some carry `fixIts`: replace `range` with `replacement` (`sema.setterSyntax` replaces `count:` with `count :=`). The text format prints each as a `fix:` line under the caret.
 - **No global state.** Everything lives in the objects you create, so parsing several files on several threads is safe.
 
 ## Minimal use
@@ -53,6 +53,7 @@ bobc --dump-ast     file.bob          # indented text tree
 bobc --dump-ast=json file.bob         # JSON tree, schema below
 bobc --lint --syntax-only file.bob    # style findings as warnings (lint.* codes, below)
 bobc --lint=fix file.bob              # rewrite the file with the fixes, then stop
+bobc --fix file.bob                   # analyze, rewrite the file with the diagnostics' fix-its, report the rest, then stop
 ```
 JSON node:
 ```json
@@ -80,7 +81,7 @@ JSON node:
 | `parse.expectedType` | a constant where a type is required |
 | `parse.expectedBraces` | a control-statement body or case entry without `{ }` (braces are mandatory) |
 | `parse.blockInCondition` | an unparenthesised block literal inside an `if`/`while`/`for`/`case` condition |
-| `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable or field |
+| `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable, a field or a unary send (a setter) |
 | `parse.duplicateParameter` | two message parameters with the same name |
 | `parse.messageOutsideClass` | `msg` outside a class or `extends` block |
 | `parse.groupWithParameters` | statement group with block parameters |
@@ -114,7 +115,11 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 
 ## Semantic model (bobSemantic)
-`bobSemantic` (`src/semantic`, no LLVM) adds name resolution and types on top of the tree. `bob::sema::analyze(unit, model, diagnostics)` fills a `SemanticModel` whose results are keyed by node id (`expressionTypes`, `localRefs`, `sends` (including the dispatch tier and target of every message send), `fieldRefs`, `selfFieldRefs`, `caseRanges`, `blocks` with each block's captures). `classes` holds every class and protocol with its fields, methods, vtable layout and subclasses. `sema::explainDispatch()` renders the per-send dispatch report behind `bobc --explain-dispatch`. `sema::integerRange()` (`ranges.h`) gives the values an integer expression can have, as code generation uses it to leave out checks that can't fail (docs/semantics.md "Proven ranges"). A language server can answer "what type is this?" or "where is this declared?" without the compiler. Details are in `docs/semantics.md`. Semantic diagnostic codes start with `sema.`: for example `sema.undeclared`, `sema.typeMismatch`, `sema.literalOutOfRange`, `sema.missingReturn`, `sema.unknownMessage`, `sema.notInterpolatable`, `sema.unsupported` (a planned feature, with its phase in the message).
+`bobSemantic` (`src/semantic`, no LLVM) adds name resolution and types on top of the tree. `bob::sema::analyze(unit, model, diagnostics)` fills a `SemanticModel` whose results are keyed by node id (`expressionTypes`, `localRefs`, `sends` (including the dispatch tier and target of every message send), `fieldRefs`, `selfFieldRefs`, `caseRanges`, `blocks` with each block's captures). `classes` holds every class and protocol with its fields, methods, vtable layout and subclasses. `sema::explainDispatch()` renders the per-send dispatch report behind `bobc --explain-dispatch`. `sema::integerRange()` (`ranges.h`) gives the values an integer expression can have, as code generation uses it to leave out checks that can't fail (docs/semantics.md "Proven ranges"). A language server can answer "what type is this?" or "where is this declared?" without the compiler. Details are in `docs/semantics.md`. Semantic diagnostic codes start with `sema.`: for example `sema.undeclared`, `sema.typeMismatch`, `sema.literalOutOfRange`, `sema.missingReturn`, `sema.unknownMessage`, `sema.notInterpolatable`, `sema.unsupported` (a planned feature, with its phase in the message), `sema.setterSyntax` (the old `p count: v`; with a fix-it), `sema.invalidSetter`, and for `@[noalloc]` `sema.noalloc.allocates`, `sema.noalloc.heapObject` and `sema.noalloc.unknownTarget`.
+
+**Allocation effects (phase 16).** After analysis every `MessageInfo` has `noalloc` (declared or required), `mayAllocate`, `allocationReason` (`a → b what`) and `runsBlockParam` (the block parameters it runs). `SemanticModel::borrowedMessages`/`borrowedBlocks` are the functions code generation emits without retain or release. `sema::explainEffects()` renders the report behind `bobc --explain-effects`: one line per message, `may allocate: …`, `noalloc (declared|inferred)`, `, if the blocks it runs are: 'f'`, `, borrows its references (no retain or release)`. Python has them as `Message.is_noalloc`, `may_allocate`, `allocation_reason` and `runs_blocks`.
+
+A setter send `p count := v` is a `Keyword` node with selector `count:=` (one part range, covering `count :=`), and a setter declaration is a `Message` with kind `setter`.
 
 ## Node kinds
 `Unit Import Use Namespace Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String Char Bool Nil Self Super Ident FieldAccess Array Block BlockParam Unary Binary Keyword AttributedExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).

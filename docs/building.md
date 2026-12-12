@@ -53,6 +53,7 @@ bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, 
 bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
+bobc --explain-effects prog.bob    # also report which messages may allocate, and why
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
 bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)

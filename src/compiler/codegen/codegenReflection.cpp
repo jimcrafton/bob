@@ -78,7 +78,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     llvm::StructType* messageType = llvm::StructType::get(context_, {ptr, ptr, ptr, i64, ptr, ptr});
     std::vector<llvm::Constant*> messages;
     for (const sema::MessageInfo* method : info->methodList) {
-        if (method->isInit || method->isCopy || method->isPrivate || method->isAsync || method->compileTimeOnly || functions_.count(method) == 0) {
+        if (method->isInit || method->isGenerated() || method->isPrivate || method->isAsync || method->compileTimeOnly || functions_.count(method) == 0) {
             continue;
         }
         std::vector<llvm::Constant*> arguments;

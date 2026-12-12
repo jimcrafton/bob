@@ -937,7 +937,7 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited, `deinit`, `@[mutating]` messages on value types, and setters written `p count := 5`. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited, `deinit` and `@[mutating]` messages on value types. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -961,8 +961,31 @@ class Rect implements Shape {
 - Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
 - Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Parameters are written `name:Type`: `msg moveBy: dx:int32 dy:int32` is the message `moveBy:dy:`. A later parameter can give itself a different name from its keyword: `msg at: i:int64 put: value:int32` has the selector `at:put:` and uses `i` and `value` in its body.
 - Messages are public unless they're in a `private { }` section.
-- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w: 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
+- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance.
+
+### How do I change a field from outside? What's a setter?
+`r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
+
+A setter is a message like any other, so you can write your own, declared the way it's sent:
+```
+class Counter {
+    public { count: int64; }
+    msg count := n:int64 {
+        pre { check that: n >= 0; }
+        count := n;                 # inside the class, the field itself
+    }
+}
+class Temperature {
+    public { celsius: int64; }
+    msg fahrenheit -> int64 { return celsius * 9 / 5 + 32; }
+    msg fahrenheit := f:int64 { celsius := (f - 32) * 5 / 9; }
+}
+```
+- A setter takes one parameter and answers nothing. Yours replaces the generated one.
+- A setter with no field behind it, like `fahrenheit`, is a **computed property**.
+- A protocol can require one (`msg frame := r:Rect;`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
+- `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.
 
 ### How do I create an object?
 There's no `new`. There are two ways:
@@ -1181,7 +1204,7 @@ Yes, inside `@[unsafe]` code:
 ```
 @[unsafe] {
     p: pointer to: uint32 := counter address;
-    p contents: 5;
+    p contents := 5;
     q := p advancedBy: 1;
 }
 ```
@@ -1583,7 +1606,7 @@ A violation is a trap (exit code 101 when hosted), never a silent corruption. Tr
 
 ### What does `@[unsafe]` unlock?
 `@[unsafe]` goes on a message, a `{ }` block, a statement or a parenthesised expression, and blocks inside it count too. There's no unsafe module. Inside it, and only there, you can:
-- make a pointer (`address`, `asPointer`) and use one (`contents`, `contents:`, `p.x`, `advancedBy:`);
+- make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
 - make a slice from a pointer (`slice:`); using a slice is safe;
 - read a field of a `@[union]` record (writing one is safe);
 - call a C function or a `cFunction` pointer, and call the generated COM wrappers;
@@ -1730,7 +1753,7 @@ record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
 com1 := @[unsafe] (self uartAt: 0x3F8);
 @[unsafe] {
-    com1.data contents: 65;                 # out
+    com1.data contents := 65;               # out
     status := com1.lineStatus contents;     # in
     Cpu disableInterrupts;
     Cpu loadIdt: base limit: 4095;
@@ -1761,7 +1784,20 @@ Idt at: idt vector: 32 handler: (timer interruptEntry: "fire");
 ```
 `timer interruptEntry: "fire"` binds the object and answers the address of a stub that saves registers, calls the handler with `self` and the CPU's frame, and returns with `iretq`. Fault vectors that push an error code take `errorCode:uint64` too.
 
-The compiler checks the handler, and everything it calls, for what an interrupt can't safely do: allocate, reference count, dispatch through a vtable, or touch a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
+A handler is always `@[noalloc]` (next question), so the compiler checks it, and everything it calls, for allocation and reference counting. It also checks that nothing touches a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
+
+### How do I write code that never allocates?
+Mark it `@[noalloc]`: a message, a whole class, or the unit (`@[noalloc] module drivers, 1.0.0`, with `@[allocates]` to opt one out). The compiler proves that running it never allocates and never retains or releases a heap object. If it can't, it says why, through every call on the way:
+```
+error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it
+```
+- **What's fine:** arithmetic, records, enums, fixed arrays, pointers, slices and ports; stack objects and stack blocks; string literals; reading fields and locals; calling other messages that are clean.
+- **What isn't:** making strings, growing containers, heap objects and closures, storing references into fields, reading `@[weak]` references, calling code the compiler can't see (C imports and other modules' messages need `@[noalloc]` on their declarations).
+- **Blocks pass through.** `msg each: f:{ int32 }` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
+- **Stored callbacks** need a type that says so: `@[noalloc] type ByteHandler := { uint8 };`. A field of that type can be called from noalloc code, and only a block that doesn't allocate can be stored in it.
+- Protocols and base classes can require it: an implementation or override of a `@[noalloc]` message is checked as `@[noalloc]`. Interrupt handlers and `Platform` hooks always are.
+
+There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
 
 ### Where does bob run, and where is it going?
 - **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications.
@@ -1779,6 +1815,7 @@ Not at the source level yet: `bobc` writes no debug information (no PDB), so a d
 - **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed:` block prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
+- **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
 - **`obj isOnStack`** answers whether escape analysis put an object on the stack, without making it escape.
 - **The dumps:** `--dump-tokens`, `--dump-ast` (or `=json`), and `--dump-llvm` for the generated IR. `-v` prints the link command.
 
@@ -1964,7 +2001,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-10. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** tuples as values; `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** inherited class-side messages, `deinit`, `@[mutating]` messages, setters written `p count := 5`, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** inherited class-side messages, `deinit`, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

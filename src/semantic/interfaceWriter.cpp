@@ -179,7 +179,7 @@ private:
             return std::to_string(type->low) + " to: " + std::to_string(type->high);
         case TypeKind::block:
         case TypeKind::cFunction: {
-            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : "{";
+            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : type->noalloc ? "@[noalloc] {" : "{";
             for (size_t i = 0; i < type->params.size(); ++i) {
                 text += (i == 0 ? " " : ", ") + spell(type->params[i], false);
             }
@@ -321,6 +321,10 @@ private:
         if (message.isDeferred) {
             attributes.push_back("deferred");
         }
+        // Declared, not inferred: the inferred effect would change the fingerprint with every edit.
+        if (message.noalloc && !message.isInterrupt) {
+            attributes.push_back("noalloc");
+        }
         if (message.isProtocolDefault) {
             attributes.push_back("default");
         }
@@ -400,6 +404,9 @@ private:
         }
         else if (decl->messageKind == ast::MessageKind::binary) {
             out += decl->selector + " " + message.params[0]->name + ":" + spell(message.params[0]->type, true);
+        }
+        else if (decl->messageKind == ast::MessageKind::setter) {
+            out += decl->selector.substr(0, decl->selector.size() - 2) + " := " + message.params[0]->name + ":" + spell(message.params[0]->type, true);
         }
         else {
             for (size_t i = 0; i < decl->params.size(); ++i) {
@@ -525,7 +532,7 @@ private:
             out_ << " }\n";
         }
         for (const MessageInfo* message : info.methodList) {
-            if (message->owner == &info && !message->isCopy) {
+            if (message->owner == &info && !message->isGenerated()) {
                 out_ << "        " << signature(*message, false) << ";\n";
             }
         }

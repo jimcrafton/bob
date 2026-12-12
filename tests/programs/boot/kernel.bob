@@ -63,7 +63,7 @@ import pluginApi;
             while (lineStatus contents and 0x20) = 0 {
                 Cpu pause;
             }
-            data contents: b;
+            data contents := b;
         }
 
         @[static] msg send: text:string {
@@ -85,7 +85,7 @@ import pluginApi;
 
         @[static, unsafe] msg at: base:uint64 offset:uint64 put: value:uint32 {
             register: volatilePointer to: uint32 := (base + offset) asPointer;
-            register contents: value;
+            register contents := value;
         }
 
         # One-shot or periodic: the timer counts down from `count` (divided by 16).
@@ -152,7 +152,7 @@ import pluginApi;
 
         @[static, unsafe] msg stop: code:uint32 {
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: code;
+            exit contents := code;
             while true {
                 Cpu halt;
             }
@@ -166,8 +166,8 @@ import pluginApi;
             low := (handler and 0xFFFF) or (selector shl 16) or (0x8Eu64 shl 40) or (((handler shr 16) and 0xFFFF) shl 48);
             high := handler shr 32;
             gate: pointer to: uint64 := (idt + vector * gateSize) asPointer;
-            gate contents: low;
-            (gate advancedBy: 1) contents: high;
+            gate contents := low;
+            (gate advancedBy: 1) contents := high;
         }
     }
 
@@ -178,7 +178,7 @@ import pluginApi;
             if start + count * pageSize > heapBase + heapPages * pageSize {
                 return nil;
             }
-            next contents: start + count * pageSize;
+            next contents := start + count * pageSize;
             return start asPointer;
         }
 
@@ -190,7 +190,7 @@ import pluginApi;
 
         @[unsafe] msg halt: reason:int32 {
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: reason asUInt32;
+            exit contents := reason asUInt32;
         }
     }
 
@@ -226,7 +226,7 @@ import pluginApi;
         @[extern: "C", unsafe] msg kernelStart: infoAddress:uint64 -> uint64 {
             # The heap first: everything below may allocate.
             next: pointer to: uint64 := heapBase asPointer;
-            next contents: heapBase + 4096;
+            next contents := heapBase + 4096;
             failures: uint32 := 0;
 
             # With the wrong magic every other field is a wild pointer: stop at once.
@@ -259,7 +259,7 @@ import pluginApi;
             idt := info.scratch;
             for i in 0 to: (idtGates * gateSize / 8) asInt64 - 1 {
                 entry: pointer to: uint64 := (idt + i asUInt64 * 8) asPointer;
-                entry contents: 0;
+                entry contents := 0;
             }
             timer: Timer;
             Idt at: idt vector: timerVector handler: (timer interruptEntry: "fire");
@@ -271,8 +271,8 @@ import pluginApi;
             # No legacy PIC: mask every line, and use the local APIC's timer.
             pic1: port of: uint8 := pic1Data asPort;
             pic2: port of: uint8 := pic2Data asPort;
-            pic1 contents: 0xFF;
-            pic2 contents: 0xFF;
+            pic1 contents := 0xFF;
+            pic2 contents := 0xFF;
             timer start: 100000 at: Apic base;
             Cpu enableInterrupts;
             Serial send: "kernel: timer on, interrupts enabled\n";
@@ -295,7 +295,7 @@ import pluginApi;
                 Serial send: "kernel: boot ok\n";
             }
             exit: port of: uint32 := 0xF4 asPort;
-            exit contents: failures;
+            exit contents := failures;
             while true {
                 Cpu halt;
             }

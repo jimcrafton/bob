@@ -173,6 +173,11 @@ struct MessageInfo {
     // A @[shareable] class's generated `copy` that would share this field, which
     // isn't shareable, between the copy and the original: it traps instead.
     const FieldInfo* copyShares = nullptr;
+    // A field's generated getter or setter (`count`, `count:=`), made a message when it
+    // satisfies a protocol requirement: a plain load or store of this field.
+    const FieldInfo* accessorField = nullptr;
+    // Generated rather than declared: no declaration, not written to interfaces.
+    bool isGenerated() const { return isCopy || accessorField != nullptr; }
     // `@[deferred]` (design §6.8 decision 8): sending it queues the object's work item
     // (at most once until it runs); `Interrupts runDeferred` runs it.
     bool isDeferred = false;
@@ -194,6 +199,17 @@ struct MessageInfo {
     // its compiler-generated stub; params are `frame:` and, when vector n pushes one, `errorCode:`.
     bool isInterrupt = false;
     int interruptVector = -1;
+    // `@[noalloc]` (proposals §1): running it never allocates and touches no reference
+    // count. Written on it, its class or its unit, required by a protocol message or an
+    // overridden one, or implied (@[interrupt], Platform hooks); analyzerEffects.cpp proves
+    // it. An imported or C message is trusted.
+    bool noalloc = false;
+    // The effect analysis, for every message with a body: whether running it may allocate,
+    // given blocks that don't (`allocationReason` says where, as "a → b: what"), and which
+    // block parameters it runs during the call (pass-through, proposals §1.9).
+    bool mayAllocate = false;
+    std::string allocationReason;
+    std::vector<bool> runsBlockParam;
     // What the body uses directly, for ordering compile-time evaluation
     // (filled during checking; vtable and protocol sends list their target).
     std::vector<const MessageInfo*> calls;
@@ -264,6 +280,8 @@ struct ClassInfo {
     // Every field, inherited ones too, is @[atomic] or @[mutex] (at least one): shareable
     // without turns, its messages run on many tasks at once (design §10.4 decision 7).
     bool isSynchronized = false;
+    // The default for its messages: `@[noalloc]` / `@[allocates]` on the class, else the unit's.
+    bool noalloc = false;
     // After the unit default and the build cap; an imported class keeps its module's.
     ReflectLevel reflectLevel = ReflectLevel::introspect;
     ClassInfo* superclass = nullptr;
@@ -344,6 +362,8 @@ struct NamedTypeInfo {
     const ast::TypeAliasDecl* decl = nullptr;
     const Type* type = nullptr;
     bool isAlias = false;
+    // `@[noalloc] type ByteHandler := { uint8 };`: the block shape, @[noalloc].
+    bool noalloc = false;
     bool resolving = false;
 };
 
@@ -781,6 +801,11 @@ public:
     // Mutable variables captured by a heap closure: they live in a heap box that
     // the frame and the closures share, so every one sees the same variable.
     std::unordered_set<const LocalInfo*> boxedLocals;
+    // Functions the effect analysis proved never allocate, whatever they're given (proposals
+    // §1.3 R2): nothing in them or what they call can drop a reference, so their reference
+    // reads are borrowed (+0) and the generator emits no retain or release in them.
+    std::unordered_set<const MessageInfo*> borrowedMessages;
+    std::unordered_set<const BlockInfo*> borrowedBlocks;
     // Capture-free block literals that become plain C functions (design §6.6).
     std::unordered_set<const BlockInfo*> cFunctionBlocks;
     // Blocks sent `start` (design §10.4): heap closures that copy what they

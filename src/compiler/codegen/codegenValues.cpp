@@ -91,7 +91,7 @@ void Generator::addTemporary(llvm::Value* value, const Type* type)
 void Generator::retainValue(llvm::Value* value, const Type* type)
 {
     type = sema::canonical(type);
-    if (value == nullptr || !sema::needsCleanup(type) || llvm::isa<llvm::ConstantPointerNull>(value) ||
+    if (value == nullptr || borrowing() || !sema::needsCleanup(type) || llvm::isa<llvm::ConstantPointerNull>(value) ||
         llvm::isa<llvm::ConstantAggregateZero>(value)) {
         return;
     }
@@ -121,7 +121,7 @@ void Generator::retainValue(llvm::Value* value, const Type* type)
 void Generator::releaseValue(llvm::Value* value, const Type* type)
 {
     type = sema::canonical(type);
-    if (value == nullptr || !sema::needsCleanup(type) || llvm::isa<llvm::ConstantPointerNull>(value) ||
+    if (value == nullptr || borrowing() || !sema::needsCleanup(type) || llvm::isa<llvm::ConstantPointerNull>(value) ||
         llvm::isa<llvm::ConstantAggregateZero>(value)) {
         return;
     }

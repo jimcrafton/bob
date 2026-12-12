@@ -32,6 +32,10 @@ const Node* literalConstantValue(const ConstantInfo* constant);
 int valueSelectorArity(const std::string& selector);
 // `ifNil:ifNotNil:` -> {"ifNil:", "ifNotNil:"}.
 std::vector<std::string> selectorParts(const std::string& selector);
+// Setters (`p count := v`) have the selector `count:=`.
+bool isSetterSelector(const std::string& selector);
+std::string setterField(const std::string& selector);
+std::string selectorSymbol(const std::string& selector);
 
 // Where the statements being checked run: the message body or a block function.
 // Inlined blocks keep the context of the code around them.
@@ -76,6 +80,10 @@ struct NarrowFacts {
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
 void analyzeEscapes(SemanticModel& model, DiagnosticEngine& diagnostics);
+// `@[noalloc]` (analyzerEffects.cpp, proposals §1): every message's allocation effect, the
+// errors for those that promise none, and the borrowed functions. Runs after analyzeEscapes;
+// `reported` are handlers that already have an interrupt error.
+void analyzeEffects(SemanticModel& model, DiagnosticEngine& diagnostics, const std::unordered_set<const MessageInfo*>& reported);
 
 class Analyzer {
 public:
@@ -136,6 +144,10 @@ private:
     void declareClassMembers(ClassInfo* info, const std::vector<Node*>& members);
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
+    bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
+    const FieldInfo* accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const;
+    void addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field);
+    void reportSetterSyntax(SourceRange selectorRange, const std::string& name);
     void declareParams(MessageInfo* message, const MessageDecl* decl);
     void completeClasses();
     void completeClass(ClassInfo* info);
@@ -444,6 +456,12 @@ private:
     OverflowMode unitOverflow_ = OverflowMode::trap;
     // The unit header's `@[reflect: level]`, the default for its classes.
     ReflectLevel unitReflect_ = ReflectLevel::introspect;
+    // The unit header's `@[noalloc]`, the default for its messages.
+    bool unitNoalloc_ = false;
+    // `@[noalloc]` / `@[allocates]` on a message, else `byDefault`; @[interrupt] implies it.
+    void applyNoalloc(MessageInfo* message, const MessageDecl* decl, bool byDefault);
+    // Overrides and protocol implementations of a @[noalloc] message are @[noalloc] too.
+    void inheritNoalloc(ClassInfo* info);
     // Inside `@[unsafe]` (a message, a `{ }` group or a parenthesised expression) when > 0.
     int unsafeDepth_ = 0;
     // The field access an assignment writes (and, in `u.a.b := v`, each one under it): a
@@ -466,8 +484,9 @@ private:
     const Type* interruptFrameType();
     void applyInterrupt(MessageInfo* message, const MessageDecl* decl);
     const Type* checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments, bool onObject);
-    // Each handler, and what it calls statically, must not allocate or touch reference counting.
-    void checkInterruptHandlers();
+    // Each handler, and what it calls, touches only its own object's @[atomic] and
+    // @[spinLock] fields and never waits (allocation is analyzeEffects'); answers those reported.
+    std::unordered_set<const MessageInfo*> checkInterruptHandlers();
     // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
     const Type* checkTaskUnary(const UnarySend* send, const Type* receiver);
     const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
@@ -606,10 +625,9 @@ private:
     bool checkIoBytes(const Node* argument, const char* selector, bool writable);
     const Type* checkFileKeyword(const KeywordSend* send, const Type* operand, const std::string& selector, const std::vector<Node*>& args);
     // Freestanding programs (design §6.4, analyzerHardware.cpp): `extends Platform`
-    // hooks, their fixed signatures and allocation-free bodies, and the entry export.
+    // hooks (implicitly @[noalloc]), their fixed signatures, and the entry export.
     void declarePlatformHooks(const ExtendsDecl* decl);
     void checkPlatformHookSignature(const MessageInfo* message);
-    void checkPlatformHooks();
     void checkFreestandingEntry(const Unit* unit);
     // Pointer and slice messages (analyzerPointers.cpp); null when the send isn't one.
     const Type* checkPointerUnary(const UnarySend* send, const Type* receiver, const Type* expected);

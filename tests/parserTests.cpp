@@ -606,6 +606,63 @@ TEST(Parser, InvalidAssignmentTarget)
     EXPECT_NE(parsed->diagnosticsText().find("parse.invalidAssignmentTarget"), std::string::npos);
 }
 
+// `r sel := v` is the setter send `sel:=` with `r` as its receiver (phase 15); a setter is
+// declared the way it's sent. `name :=` on a new line is still the next statement.
+TEST(Parser, SettersAreSendsOfAssignSelectors)
+{
+    auto parsed = parse("{ a b count := a count + 1;\nclass C { msg count := n:int64 { } }\nx := 1\ny := 2; }");
+    const auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 4u);
+    auto statement = bob::ast::nodeCast<bob::ast::ExpressionStmt>(items[0]);
+    ASSERT_NE(statement, nullptr);
+    auto setter = bob::ast::nodeCast<bob::ast::KeywordSend>(statement->expression);
+    ASSERT_NE(setter, nullptr);
+    EXPECT_EQ(setter->selector, "count:=");
+    ASSERT_EQ(setter->partRanges.size(), 1u);
+    EXPECT_EQ(parsed->source.substr(setter->partRanges[0].begin, setter->partRanges[0].end - setter->partRanges[0].begin), "count :=");
+    EXPECT_EQ(setter->receiver->kind, bob::ast::NodeKind::unarySend);
+    ASSERT_EQ(setter->arguments.size(), 1u);
+    EXPECT_EQ(setter->arguments[0]->kind, bob::ast::NodeKind::binarySend);
+
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(items[1]);
+    auto decl = bob::ast::nodeCast<bob::ast::MessageDecl>(classDecl->members[0]);
+    ASSERT_NE(decl, nullptr);
+    EXPECT_EQ(decl->messageKind, bob::ast::MessageKind::setter);
+    EXPECT_EQ(decl->selector, "count:=");
+    ASSERT_EQ(decl->params.size(), 1u);
+    EXPECT_EQ(static_cast<bob::ast::MessageParam*>(decl->params[0])->name, "n");
+
+    EXPECT_EQ(items[2]->kind, bob::ast::NodeKind::assignment);
+    EXPECT_EQ(items[3]->kind, bob::ast::NodeKind::assignment);
+    EXPECT_NE(parsed->diagnosticsText().find("parse.expectedSemicolon"), std::string::npos);
+
+    EXPECT_NE(parse("{ p at: 1 := 3; }")->diagnosticsText().find("parse.invalidAssignmentTarget"), std::string::npos);
+    EXPECT_NE(parse("{ class C { msg count := { } } }")->diagnosticsText().find("the setter's parameter"), std::string::npos);
+}
+
+TEST(Parser, BlockTypesTakeAttributes)
+{
+    auto parsed = parse("{ type H := @[noalloc] { uint8 };\nclass C { msg run: f:@[noalloc] { int32 -> bool } g:[@[noalloc] { }] { } } }");
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    const auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 2u);
+    auto alias = bob::ast::nodeCast<bob::ast::TypeAliasDecl>(items[0]);
+    ASSERT_NE(alias, nullptr);
+    auto block = bob::ast::nodeCast<bob::ast::BlockType>(alias->type);
+    ASSERT_NE(block, nullptr);
+    ASSERT_EQ(block->attributes.size(), 1u);
+    EXPECT_EQ(block->attributes[0]->name, "noalloc");
+    auto decl = bob::ast::nodeCast<bob::ast::MessageDecl>(static_cast<bob::ast::ClassDecl*>(items[1])->members[0]);
+    ASSERT_NE(decl, nullptr);
+    ASSERT_EQ(decl->params.size(), 2u);
+    for (const bob::ast::Node* param : decl->params) {
+        auto type = bob::ast::nodeCast<bob::ast::BlockType>(static_cast<const bob::ast::MessageParam*>(param)->type);
+        ASSERT_NE(type, nullptr);
+        EXPECT_EQ(type->attributes.size(), 1u);
+    }
+    EXPECT_NE(parse("{ type H := @[noalloc] uint8; }")->diagnosticsText().find("a block type after the attributes"), std::string::npos);
+}
+
 TEST(Parser, TrailingTokensAfterUnit)
 {
     auto parsed = parse("{ } x");

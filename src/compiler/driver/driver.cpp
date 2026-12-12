@@ -169,8 +169,9 @@ int Driver::run(const DriverOptions& options)
     if (!input.ends_with(".ll")) {
         return fail("unsupported input '" + options.inputPath + "' (expected a .bob or .ll file)");
     }
-    if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch) {
-        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch and --syntax-only apply to .bob input only");
+    if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch ||
+        options.explainEffects) {
+        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch, --explain-effects and --syntax-only apply to .bob input only");
     }
     std::vector<std::string> libraries;
     if (!options.compileOnly) {
@@ -190,6 +191,33 @@ int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceF
         return 1;
     }
     return 0;
+}
+
+// `--fix`: rewrite the source with every fix-it, report the diagnostics that had none.
+int Driver::applyFixIts(const DriverOptions& options, const DiagnosticEngine& diagnostics, const SourceFile& file)
+{
+    std::vector<lint::Edit> edits;
+    DiagnosticEngine remaining;
+    for (const Diagnostic& diagnostic : diagnostics.diagnostics()) {
+        for (const FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+        if (diagnostic.fixIts.empty()) {
+            remaining.report(diagnostic.severity, diagnostic.range, diagnostic.code, diagnostic.message);
+        }
+    }
+    size_t fixed = edits.size();
+    if (!edits.empty()) {
+        std::string text = lint::applyEdits(file.text(), std::move(edits));
+        std::error_code error;
+        llvm::raw_fd_ostream rewritten(options.inputPath, error);
+        if (error) {
+            return fail("cannot write '" + options.inputPath + "': " + error.message());
+        }
+        rewritten << text;
+    }
+    out_ << options.inputPath << ": " << fixed << " fixed\n";
+    return reportDiagnostics(remaining, file);
 }
 
 int Driver::runBobSource(const DriverOptions& options)
@@ -260,11 +288,17 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
     analyzeOptions.source = &file;
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
+    if (options.fix) {
+        return applyFixIts(options, diagnostics, file);
+    }
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;
     }
     if (options.explainDispatch) {
         out_ << sema::explainDispatch(model, *parsed.arena, file);
+    }
+    if (options.explainEffects) {
+        out_ << sema::explainEffects(model, file);
     }
     // Compile-time code (constants, @[compiletime] expressions and blocks) runs
     // now, so the code generator can embed its results.

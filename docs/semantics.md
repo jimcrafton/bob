@@ -165,7 +165,17 @@ There's no `new` (design §4.3a).
 
 **Fields**
 - Inside the class (and its subclasses), fields are reached by bare name (`count := count + 1`) or with `.` on another instance (`other.x`).
-- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x: 5`), compiled to inline loads and stores. A message with the same selector takes precedence.
+- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message with the same selector takes precedence.
+
+**Setters** (phase 15)
+- `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.
+- **Lookup** is the ordinary one: a message `count:=` (declared, inherited, from a protocol or an extension) wins. Otherwise a public field `count` gives the generated setter, a store. Visibility, overrides, `@[shareable]` (`sema.readOnlyField` from outside) and `@[atomic]` fields work as for any send or store.
+- **Custom setters:** `msg count := n:int64 { … }` replaces the generated one. Inside it, `count := n` is the field store, as anywhere in the class. A setter with no field behind it is a computed property (`msg fahrenheit := f:int64 { celsius := … }`).
+- **Rules** (`sema.invalidSetter`): one parameter (the grammar), no result, an instance message, not `@[async]`, `@[deferred]` or `@[interrupt]`. An extension may add a setter to a class. On a value type it's `sema.unsupported`, because `self` is a copy (planned with `@[mutating]`, phase 23).
+- **Protocols** can require setters (`msg frame := r:Rect;`). A public field satisfies a protocol's required getter `frame -> T` or setter `frame := v:T` when its type is exactly `T`, the requirement has no `pre`/`post` and can't fail, and the field isn't `@[mutex]` or `@[spinLock]`. The class then gets a generated accessor message (`MessageInfo::accessorField`), whose function is the field's load or store, for the witness table and for vtable and direct sends. Accessors aren't written to interfaces: an importer makes the same one. A field of the wrong type leaves the requirement missing (`sema.missingRequiredMessage`).
+- **The old form** `r count: v`, where `count:` names no message but `count:=` or a public field exists, is `sema.setterSyntax`. Its fix-it replaces `count:` with `count :=` (`bobc --fix` applies it). It's then checked as the setter, so no other errors follow from it. With the setters gone from keyword selectors, `count:` is an ordinary keyword message, which an extension may add.
+- **Symbols:** a setter's function is `bob.<unit>.<Class>.count:set`, because `=` in a COFF export directive would read as an alias.
+- **Reflection** lists custom setters as `count:=` and `perform: "count:="` sends them. Generated accessors aren't listed; fields are listed as fields.
 
 **`nil` and optionals**
 - A non-optional class reference is never `nil`. A local or field declared without a value is default-constructed (see **Creating**), or it's `sema.uninitializedReference` when that isn't possible. A protocol-typed local needs a value (`sema.newProtocol`).
@@ -630,7 +640,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - `@[unsafe]` marks a message, a `{ }` block, a single statement or a parenthesised expression (`@[unsafe] (p contents)`). Blocks written inside one are inside it too. There's no module-level unsafe.
 - These need one (`sema.unsafeRequired`):
   - making a pointer: `address`, `asPointer`, `asPointer:`;
-  - reaching memory through one: `contents`, `contents:`, `p.x`;
+  - reaching memory through one: `contents`, `contents :=`, `p.x`;
   - pointer arithmetic: `advancedBy:`;
   - making a slice: `slice:`.
 - Everything else works in ordinary code: holding, passing and comparing pointers, `asUIntPtr`, and every slice operation.
@@ -640,7 +650,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 | Message | Result | Notes |
 |---|---|---|
 | `x address` | `pointer to: T` | `x` must be a variable, a field of a record variable (`f.hdr address`), or a place reached through a pointer (`p.x address`, which keeps the pointer's volatility). See the rules below |
-| `p contents` / `p contents: v` | `T` / — | One load or store of the whole `T`, at `T`'s alignment; volatile through a `volatilePointer` |
+| `p contents` / `p contents := v` | `T` / — | One load or store of the whole `T`, at `T`'s alignment; volatile through a `volatilePointer`. The old `p contents: v` is `sema.setterSyntax` |
 | `p.x`, `p.a.b`, `p.x := v` | the field | Reaches only that field (a GEP into the record, never a load of the whole record), at the field's alignment (1 inside `@[packed]` records); volatile through a `volatilePointer` |
 | `p advancedBy: n` | same pointer type | `n` elements (`int64`), like C's `p + n` |
 | `n asPointer` | the context's pointer type | `n` is a `uintptr` (`uint64`; an integer literal is one). Traps (`invalid pointer`) when `n` is misaligned for the target, or 0 into a non-optional pointer. Into an optional pointer, 0 is nil. Without a pointer type from context: `sema.pointerNeedsType` |
@@ -840,7 +850,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 | `n asPort: T`, `p asPort: T` | `port of: T` | Unsafe. From a port: the same number, another width |
 | `p asPort` | the context's port type | Unsafe; the same number, the context's width |
 | `p contents` | `T` | Unsafe. Exactly one `in` of `T`'s width |
-| `p contents: v` | — | Unsafe. Exactly one `out` of `T`'s width |
+| `p contents := v` | — | Unsafe. Exactly one `out` of `T`'s width |
 | `p advancedBy: n` | the same port type | Unsafe. `n` is an `int64` in port numbers (a device's register bank); traps outside `0 to: 65535` |
 | `p asUInt16` | `uint16` | The number; works in safe code |
 
@@ -901,14 +911,9 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 - Interfaces write `@[spinLock]` and `@[deferred]`, not the hidden work items, which the importer rebuilds in the same order.
 - Units that import C functions from linked objects can have `@[constant]`s: see the compile-time section on C imports.
 
-**Inferred check** (`sema.interruptUnsafe`). It runs once the unit has no other errors. The handler, and every bob message it calls statically (through any depth, recursion included), must not:
-- declare or produce a value that needs retain/release: class instances, strings and string views, containers, block values (optionals and fixed arrays of these too).
-- create an object (`x: C;`, constructors, `new`).
-- make a non-inlined block (a closure). Capture-free C function literals are fine.
-- send through a vtable or `bob_msgSend`, or use reflection.
-- call a bob message from another module, whose body can't be checked.
-
-The error is placed at the offending code and names the path, as in `tick: → log: → format: makes a string`. C imports are allowed (the unsafe call vouches for them), as are pointers, ports, `Cpu`, reals and traps.
+**Inferred checks.** They run once the unit has no other errors.
+- **A handler is `@[noalloc]`** (§ `@[noalloc]`, phase 16); `@[allocates]` on one is `sema.invalidAttribute`. When it, or what it calls, may allocate, the error is `sema.interruptUnsafe`, worded for the handler: `interrupt handler 'tick:' must not allocate or touch reference counting (an interrupt can arrive in the middle of either): tick: → log: → format: makes a string`. Since phase 16 a handler may use string literals, stack objects and stack blocks, which never reach the allocator, and a C import only if it's declared `@[noalloc]`.
+- **Sharing:** the handler and every bob message it calls (statically, or through a vtable to each implementation in the unit) may touch only the fields above, and must not wait or run deferred work. A plain field or `Interrupts runDeferred` is `sema.interruptUnsafe` (`interrupt handler 'irq:' runs while the interrupted code is stopped at any instruction: …`); a wait is `sema.interruptCannotWait`. A handler with a sharing error gets no `@[noalloc]` error as well.
 
 **Code generation**
 - The handler compiles as an ordinary Windows x64 function `(frame, errorCode)`, or `(self, frame, errorCode)` for an object's handler, whose stub loads `self` from the handler's `<symbol>.bound` slot. Next to it is a naked stub `<symbol>.interrupt`, with the handler's linkage. The stub pushes `rax rcx rdx r8–r11 rbp`, aligns `rsp` to 16 and saves `xmm0–xmm5`, runs `cld`, passes `rcx` = the frame (and `rdx` = the error code). It reserves 32 bytes of shadow space and calls the handler, then restores everything, drops the error code and runs `iretq`. Interrupts stay as the gate left them, off for an interrupt gate.
@@ -936,7 +941,7 @@ extends Platform {
   - no `write:stream:`: output is thrown away.
   - no `halt:`: nothing happens before the runtime runs `cli; hlt` forever, and it does the same after `halt:` returns.
 - A user class or record named `Platform` shadows the built-in, and `extends Platform` then adds messages to it as usual.
-- **Inferred check** (`sema.platformUnsafe`): the same rule and message format as interrupt handlers (§ Interrupt handlers), applied to each hook and what it calls statically. The runtime calls hooks from inside its allocator and its traps.
+- **Hooks are `@[noalloc]`** (§ `@[noalloc]`): the runtime calls them from inside its allocator and its traps. `@[allocates]` on one is `sema.invalidPlatform`. An allocation in a hook, or in what it calls, is `sema.platformUnsafe`, worded like the interrupt one: `Platform hook 'halt:' must not allocate or touch reference counting (…): halt: → log: makes a string`.
 
 **Runtime and code generation**
 - The program links `bobrtFreestanding.lib` (no `kernel32`), with `/subsystem:efi_application` (uefi) or `/subsystem:native` and `/entry:<symbol>`.
@@ -1480,6 +1485,51 @@ Where it's used:
 - **A vector's `at:`:** no lane check when the index's range is inside the lanes.
 
 `EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
+
+## `@[noalloc]` (phase 16, proposals.md §1)
+```
+@[noalloc] type ByteHandler := { uint8 };
+class Ring {
+    private { data: array of: int32 by: [0 to: 15]; head: int32; }
+    public { count: int32; }
+    @[noalloc] msg add: v:int32 { data at: head put: v; head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 }; count := count + 1; }
+    @[noalloc] msg each: f:{ int32 } { 0 to: count - 1 do: { [i] f value: (data at: i); }; }
+}
+```
+**The promise.** Running a `@[noalloc]` message, and everything it calls, never calls the allocator to allocate or free and does no retain or release on a heap object. The compiler proves it; when it can't, the error names the path from the message to the first thing that may allocate, as in `'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it`.
+
+**Where it comes from** (`MessageInfo::noalloc`)
+- `@[noalloc]` on the message, else on its class, else on the unit header (`@[noalloc] module drivers, 1.0.0`). `@[allocates]` on a message or class opts out of the default around it. Both on one message is `sema.invalidAttribute`, and so is a value or `@[noalloc]` on a `@[compiletime]` message.
+- **Required:** an override of a `@[noalloc]` message, and a class's implementation of a `@[noalloc]` protocol message, are `@[noalloc]` too, whatever they say. `@[allocates]` there is `sema.overrideMismatch`. So is inheriting a non-`@[noalloc]` implementation from another module.
+- **Implied:** interrupt handlers and Platform hooks (§ Interrupt handlers, § Freestanding programs).
+- **Trusted:** an imported message declared `@[noalloc]` in its interface, and a C import declared `@[extern: "C", noalloc]`. Those aren't checked here.
+- Interfaces write the declared (or required) attribute, never the inferred effect, which would change the fingerprint with every edit.
+
+**The effect analysis** (`analyzerEffects.cpp`) runs after escape analysis, once the unit has no other errors.
+- Every message with a body gets a summary: the first thing in it that may allocate (`MessageInfo::mayAllocate`, `allocationReason` as `a → b what`), the messages it calls, and the block parameters it runs (`runsBlockParam`). Effects spread from callee to caller until nothing changes, so recursion is fine.
+- Only a declared or required `@[noalloc]` is an error. Everything else is inferred and reported by `bobc --explain-effects`. When the path runs through another `@[noalloc]` message, only that message reports it.
+
+**What allocates or touches a reference count.** The codes are `sema.noalloc.allocates`, `sema.noalloc.heapObject` and `sema.noalloc.unknownTarget`.
+- **Objects:** creating one on the heap (`heapObject`; the escape analysis decides, see § Classes, and `--explain-dispatch` says why), `copy`, `new` through reflection. A stack object is fine unless its class (or a superclass) has a reference field, which is released when the object is destroyed. Its field initializers and `init` are checked as calls.
+- **Strings and containers:** concatenation, `printString`, `split:`/`join:`, the UTF-8/UTF-16/C conversions, string interpolation, array and set literals, `keys`/`values`, `toUtf8`; `add:`, `remove`, `removeLast`; `at:put:` on a dynamic container (it may copy or grow); walking a dictionary, hashtable or set. Any other built-in send whose result is a new reference (`makes a new '…'`). Fixed arrays, `at:`, `first`/`last`, `count` and the string views are fine.
+- **Stores of references:** assigning a reference field (directly, or through a generated setter) or a fixed-array or slice element of reference type, and assigning a reference-holding local again after its declaration. Releasing the old value may free it.
+- **Owned results:** a message send whose result is a reference (`sends 'x', which answers a reference that this code then owns`), or that can fail with one; returning or failing with a reference (a string literal or constant is fine); a non-inlined block that answers one.
+- **Weak and atomic reads:** reading a `@[weak]` or `@[unowned]` variable or field, or an `@[atomic]` reference field, retains what it finds.
+- **Closures:** a non-inlined block that becomes a heap closure (`heapObject`, with the escape reason). A stack block is fine; its body is checked as part of the message.
+- **Unknown code** (`unknownTarget`): a C import or an imported message not declared `@[noalloc]`; a protocol send whose protocol message isn't `@[noalloc]` (implementations in other modules can't be seen); calling a block of unknown origin; a C function pointer; `perform:`, `get:of:`, `set:of:to:`, `Class named:`; `Interrupts runDeferred`.
+- **Also:** `@[async]` sends and task operations (durations are fine), `Semaphore count:`, a constant built where it's used (an array, say).
+- **Fine:** arithmetic, comparisons, records, enums, bit sets, inlined blocks and loops, pointers, slices, ports, `Cpu`, `@[atomic]` plain data, locks, deferred sends, and calls of messages whose own effect is clean (through a vtable: every implementation in the unit).
+
+**Blocks** (decision D2, proposals.md §1.9)
+- **Block parameters are pass-through.** Running a block parameter (`f value: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
+- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f:@[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
+  - A `@[noalloc]` block converts to the plain shape, never the reverse (`sema.typeMismatch`). A literal takes the type it's given, and then its body is checked on its own: `this block is @[noalloc] but may allocate: makes a string`. Inside it, a parameter of the enclosing message isn't known (the block may outlive the call), and reading a reference variable that the enclosing code assigns again is an allocation.
+  - Calling a `@[noalloc]` block is fine anywhere. That's how a stored callback, such as a driver's byte handler, is reached from noalloc code.
+- Every other block call in noalloc code is `unknownTarget`: a plain block field, a local of plain block type that isn't known, a block a message returns.
+
+**Borrowed functions.** A message whose effect is clean and that runs none of its block parameters (declared `@[noalloc]` or not) can't drop a reference while it runs. Its non-inlined blocks are the same. So the generator holds every reference in it at +0 and emits no retain or release there (`SemanticModel::borrowedMessages`/`borrowedBlocks`; `--explain-effects` says `borrows its references`). A message that runs a block parameter keeps its retains, because ordinary code may give it a block that drops what it reads. Those retains never free anything in noalloc code, since nothing can be dropped there.
+
+**Not done:** borrowed returns (`@[borrowed] msg current -> Part`), borrowed weak reads, non-atomic reference counts for early boot, and a build that traps when trusted code allocates after all (proposals.md §1.9).
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:

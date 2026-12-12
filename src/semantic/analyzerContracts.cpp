@@ -228,7 +228,7 @@ void Analyzer::layOutContractFrame(MessageInfo* message, size_t first)
 void Analyzer::collectInheritedContracts(MessageInfo* message)
 {
     const ClassInfo* owner = message->owner;
-    if (owner == nullptr || owner->isProtocol || !message->isInstance || message->isCopy || message->isInit) {
+    if (owner == nullptr || owner->isProtocol || !message->isInstance || message->isGenerated() || message->isInit) {
         return;
     }
     std::vector<MessageInfo*> candidates;
