@@ -1,4 +1,5 @@
 #include "analyzer.h"
+#include "lint/lint.h"
 #include "parser/parser.h"
 
 #include <gtest/gtest.h>
@@ -769,7 +770,7 @@ TEST(Semantic, Defer)
                         "    return v;\n"
                         "    error { [e] fail e; }\n"
                         "}\n";
-    auto good = analyzeMain("defer { n := 1; }\nn := 0;\nv := self guarded: 2 ifFailed: { [e] 0 };\nreturn 0;", extra);
+    auto good = analyzeMain("defer { n := 1; }\nn := 0;\nv := self guarded: 2 ifFailed { [e] 0 };\nreturn 0;", extra);
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
 
     struct Case {
@@ -1968,13 +1969,13 @@ TEST(Semantic, PlatformHooks)
 TEST(Semantic, ConsoleFileAndClockRules)
 {
     auto clean = analyzeMain("Console printLine: \"hi\";\n"
-                             "t := File readText: \"a.txt\" ifFailed: { [e] \"\" };\n"
-                             "b := (File readBytes: \"a.bin\") ifFailed: { [e] [0] };\n"
-                             "File write: [1, 2] to: \"b.bin\" ifFailed: { [e: IoError] return 2; };\n"
-                             "f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; };\n"
+                             "t := File readText: \"a.txt\" ifFailed { [e] \"\" };\n"
+                             "b := (File readBytes: \"a.bin\") ifFailed { [e] [0] };\n"
+                             "File write: [1, 2] to: \"b.bin\" ifFailed { [e: IoError] return 2; };\n"
+                             "f := File open: \"a\" mode: FileMode read ifFailed { [e] return 1; };\n"
                              "buffer: array of: uint8 by: [0 to: 7];\n"
-                             "n := f readInto: buffer ifFailed: { [e] 0 };\n"
-                             "s := f size ifFailed: { 0 };\n"
+                             "n := f readInto: buffer ifFailed { [e] 0 };\n"
+                             "s := f size ifFailed { 0 };\n"
                              "f close;\n"
                              "ns := Clock nanosecondsToRun: { x := 1; };\n"
                              "return 0;");
@@ -1994,15 +1995,16 @@ TEST(Semantic, ConsoleFileAndClockRules)
     };
     const Case cases[] = {
         {"Console shout: \"x\"; return 0;", "sema.unknownMessage", "it understands print:, printLine:, error:, readLine, writeTrace and trace"},
-        {"File write: 3 to: \"p\" ifFailed: { }; return 0;", "sema.typeMismatch", "'write:to:' writes a string, an 'array of: uint8'"},
-        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; n := f readInto: [1, 2] ifFailed: { 0 }; return 0;",
+        {"File write: 3 to: \"p\" ifFailed { }; return 0;", "sema.typeMismatch", "'write:to:' writes a string, an 'array of: uint8'"},
+        {"f := File open: \"a\" mode: FileMode read ifFailed { [e] return 1; }; n := f readInto: [1, 2] ifFailed { 0 }; return 0;",
          "sema.typeMismatch", "'readInto:' reads into a fixed array of uint8"},
-        {"t := File readText: \"a\" ifFailed: 0; return 0;", "sema.inlinedNeedsBlock", "'ifFailed:' needs a block literal"},
-        {"t := File readText: \"a\" ifFailed: { [e: int32] \"\" }; return 0;", "sema.typeMismatch", "the error, a 'IoError'"},
+        {"t := File readText: \"a\" ifFailed { [e, f] \"\" }; return 0;", "sema.inlinedNeedsBlock", "has at most one parameter, the error"},
+        {"t := 3 ifFailed { 0 }; return 0;", "sema.cannotFail", "only a send can fail"},
+        {"t := File readText: \"a\" ifFailed { [e: int32] \"\" }; return 0;", "sema.typeMismatch", "the error, a 'IoError'"},
         {"t := File readText: \"a\"; return 0;", "sema.unhandledFailure", "'readText:' can fail with 'IoError'"},
-        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; f close ifFailed: { }; return 0;", "sema.cannotFail",
+        {"f := File open: \"a\" mode: FileMode read ifFailed { [e] return 1; }; f close ifFailed { }; return 0;", "sema.cannotFail",
          "can't fail"},
-        {"f := File open: \"a\" mode: FileMode read ifFailed: { [e] return 1; }; f rewind; return 0;", "sema.unknownMessage",
+        {"f := File open: \"a\" mode: FileMode read ifFailed { [e] return 1; }; f rewind; return 0;", "sema.unknownMessage",
          "'File' doesn't understand 'rewind'"},
     };
     for (const Case& c : cases) {
@@ -2015,7 +2017,7 @@ TEST(Semantic, ConsoleFileAndClockRules)
     auto own = analyzeMain("return File answer;", "", "class File { @[static] msg answer -> int32 { return 42; } }");
     EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
     EXPECT_EQ(own->model.fileClass, nullptr);
-    auto bare = analyzeFreestanding("", kernelEntry + std::string("\nmsg log { Console print: \"x\"; t := File readText: \"a\" ifFailed: { \"\" }; }"));
+    auto bare = analyzeFreestanding("", kernelEntry + std::string("\nmsg log { Console print: \"x\"; t := File readText: \"a\" ifFailed { \"\" }; }"));
     EXPECT_TRUE(bare->hasCode("sema.platformHosted")) << bare->text();
     EXPECT_EQ(bare->diagnostics.errorCount(), 1u) << bare->text();
 }
@@ -2207,9 +2209,9 @@ TEST(Semantic, LockFields)
 
 TEST(Semantic, AsyncMessages)
 {
-    auto clean = analyzeMain("t := self work: 3;\n"
-                             "w := Worker double: 4;\n"
-                             "q := self quiet;\n"
+    auto clean = analyzeMain("t := async self work: 3;\n"
+                             "w := async Worker double: 4;\n"
+                             "q := async self quiet;\n"
                              "return t wait + w wait;",
                              "@[async] msg work: (n: int32) -> int32 { return n * 2; }\n"
                              "@[async] msg quiet { }\n",
@@ -2241,17 +2243,84 @@ TEST(Semantic, AsyncMessages)
     EXPECT_NE(instance->text().find("would let another task use 'self' (a 'C')"), std::string::npos) << instance->text();
 }
 
+// D8.1: a send of an @[async] message is marked `async`, and only such a send is.
+TEST(Semantic, AsyncMarksExactlyTheAsyncSends)
+{
+    const char* messages = "@[async] msg work: (n: int32) -> int32 { return n * 2; }\n"
+                           "@[async] msg later -> int32 { return 1; }\n"
+                           "msg now: (n: int32) -> int32 { return n; }\n";
+    auto marked = analyzeMain("t := async self work: 3; u := (async self later) wait; return t wait + u + (self now: 1);", messages);
+    EXPECT_EQ(marked->diagnostics.errorCount(), 0u) << marked->text();
+
+    auto check = [&](const std::string& body, const char* code, const std::string& fixed) {
+        auto a = analyzeMain(body, messages);
+        std::vector<bob::lint::Edit> edits;
+        size_t reported = 0;
+        for (const bob::Diagnostic& diagnostic : a->diagnostics.diagnostics()) {
+            EXPECT_EQ(diagnostic.code, code) << a->text();
+            ++reported;
+            for (const bob::FixIt& fix : diagnostic.fixIts) {
+                edits.push_back({fix.range, fix.replacement});
+            }
+        }
+        EXPECT_EQ(reported, 1u) << body << "\n" << a->text();
+        std::string expected = a->source;
+        expected.replace(expected.find(body), body.size(), fixed);
+        EXPECT_EQ(bob::lint::applyEdits(a->source, edits), expected);
+    };
+    check("t := self work: 3; return t wait;", "sema.asyncUnmarked", "t := async self work: 3; return t wait;");
+    check("return self later wait;", "sema.asyncUnmarked", "return (async self later) wait;");
+    check("return (self later) wait;", "sema.asyncUnmarked", "return (async self later) wait;");
+    check("return async self now: 1;", "sema.asyncMark", "return self now: 1;");
+    check("x := async 3; return 0;", "sema.asyncMark", "x := 3; return 0;");
+}
+
+// D8.2: `ifFailed { }` is only a clause; a message may have `ifFailed:` in its selector like any other word
+// (while the old form is a migration error, its argument there can't be a block literal).
+TEST(Semantic, IfFailedSelectorIsAnOrdinaryMessage)
+{
+    auto a = analyzeMain("b := { 2 }; return self load: 1 ifFailed: b;",
+                         "msg load: (n: int32) ifFailed: (b: { -> int32 }) -> int32 { return n + b value; }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+}
+
+// D8.3: `import` brings a module in; `use` only shortens names.
+TEST(Semantic, ImportAndUseHints)
+{
+    auto analyzeUnit = [](const std::string& header) {
+        auto result = std::make_unique<Analyzed>();
+        result->source = "program p, 1.0.0\n" + header + "{\nnamespace geo { namespace flat { record P { x: int32; } } }\n"
+                         "msg main: (args: array) -> int32 { return 0; }\n}\n";
+        result->parsed = bob::parser::parseSource(result->source, result->diagnostics);
+        bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, {});
+        return result;
+    };
+    auto useModule = analyzeUnit("use strings;\n");
+    EXPECT_TRUE(useModule->hasCode("sema.unknownNamespace")) << useModule->text();
+    EXPECT_NE(useModule->text().find("did you mean 'import strings'?"), std::string::npos) << useModule->text();
+
+    auto importNamespace = analyzeUnit("import geo;\n");
+    EXPECT_TRUE(importNamespace->hasCode("sema.importNotFound")) << importNamespace->text();
+    EXPECT_NE(importNamespace->text().find("namespaces are opened with 'use': 'use geo;'"), std::string::npos) << importNamespace->text();
+
+    auto importInner = analyzeUnit("import geo.flat;\n");
+    EXPECT_NE(importInner->text().find("namespaces are opened with 'use'"), std::string::npos) << importInner->text();
+
+    auto opened = analyzeUnit("use geo.flat;\n");
+    EXPECT_EQ(opened->diagnostics.errorCount(), 0u) << opened->text();
+}
+
 TEST(Semantic, FailingAsyncMessages)
 {
     const char* messages = "@[async] msg parse: (n: int32) -> int32 { if n < 0 { fail \"negative\"; } return n; }\n"
                            "@[async] msg check: (n: int32) { if n < 0 { fail 7; } }\n";
-    auto clean = analyzeMain("t := self parse: 1;\n"
-                             "u: Task of: int32 fails: string := self parse: 2;\n"
-                             "v := self check: -1;\n"
-                             "a := t wait ifFailed: { [e] 0 };\n"
-                             "b := u wait: 5 milliseconds ifFailed: { [e] nil };\n"
-                             "c := t wait: 5 milliseconds ifTimedOut: { 0 } ifFailed: { [e] -1 };\n"
-                             "v wait ifFailed: { [e] };\n"
+    auto clean = analyzeMain("t := async self parse: 1;\n"
+                             "u: Task of: int32 fails: string := async self parse: 2;\n"
+                             "v := async self check: -1;\n"
+                             "a := t wait ifFailed { [e] 0 };\n"
+                             "b := u wait: 5 milliseconds ifFailed { [e] nil };\n"
+                             "c := t wait: 5 milliseconds ifTimedOut: { 0 } ifFailed { [e] -1 };\n"
+                             "v wait ifFailed { [e] };\n"
                              "done := v isDone;\n"
                              "return a + c;",
                              messages, "");
@@ -2269,11 +2338,11 @@ TEST(Semantic, FailingAsyncMessages)
         const char* expected;
     };
     const Case cases[] = {
-        {"t := self parse: 1; return t wait;", "sema.unhandledFailure", "'wait' can fail with 'string'"},
-        {"t := self parse: 1; x := t wait: 1 seconds; return 0;", "sema.unhandledFailure", "'wait:' can fail with 'string'"},
-        {"self parse: 1; return 0;", "sema.droppedFailure", "drops it, so its failure could never be handled"},
-        {"t := self parse: 1; u: Task of: int32 := t; return 0;", "sema.typeMismatch", "Task of: int32 fails: string"},
-        {"t := self parse: 1 ifFailed: { 0 }; return 0;", "sema.cannotFail", "'parse:' can't fail"},
+        {"t := async self parse: 1; return t wait;", "sema.unhandledFailure", "'wait' can fail with 'string'"},
+        {"t := async self parse: 1; x := t wait: 1 seconds; return 0;", "sema.unhandledFailure", "'wait:' can fail with 'string'"},
+        {"async self parse: 1; return 0;", "sema.droppedFailure", "drops it, so its failure could never be handled"},
+        {"t := async self parse: 1; u: Task of: int32 := t; return 0;", "sema.typeMismatch", "Task of: int32 fails: string"},
+        {"t := async self parse: 1 ifFailed { 0 }; return 0;", "sema.cannotFail", "'parse:' can't fail"},
         {"x: Task fails: [array of: int32]; return 0;", "sema.invalidFailure", "can't be an error"},
     };
     for (const Case& c : cases) {
@@ -2304,14 +2373,14 @@ TEST(Semantic, ShareableClasses)
                           "    private { index: Index; msg fill: (ix: Index) { } }\n"
                           "    msg bump -> int64 { count := count + 1; self fill: index; self count := count; return self count; }\n"
                           "    @[async] msg later -> int64 { return count; }\n"
-                          "    msg schedule -> Task of: int64 { return self later; }\n"
+                          "    msg schedule -> Task of: int64 { return async self later; }\n"
                           "}\n"
                           "class Index { }\n"
                           "class Faster inherits Counter { }\n";
     auto clean = analyzeMain("c: Counter;\n"
                              "n := c bump;\n"
                              "k := c count;\n"
-                             "t := c later;\n"
+                             "t := async c later;\n"
                              "s := { c bump } start;\n"
                              "return (n + k + t wait + s wait) asInt32;",
                              "", counter);
@@ -2347,9 +2416,9 @@ TEST(Semantic, ShareableClasses)
         {"return 0;", "@[protocol, shareable] class P { msg go; }", "sema.invalidAttribute", "a protocol has no objects"},
         {"return 0;", "@[protocol] class P { msg go { } }\n@[shareable] class Bad implements P { }", "sema.shareableDefault",
          "must define 'go' itself"},
-        {"return 0;", "@[shareable] class Bad { @[async] msg later -> int64 { return 1; } msg now -> int64 { return self later wait; } }",
+        {"return 0;", "@[shareable] class Bad { @[async] msg later -> int64 { return 1; } msg now -> int64 { return (async self later) wait; } }",
          "sema.waitOnOwnQueue", "queued behind the message"},
-        {"return 0;", "@[shareable] class Bad { @[async] msg later -> int64 { return 1; } msg now -> int64 { t := self later; return t wait; } }",
+        {"return 0;", "@[shareable] class Bad { @[async] msg later -> int64 { return 1; } msg now -> int64 { t := async self later; return t wait; } }",
          "sema.waitOnOwnQueue", "queued behind the message"},
         {"return 0;", "@[shareable] class Bad { public { n: int64; } msg go -> Task of: int64 { return { n } start; } }", "sema.shareableField",
          "can't use the field 'n' directly"},
@@ -2476,7 +2545,7 @@ TEST(Semantic, FailureIsInferredFromFail)
                         "class Right inherits Base { }\n"
                         "class C {\n"
                         "  msg digit: (n: int32) -> int32 { if n < 0 { fail E bad; } return n; }\n"
-                        "  msg safe: (n: int32) -> int32 { return self digit: n ifFailed: { [e] 0 }; }\n"
+                        "  msg safe: (n: int32) -> int32 { return self digit: n ifFailed { [e] 0 }; }\n"
                         "  msg passOn: (n: int32) -> int32 { return self digit: n; error { [e] fail e; } }\n"
                         "  msg shared: (n: int32) -> int32 { if n = 1 { fail Left code: 1; } if n = 2 { fail Right code: 2; } return n; }\n"
                         "  msg wide: (n: int32) -> int64 { x: int64 := 4; y: int32 := 5; if n = 1 { fail x; } if n = 2 { fail 3; } fail y; }\n"
@@ -2508,8 +2577,8 @@ TEST(Semantic, FailureRules)
         {"x := self f: 1; return 0;", fails, "", "sema.unhandledFailure", "'f:' can fail with 'int32', and nothing handles it"},
         {"b := { self f: 1 }; return 0;", fails, "", "sema.unhandledFailure", "this block runs as its own function"},
         {"b := { fail 1; }; return 0;", "", "", "sema.failInBlock", "can't leave the message"},
-        {"x := self g: 1 ifFailed: { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
-        {"x := (self g: 1) ifFailed: { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
+        {"x := self g: 1 ifFailed { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
+        {"x := (self g: 1) ifFailed { 0 }; return 0;", fails, "", "sema.cannotFail", "'g:' can't fail"},
         {"fail 1;", "", "", "sema.entryCantFail", "is the program's entry point"},
         {"return self h: 1;", "msg h: (n: int32) -> int32 { if n = 0 { fail 1; } fail \"two\"; }", "", "sema.mixedFailure",
          "already fails with 'int32'"},
@@ -2533,11 +2602,9 @@ TEST(Semantic, FailureRules)
         {"return 0;", "", "class A { @[fails: int32] msg m -> int32 { return 1; } }", "sema.invalidAttribute",
          "only protocol messages declare '@[fails: T]'"},
         {"return 0;", "", "@[protocol] class P { @[fails: [array of: int32]] msg m; }", "sema.invalidAttribute", "names the error type"},
-        {"return self f: 1 ifFailed: { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
-        {"for i in 1 to: 3 { x := self f: i ifFailed: { [e] if e = 1 { break; } }; } return 0;", fails, "", "sema.typeMismatch",
+        {"return self f: 1 ifFailed { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
+        {"for i in 1 to: 3 { x := self f: i ifFailed { [e] if e = 1 { break; } }; } return 0;", fails, "", "sema.typeMismatch",
          "can't produce a value of type 'void' as 'int32'"},
-        {"return 0;", "", "class A { msg load: (n: int32) ifFailed: (b: { -> int32 }) -> int32 { return n; } }", "sema.ifFailedSelector",
-         "sends this message instead of handling the failure of 'load:'"},
         {"s: S; x := s hits; x add: 1; return 0;", "", "class S { public { @[atomic] hits: int64 := 0; } }", "sema.unknownMessage",
          "'int64' doesn't understand 'add:'"},
     };
@@ -2623,26 +2690,26 @@ TEST(Semantic, BitFieldRules)
 
 TEST(Semantic, LibraryLoading)
 {
-    auto noReflector = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; return 0;");
+    auto noReflector = analyzeMain("lib := Library load: \"p.dll\" ifFailed { [e] return 1; }; return 0;");
     EXPECT_TRUE(noReflector->hasCode("sema.reflectorRequired")) << noReflector->text();
     auto unhandled = analyzeMain("lib := Library load: \"p.dll\"; return 0;");
     EXPECT_TRUE(unhandled->hasCode("sema.unhandledFailure")) << unhandled->text();
-    auto notProtocol = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; c := lib classesImplementing: int32; return 0;");
+    auto notProtocol = analyzeMain("lib := Library load: \"p.dll\" ifFailed { [e] return 1; }; c := lib classesImplementing: int32; return 0;");
     EXPECT_TRUE(notProtocol->hasCode("sema.typeMismatch")) << notProtocol->text();
     EXPECT_NE(notProtocol->text().find("takes a protocol's name"), std::string::npos) << notProtocol->text();
-    auto unknown = analyzeMain("lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; lib unload: 1; return 0;");
+    auto unknown = analyzeMain("lib := Library load: \"p.dll\" ifFailed { [e] return 1; }; lib unload: 1; return 0;");
     EXPECT_NE(unknown->text().find("'Library' doesn't understand 'unload:'"), std::string::npos) << unknown->text();
 
     // A freestanding program maps a DLL's bytes itself (P12-20); each profile has its own message.
     const std::string load = kernelEntry + std::string("\nunsafe msg load: (p: pointer to: uint8) -> int32 { ");
-    auto fromBytes = analyzeFreestanding("", load + "lib := Library loadImage: (p slice: 4) ifFailed: { [e] return 1; }; return 0; }");
+    auto fromBytes = analyzeFreestanding("", load + "lib := Library loadImage: (p slice: 4) ifFailed { [e] return 1; }; return 0; }");
     EXPECT_EQ(fromBytes->diagnostics.errorCount(), 0u) << fromBytes->text();
-    auto byPath = analyzeFreestanding("", load + "lib := Library load: \"p.dll\" ifFailed: { [e] return 1; }; return 0; }");
+    auto byPath = analyzeFreestanding("", load + "lib := Library load: \"p.dll\" ifFailed { [e] return 1; }; return 0; }");
     EXPECT_TRUE(byPath->hasCode("sema.platformHosted")) << byPath->text();
     EXPECT_NE(byPath->text().find("use 'Library loadImage: bytes'"), std::string::npos) << byPath->text();
-    auto notBytes = analyzeFreestanding("", load + "lib := Library loadImage: \"p.dll\" ifFailed: { [e] return 1; }; return 0; }");
+    auto notBytes = analyzeFreestanding("", load + "lib := Library loadImage: \"p.dll\" ifFailed { [e] return 1; }; return 0; }");
     EXPECT_TRUE(notBytes->hasCode("sema.typeMismatch")) << notBytes->text();
-    auto hosted = analyzeMain("s: slice of: uint8; lib := Library loadImage: s ifFailed: { [e] return 1; }; return 0;");
+    auto hosted = analyzeMain("s: slice of: uint8; lib := Library loadImage: s ifFailed { [e] return 1; }; return 0;");
     EXPECT_TRUE(hosted->hasCode("sema.platformHosted")) << hosted->text();
     EXPECT_NE(hosted->text().find("a hosted program uses 'Library load: path'"), std::string::npos) << hosted->text();
 }
@@ -2752,7 +2819,7 @@ TEST(Semantic, ProtocolContracts)
                         "}\n"
                         "class Base { msg go: (k: int32) -> int32 { post { [r] check that: r > 0; } return k; } }\n"
                         "class Sub inherits Base { msg go: (k: int32) -> int32 { return 1; } }\n";
-    auto clean = analyzeMain("g: Gauge; x := g take: 1 ifFailed: { 0 }; return 0;", "", items);
+    auto clean = analyzeMain("g: Gauge; x := g take: 1 ifFailed { 0 }; return 0;", "", items);
     ASSERT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     const bob::sema::ClassInfo* meter = clean->model.classNamed("Meter");
     ASSERT_NE(meter, nullptr);

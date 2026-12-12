@@ -352,11 +352,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
     };
     MessageInfo* target = find(selector);
     if (target == nullptr) {
-        return checkCombinedIfFailed(
-            send, selector, arguments, [&](const std::string& prefix) { return find(prefix) != nullptr; },
-            [&](const std::string& prefix, const std::vector<Node*>& head) {
-                return checkExtensionSend(send, receiver, prefix, head, selectorRange);
-            });
+        return nullptr;
     }
     ensureChecked(target);
     noteCall(send, target);

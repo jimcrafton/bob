@@ -28,7 +28,7 @@ std::pair<llvm::Value*, llvm::Value*> Generator::ioBytes(const Node* argument, b
 }
 
 // After a runtime call that set `errorSlot` (0, or the IoError + 1): `success` builds
-// the result; on failure the IoError goes to the send's `ifFailed:` block or to the
+// the result; on failure the IoError goes to the send's `ifFailed { }` block or to the
 // message's error section, as for any failing send.
 llvm::Value* Generator::emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                       const std::function<llvm::Value*()>& success)

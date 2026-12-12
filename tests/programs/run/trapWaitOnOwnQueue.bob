@@ -7,7 +7,7 @@ program trapWaitOnOwnQueue, 0.1.0
         # The compiler sees a direct wait; one through a container is caught when it runs.
         msg run -> int64 {
             pending: array of: [Task of: int64];
-            pending add: self step;
+            pending add: async self step;
             return (pending at: 0) wait;
         }
     }

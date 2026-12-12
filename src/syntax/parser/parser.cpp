@@ -1582,24 +1582,109 @@ Node* Parser::parseCaseEntry()
 
 Node* Parser::parseExpression()
 {
+    if (atAsyncMark()) {
+        return parseAsyncMark(true);
+    }
+    uint32_t begin = expressionBegin();
     Node* receiver = parseBinaryExpression(1);
-    if (caseLabelMode_ || !at(TokenKind::keywordSelector)) {
+    if (caseLabelMode_) {
         return receiver;
     }
-    KeywordSend* send = make<KeywordSend>(receiver->range.begin);
-    send->receiver = receiver;
-    while (at(TokenKind::keywordSelector)) {
-        const Token& part = advance();
-        send->selector += part.text;
-        send->partRanges.push_back(part.range);
-        send->arguments.push_back(parseBinaryExpression(1));
+    Node* expression = receiver;
+    if (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
+        KeywordSend* send = make<KeywordSend>(begin);
+        send->receiver = receiver;
+        while (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
+            const Token& part = advance();
+            send->selector += part.text;
+            send->partRanges.push_back(part.range);
+            send->arguments.push_back(atAsyncMark() ? parseAsyncMark(false) : parseBinaryExpression(1));
+        }
+        send->range = rangeFrom(begin);
+        expression = send;
     }
-    send->range = rangeFrom(receiver->range.begin);
-    return send;
+    return parseFailureHandler(expression, begin);
+}
+
+// Where the expression about to be parsed starts, so a send's range covers its whole
+// receiver, parentheses included: `(a + b) max: c` starts at the '('.
+uint32_t Parser::expressionBegin() const
+{
+    return pendingPrimary_ != nullptr ? pendingPrimary_->range.begin : current().range.begin;
+}
+
+// `async` before a send (design §10.4 decision 2): a contextual word, so a name `async`
+// still works where no expression can follow it (`async := 1`, `async foo: 2`).
+bool Parser::atAsyncMark() const
+{
+    if (!atWord("async")) {
+        return false;
+    }
+    switch (peek(1).kind) {
+    case TokenKind::identifier:
+    case TokenKind::kwSelf:
+    case TokenKind::kwSuper:
+    case TokenKind::leftParen:
+    case TokenKind::leftBracket:
+    case TokenKind::integerLiteral:
+    case TokenKind::realLiteral:
+    case TokenKind::stringLiteral:
+    case TokenKind::stringHead:
+    case TokenKind::charLiteral:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Node* Parser::parseAsyncMark(bool wholeExpression)
+{
+    uint32_t begin = advance().range.begin;
+    AttributedExpr* mark = make<AttributedExpr>(begin);
+    mark->async = true;
+    mark->expression = wholeExpression ? parseExpression() : parseBinaryExpression(1);
+    mark->range = rangeFrom(begin);
+    return mark;
+}
+
+bool Parser::atOldFailureHandler() const
+{
+    return at(TokenKind::keywordSelector) && current().text == "ifFailed:" && at(TokenKind::leftBrace, 1);
+}
+
+// `send ifFailed { [e] … }` (design §5.6 item 4, D8.2): a clause on the whole send in
+// front of it. The old `ifFailed: { … }` gives the same tree, with a fix-it.
+Node* Parser::parseFailureHandler(Node* failing, uint32_t begin)
+{
+    bool old = atOldFailureHandler();
+    if (!old && !(atWord("ifFailed") && at(TokenKind::leftBrace, 1))) {
+        return failing;
+    }
+    const Token& word = advance();
+    SourceRange wordRange = word.range;
+    if (old) {
+        wordRange.end = wordRange.begin + 8;
+        diagnostics_.error(word.range, "parse.oldFailureHandler",
+                           "a failure handler is written without a colon: 'ifFailed { [e] … }' (with a colon it would be part of the message)",
+                           {FixIt{word.range, "ifFailed"}});
+    }
+    if (conditionMode_) {
+        fail(wordRange, "parse.blockInCondition",
+             "a failure handler can't appear unparenthesised in an if/while/for/case condition; wrap the send and its 'ifFailed { }' in '( )'");
+    }
+    KeywordSend* handler = make<KeywordSend>(begin);
+    handler->receiver = failing;
+    handler->selector = "ifFailed";
+    handler->partRanges.push_back(wordRange);
+    handler->failureHandler = true;
+    handler->arguments.push_back(parseBlockLiteral());
+    handler->range = rangeFrom(begin);
+    return handler;
 }
 
 Node* Parser::parseBinaryExpression(int minPrecedence)
 {
+    uint32_t begin = expressionBegin();
     Node* left = parseUnaryExpression();
     while (!caseLabelEnded_) {
         std::string_view op;
@@ -1638,12 +1723,12 @@ Node* Parser::parseBinaryExpression(int minPrecedence)
         }
         const Token& opToken = advance();
         Node* right = parseBinaryExpression(precedence + 1);
-        BinarySend* send = make<BinarySend>(left->range.begin);
+        BinarySend* send = make<BinarySend>(begin);
         send->receiver = left;
         send->selector = std::string(op);
         send->selectorRange = opToken.range;
         send->argument = right;
-        send->range = rangeFrom(left->range.begin);
+        send->range = rangeFrom(begin);
         left = send;
     }
     return left;
@@ -1651,30 +1736,34 @@ Node* Parser::parseBinaryExpression(int minPrecedence)
 
 Node* Parser::parseUnaryExpression()
 {
+    uint32_t begin = expressionBegin();
     Node* receiver = parsePostfixExpression();
     while (!caseLabelEnded_) {
         if (caseSubjectMode_ && atWord("of") && at(TokenKind::leftBrace, 1)) {
+            break;
+        }
+        if (atWord("ifFailed") && at(TokenKind::leftBrace, 1)) {
             break;
         }
         // `name :=` on a new line starts the next statement (a forgotten ';'); on
         // the same line it's a setter's selector (`p count := v`).
         if (at(TokenKind::identifier) && (!at(TokenKind::assign, 1) || !newlineBefore(current()))) {
             const Token& selector = advance();
-            UnarySend* send = make<UnarySend>(receiver->range.begin);
+            UnarySend* send = make<UnarySend>(begin);
             send->receiver = receiver;
             send->selector = std::string(selector.text);
             send->selectorRange = selector.range;
-            send->range = rangeFrom(receiver->range.begin);
+            send->range = rangeFrom(begin);
             receiver = send;
         }
         else if (caseLabelMode_ && at(TokenKind::keywordSelector) && at(TokenKind::leftBrace, 1)) {
             SourceRange selectorRange;
             std::string selector = takeKeywordPart(&selectorRange);
-            UnarySend* send = make<UnarySend>(receiver->range.begin);
+            UnarySend* send = make<UnarySend>(begin);
             send->receiver = receiver;
             send->selector = selector;
             send->selectorRange = selectorRange;
-            send->range = {receiver->range.begin, selectorRange.end};
+            send->range = {begin, selectorRange.end};
             receiver = send;
             caseLabelEnded_ = true;
         }
@@ -1687,15 +1776,16 @@ Node* Parser::parseUnaryExpression()
 
 Node* Parser::parsePostfixExpression()
 {
+    uint32_t begin = expressionBegin();
     Node* expression = parsePrimary();
     while (at(TokenKind::dot) && at(TokenKind::identifier, 1) && !caseLabelEnded_) {
         advance();
         const Token& field = advance();
-        FieldAccess* access = make<FieldAccess>(expression->range.begin);
+        FieldAccess* access = make<FieldAccess>(begin);
         access->receiver = expression;
         access->field = std::string(field.text);
         access->fieldRange = field.range;
-        access->range = rangeFrom(expression->range.begin);
+        access->range = rangeFrom(begin);
         expression = access;
     }
     return expression;
@@ -1791,6 +1881,7 @@ Node* Parser::parsePrimary()
         ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
         Node* inner = parseExpression();
         expect(TokenKind::rightParen, "')'");
+        inner->parenthesized = true;
         return inner;
     }
     case TokenKind::leftBrace:

@@ -123,6 +123,11 @@ private:
     bool newlineBefore(const lexer::Token& token) const;
 
     ast::Node* parseExpression();
+    bool atAsyncMark() const;
+    ast::Node* parseAsyncMark(bool wholeExpression);
+    bool atOldFailureHandler() const;
+    ast::Node* parseFailureHandler(ast::Node* failing, uint32_t begin);
+    uint32_t expressionBegin() const;
     ast::Node* parseBinaryExpression(int minPrecedence);
     ast::Node* parseUnaryExpression();
     ast::Node* parsePostfixExpression();

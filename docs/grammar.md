@@ -37,7 +37,9 @@ qualifiedName = identifier {'.' identifier}
 ```
 A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 
-`use` lines (design §11.5a) are `Use` nodes in the unit's `uses` list, after its `imports`: `path`, and either `alias` (`use n := a.b;`) or `selective` with `names` (`use a.b { X, Y };`). A name list isn't allowed with an alias. `use` is only special in the header, followed by a name.
+**`import` brings a module in; `use` only shortens names** (design §11.5a, D8.3). `import x;` loads the compiled module `x` (its `.bobi`), and nothing else does. `use` never loads anything: it opens a namespace that is already there, from an import or from the unit itself.
+
+`use` lines are `Use` nodes in the unit's `uses` list, after its `imports`: `path`, and either `alias` (`use n := a.b;`) or `selective` with `names` (`use a.b { X, Y };`). A name list isn't allowed with an alias. `use` is only special in the header, followed by a name. Mixing the two up gets a hint from the analyzer: `use x;` where no import provides `x` asks "did you mean 'import x'?", and `import x;` where `x` is one of the unit's own namespaces says namespaces are opened with `use`.
 
 ## Items (unit and namespace level)
 ```
@@ -136,7 +138,9 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 
 ## Expressions
 ```
-expression  = binaryExpr { keywordSelector binaryExpr }             # one keyword send; selector = all parts
+expression  = ['async'] send ['ifFailed' block]                      # AttributedExpr::async; failure clause (D8)
+send        = binaryExpr { keywordSelector argument }                # one keyword send; selector = all parts
+argument    = ['async'] binaryExpr                                   # jobs add: async self step
 binaryExpr  = unaryExpr { binaryOp unaryExpr }                       # precedence table below, left-assoc
 unaryExpr   = postfix { identifier }                                 # unary sends bind tightest
 postfix     = primary { '.' identifier }                             # field access / qualification
@@ -150,6 +154,9 @@ blockParam  = identifier | keywordPart type                           # [i]   [i
 array       = '[' [expression {',' expression} [',']] ']'
             | '[' keywordPart expression { ',' keywordPart expression } [','] ']'   # TupleLiteral: [count: 3, name: "x"]
 ```
+- **`async`** (design §10.4 decision 2, D8.1) marks a send of an `@[async]` message: `t := async account withdraw: 20;`. It's a contextual word, read as the mark only when an expression follows it (a name, `self`, `super`, `(`, `[`, or a literal), so `async := 1` and `async foo: 2` still use a variable named `async`. The mark covers the whole expression after it, keyword parts included; as a keyword argument it covers that argument. It's an `AttributedExpr` with `async` set and no attributes. To send to the task, parenthesise: `(async self later) wait`. Whether the send needs the mark, and may have it, is the analyzer's rule (`sema.asyncUnmarked`, `sema.asyncMark`).
+- **The failure clause** `send ifFailed { [e] … }` (design §5.6 item 4, D8.2) belongs to the whole send in front of it, as `defer ifFailed` belongs to the defer. `ifFailed` followed by `{` ends the expression: a unary chain stops in front of it, and nothing follows the block. It's a `KeywordSend` with `failureHandler` set, selector `ifFailed`, the failing send as receiver and the block as its one argument. `ifFailed` is otherwise an ordinary name. In a condition it's `parse.blockInCondition` like any block; parenthesise the send and its clause.
+- **The old handler** `send ifFailed: { … }` (a keyword part followed by `{`) is `parse.oldFailureHandler`, on the `ifFailed:`. It parses into the same clause, and the fix-it drops the colon. So while this migration error exists, a message whose selector has an `ifFailed:` part can't be sent with a block literal in that slot (pass a block variable).
 - **Tuple literals.** A `label:` right after `[` makes a `TupleLiteral` (labels, their ranges, the elements). Every element then needs a label (`parse.unnamedTupleElement`). An unlabeled `[a, b]` is always an `ArrayLiteral`; the analyzer decides whether it's a tuple (semantics.md § Tuples).
 - **Block parameters** are the bracketed list right after the block's `{`, written like a named tuple element (`name: Type`, the type optional). A `[` there starts the parameter list unless it's a destructuring pattern (`{ [a, b] := t; }`). A block whose first statement is an array literal parenthesises it: `{ ([1, 2]) count; }`. `{ [] … }` is `parse.emptyBlockParameters` (a block without parameters has no brackets), and Smalltalk's `{ :a :b | … }` is `parse.oldBlockParameters`.
 | Precedence (high → low) | Operators |
@@ -161,6 +168,8 @@ array       = '[' [expression {',' expression} [',']] ']'
 | 1 | `or` `xor` |
 
 As in Pascal, `shl` and `shr` bind like multiplication: `1 + x shl 2` is `1 + (x shl 2)`.
+
+A send's range starts at its receiver's first token, its parentheses included: in `(a + b) max: c` the keyword send starts at the `(`. A parenthesised expression has `parenthesized` set.
 
 `?` is only valid as an optional-type suffix. `-` directly before a number in operand position is a negative literal (`a -1` is still subtraction).
 

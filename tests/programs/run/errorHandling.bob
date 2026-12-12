@@ -31,7 +31,7 @@ program errorHandling, 0.1.0
 
         # Handles one failure at the send, with a stand-in value.
         msg digitOrZero: (n: int32) -> int32 {
-            return self digit: n ifFailed: { 0 };
+            return self digit: n ifFailed { 0 };
         }
 
         # The error section handles every failure of the body.
@@ -62,12 +62,12 @@ program errorHandling, 0.1.0
         }
 
         msg fixedAt: (line: int32) -> int32 {
-            return self at: line ifFailed: { [w] w.column };
+            return self at: line ifFailed { [w] w.column };
         }
 
         # The handler leaves the message.
         msg early: (n: int32) -> int32 {
-            v := self digit: n ifFailed: { return 99; };
+            v := self digit: n ifFailed { return 99; };
             return v + 1;
         }
 
@@ -81,7 +81,7 @@ program errorHandling, 0.1.0
         msg countChecks -> int32 {
             bad := 0;
             for v in 10 to: 15 {
-                self check: v ifFailed: { bad := bad + 1; };
+                self check: v ifFailed { bad := bad + 1; };
             }
             return bad;
         }
@@ -184,7 +184,7 @@ program errorHandling, 0.1.0
         error { [e] return e code; }
     }
 
-    # A unary send of the program, handled with `ifFailed:` after it.
+    # A unary send of the program, handled with `ifFailed { }` after it.
     msg risky -> int64 {
         fail 7;
     }
@@ -198,10 +198,10 @@ program errorHandling, 0.1.0
         check that: (p sum: -1 with: 3) = -1;
         check that: (p sum: 2 with: 300) = -2;
 
-        code := p strict: 500 ifFailed: { [e] e code + 1000 };
+        code := p strict: 500 ifFailed { [e] e code + 1000 };
         check that: code = 1001;
         text := "";
-        p strict: -5 ifFailed: { [e] text := e text; 0 };
+        p strict: -5 ifFailed { [e] text := e text; 0 };
         check that: text = "bad digit";
 
         check that: (p fixedAt: 0) = 7;
@@ -214,28 +214,28 @@ program errorHandling, 0.1.0
         check that: (self tryOpen: 2) = 2;
         check that: (self tryOpen: 3) = 0;
 
-        r := self risky ifFailed: { [e] e * 2 };
+        r := self risky ifFailed { [e] e * 2 };
         check that: r = 14;
 
         base: Shape;
         square: Square;
         shape: Shape := square;
-        a := base area: 0 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
-        b := shape area: -1 ifFailed: { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
-        c := shape area: 3 ifFailed: { 0 };
+        a := base area: 0 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+        b := shape area: -1 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+        c := shape area: 3 ifFailed { 0 };
         check that: a = 50 and b = 60 and c = 9;
 
         m := Meters value: 7;
-        h := m halved ifFailed: { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
-        even := (Meters value: 8) halved ifFailed: { 0 };
+        h := m halved ifFailed { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
+        even := (Meters value: 8) halved ifFailed { 0 };
         check that: h = -1 and even = 4;
 
         # Handled inside a block that runs as its own function.
-        digitOf := { [n: int32] p digit: n ifFailed: { [e] -5 } };
+        digitOf := { [n: int32] p digit: n ifFailed { [e] -5 } };
         check that: (digitOf value: -1) = -5 and (digitOf value: 3) = 3;
 
         # An object error nobody looks at is released.
-        ignored := p strict: 500 ifFailed: { 0 };
+        ignored := p strict: 500 ifFailed { 0 };
         check that: ignored = 0;
         check that: (self label: 4) = "44" and (self label: -1) = "none";
 
@@ -244,23 +244,23 @@ program errorHandling, 0.1.0
         strict: StrictReader;
         reader: Reader := strict;
         check that: (loose read: 4) = 8;
-        r1 := reader read: -1 ifFailed: { -7 };
-        r2 := reader read: 1 ifFailed: { -7 };
+        r1 := reader read: -1 ifFailed { -7 };
+        r2 := reader read: 1 ifFailed { -7 };
         reader := loose;
-        r3 := reader read: 3 ifFailed: { -7 };
+        r3 := reader read: 3 ifFailed { -7 };
         check that: r1 = -7 and r2 = 101 and r3 = 6;
 
         countdown := Countdown left: 2;
         source: Source := countdown;
-        t1 := source take ifFailed: { -1 };
-        t2 := source take ifFailed: { -1 };
-        t3 := source take ifFailed: { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
+        t1 := source take ifFailed { -1 };
+        t2 := source take ifFailed { -1 };
+        t3 := source take ifFailed { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
         check that: t1 = 1 and t2 = 0 and t3 = -2;
         forever: Forever;
         source := forever;
-        check that: (forever take) = 1 and (source takeTwice ifFailed: { 0 }) = 2;
+        check that: (forever take) = 1 and (source takeTwice ifFailed { 0 }) = 2;
         source := Countdown left: 1;
-        check that: (source takeTwice ifFailed: { -9 }) = -9;
+        check that: (source takeTwice ifFailed { -9 }) = -9;
         return 0;
     }
 }

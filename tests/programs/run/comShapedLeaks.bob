@@ -25,25 +25,25 @@ program comShapedLeaks, 0.1.0
 
     # Owns the two factories (steps 1 and 2); everything below borrows them.
     msg draw: (live: Live) failAt: (int64) -> int64 {
-        factory := live acquire: 1 failAt: failAt ifFailed: { [e] return e; };
+        factory := live acquire: 1 failAt: failAt ifFailed { [e] return e; };
         defer { live release: factory; }
-        writer := live acquire: 2 failAt: failAt ifFailed: { [e] return e; };
+        writer := live acquire: 2 failAt: failAt ifFailed { [e] return e; };
         defer { live release: writer; }
         return self target: live failAt: failAt;
     }
 
     # Owns the render target (step 3).
     msg target: (live: Live) failAt: (int64) -> int64 {
-        target := live acquire: 3 failAt: failAt ifFailed: { [e] return e; };
+        target := live acquire: 3 failAt: failAt ifFailed { [e] return e; };
         defer { live release: target; }
         return self paint: live failAt: failAt;
     }
 
     # Owns the brush and the text format (steps 4 and 5).
     msg paint: (live: Live) failAt: (int64) -> int64 {
-        ink := live acquire: 4 failAt: failAt ifFailed: { [e] return e; };
+        ink := live acquire: 4 failAt: failAt ifFailed { [e] return e; };
         defer { live release: ink; }
-        format := live acquire: 5 failAt: failAt ifFailed: { [e] return e; };
+        format := live acquire: 5 failAt: failAt ifFailed { [e] return e; };
         defer { live release: format; }
         return 0;
     }

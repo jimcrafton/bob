@@ -61,55 +61,55 @@ program io, 0.1.0
         # Whole files: text round trip, bytes, a missing file both ways.
         notes := dir + "\\notes.txt";
         wrote := true;
-        File write: "héllo\nwörld" to: notes ifFailed: { wrote := false; };
-        text := File readText: notes ifFailed: { [e] "failed" };
+        File write: "héllo\nwörld" to: notes ifFailed { wrote := false; };
+        text := File readText: notes ifFailed { [e] "failed" };
         failures := failures + (self check: wrote and text = "héllo\nwörld" id: 3);
-        bytes := (File readBytes: notes) ifFailed: { [e] [0] };
+        bytes := (File readBytes: notes) ifFailed { [e] [0] };
         failures := failures + (self check: bytes count = 13 id: 4);
         failures := failures + (self check: (self lengthOf: dir + "\\nothing.txt") = -1 and (self lengthOf: notes) = 11 id: 5);
         why := IoError other;
-        File readText: dir + "\\nothing.txt" ifFailed: { [e] why := e; "" };
+        File readText: dir + "\\nothing.txt" ifFailed { [e] why := e; "" };
         failures := failures + (self check: why = IoError notFound id: 6);
 
         # Invalid UTF-8 isn't a string.
         raw := dir + "\\raw.bin";
-        File write: [104, 255, 105] to: raw ifFailed: { [e] failures := failures + 100; };
+        File write: [104, 255, 105] to: raw ifFailed { [e] failures := failures + 100; };
         badText := IoError other;
-        File readText: raw ifFailed: { [e] badText := e; "" };
-        failures := failures + (self check: badText = IoError invalidUtf8 and (File readBytes: raw ifFailed: { [e] [0] }) count = 3 id: 7);
+        File readText: raw ifFailed { [e] badText := e; "" };
+        failures := failures + (self check: badText = IoError invalidUtf8 and (File readBytes: raw ifFailed { [e] [0] }) count = 3 id: 7);
 
         # Streaming: write, append, read back into a fixed buffer, seek, size.
         log := dir + "\\log.txt";
-        out := File open: log mode: FileMode write ifFailed: { [e] return 50; };
-        out write: "abc" ifFailed: { [e] failures := failures + 100; };
-        out write: "def" ifFailed: { failures := failures + 100; };
+        out := File open: log mode: FileMode write ifFailed { [e] return 50; };
+        out write: "abc" ifFailed { [e] failures := failures + 100; };
+        out write: "def" ifFailed { failures := failures + 100; };
         out close;
         failures := failures + (self check: out isOpen not id: 8);
         closedError := IoError other;
-        out write: "x" ifFailed: { [e] closedError := e; };
+        out write: "x" ifFailed { [e] closedError := e; };
         failures := failures + (self check: closedError = IoError closed id: 9);
-        more := File open: log mode: FileMode append ifFailed: { [e] return 51; };
-        more write: "ghi" ifFailed: { failures := failures + 100; };
+        more := File open: log mode: FileMode append ifFailed { [e] return 51; };
+        more write: "ghi" ifFailed { failures := failures + 100; };
         more close;
 
-        inp := File open: log mode: FileMode read ifFailed: { [e] return 52; };
+        inp := File open: log mode: FileMode read ifFailed { [e] return 52; };
         buffer: array of: uint8 by: [0 to: 3];
-        n := inp readInto: buffer ifFailed: { [e] -1 };
+        n := inp readInto: buffer ifFailed { [e] -1 };
         failures := failures + (self check: n = 4 and (buffer at: 0) = 97 and (buffer at: 3) = 100 id: 10);
-        size := inp size ifFailed: { -1 };
+        size := inp size ifFailed { -1 };
         failures := failures + (self check: size = 9 id: 11);
-        inp seek: 7 ifFailed: { [e] failures := failures + 100; };
-        n := inp readInto: buffer ifFailed: { [e] -1 };
+        inp seek: 7 ifFailed { [e] failures := failures + 100; };
+        n := inp readInto: buffer ifFailed { [e] -1 };
         failures := failures + (self check: n = 2 and (buffer at: 0) = 104 id: 12);
-        n := inp readInto: buffer ifFailed: { [e] -1 };
+        n := inp readInto: buffer ifFailed { [e] -1 };
         failures := failures + (self check: n = 0 id: 13);
 
         # A dropped File closes; one still held keeps its exclusive write open.
         locked := dir + "\\locked.txt";
         failures := failures + (self check: (self openAndDrop: locked) and (self openAndDrop: locked) id: 14);
-        keep := File open: locked mode: FileMode write ifFailed: { [e] return 53; };
+        keep := File open: locked mode: FileMode write ifFailed { [e] return 53; };
         denied := IoError other;
-        File open: locked mode: FileMode write ifFailed: { [e] denied := e; keep };
+        File open: locked mode: FileMode write ifFailed { [e] denied := e; keep };
         failures := failures + (self check: denied = IoError accessDenied id: 15);
         keep close;
         failures := failures + (self check: (self openAndDrop: locked) id: 16);
@@ -119,8 +119,8 @@ program io, 0.1.0
         # A failure passed on through an error section.
         copied := dir + "\\copy.txt";
         copyError := IoError other;
-        self copy: notes to: copied ifFailed: { [e] copyError := e; };
-        self copy: dir + "\\nothing.txt" to: copied ifFailed: { [e] copyError := e; };
+        self copy: notes to: copied ifFailed { [e] copyError := e; };
+        self copy: dir + "\\nothing.txt" to: copied ifFailed { [e] copyError := e; };
         failures := failures + (self check: copyError = IoError notFound and (self lengthOf: copied) = 11 id: 19);
 
         # Clocks.

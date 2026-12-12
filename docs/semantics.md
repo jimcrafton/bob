@@ -149,7 +149,7 @@ There's no `new` (design §4.3a).
   - No arguments, no result, an instance message, not `@[static]` or `@[async]` (`sema.invalidDestroy`), at most one per class (`sema.redeclared`), not in a protocol, and not added by an extension to another type (`sema.cannotExtend`; a same-unit `extends` of the class is part of the class).
   - Each class's own `destroy` runs, subclass first, while every field is still set; then the fields are released (each class's `destroy` doesn't need to call `super`).
   - It can't be sent (`sema.destroyNotSendable`) and isn't listed or reachable by reflection. To release early, give the class its own message (`close`) and have `destroy` skip what's already released.
-  - It can't fail out (`sema.entryCantFail`); a failing send in it needs `ifFailed:` or its own `error` section.
+  - It can't fail out (`sema.entryCantFail`); a failing send in it needs `ifFailed { }` or its own `error` section.
   - It can't keep `self` (`sema.destroyKeepsSelf`): storing it, returning it or passing it to something that keeps it. Inside it, weak references to the object already read nil.
   - A class whose chain has a `destroy` has no generated `copy`: `a copy` is `sema.noCopy` (declare a `copy` that makes a real duplicate). Reached through a base class without one, the generated copy traps (`copied an object whose class has a 'destroy'`, exit 101).
   - Interfaces carry it, so a module's class keeps its rules in importers; the module's generated destroy function runs it. `File` closes its handle the same way, in its built-in destroy.
@@ -236,10 +236,10 @@ There's no `new` (design §4.3a).
 - Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source.
 - When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
-- An `ifNotNil:` binding, a case payload binding and an `ifFailed:` error are released when their block ends, like any variable of that scope.
+- An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
 
 **Scope exit** (phase 18, design §6.1)
-- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`ifTrue:`, `do:`, `ifNotNil:`, `ifFailed:`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
+- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`ifTrue:`, `do:`, `ifNotNil:`, `ifFailed { }`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
 - When the scope is left, by falling off its end, `return`, `fail`, a failure going to the `error` section, `break` or `continue`, its `defer`s run (below), then its variables are released and its stack objects destroyed, in reverse order of declaration. Leaving several scopes at once does this for each, innermost first, and leaves each `Tasks run:` group (waiting for it) and `use:` lock in between.
 - The body's own variables go when it's left, before the `error` section or `post` runs (neither can see them).
 - A value a scope produces (the last expression of an inlined block, a returned value) is taken (+1) before the scope's variables go.
@@ -583,7 +583,7 @@ The model is Object Pascal's units (design §11.5).
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
 **Importing**
-- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`).
+- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`) When the name is one of the unit's own namespaces (or a namespace inside one), the error says namespaces are opened with `use`.
 - `import x, 1.4;` accepts 1.4.0 and later with the same major version (`sema.importVersion`).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
@@ -626,7 +626,7 @@ Two different declarations found at step 2 or 3 are `sema.ambiguousName` (`'Sock
 
 A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in order, as: a `use` alias (then the rest of the path inside it); a namespace relative to where the code is (innermost first, so `http.Request` inside `net` works); an imported module, the longest name that matches, then a namespace in it. A prefix that resolves but has no such name is `sema.unknownMember`. In an expression the chain is only read this way when its first name isn't a local variable or a field of `self`. A namespace alone isn't a value (`sema.undeclared`, saying it's a namespace).
 
-**`use` lines** follow the imports in the header and apply to the whole unit, not to its imports. The path starts with one of the unit's own namespaces or an imported module (`sema.unknownNamespace` otherwise). Each name in a `{ … }` list must be in that namespace (`sema.unknownMember`). Two aliases with one name are `sema.redeclared`. Paths are resolved before any declaration (declaring resolves types), and the names checked once everything is declared.
+**`use` lines** follow the imports in the header and apply to the whole unit, not to its imports. The path starts with one of the unit's own namespaces or an imported module (`sema.unknownNamespace` otherwise; when no import provides the path's start it asks "did you mean 'import x'?"). **`import` brings a module in; `use` only shortens names** (D8.3). Each name in a `{ … }` list must be in that namespace (`sema.unknownMember`). Two aliases with one name are `sema.redeclared`. Paths are resolved before any declaration (declaring resolves types), and the names checked once everything is declared.
 
 **What carries the path**
 - Symbols: a class's `unitName` is `<unit>.<path>`, so its symbols are `class.io.net.Socket`, `bob.io.net.Socket.describe`, and two `Socket`s in one unit don't clash. Extension messages on a namespaced type put the path in their symbol (`bob.app.ext.net.Socket.isWeb`).
@@ -997,11 +997,11 @@ extends Platform {
 ```
 Console printLine: "n = " + n printString;
 line := Console readLine;                                     # string?, nil at the end of input
-text := File readText: path ifFailed: { [e] return 2; };      # string; e: IoError
-log := File open: path mode: FileMode append ifFailed: { [e] … };
-log write: "entry\n" ifFailed: { };
+text := File readText: path ifFailed { [e] return 2; };      # string; e: IoError
+log := File open: path mode: FileMode append ifFailed { [e] … };
+log write: "entry\n" ifFailed { };
 buffer: array of: uint8 by: [0 to: 4095];
-n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
+n := log readInto: buffer ifFailed { [e] 0 };                # int64, 0 at the end
 spent := Clock nanosecondsToRun: { self work };
 
 msg load: (path: string) -> int64 {
@@ -1019,9 +1019,9 @@ msg load: (path: string) -> int64 {
   - `readWrite`: an existing file.
 
 **Failures are ordinary failures, never traps.** A `File` operation that can fail is a failing send with an `IoError` (an enum, so nothing allocates), handled like any other (see Error handling below):
-- `…ifFailed: { [e] … }` on the send, in the combined form (`File readText: p ifFailed: { … }`) or on a parenthesized send (`(File readText: p) ifFailed: { … }`, `f size ifFailed: { … }`). The parameter is optional and may be written `[e: IoError]`.
+- `ifFailed { [e] … }` after the send (`File readText: p ifFailed { … }`, `f size ifFailed { … }`). The parameter is optional and may be written `[e: IoError]`.
 - Or the message's `error { [e] … }` section, which can pass the failure on with `fail e`.
-- Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed:` is `sema.cannotFail`.
+- Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed { }` is `sema.cannotFail`.
 - There are no plain forms answering an optional or a `bool`: one send means one thing wherever it's written. (`Console readLine`'s nil is the end of input, not a failure.)
 
 | Send | Result | Notes |
@@ -1055,7 +1055,7 @@ msg load: (path: string) -> int64 {
   - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds -> int64`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
   - `File` is `sema.platformHosted`.
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
-- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed:` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
+- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed { }` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
 ## Tasks and durations (design §10.4, stages 1–4)
 ```
@@ -1170,9 +1170,15 @@ class Stats {                                    # shareable: every field is @[a
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
 @[async] msg total: (values: array of: int64) -> int64 { … }
-t := self total: numbers;     # Task of: int64
+t := async self total: numbers;     # Task of: int64
 sum := t wait;
+sum2 := (async self total: more) wait;
 ```
+- **The send is marked `async`** (D8.1, design §10.4 decision 2), so a reader sees where a task starts.
+  - A send of an `@[async]` message without the mark is `sema.asyncUnmarked`. The fix-it inserts `async ` in front, or `(async …)` around the send when it is the receiver of another send (`self later wait` → `(async self later) wait`).
+  - `async` in front of anything else (a plain send, a literal) is `sema.asyncMark`, with a fix-it removing it; to run other work on another thread, use `{ … } start`.
+  - The mark covers the send in front of a failure clause: `async x foo ifFailed { … }` is the clause on the async send, which can't fail (`sema.cannotFail`).
+  - Nothing else is marked: the enclosing message needs nothing, and waiting (`wait`) is an ordinary send. Interfaces being imported aren't checked.
 - **Allowed on:**
   - program messages;
   - `@[static]` class-side messages;
@@ -1196,7 +1202,7 @@ sum := t wait;
     public { total: int64 := 0; }
     private { msg add: (n: int64) { total := total + n; } }
     msg bump { self add: 1; }                  # c bump: waits its turn, then runs here
-    @[async] msg record: (n: int64) { … }         # c record: 5: queued on c, answers a Task
+    @[async] msg record: (n: int64) { … }         # async c record: 5: queued on c, answers a Task
 }
 ```
 - **Sharing:** a shareable class's objects are shareable values. They can be captured by started blocks and passed to `@[async]` sends.
@@ -1251,13 +1257,13 @@ sum := t wait;
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
 ```
 @[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
-t := self load: "app.cfg";                         # Task of: Config fails: ConfigError
-c := t wait ifFailed: { [e] Config defaults };     # or the message's error section
+t := async self load: "app.cfg";                   # Task of: Config fails: ConfigError
+c := t wait ifFailed { [e] Config defaults };     # or the message's error section
 ```
-- **The waits fail:** `wait`, `wait: d` and `wait: d ifTimedOut: { … }` fail with `E` when the task failed, and are handled like any failing send: `ifFailed:` (`t wait: d ifFailed: { … }` and `t wait: d ifTimedOut: { … } ifFailed: { … }` work too) or the error section. Unhandled, it's `sema.unhandledFailure`. A task that timed out hasn't failed. `isDone` doesn't fail; a failed task is done.
+- **The waits fail:** `wait`, `wait: d` and `wait: d ifTimedOut: { … }` fail with `E` when the task failed, and are handled like any failing send: `ifFailed { }` (`t wait: d ifFailed { … }` and `t wait: d ifTimedOut: { … } ifFailed { … }` work too) or the error section. Unhandled, it's `sema.unhandledFailure`. A task that timed out hasn't failed. `isDone` doesn't fail; a failed task is done.
 - **Every wait gets the error,** its own copy (a reference for an object or a heap string).
 - **Written types.** `Task of: R fails: E` and `Task fails: E` can be written wherever a type can (fields, parameters, containers). A failing task and a plain `Task of: R` don't convert either way, so the failure can't be lost by storing the task. `E` must be an error type (`sema.invalidFailure`).
-- **Dropping one is an error:** a statement that starts a failing task and discards it (`self load: p;`) is `sema.droppedFailure`, since nothing could ever see its failure. A task that's kept and never waited on releases its error with the task, silently.
+- **Dropping one is an error:** a statement that starts a failing task and discards it (`async self load: p;`) is `sema.droppedFailure`, since nothing could ever see its failure. A task that's kept and never waited on releases its error with the task, silently.
 - **The error crosses threads,** so it must be shareable (`sema.notShareable` on the message, like its parameters and result).
 - **Families:** any `@[async]` message may fail, including instance messages of `@[shareable]` classes and extension messages. A non-failing `@[async]` message in a failing family takes the slot too; its tasks just never fail.
 - **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
@@ -1326,22 +1332,22 @@ msg sum: (a: int32) with: (b: int32) -> int32 {
     return (self digit: a) + (self digit: b);
     error { [e] return -1; }                    # every failure of the body comes here
 }
-x := p digit: n ifFailed: { [e] 0 };            # one send, handled where it is
-y := self risky ifFailed: { return 1; };       # any failing send, unary and binary too
+x := p digit: n ifFailed { [e] 0 };            # one send, handled where it is
+y := self risky ifFailed { return 1; };       # any failing send, unary and binary too
 ```
 **`fail value;`** leaves the message with an error. A message fails if it has a `fail` that leaves it. What it fails with is the type of what it fails with. Nothing declares it.
 - **Error values** are integers, enums, subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
-- **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed:` to convert it, with these exceptions:
+- **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed { }` to convert it, with these exceptions:
   - an untyped literal takes the type already in use;
   - a narrower number widens to it (`int32` into `int64`);
   - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
-- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed:` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed:` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
+- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed { }` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed { }` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
 - `fail` ends a path like `return` does (for "returns a value on every path").
 
 **A send that can fail must be handled** (`sema.unhandledFailure`, reported once per send even where the analyzer checks an operand twice, as in `(self f: 1) > 0`). There are two ways:
-- **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
-  - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
-  - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
+- **`ifFailed { [e] … }` after the send** (D8.2). It's a clause on the whole send in front of it, unary, binary or keyword: `p next ifFailed { … }`, `(a + b) ifFailed { … }`, `p load: f ifFailed { … }`. It isn't part of any selector, so a message may have an `ifFailed:` part like any other word.
+  - Only a send can fail: after anything else it's `sema.cannotFail` ("only a send can fail"). `async x foo ifFailed { … }` puts it on the send that starts the task, which can't fail.
+  - The old `ifFailed: { … }` is the parse error `parse.oldFailureHandler` (docs/grammar.md), with a fix-it.
   - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves on every path (`return`, `fail`, and in a loop `break` or `continue`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.
@@ -1349,10 +1355,10 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **The message's `error { [e] … }` section.** It takes every failure of the body, `fail` included, that isn't handled at the send.
   - Execution doesn't resume. The section stands in for the rest of the body: it returns the message's result or fails on (`fail e`, or a converted value). Falling off its end returns from a message without a result. A message with a result must return or fail on every path of the section (`sema.missingReturn`).
   - `e` (optional) is read-only and has the body's failure type. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
-  - A failing send inside the section must have `ifFailed:`, since nothing catches the section's own failures.
+  - A failing send inside the section must have `ifFailed { }`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
 - **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
-- **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed:` on the send itself is `sema.cannotFail`.
+- **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed { }` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
 - **Overrides are inferred.** An override may fail where the message it overrides doesn't, and the other way round.
   - **A send** must handle what any implementation it can reach fails with. A send to a leaf class's own non-failing message needs no handler, even when an override elsewhere in the family fails. A vtable send through a base class joins the failures of every override below that class.
@@ -1376,8 +1382,8 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 - **`perform:`** of a failing message passes a slot of its own and traps (`unhandledFailure`, "a message sent through perform: failed"), since reflection has no caller to give the failure to.
 - **The model:**
   - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrorType` and `errorLocal`;
-  - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed:` handler and bound local, and whether it goes to the section;
-  - `SendKind::failureHandler` for the outer node of `send ifFailed: { … }`;
+  - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed { }` handler and bound local, and whether it goes to the section;
+  - `SendKind::failureHandler` for the outer node of `send ifFailed { … }`;
   - in Python, `Message.failure`.
 
 ### `defer` (phase 18, design §5.6 item 4.6)
@@ -1387,16 +1393,16 @@ defer ifFailed { [e] self free: base; }      # only when the scope is left by a 
 file := self open: path;
 defer { file close; }                        # every exit, in reverse
 ```
-- **`defer { … }`** runs when its scope (see "Scope exit") is left by any route. **`defer ifFailed { … }`** runs only on a failure exit: a `fail` that leaves the message, or a failure going to the `error` section (a failing send nothing handles at the send, or a `fail` in the body). An `ifFailed:` handler that returns is an ordinary return.
+- **`defer { … }`** runs when its scope (see "Scope exit") is left by any route. **`defer ifFailed { … }`** runs only on a failure exit: a `fail` that leaves the message, or a failure going to the `error` section (a failing send nothing handles at the send, or a `fail` in the body). An `ifFailed { }` handler that returns is an ordinary return.
 - **Order:** the defers reached in a scope run in reverse, before its variables are released. They read variables as they are at the exit, not when the `defer` ran. A body's defers run before its `error` section. A defer in a loop body runs at the end of every pass.
 - **`[e]`** in `defer ifFailed` is the error leaving the scope, read-only: the body's failure type (`sectionErrorType`) in a message with an `error` section, otherwise (and in the section) the message's. It's typed once the message's failure types are known, after the body or the section is checked. Where nothing can fail, a `defer ifFailed` is the warning `sema.deferNeverFails`, as it is in a block that runs as its own function.
-- **The body can't leave** (`sema.deferLeaves`): no `return`, `fail`, or `break`/`continue` out of it (loops inside it are fine). A failing send in it must have `ifFailed:` (`sema.unhandledFailure`). In a `pre`/`post` it's `sema.contractChanges`. Otherwise it's checked like the code around it, `@[noalloc]` included.
+- **The body can't leave** (`sema.deferLeaves`): no `return`, `fail`, or `break`/`continue` out of it (loops inside it are fine). A failing send in it must have `ifFailed { }` (`sema.unhandledFailure`). In a `pre`/`post` it's `sema.contractChanges`. Otherwise it's checked like the code around it, `@[noalloc]` included.
 - **Code generation:** the code keeps a stack of open scopes, each with the defers reached in it. Each exit emits, for every scope it leaves (innermost first), its defers, the releases of its variables and the destroys of its stack objects, and between scopes the `Tasks run:` waits and lock releases. A failure exit passes its owned error to `defer ifFailed`, which binds `[e]` with its own reference. A defer's body is emitted once per exit.
 
 ### Error-return traces (design §5.6 item 4, decision 1)
 A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:
 ```
-v := parser term: 0 ifFailed: { [e]
+v := parser term: 0 ifFailed { [e]
     Console writeTrace;          # to stderr, allocates nothing
     -1
 };
@@ -1411,8 +1417,8 @@ bob: error trace, oldest first:
 ```
 - **The steps.** Each step is recorded when the program reaches it:
   - **`fails`:** a `fail` outside any handler starts a new trace. So does a `File` send that fails, its step naming the operation (`'File readText:'`).
-  - **`passes it on`:** a `fail` inside an `error { }` section or an `ifFailed:` block (`fail e`, or a converted error) continues the trace of the failure being handled.
-  - **`caught`:** a failing send whose failure reaches an `ifFailed:` block or the message's `error` section.
+  - **`passes it on`:** a `fail` inside an `error { }` section or an `ifFailed { }` block (`fail e`, or a converted error) continues the trace of the failure being handled.
+  - **`caught`:** a failing send whose failure reaches an `ifFailed { }` block or the message's `error` section.
 - **`TraceStep`** is a built-in record, made on first use like `ContractFailure`: `kind: TraceKind` (`fails`, `passesOn`, `caught`), `line`, `column: int32`, `file`, `message: string`. `message` is where the step is (`'Lexer next:'`; a program's own messages are named with the program, `'traces main:'`). `file` is the source file's name without its directory.
 - **The build switch.** `--error-traces=on|off`, on by default at `-O0` and off at `-O1` and above (the user's call). When it's off nothing is recorded, `Console writeTrace` prints `bob: error traces are off in this build (compile with --error-traces=on)`, and `Console trace` answers an empty array. The setting belongs to each unit, so a module built without traces leaves its steps out of a traced program's trace.
 - **Limits.** Each thread has its own trace, holding the first 32 steps; `writeTrace` says how many more were dropped. A new failure replaces the trace, so a handler that runs other failing code before reading it sees the newer one.
@@ -1443,7 +1449,7 @@ msg pop -> int32 {
   Locals are fine. Sends that change objects aren't checked yet.
 - **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
 - `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
-- Failing sends inside a section never go to the message's `error` section. They need `ifFailed:`.
+- Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
 
 **A failed plain check traps**, with this report, and exits 101 (hosted):
 ```
@@ -1464,7 +1470,7 @@ msg pop -> int32 {
   bob: check failed in 'Stack pop': pop needs an item (stack.bob:3:5)
   ```
   The part is `abi::ContractPart::body` (2). The built-in `ContractPart` enum keeps only `pre` and `post`, since a body check has no guard.
-- **It's a trap, not a failure:** `ifFailed:` doesn't catch it, and the message doesn't fail. A false check is a bug.
+- **It's a trap, not a failure:** `ifFailed { }` doesn't catch it, and the message doesn't fail. A false check is a bug.
 - **The same switches as plain contracts:** `@[contracts: off]` on the message, its class or the unit, and `--contracts=off`, remove it, and a removed check isn't evaluated. So **a condition must not have side effects**: `check that: s pop = 2` would skip the `pop` when checks are off.
 - In compile-time code a false check is a compile error (`compiletime.failed`, with the same report).
 - `ContractCheck::inBody` marks these in the model.

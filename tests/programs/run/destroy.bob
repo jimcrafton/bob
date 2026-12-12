@@ -141,7 +141,7 @@ program destroy, 0.1.0
         check that: log text = ",a1a2,a3a4!";
 
         log text := "";
-        self check: log n: 3 ifFailed: { [e] log add: "?"; 0 };
+        self check: log n: 3 ifFailed { [e] log add: "?"; 0 };
         check that: log text = "agaf?";
 
         log text := "";

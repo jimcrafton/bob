@@ -66,14 +66,14 @@ program protocolContracts, 0.1.0
     }
 
     msg viaProtocol: (m: Meter) -> int32 {
-        return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
+        return m take: 0 ifFailed { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
     }
 
     msg main: (args: array) -> int32 {
         g: Gauge;
         check that: g bump = 1 and g bump = 2 and g level = 2;
-        check that: (g take: 1 ifFailed: { -5 }) = 1;
-        check that: (g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } }) = -7;
+        check that: (g take: 1 ifFailed { -5 }) = 1;
+        check that: (g take: 0 ifFailed { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } }) = -7;
         check that: (self viaProtocol: g) = 42;
         check that: (g half: 4) = 2 and (g half: 3) = -1;
         s: Savings;

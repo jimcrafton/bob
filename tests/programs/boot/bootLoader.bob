@@ -257,11 +257,11 @@ program bootLoader, 0.1.0
         if status <> 0 or root = 0 {
             fail LoadError noVolume;
         }
-        file := self open: name from: root using: using ifFailed: { [e]
+        file := self open: name from: root using: using ifFailed { [e]
             self close: root;
             fail e;
         };
-        buffer := self readAll: file using: using size: size ifFailed: { [e]
+        buffer := self readAll: file using: using size: size ifFailed { [e]
             self close: file;
             self close: root;
             fail e;
@@ -426,7 +426,7 @@ program bootLoader, 0.1.0
             }
             me: pointer to: LoadedImage := loaded asPointer;
             fileSize: uint64 := 0;
-            file := self read: "kernel.efi" from: me.device using: boot size: fileSize address ifFailed: { [e]
+            file := self read: "kernel.efi" from: me.device using: boot size: fileSize address ifFailed { [e]
                 return self abort: "can't read kernel.efi: \(e)" code: 3;
             };
             Serial send: "loader: read kernel.efi, " + fileSize printString + " bytes\n";
@@ -453,7 +453,7 @@ program bootLoader, 0.1.0
             moduleCount: uint64 := 0;
             for name in ["tally.dll", "doubler.dll"] {
                 moduleSize: uint64 := 0;
-                bytes := self read: name from: me.device using: boot size: moduleSize address ifFailed: { [e]
+                bytes := self read: name from: me.device using: boot size: moduleSize address ifFailed { [e]
                     return self abort: "can't read \(name): \(e)" code: 9;
                 };
                 if moduleCount = moduleCapacity {

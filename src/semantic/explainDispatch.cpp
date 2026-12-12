@@ -200,7 +200,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::cpuInstruction:
         return "tier 0, the processor instruction for 'Cpu " + send.op + "'";
     case SendKind::failureHandler:
-        return "inlined: the receiver's failure flag is tested and the 'ifFailed:' block runs in place";
+        return "inlined: the receiver's failure flag is tested and the 'ifFailed { }' block runs in place";
     default:
         return "tier 0, intrinsic";
     }

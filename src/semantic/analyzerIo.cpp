@@ -16,19 +16,6 @@ const char* const fileMessages = "readInto:, write:, seek:, size, isOpen and clo
 const char* const libraryClassMessages = "load: and loadImage:";
 const char* const libraryMessages = "classesImplementing:";
 
-bool endsWithIfFailed(const std::string& selector)
-{
-    return selector.size() > 9 && selector.compare(selector.size() - 9, 9, "ifFailed:") == 0;
-}
-
-bool fileUnderstands(bool classSide, const std::string& selector)
-{
-    if (classSide) {
-        return selector == "readText:" || selector == "readBytes:" || selector == "write:to:" || selector == "open:mode:";
-    }
-    return selector == "readInto:" || selector == "write:" || selector == "seek:";
-}
-
 }
 
 EnumInfo* Analyzer::builtinEnum(const char* name, const char* const* members, size_t count)
@@ -184,41 +171,32 @@ const Type* Analyzer::checkLibraryKeyword(const KeywordSend* send, const Type* r
     if (!classSide && !instance) {
         return nullptr;
     }
-    std::string selector = send->selector;
-    std::vector<Node*> args = send->arguments;
-    const Node* handler = nullptr;
-    if (classSide && (selector == "load:ifFailed:" || selector == "loadImage:ifFailed:")) {
-        selector = selector == "load:ifFailed:" ? "load:" : "loadImage:";
-        handler = args.back();
-        args.pop_back();
-    }
+    const std::string& selector = send->selector;
+    const std::vector<Node*>& args = send->arguments;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     // A hosted program loads a DLL file through the OS; a freestanding one has no files,
     // so it maps the DLL's bytes itself (design §6.9).
     if (classSide && (selector == "load:" || selector == "loadImage:")) {
         bool fromBytes = selector == "loadImage:";
-        auto checkLoad = [&]() -> const Type* {
-            if (fromBytes) {
-                checkArgument(args[0], types_.sliceOf(types_.uint8()));
-            }
-            else {
-                checkArgument(args[0], types_.string());
-            }
-            if (fromBytes != options_.freestanding) {
-                error(selectorRange, "sema.platformHosted",
-                      fromBytes ? "'Library loadImage:' is for freestanding programs, which have no files; a hosted program uses 'Library load: path'"
-                                : "'Library load:' reads a DLL through the operating system, and a freestanding program has none; "
-                                  "put the DLL file's bytes in memory and use 'Library loadImage: bytes'");
-                return types_.error();
-            }
-            if (!noteInvokeUse(send, "'Library " + selector + "'")) {
-                return types_.error();
-            }
-            addSend(send, SendKind::ioOperation, selector, receiver, library);
-            noteFailure(send, selector, model_.ioErrorEnum->type);
-            return library;
-        };
-        return handler != nullptr ? checkHandledSend(send, handler, selector, checkLoad) : checkLoad();
+        if (fromBytes) {
+            checkArgument(args[0], types_.sliceOf(types_.uint8()));
+        }
+        else {
+            checkArgument(args[0], types_.string());
+        }
+        if (fromBytes != options_.freestanding) {
+            error(selectorRange, "sema.platformHosted",
+                  fromBytes ? "'Library loadImage:' is for freestanding programs, which have no files; a hosted program uses 'Library load: path'"
+                            : "'Library load:' reads a DLL through the operating system, and a freestanding program has none; "
+                              "put the DLL file's bytes in memory and use 'Library loadImage: bytes'");
+            return types_.error();
+        }
+        if (!noteInvokeUse(send, "'Library " + selector + "'")) {
+            return types_.error();
+        }
+        addSend(send, SendKind::ioOperation, selector, receiver, library);
+        noteFailure(send, selector, model_.ioErrorEnum->type);
+        return library;
     }
     if (instance && selector == "classesImplementing:") {
         const Type* argument = check(args[0], nullptr);
@@ -344,14 +322,6 @@ const Type* Analyzer::checkIoKeyword(const KeywordSend* send, const Type* receiv
     const Type* operand = isFile ? model_.fileClass->type : receiver;
     if (const Type* result = checkFileKeyword(send, operand, selector, args)) {
         return result;
-    }
-    // `File readText: p ifFailed: { [e] … }`: readText:, handled.
-    if (endsWithIfFailed(selector) && args.size() >= 2) {
-        std::string prefix = selector.substr(0, selector.size() - 9);
-        if (fileUnderstands(isFileClass, prefix)) {
-            std::vector<Node*> head(args.begin(), args.end() - 1);
-            return checkHandledSend(send, args.back(), prefix, [&]() { return checkFileKeyword(send, operand, prefix, head); });
-        }
     }
     return unknown("File", isFileClass ? fileClassMessages : fileMessages);
 }

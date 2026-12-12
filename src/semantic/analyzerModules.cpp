@@ -27,6 +27,26 @@ std::vector<int> versionParts(const std::string& version)
     return parts;
 }
 
+// Whether `items` (at namespace path `space`) declare the namespace `name`, sections included.
+bool declaresNamespace(const std::vector<Node*>& items, const std::string& space, const std::string& name)
+{
+    for (const Node* item : items) {
+        if (auto section = nodeCast<UnitSection>(item)) {
+            if (declaresNamespace(section->items, space, name)) {
+                return true;
+            }
+        }
+        else if (auto declared = nodeCast<NamespaceDecl>(item)) {
+            std::string path = space.empty() ? declared->name : space + "." + declared->name;
+            if (path == name || path.rfind(name + ".", 0) == 0 ||
+                declaresNamespace(declared->items, path, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // `import x, 1.4;` accepts 1.4.0 and later with the same major version.
 bool versionSatisfies(const std::string& available, const std::string& requested)
 {
@@ -156,9 +176,13 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         for (const std::string& dir : directories) {
             searched += (searched.empty() ? "" : ", ") + dir;
         }
+        std::string hint = " (compile it with 'bobc', or add its directory with --module-path=)";
+        if (importer == nullptr && unit_ != nullptr && declaresNamespace(unit_->items, "", import->name)) {
+            hint = "; '" + import->name + "' is one of this unit's namespaces, and namespaces are opened with 'use': 'use " + import->name +
+                   ";' ('import' brings a module in; 'use' only shortens names)";
+        }
         error(import->nameRange, "sema.importNotFound",
-              "can't find module '" + import->name + "': no " + import->name + ".bobi in " + (searched.empty() ? "the module paths" : searched) +
-                  " (compile it with 'bobc', or add its directory with --module-path=)");
+              "can't find module '" + import->name + "': no " + import->name + ".bobi in " + (searched.empty() ? "the module paths" : searched) + hint);
         return nullptr;
     }
 
@@ -540,8 +564,14 @@ void Analyzer::resolveUses(const Unit* unit)
             }
         }
         if (!target) {
+            bool fromModule = false;
+            for (size_t count = parts.size(); !fromModule && count > 0; --count) {
+                fromModule = model_.moduleNamed(joinParts(parts, 0, count)) != nullptr;
+            }
             error(use->pathRange, "sema.unknownNamespace",
-                  "no namespace '" + use->path + "': a 'use' path starts with an imported module or one of this unit's namespaces");
+                  "no namespace '" + use->path + "': a 'use' path starts with an imported module or one of this unit's namespaces" +
+                      (fromModule ? std::string()
+                                  : "; did you mean 'import " + use->path + "'? ('import' brings a module in; 'use' only shortens names)"));
             continue;
         }
         if (!use->alias.empty()) {

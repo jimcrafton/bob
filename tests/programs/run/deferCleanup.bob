@@ -107,7 +107,7 @@ program deferCleanup, 0.1.0
             defer { log add: "T"; }
             log add: "t";
         };
-        v := self risky: log n: 5 ifFailed: { [e]
+        v := self risky: log n: 5 ifFailed { [e]
             defer { log add: "h"; }
             0
         };
@@ -142,15 +142,15 @@ program deferCleanup, 0.1.0
         check that: log text = ".12.34wwttt!";
 
         log text := "";
-        self risky: log n: 1 ifFailed: { [e] 0 };
+        self risky: log n: 1 ifFailed { [e] 0 };
         check that: log text = "d";
 
         log text := "";
-        self risky: log n: 3 ifFailed: { [e] 0 };
+        self risky: log n: 3 ifFailed { [e] 0 };
         check that: log text = "BFd";
 
         log text := "";
-        self failsWithObject: log n: 5 ifFailed: { [e] 0 };
+        self failsWithObject: log n: 5 ifFailed { [e] 0 };
         check that: log text = "P";
 
         log text := "";
@@ -162,7 +162,7 @@ program deferCleanup, 0.1.0
         check that: log text = "BFdfsES";
 
         log text := "";
-        self passOn: log ifFailed: { [e] 0 };
+        self passOn: log ifFailed { [e] 0 };
         check that: log text = "BFdp";
 
         log text := "";

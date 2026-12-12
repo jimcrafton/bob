@@ -177,7 +177,7 @@ module wordkit, 1.0.0
         }
 
         msg countFile: (path: string) -> int64 {
-            text := File readText: path ifFailed: { [e] fail CountError unreadable; };
+            text := File readText: path ifFailed { [e] fail CountError unreadable; };
             if text isEmpty {
                 fail CountError empty;
             }
@@ -194,10 +194,10 @@ program tour, 1.0.0
 import wordkit;
 {
     msg main: (args: array) -> int32 {
-        File write: "the cat sat on the mat\n" to: "a.txt" ifFailed: { [e] return 1; };
+        File write: "the cat sat on the mat\n" to: "a.txt" ifFailed { [e] return 1; };
         total := Tasks run: { [group]
-            a := group start: { wordkit countFile: "a.txt" ifFailed: { [e] 0 } };
-            b := group start: { wordkit countFile: "missing.txt" ifFailed: { [e] 0 } };
+            a := group start: { wordkit countFile: "a.txt" ifFailed { [e] 0 } };
+            b := group start: { wordkit countFile: "missing.txt" ifFailed { [e] 0 } };
             a wait + b wait
         };
         Console printLine: "\(total) words";
@@ -215,7 +215,7 @@ In about fifty lines, that shows most of what makes bob bob:
 - **Inference:** only fields, parameters and results have written types.
 - **A module** with an `interface` section, compiled separately (Part 3).
 - **A class** whose `words` dictionary is a value; `counter: WordCount;` makes a default object, which lives on the stack here because it never escapes (Part 9).
-- **Failures instead of exceptions:** `countFile:` can fail with a `CountError`, and the compiler won't let the program call it without `ifFailed:` (Part 6).
+- **Failures instead of exceptions:** `countFile:` can fail with a `CountError`, and the compiler won't let the program call it without `ifFailed { }` (Part 6).
 - **Structured concurrency:** the two counts run as tasks, and `Tasks run:` doesn't return until both have finished (Part 12).
 
 ### What platforms does bob run on?
@@ -274,6 +274,7 @@ module geometry, 1.4.11
 Anything outside an `interface { }` section is private. The interface can't depend on the implementation: an exported class can't have a field of a private type, because importers need to know its layout. A program has no sections, since nothing imports it.
 
 ### How do I build and use a module?
+One rule covers both header lines: **`import` brings a module in; `use` only shortens names.** `import geometry;` loads a compiled module, and nothing else does. `use` never loads anything: it opens a namespace that's already there, from an import or from your own unit (see namespaces, below). Mix them up and the compiler points the other way: `use strings;` with no import asks "did you mean 'import strings'?", and `import geo;` naming one of your own namespaces says namespaces are opened with `use`.
 ```
 bobc geometry.bob                     # → geometry.lib and geometry.bobi
 bobc app.bob                          # app imports geometry: finds geometry.bobi beside it
@@ -613,7 +614,7 @@ With literal blocks, these never create a closure:
 - `ifNil:`, `ifNotNil:` and their two-block forms
 - `a to: b do: { [i] … }` and `n timesRepeat: { … }`
 - `do:` on arrays, sets and string views
-- `ifFailed:`, `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
+- `ifFailed { }`, `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
 
 Inside them `return`, `break` and `continue` work as in the surrounding code.
 
@@ -633,12 +634,12 @@ msg digit: (c: char) -> int32 {
 ```
 There's no declaration: the compiler sees the `fail` and knows `digit:` can fail with a `char`. A send to it that doesn't handle the failure is a compile error, with the two ways to fix it:
 ```
-error: 'pop' can fail with 'StackError', and nothing handles it: add 'ifFailed: { [e] … }' to the send, or an 'error { [e] … }' section to 'main:' (it can pass the failure on with 'fail e') [sema.unhandledFailure]
+error: 'pop' can fail with 'StackError', and nothing handles it: add 'ifFailed { [e] … }' to the send, or an 'error { [e] … }' section to 'main:' (it can pass the failure on with 'fail e') [sema.unhandledFailure]
 ```
 **Handle it at the send**, with a value to use instead, or by leaving:
 ```
-n := self digit: c ifFailed: { [bad] 0 };
-v := self digit: c ifFailed: { return -1; };
+n := self digit: c ifFailed { [bad] 0 };
+v := self digit: c ifFailed { return -1; };
 ```
 **Or handle every failure of a message in its `error` section**, which stands in for the rest of the body:
 ```
@@ -660,7 +661,7 @@ Because nothing unwinds, a failure never jumps over code, and kernels, drivers a
 ### What is an error-return trace?
 At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
 ```
-v := parser term: 0 ifFailed: { [e]
+v := parser term: 0 ifFailed { [e]
     Console writeTrace;
     -1
 };
@@ -707,7 +708,7 @@ The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`
 `check that: cond because: "…"` also works in ordinary code, as an assertion.
 
 ### What is a trap, and what happens when one fires?
-A trap is a bug the program can't continue past: overflow, a bad index, a failed check. It isn't a failure (`ifFailed:` doesn't catch it). A hosted program prints the reason to stderr and exits with code 101:
+A trap is a bug the program can't continue past: overflow, a bad index, a failed check. It isn't a failure (`ifFailed { }` doesn't catch it). A hosted program prints the reason to stderr and exits with code 101:
 ```
 bob: runtime trap: index out of range
 ```
@@ -1127,7 +1128,7 @@ list do: { [s] Console printLine: s; };
 ### Does bob have generics?
 No, by decision. There are no type parameters on classes, records or messages. What covers most of what generics are used for:
 - **The built-in containers** are generic, and their element types are inferred (`array`, `dictionary`, `hashtable`, `set`).
-- **Optionals** (`T?`) and **failures** (`ifFailed:`) cover `Optional<T>` and `Result<T, E>`.
+- **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover `Optional<T>` and `Result<T, E>`.
 - **Protocols** cover code that works on anything with certain messages.
 - **Plain `block` parameters** get their types from how the message uses them, as in `do:` above. The message is still compiled once.
 
@@ -1346,7 +1347,7 @@ extends string {
     }
 }
 
-port := (args at: 0) asInteger ifFailed: { [e] 8080 };
+port := (args at: 0) asInteger ifFailed { [e] 8080 };
 ```
 The `tooBig` test keeps `n * 10 + 9` inside `int64`, so the arithmetic can't trap. Parsing reals, signs and other bases is the same pattern, with more cases.
 
@@ -1373,11 +1374,11 @@ Output is UTF-8. A Windows console's input is converted from UTF-16, and invalid
 ### How do I read from and write to disk?
 `File` operations can fail, and they fail the ordinary way (Part 6) with an `IoError`: `notFound`, `accessDenied`, `alreadyExists`, `invalidUtf8`, `closed` or `other`. So each one is handled at the send or in an `error` section:
 ```
-File write: "first line\n" to: path ifFailed: { [e] return 1; };
-log := File open: path mode: FileMode append ifFailed: { [e] return 2; };
-log write: "second line\n" ifFailed: { };
+File write: "first line\n" to: path ifFailed { [e] return 1; };
+log := File open: path mode: FileMode append ifFailed { [e] return 2; };
+log write: "second line\n" ifFailed { };
 log close;
-text := File readText: path ifFailed: { [e] return 3; };
+text := File readText: path ifFailed { [e] return 3; };
 
 msg lengthOf: (path: string) -> int64 {
     text := File readText: path;
@@ -1450,27 +1451,30 @@ total := Tasks run: { [group]
 Every way out of the block waits first: its end, a `return` from the message, `break` or `continue`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
 
 ### What does `@[async]` on a message do?
-Sending an `@[async]` message starts its body as a task and answers the `Task` at once:
+Sending an `@[async]` message starts its body as a task and answers the `Task` at once. The send is marked `async`, so you can see where a task starts:
 ```
 @[async] msg slowSquare: (n: int64) -> int64 { return n * n; }
 
-sq := self slowSquare: 12;                          # Task of: int64
+sq := async self slowSquare: 12;                    # Task of: int64
 v := sq wait: 2 seconds ifTimedOut: { 0 };
+w := (async self slowSquare: 3) wait;
 ```
+Leaving the mark off is a compile error, and so is putting it on a send that isn't `@[async]`; both come with a fix-it (`bobc --fix`). Nothing else changes: the message sending it needs no mark, and waiting is an ordinary send. To run some other work on another thread, start a block: `{ … } start`.
+
 It's allowed on program messages, class-side messages and value-type extensions, and on instance messages of `@[shareable]` classes, where `self` is safe to share. The arguments are copied when the task starts.
 
 **An `@[async]` message can fail.** The task keeps the failure, and waiting for it is what fails:
 ```
 @[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 
-t := self load: "app.cfg";                          # Task of: Config fails: ConfigError
-c := t wait ifFailed: { [e] Config defaults };
-d := t wait: 2 seconds ifFailed: { nil };          # Config?: nil if it failed or is still running
+t := async self load: "app.cfg";                    # Task of: Config fails: ConfigError
+c := t wait ifFailed { [e] Config defaults };
+d := t wait: 2 seconds ifFailed { nil };          # Config?: nil if it failed or is still running
 ```
-- `wait`, `wait:` and `wait:ifTimedOut:` fail with the message's error, and you handle them like any failing send: `ifFailed:`, or the message's `error` section. `isDone` doesn't fail.
+- `wait`, `wait:` and `wait:ifTimedOut:` fail with the message's error, and you handle them like any failing send: `ifFailed { }`, or the message's `error` section. `isDone` doesn't fail.
 - Every wait gets the error, so waiting twice is fine.
 - The type is written `Task of: R fails: E` (`Task fails: E` with no result) for a field or a parameter. It doesn't mix with a plain `Task of: R`, so the failure can't be lost by storing the task.
-- Starting one and throwing the task away, `self load: p;` as a statement, is a compile error (`sema.droppedFailure`), since nothing could see the failure. A task you keep but never wait on drops its error, as in C++, Swift and Delphi.
+- Starting one and throwing the task away, `async self load: p;` as a statement, is a compile error (`sema.droppedFailure`), since nothing could see the failure. A task you keep but never wait on drops its error, as in C++, Swift and Delphi.
 - The error crosses threads, so it must be shareable, like the result.
 - Swift is the closest relative: `Task<Success, Failure>` and `try await task.value`. bob infers the failure instead of `throws`, and checks the exact type.
 
@@ -1532,7 +1536,7 @@ t := io start: { self fetch: url };
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 
 ### How can I deadlock, and how do I avoid it?
-Waiting on your own queue (`self later wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
+Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
 
 What can still deadlock is two objects or locks taken in opposite orders by two tasks, or tasks on a small `TaskPool` waiting for tasks queued behind them. The usual rules apply: take locks in a fixed order, keep `use:` blocks short, and don't wait on tasks queued on your own pool.
 
@@ -1731,7 +1735,7 @@ bob builds two kinds of DLL:
 - **`bobc --dll=bob api.bob`**: a DLL for other bob code, with full objects, strings, protocols and blocks across the boundary. It shares one runtime (`bobrt.dll`) with the program. A program can import it like a module, or load it at run time as a plugin:
   ```
   msg main: (args: array) reflector: (r: Reflector) -> int32 {
-      plugin := Library load: "doubler.dll" ifFailed: { [e] return 1; };
+      plugin := Library load: "doubler.dll" ifFailed { [e] return 1; };
       for c in plugin classesImplementing: Plugin {
           p: Plugin := c new;
           …
@@ -1764,7 +1768,7 @@ The runtime's allocator asks `allocatePages:` for memory, console output and tra
 Yes. A kernel has no file system, so it gets the DLL file into memory some other way (the test kernel's boot loader reads it from disk) and hands the bytes to `Library loadImage:`:
 ```
 bytes: pointer to: uint8 := module.base asPointer;
-library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e] return 7; };
+library := Library loadImage: (bytes slice: module.size asInt64) ifFailed { [e] return 7; };
 for c in library classesImplementing: Plugin {
     plugin: Plugin := c new;
     …
@@ -1838,7 +1842,7 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ### Can I use a debugger?
 Not at the source level yet: `bobc` writes no debug information (no PDB), so a debugger sees functions by name but not bob's lines or variables. What bob gives you instead:
 - **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where, so the next tool is a `check that:` or a contract near the suspect: those print their condition and their place when they fail.
-- **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed:` block prints where the failure started and every send it passed through (Part 6).
+- **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` block prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
 - **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
@@ -1889,7 +1893,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | block | `{ [a, b: T] statements }` |
 | block type | `{ T, U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
-| failure | `fail e;`, `error { [e] … }`, `send ifFailed: { [e] … }` |
+| failure | `fail e;`, `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
 | attribute | `@[name, name: value]` before what it applies to |
 | comment | `# …`, `#{ … }#` |
@@ -1918,6 +1922,8 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
+| `sema.asyncUnmarked`, `sema.asyncMark` | a send of an `@[async]` message is written `async x foo`, and only such a send is; `bobc --fix` adds or removes the mark |
+| `parse.oldFailureHandler` | the old `ifFailed: { … }`; the handler is written `ifFailed { … }`, without the colon (`bobc --fix`) |
 | `sema.unsafeRequired` | the operation needs an `unsafe` region |
 | `parse.unsafeAttribute` | the old `@[unsafe]` spelling; `bobc --fix` moves it to the keyword |
 | `parse.unitExtends`, `parse.unitMessageStatic` | the old `extends <unit> { … }` wrapper and `@[static]` on a unit's own messages; `bobc --fix` removes both |
@@ -1926,7 +1932,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
-| `sema.unknownNamespace` | a `use` path names no namespace |
+| `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
 | `compiletime.failed` | compile-time code trapped or ran too long |
 
 **Runtime traps.** A trap prints `bob: runtime trap: <message>` and exits with code 101 (Part 6). The messages:

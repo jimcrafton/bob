@@ -7,7 +7,7 @@
 #   bobc --subsystem=windows text.bob
 #
 # COM objects aren't reference counted by bob, so each message releases what it made, on
-# every path: a failure leaves through ifFailed: after releasing what's already held.
+# every path: a failure leaves through ifFailed { } after releasing what's already held.
 # Exit codes: 0 drawn, a failing HRESULT, 2 class not registered, 3 no window, 4 the
 # message loop failed.
 program text, 1.0.0
@@ -55,8 +55,8 @@ import direct2d;
     # Draws a frame and a centred line of text; answers the first failing HRESULT, or 0.
     # Owns the two factories; everything below borrows them.
     unsafe msg draw: (window: HWND) -> int32 {
-        factory := text d2dFactory ifFailed: { [e] return e; };
-        writer := text writeFactory ifFailed: { [e]
+        factory := text d2dFactory ifFailed { [e] return e; };
+        writer := text writeFactory ifFailed { [e]
             factory release;
             return e;
         };
@@ -74,7 +74,7 @@ import direct2d;
         client: RECT;
         User32 GetClientRect: window rect: client address;
         windowProperties.pixelSize := D2D_SIZE_U width: (client.right - client.left) asUInt32 height: (client.bottom - client.top) asUInt32;
-        target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties ifFailed: { [e] return e; };
+        target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties ifFailed { [e] return e; };
         status := text paint: target writer: writer;
         target release;
         return status;
@@ -82,10 +82,10 @@ import direct2d;
 
     # Owns the brush and the text format.
     unsafe msg paint: (target: ID2D1HwndRenderTarget) writer: (IDWriteFactory) -> int32 {
-        ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil ifFailed: { [e] return e; };
+        ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil ifFailed { [e] return e; };
         format := writer createTextFormat: "Segoe UI" fontCollection: nil fontWeight: DWRITE_FONT_WEIGHT_NORMAL
             fontStyle: DWRITE_FONT_STYLE_NORMAL fontStretch: DWRITE_FONT_STRETCH_NORMAL fontSize: 28.0 localeName: "en-us"
-            ifFailed: { [e]
+            ifFailed { [e]
                 ink release;
                 return e;
             };

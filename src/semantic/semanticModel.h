@@ -617,7 +617,7 @@ enum class SendKind : uint8_t {
     // An instance message added by an extension: a direct call of `target` with the
     // receiver (converted to `operandType`, the extended type) as self.
     extensionCall,
-    // `send ifFailed: { [e] … }` (design §5.6 item 4): the receiver is the failing send,
+    // `send ifFailed { [e] … }` (design §5.6 item 4): the receiver is the failing send,
     // whose Failure entry holds the handler.
     failureHandler,
     // `check that: c [because: "…"]` in a `pre`/`post` section (design §5.6 item 3);
@@ -659,7 +659,7 @@ bool failureConforms(const Type* type, const Type* declared);
 struct Failure {
     // What it fails with: the target's failure type (sends), or the value's (`fail`).
     const Type* errorType = nullptr;
-    // `ifFailed: { [e] … }` on the send: the block (inlined) and its parameter, if any.
+    // `ifFailed { [e] … }` on the send: the block (inlined) and its parameter, if any.
     const ast::BlockLiteral* handler = nullptr;
     const LocalInfo* bound = nullptr;
     // Goes to the message's `error { }` section; otherwise (no handler) it leaves the

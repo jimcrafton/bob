@@ -22,18 +22,18 @@ program compileTimeRuntime, 0.1.0
         return n / 2;
     }
 
-    @[constant] THREE := compileTimeRuntime half: 6 ifFailed: { 0 };
+    @[constant] THREE := compileTimeRuntime half: 6 ifFailed { 0 };
 
     msg main: (args: array) reflector: (r: Reflector) -> int32 {
         check that: THREE = 3;
-        odd := self half: 7 ifFailed: { [e] e };
+        odd := self half: 7 ifFailed { [e] e };
         check that: odd = 7;
         steps := Console trace;
         check that: steps count >= 0;
 
         account := Account balance: 1;
         account deposit: 2;
-        check that: account later wait = 3;
+        check that: (async account later) wait = 3;
 
         found := Class named: "Probe";
         check that: found <> nil;

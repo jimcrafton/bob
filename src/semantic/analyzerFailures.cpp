@@ -1,5 +1,5 @@
 // Error handling (design §5.6 item 4): `fail`, inferred failure, the `error { }`
-// section and `ifFailed:` on any failing send.
+// section and `ifFailed { }` on any failing send.
 
 #include "analyzerInternal.h"
 
@@ -8,12 +8,6 @@
 namespace bob::sema::detail {
 
 namespace {
-
-bool endsWithIfFailed(const std::string& selector)
-{
-    static const std::string suffix = "ifFailed:";
-    return selector.size() > suffix.size() && selector.compare(selector.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
 
 std::string messageName(const MessageInfo* message)
 {
@@ -83,7 +77,7 @@ bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumula
     }
     error(site, "sema.mixedFailure",
           "this fails with '" + typeName(type) + "', but " + what + " already fails with '" + typeName(accumulated) +
-              "'; one message fails with one type, so convert this one with 'ifFailed: { [e] fail … }'");
+              "'; one message fails with one type, so convert this one with 'ifFailed { [e] fail … }'");
     return false;
 }
 
@@ -288,13 +282,13 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
     }
     std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
     if (context_.inDefer > 0) {
-        error(send, "sema.unhandledFailure", sent + ", and a 'defer' body can't leave its scope, so handle it here with 'ifFailed: { [e] … }'");
+        error(send, "sema.unhandledFailure", sent + ", and a 'defer' body can't leave its scope, so handle it here with 'ifFailed { [e] … }'");
         return;
     }
     if (context_.block != nullptr || message == nullptr) {
         error(send, "sema.unhandledFailure",
               sent + ", and this block runs as its own function, so the failure can't reach the message's 'error' section; handle it here "
-                     "with 'ifFailed: { [e] … }'");
+                     "with 'ifFailed { [e] … }'");
         return;
     }
     if (message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0) {
@@ -306,22 +300,33 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
     }
     if (context_.inErrorSection) {
         error(send, "sema.unhandledFailure",
-              sent + ", and nothing handles it here: the 'error' section's own failures aren't caught, so add 'ifFailed: { [e] … }' to the send");
+              sent + ", and nothing handles it here: the 'error' section's own failures aren't caught, so add 'ifFailed { [e] … }' to the send");
         return;
     }
     error(send, "sema.unhandledFailure",
-          sent + ", and nothing handles it: add 'ifFailed: { [e] … }' to the send, or an 'error { [e] … }' section to '" +
+          sent + ", and nothing handles it: add 'ifFailed { [e] … }' to the send, or an 'error { [e] … }' section to '" +
               messageName(message) + "' (it can pass the failure on with 'fail e')");
 }
 
-const Type* Analyzer::checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
-                                       const std::function<const Type*()>& checkSend)
+// `send ifFailed { [e] … }`: the receiver is the failing send, checked with its
+// failure going to the handler instead of the message (design §5.6 item 4).
+const Type* Analyzer::checkFailureClause(const KeywordSend* clause)
 {
+    const Node* inner = clause->receiver;
+    while (auto attributed = nodeCast<AttributedExpr>(inner)) {
+        inner = attributed->expression;
+    }
+    const Node* handler = clause->arguments[0];
+    if (inner->kind != NodeKind::unarySend && inner->kind != NodeKind::binarySend && inner->kind != NodeKind::keywordSend) {
+        check(clause->receiver, nullptr);
+        error(clause->partRanges[0], "sema.cannotFail", "only a send can fail, so 'ifFailed { [e] … }' goes after one");
+        return types_.error();
+    }
     const Node* savedSend = handledSend_;
     const Type* savedFailure = handledFailure_;
-    handledSend_ = send;
+    handledSend_ = inner;
     handledFailure_ = nullptr;
-    const Type* result = checkSend();
+    const Type* result = check(clause->receiver, nullptr);
     const Type* failure = handledFailure_;
     handledSend_ = savedSend;
     handledFailure_ = savedFailure;
@@ -329,46 +334,24 @@ const Type* Analyzer::checkHandledSend(const Node* send, const Node* handler, co
         return result;
     }
     if (failure == nullptr) {
-        error(handler, "sema.cannotFail", "'" + selector + "' can't fail, so it takes no 'ifFailed:'");
+        auto innerSend = model_.sendOf(inner);
+        std::string sent = innerSend != nullptr && innerSend->target != nullptr ? "'" + innerSend->target->selector + "'" : "this send";
+        error(clause->partRanges[0], "sema.cannotFail", sent + " can't fail, so it takes no 'ifFailed { }'");
         return types_.error();
     }
-    checkFailureHandler(send, handler, failure, result);
+    checkFailureHandler(inner, handler, failure, result);
+    addSend(clause, SendKind::failureHandler, clause->selector, nullptr, result);
     return result;
-}
-
-const Type* Analyzer::checkCombinedIfFailed(const Node* send, const std::string& selector, const std::vector<Node*>& arguments,
-                                            const std::function<bool(const std::string&)>& understands,
-                                            const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend)
-{
-    if (!endsWithIfFailed(selector) || arguments.size() < 2) {
-        return nullptr;
-    }
-    std::string prefix = selector.substr(0, selector.size() - std::string("ifFailed:").size());
-    if (!understands(prefix)) {
-        return nullptr;
-    }
-    std::vector<Node*> head(arguments.begin(), arguments.end() - 1);
-    return checkHandledSend(send, arguments.back(), prefix, [&]() { return checkSend(prefix, head); });
-}
-
-void Analyzer::warnIfFailedSelector(const MessageDecl* decl)
-{
-    if (importing() || !endsWithIfFailed(decl->selector)) {
-        return;
-    }
-    std::string prefix = decl->selector.substr(0, decl->selector.size() - std::string("ifFailed:").size());
-    diagnostics_.warning(decl->selectorRange, "sema.ifFailedSelector",
-                         "'" + decl->selector + "' ends in 'ifFailed:', so 'x " + prefix + " … ifFailed: { … }' sends this message instead of "
-                         "handling the failure of '" + prefix + "', and adding it changes what such sends already mean; pick a selector "
-                         "that doesn't end in 'ifFailed:'");
 }
 
 void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result)
 {
     auto literal = nodeCast<BlockLiteral>(argument);
-    if (literal == nullptr || literal->params.size() > 1) {
-        error(argument, "sema.inlinedNeedsBlock",
-              "'ifFailed:' needs a block literal with at most one parameter, the error, such as '{ [e] … }'");
+    if (literal == nullptr) {
+        return;
+    }
+    if (literal->params.size() > 1) {
+        error(literal->params[1], "sema.inlinedNeedsBlock", "'ifFailed { }' has at most one parameter, the error: '{ [e] … }'");
         return;
     }
     BlockInfo* info = newBlockInfo(literal, true);

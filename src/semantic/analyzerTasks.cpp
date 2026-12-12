@@ -423,6 +423,9 @@ void Analyzer::checkOutsideFieldName(const Node* name, const FieldInfo* field)
 
 bool Analyzer::isOwnQueueTask(const Node* taskNode) const
 {
+    while (auto attributed = nodeCast<AttributedExpr>(taskNode)) {
+        taskNode = attributed->expression;
+    }
     if (const LocalInfo* local = model_.localOf(taskNode)) {
         return ownQueueTasks_.count(local) != 0;
     }
@@ -455,10 +458,46 @@ const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
     if (!target->isAsync) {
         return target->returnType;
     }
+    if (asyncMarks_.count(site) != 0) {
+        asyncMarksUsed_.insert(site);
+    }
+    else if (!importing() && asyncReported_.insert(site).second) {
+        std::vector<FixIt> fixes{FixIt{{site->range.begin, site->range.begin}, "async "}};
+        if (receivers_.count(site) != 0 && !site->parenthesized) {
+            fixes = {FixIt{{site->range.begin, site->range.begin}, "(async "}, FixIt{{site->range.end, site->range.end}, ")"}};
+        }
+        diagnostics_.error(site->range, "sema.asyncUnmarked",
+                           "'" + target->selector + "' is @[async]: sending it starts a task and answers a Task, so the send is marked "
+                           "with 'async' in front, as in 'async account withdraw: 20'",
+                           fixes);
+    }
     if (context_.compileTime) {
         error(site, "sema.invalidAsync", "compile-time code can't start tasks; '" + target->selector + "' is @[async]");
     }
     return types_.taskOf(canonical(target->returnType));
+}
+
+// `async send` (design §10.4 decision 2): the mark belongs on a send of an @[async]
+// message, and only there.
+const Type* Analyzer::checkAsyncMark(const AttributedExpr* mark, const Type* expected)
+{
+    const Node* send = mark->expression;
+    if (auto clause = nodeCast<KeywordSend>(send); clause != nullptr && clause->failureHandler) {
+        send = clause->receiver;
+    }
+    asyncMarks_.insert(send);
+    const Type* type = check(mark->expression, expected);
+    asyncMarks_.erase(send);
+    if (asyncMarksUsed_.erase(send) != 0 || type == types_.error() || !asyncReported_.insert(mark).second) {
+        return type;
+    }
+    const SendInfo* info = model_.sendOf(send);
+    std::string what = info != nullptr && info->target != nullptr ? "'" + info->target->selector + "' isn't @[async], so this send runs now"
+                                                                   : "this isn't a send of an @[async] message";
+    diagnostics_.error({mark->range.begin, mark->range.begin + 5}, "sema.asyncMark",
+                       "'async' marks a send that starts a task; " + what + " (to start other work, use '{ … } start')",
+                       {FixIt{{mark->range.begin, send->range.begin}, ""}});
+    return type;
 }
 
 // The block runs in place with a fresh group; `group start: { … }` starts a task
@@ -568,12 +607,6 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     }
     if (!isTask(type)) {
         return nullptr;
-    }
-    // `t wait: d ifFailed: { [e] … }`: wait:, handled.
-    if ((selector == "wait:ifFailed:" || selector == "wait:ifTimedOut:ifFailed:") && type->key != nullptr) {
-        std::string prefix = selector.substr(0, selector.size() - std::string("ifFailed:").size());
-        std::vector<Node*> head(send->arguments.begin(), send->arguments.end() - 1);
-        return checkHandledSend(send, send->arguments.back(), prefix, [&]() { return checkTaskWait(send, type, prefix, head); });
     }
     if (const Type* answer = checkTaskWait(send, type, selector, send->arguments)) {
         return answer;

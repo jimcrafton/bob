@@ -55,7 +55,7 @@ parser = errors.class_named("Parser")
 check(errors.ok and str(parser.message("digit:").failure) == "ParseError", "digit: fails with ParseError")
 check(parser.message("digitOrZero:").failure is None, "digitOrZero: handles it")
 check(str(parser.message("strict:").failure) == "Problem", "strict: converts it to a Problem")
-check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is a failureHandler send")
+check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed { } is a failureHandler send")
 
 # Diagnostics come with stable codes and positions.
 bad = bob.analyze_source('program p, 1.0.0 { msg main: (args: array) -> int32 { return "x"; } }')

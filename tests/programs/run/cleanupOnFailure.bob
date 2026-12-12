@@ -69,9 +69,9 @@ program cleanupOnFailure, 0.1.0
             box := Box value: i;
             label := "item \(i)";
             if i % 3 = 0 {
-                kept := kept + (self digit: -1 ifFailed: { continue; });
+                kept := kept + (self digit: -1 ifFailed { continue; });
             }
-            d := self digit: i ifFailed: { break; };
+            d := self digit: i ifFailed { break; };
             kept := kept + box value + d + label bytes count;
         }
         return kept;
@@ -141,7 +141,7 @@ program cleanupOnFailure, 0.1.0
 
         guarded: Guarded;
         guarded push: 1;
-        guarded pushPositive: -1 ifFailed: { [e] check that: e = Bad empty; };
+        guarded pushPositive: -1 ifFailed { [e] check that: e = Bad empty; };
         guarded push: 2;
         check that: guarded count = 2 because: "the failed use: unlocked the mutex";
 
@@ -151,7 +151,7 @@ program cleanupOnFailure, 0.1.0
         # Counted: i = 1, 2, 4, 5, 7, 8 (multiples of 3 continue, 10 breaks), each 2i + 6.
         check that: (self loopWith: 20) = 90;
 
-        dropped := self outer: -5 ifFailed: { 0 };
+        dropped := self outer: -5 ifFailed { 0 };
         check that: dropped = 0;
 
         check that: (self describe: Conn closed) = 0;

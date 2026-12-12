@@ -58,8 +58,8 @@ program asyncFailures, 0.1.0
 
     # A wait's failure goes to the error section like any failing send.
     msg sumOf: (a: int32) with: (b: int32) -> int32 {
-        x := self digit: a;
-        y := self digit: b;
+        x := async self digit: a;
+        y := async self digit: b;
         return x wait + y wait;
 
         error { [e]
@@ -75,7 +75,7 @@ program asyncFailures, 0.1.0
     # aren't cancelled.) `gate` holds it until the caller has moved on, so waiting on it
     # here would block forever; `finished` tells the caller it has ended.
     msg orphan: (gate: Semaphore) finished: (Semaphore) -> int32 {
-        x := self digit: -1;
+        x := async self digit: -1;
         y := {
             gate acquire;
             finished release;
@@ -88,66 +88,66 @@ program asyncFailures, 0.1.0
 
     # Passes the failure on: this message fails in turn.
     msg strict: (n: int32) -> int32 {
-        return (self digit: n) wait;
+        return (async self digit: n) wait;
 
         error { [e] fail e; }
     }
 
     msg main: (args: array) -> int32 {
         # Success: the failing task answers its result.
-        check that: ((self digit: 7) wait ifFailed: { -1 }) = 7;
+        check that: ((async self digit: 7) wait ifFailed { -1 }) = 7;
 
         # Failure: the handler stands in.
-        t := self digit: 12;
-        check that: (t wait ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
+        t := async self digit: 12;
+        check that: (t wait ifFailed { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
         # Each wait gets the error again.
-        check that: (t wait ifFailed: { -5 }) = -5;
+        check that: (t wait ifFailed { -5 }) = -5;
         check that: t isDone;
 
         # wait: answers an optional; a failure takes the handler's value.
-        w := (self digit: -1) wait: 10 seconds ifFailed: { [e] nil };
+        w := (async self digit: -1) wait: 10 seconds ifFailed { [e] nil };
         check that: w = nil;
-        ok := (self digit: 3) wait: 10 seconds ifFailed: { nil };
+        ok := (async self digit: 3) wait: 10 seconds ifFailed { nil };
         check that: ok <> nil;
 
         # wait:ifTimedOut: with a handler.
-        r := (self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed: { [e] 9 };
+        r := (async self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed { [e] 9 };
         check that: r = 9;
 
         # String errors.
-        g := self greet: "";
-        message := g wait ifFailed: { [e] e };
+        g := async self greet: "";
+        message := g wait ifFailed { [e] e };
         check that: message = "nobody to greet, the name was empty";
-        check that: (g wait ifFailed: { [e] "again: " + e }) = "again: " + message;
-        check that: ((self greet: "bob") wait ifFailed: { [e] e }) = "hello bob";
+        check that: (g wait ifFailed { [e] "again: " + e }) = "again: " + message;
+        check that: ((async self greet: "bob") wait ifFailed { [e] e }) = "hello bob";
 
         # A task with no result.
-        v := self validate: -4;
+        v := async self validate: -4;
         code: int32 := 0;
-        v wait ifFailed: { [e] code := e; };
+        v wait ifFailed { [e] code := e; };
         check that: code = -4;
-        (self validate: 4) wait ifFailed: { code := 1; };
+        (async self validate: 4) wait ifFailed { code := 1; };
         check that: code = -4;
 
         # Error sections, and passing a failure on.
         check that: (self sumOf: 1 with: 2) = 3;
         check that: (self sumOf: -1 with: 2) = -1;
         check that: (self sumOf: 1 with: 20) = -2;
-        check that: ((self strict: 30) ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
+        check that: ((self strict: 30) ifFailed { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
 
         # A record error from an extension message on a value.
         p := Where line: 0 column: 4;
-        check that: (p checked wait ifFailed: { [e] e.column }) = 4;
-        check that: ((Where line: 2 column: 3) checked wait ifFailed: { [e] -1 }) = 203;
+        check that: ((async p checked) wait ifFailed { [e] e.column }) = 4;
+        check that: ((async (Where line: 2 column: 3) checked) wait ifFailed { [e] -1 }) = 203;
 
         # A shareable object's queued message.
         account: Account;
         account deposit: 50;
-        first := account withdraw: 20;
-        second := account withdraw: 100;
-        check that: (first wait ifFailed: { -1 }) = 30;
+        first := async account withdraw: 20;
+        second := async account withdraw: 100;
+        check that: (first wait ifFailed { -1 }) = 30;
         reason := "";
-        check that: (second wait ifFailed: { [e]
+        check that: (second wait ifFailed { [e]
             reason := e;
             -1
         }) = -1;
@@ -162,14 +162,14 @@ program asyncFailures, 0.1.0
         # Stored and never waited on: its error is released with the task.
         many: array of: [Task of: int32 fails: ParseError];
         for i in 1 to: 6 {
-            many add: (self digit: i * 3);
+            many add: (async self digit: i * 3);
         }
         total: int32 := 0;
         for job in many {
-            total := total + (job wait ifFailed: { 0 });
+            total := total + (job wait ifFailed { 0 });
         }
         check that: total = 3 + 6 + 9;
-        forgotten := self greet: "";
+        forgotten := async self greet: "";
         return 0;
     }
 }

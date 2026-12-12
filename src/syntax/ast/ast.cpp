@@ -581,6 +581,9 @@ std::vector<Property> propertiesOf(const Node* node)
         break;
     case NodeKind::keywordSend:
         out.push_back({"selector", static_cast<const KeywordSend*>(node)->selector});
+        if (static_cast<const KeywordSend*>(node)->failureHandler) {
+            out.push_back({"failureHandler", "true"});
+        }
         break;
     case NodeKind::typeName:
         out.push_back({"name", static_cast<const TypeName*>(node)->name});
@@ -635,6 +638,9 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::attributedExpr:
         if (static_cast<const AttributedExpr*>(node)->unsafe) {
             out.push_back({"unsafe", "true"});
+        }
+        if (static_cast<const AttributedExpr*>(node)->async) {
+            out.push_back({"async", "true"});
         }
         break;
     case NodeKind::ifStmt:

@@ -886,7 +886,6 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         error(decl->selectorRange, "sema.redeclared", "'" + info->name + "' already declares '" + decl->selector + "'");
         return nullptr;
     }
-    warnIfFailedSelector(decl);
     if (info->isProtocol && isStatic) {
         unsupported(decl, "class-side messages in protocols", "a later phase");
         return nullptr;
@@ -1207,13 +1206,6 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
         return checkInterruptEntry(send, info, arguments, false);
     }
     if (it == info->classMethods.end()) {
-        if (const Type* handled = checkCombinedIfFailed(
-                send, selector, arguments, [&](const std::string& prefix) { return info->classMethods.count(prefix) != 0; },
-                [&](const std::string& prefix, const std::vector<Node*>& head) {
-                    return checkClassSideSend(send, info, prefix, head, selectorRange);
-                })) {
-            return handled;
-        }
         if (const Type* constructed = checkConstructor(send, const_cast<ClassInfo*>(info), selector, arguments, selectorRange)) {
             return constructed;
         }
@@ -1299,13 +1291,6 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         return types_.error();
     }
     if (target == nullptr) {
-        if (const Type* handled = checkCombinedIfFailed(
-                send, selector, arguments, [&](const std::string& prefix) { return info->lookup(prefix) != nullptr; },
-                [&](const std::string& prefix, const std::vector<Node*>& head) {
-                    return checkInstanceSend(send, receiverNode, receiver, prefix, head, selectorRange);
-                })) {
-            return handled;
-        }
         if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
             std::string name = selector.substr(0, selector.size() - 1);
             const FieldInfo* named = info->isProtocol ? nullptr : info->field(name);
@@ -1570,7 +1555,6 @@ void Analyzer::declareMessage(const MessageDecl* decl)
               std::string("a Platform hook is called by the runtime; it can't be ") + (isExtern ? "a C function" : "compile-time code"));
         return;
     }
-    warnIfFailedSelector(decl);
     if (decl->body == nullptr && !importing() && !isExtern) {
         error(decl->selectorRange, "sema.missingBody",
               "'" + decl->selector + "' needs a body; only protocols and C functions (@[extern: \"C\"]) declare messages without one");
@@ -2378,11 +2362,14 @@ void Analyzer::checkStatement(const Node* statement)
             error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
         }
         const Type* task = canonical(type);
+        if (auto marked = nodeCast<AttributedExpr>(expression); marked != nullptr && marked->async) {
+            expression = marked->expression;
+        }
         bool sent = expression->kind == NodeKind::unarySend || expression->kind == NodeKind::keywordSend || expression->kind == NodeKind::binarySend;
         if (sent && isTask(task) && task->key != nullptr) {
             error(expression, "sema.droppedFailure",
                   "this starts a '" + typeName(task) + "' and drops it, so its failure could never be handled; keep the task and 'wait' "
-                  "for it (with 'ifFailed:' or the 'error' section)");
+                  "for it (with 'ifFailed { }' or the 'error' section)");
         }
         break;
     }
@@ -3053,12 +3040,15 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         type = checkFieldAccess(static_cast<const FieldAccess*>(node));
         break;
     case NodeKind::unarySend:
+        receivers_.insert(static_cast<const UnarySend*>(node)->receiver);
         type = checkUnary(static_cast<const UnarySend*>(node), expected);
         break;
     case NodeKind::binarySend:
+        receivers_.insert(static_cast<const BinarySend*>(node)->receiver);
         type = checkBinary(static_cast<const BinarySend*>(node), expected);
         break;
     case NodeKind::keywordSend:
+        receivers_.insert(static_cast<const KeywordSend*>(node)->receiver);
         type = checkKeyword(static_cast<const KeywordSend*>(node), expected);
         break;
     case NodeKind::arrayLiteral:
@@ -3084,6 +3074,10 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
     }
     case NodeKind::attributedExpr: {
         auto attributed = static_cast<const AttributedExpr*>(node);
+        if (attributed->async) {
+            type = checkAsyncMark(attributed, expected);
+            break;
+        }
         if (hasAttribute(attributed, "compiletime")) {
             type = checkCompileTimeExpression(attributed, expected);
             break;
@@ -3712,6 +3706,9 @@ void Analyzer::checkArgument(const Node* argument, const Type* parameterType)
 
 const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expected)
 {
+    if (send->failureHandler) {
+        return checkFailureClause(send);
+    }
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     if (send->receiver->kind == NodeKind::superExpr) {
@@ -3725,38 +3722,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (selector == "use:" || selector == "waitUntil:then:") {
         mutexReceivers_.insert(send->receiver);
     }
-    // `x next ifFailed: { [e] … }`: the receiver is the failing send (design §5.6 item 4).
-    const Node* inner = send->receiver;
-    while (auto attributed = nodeCast<AttributedExpr>(inner)) {
-        inner = attributed->expression;
-    }
-    bool sendReceiver = inner->kind == NodeKind::unarySend || inner->kind == NodeKind::binarySend || inner->kind == NodeKind::keywordSend;
-    if (selector == "ifFailed:" && sendReceiver) {
-        const Node* savedSend = handledSend_;
-        const Type* savedFailure = handledFailure_;
-        handledSend_ = inner;
-        handledFailure_ = nullptr;
-        const Type* result = check(send->receiver, nullptr);
-        const Type* failure = handledFailure_;
-        handledSend_ = savedSend;
-        handledFailure_ = savedFailure;
-        if (failure != nullptr) {
-            checkFailureHandler(inner, send->arguments[0], failure, result);
-            addSend(send, SendKind::failureHandler, selector, nullptr, result);
-            return result;
-        }
-        if (result == types_.error()) {
-            return result;
-        }
-        if (!isClass(result) || result->classInfo->lookup(selector) == nullptr) {
-            auto innerSend = model_.sendOf(inner);
-            std::string sent = innerSend != nullptr && innerSend->target != nullptr ? innerSend->target->selector : "this send";
-            error(send->arguments[0], "sema.cannotFail",
-                  (sent == "this send" ? sent : "'" + sent + "'") + " can't fail, so it takes no 'ifFailed:'");
-            return types_.error();
-        }
-    }
-    const Type* receiver = sendReceiver && selector == "ifFailed:" ? model_.typeOf(send->receiver) : check(send->receiver, nullptr);
+    const Type* receiver = check(send->receiver, nullptr);
     if (receiver == types_.error()) {
         for (const Node* argument : send->arguments) {
             check(argument, nullptr);
@@ -3871,11 +3837,6 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
             return noteFailingSend(send, target, result);
         };
         if (program->bySelector.count(selector) == 0) {
-            if (const Type* handled = checkCombinedIfFailed(
-                    send, selector, send->arguments, [&](const std::string& prefix) { return program->bySelector.count(prefix) != 0; },
-                    checkProgramSend)) {
-                return handled;
-            }
             for (const Node* argument : send->arguments) {
                 check(argument, nullptr);
             }
@@ -4007,7 +3968,7 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
     if (hasExpectation) {
         return types_.voidType();
     }
-    // `{ nil }` where an optional is wanted (`ifFailed: { nil }`, `ifTrue: { nil }`) produces that optional.
+    // `{ nil }` where an optional is wanted (`ifFailed { nil }`, `ifTrue: { nil }`) produces that optional.
     if (type == types_.nilType() && expected != nullptr && canonical(expected)->kind == TypeKind::optional) {
         return expected;
     }

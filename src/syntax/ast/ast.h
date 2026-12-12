@@ -89,6 +89,8 @@ struct Node {
     SourceRange range;
     Node* parent = nullptr;
     std::vector<Attribute*> attributes;
+    // Written in its own parentheses: `(a + b)`.
+    bool parenthesized = false;
 };
 
 template <NodeKind K>
@@ -424,11 +426,14 @@ struct BinarySend : NodeOf<NodeKind::binarySend> {
 
 // A setter send `p count := v` is a KeywordSend with selector `count:=`; its one
 // part range covers `count :=`.
+// With failureHandler, `send ifFailed { [e] … }` (design §5.6 item 4): not a message;
+// the receiver is the failing send, the one argument the handler, the selector "ifFailed".
 struct KeywordSend : NodeOf<NodeKind::keywordSend> {
     Node* receiver = nullptr;
     std::string selector;
     std::vector<SourceRange> partRanges;
     std::vector<Node*> arguments;
+    bool failureHandler = false;
 };
 
 // The body is a BlockLiteral; entries don't bind values, so it has no parameters.
@@ -444,9 +449,11 @@ struct CaseStmt : NodeOf<NodeKind::caseStmt> {
 };
 
 // `@[overflow: wrap] (e)`, `unsafe (e)` or both: `@[overflow: wrap] unsafe (e)`.
+// With async, `async send` (no attributes, no parentheses; design §10.4 decision 2).
 struct AttributedExpr : NodeOf<NodeKind::attributedExpr> {
     Node* expression = nullptr;
     bool unsafe = false;
+    bool async = false;
 };
 
 struct TypeName : NodeOf<NodeKind::typeName> {

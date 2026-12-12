@@ -49,51 +49,51 @@ program asyncMessages, 0.1.0
         if n < 2 {
             return n asInt64;
         }
-        a := self fib: n - 1;
-        b := self fib: n - 2;
+        a := async self fib: n - 1;
+        b := async self fib: n - 2;
         return a wait + b wait;
     }
 
     msg main: (args: array) -> int32 {
         # A send answers a Task at once; wait gets the result.
-        t := self sumTo: 100000;
+        t := async self sumTo: 100000;
         check that: t wait = 5000050000 % 1000000007;
 
         # Arguments are copied when the send starts the task.
         word := "ab";
-        r := self repeat: word times: 3;
+        r := async self repeat: word times: 3;
         word := "zz";
         check that: r wait = "ababab" and word = "zz";
 
         # Containers come back intact.
-        list := (self words: 4) wait;
+        list := (async self words: 4) wait;
         check that: list count = 4 and (list at: 3) = "w4";
 
         # Class-side messages and extension messages on values.
-        check that: (Worker square: 12) wait = 144;
+        check that: (async Worker square: 12) wait = 144;
         span := Span low: 1 high: 100;
-        check that: span sum wait = 5050;
+        check that: (async span sum) wait = 5050;
 
         # Many at once, and a message with no result.
         jobs: array of: [Task of: int64];
         for i in 1 to: 8 {
-            jobs add: (self sumTo: 1000 + i);
+            jobs add: (async self sumTo: 1000 + i);
         }
         total: int64 := 0;
         for job in jobs {
             total := total + job wait;
         }
         check that: total = 4040120;
-        quiet := self tally: list;
+        quiet := async self tally: list;
         quiet wait;
         check that: quiet isDone;
 
-        check that: (self fib: 10) wait = 55;
+        check that: (async self fib: 10) wait = 55;
 
         # Async sends inside a group.
         sum := Tasks run: { [group]
-            a := group start: { (self sumTo: 10) wait };
-            b := self sumTo: 20;
+            a := group start: { (async self sumTo: 10) wait };
+            b := async self sumTo: 20;
             a wait + b wait
         };
         check that: sum = 55 + 210;

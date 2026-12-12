@@ -1054,11 +1054,11 @@ TEST_F(Modules, PluginLoadedAtRunTime)
                          "        }\n    }\n}\n");
     write("host.bob", "program host, 1.0.0\nimport pluginApi;\n{\n"
                       "    msg failureOf: (path: string) -> int32 {\n"
-                      "        library := Library load: path ifFailed: { [e] return (e = IoError notFound) ifTrue: { 1 } ifFalse: { 2 }; };\n"
+                      "        library := Library load: path ifFailed { [e] return (e = IoError notFound) ifTrue: { 1 } ifFalse: { 2 }; };\n"
                       "        return 0;\n    }\n"
                       "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
                       "        check that: (self failureOf: \"noSuchPlugin.dll\") = 1;\n"
-                      "        plugin := Library load: \"doubler.dll\" ifFailed: { [e] return 3; };\n"
+                      "        plugin := Library load: \"doubler.dll\" ifFailed { [e] return 3; };\n"
                       "        classes := plugin classesImplementing: Plugin;\n"
                       "        check that: classes count = 1;\n"
                       "        total := 0i64;\n        names := \"\";\n"
@@ -1695,7 +1695,7 @@ TEST_F(Modules, AsyncMessagesAcrossModules)
     EXPECT_NE(bobi.find("\n    @[async] msg total: (values: array of: int64) -> int64;"), std::string::npos) << bobi;
 
     write("user.bob", "program user, 1.0.0\nimport crunch;\n{\n    msg main: (args: array) -> int32 {\n"
-                      "        t := crunch total: [1i64, 2i64, 3i64];\n"
+                      "        t := async crunch total: [1i64, 2i64, 3i64];\n"
                       "        return (t wait = 6) ifTrue: { 0 } ifFalse: { 1 };\n"
                       "    }\n}\n");
     ASSERT_EQ(build("user.bob", output), 0) << output;
@@ -1743,7 +1743,7 @@ TEST_F(Modules, ShareableClassesAcrossModules)
                         "            }\n"
                         "        };\n"
                         "        a double;\n"
-                        "        ok := a balance = 8010 and (a audit) wait = 8010 and notes count = 8000;\n"
+                        "        ok := a balance = 8010 and (async a audit) wait = 8010 and notes count = 8000;\n"
                         "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("teller.bob", output), 0) << output;
@@ -1881,16 +1881,16 @@ TEST_F(Modules, FailuresAcrossModules)
 
     const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    msg main: (args: array) -> int32 {\n";
     write("reader.bob", head + "        g := Gauge value: -1;\n"
-                               "        a := g next ifFailed: { [e] (e = Bad low) ifTrue: { 7 } ifFalse: { 8 } };\n"
+                               "        a := g next ifFailed { [e] (e = Bad low) ifTrue: { 7 } ifFalse: { 8 } };\n"
                                "        s: Source := g;\n"
-                               "        b := s next ifFailed: { 9 };\n"
+                               "        b := s next ifFailed { 9 };\n"
                                "        q: Quiet;\n"
                                "        d := q run: 5;\n"
                                "        l: Loud;\n"
                                "        base: Base := l;\n"
-                               "        f := base run: 0 ifFailed: { [e] (e = Bad high) ifTrue: { 11 } ifFalse: { 12 } };\n"
+                               "        f := base run: 0 ifFailed { [e] (e = Bad high) ifTrue: { 11 } ifFalse: { 12 } };\n"
                                "        base := q;\n"
-                               "        h := base run: 2 ifFailed: { 0 };\n"
+                               "        h := base run: 2 ifFailed { 0 };\n"
                                "        return (a = 7 and b = 9 and d = 10 and f = 11 and h = 4) ifTrue: { 0 } ifFalse: { 1 };\n"
                                "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
@@ -1957,13 +1957,13 @@ TEST_F(Modules, ContractsAcrossModules)
                                "    msg main: (args: array) -> int32 {\n"
                                "        sh: Shared;\n"
                                "        viaMeter: Meter := sh;\n"
-                               "        shared := sh bump = 1 and viaMeter bump = 2 and (sh take: 0 ifFailed: { -3 }) = -3;\n"
+                               "        shared := sh bump = 1 and viaMeter bump = 2 and (sh take: 0 ifFailed { -3 }) = -3;\n"
                                "        g: Gauge;\n"
                                "        ok := shared and g bump = 1 and g bump = 2 and g level = 2;\n"
-                               "        a := g take: 1 ifFailed: { -5 };\n"
-                               "        b := g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } };\n"
+                               "        a := g take: 1 ifFailed { -5 };\n"
+                               "        b := g take: 0 ifFailed { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } };\n"
                                "        m: Meter := g;\n"
-                               "        c := m take: 0 ifFailed: { 42 };\n"
+                               "        c := m take: 0 ifFailed { 42 };\n"
                                "        ok := ok and a = 1 and b = -7 and c = 42 and (g half: 4) = 2 and (g half: 3) = -1 and (m half: 5) = -1;\n"
                                "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
                                "    }\n}\n");
@@ -2040,15 +2040,15 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                         "    }\n"
                         "    msg main: (args: array) -> int32 {\n"
                         "        t: Tank;\n"
-                        "        a := t fill: 5 ifFailed: { -1 };\n"
+                        "        a := t fill: 5 ifFailed { -1 };\n"
                         "        line: int32 := 0;\n"
-                        "        b := t fill: 500 ifFailed: { [e] line := e.line; (e.part = ContractPart pre) ifTrue: { -2 } ifFalse: { -3 } };\n"
-                        "        f := t fill: 200 ifFailed: { [e: ContractFailure] ((guardkit describe: e) = \"fits\") ifTrue: { -6 } ifFalse: { -7 } };\n"
+                        "        b := t fill: 500 ifFailed { [e] line := e.line; (e.part = ContractPart pre) ifTrue: { -2 } ifFalse: { -3 } };\n"
+                        "        f := t fill: 200 ifFailed { [e: ContractFailure] ((guardkit describe: e) = \"fits\") ifTrue: { -6 } ifFalse: { -7 } };\n"
                         "        p: Pump;\n"
-                        "        c := p take: 4 ifFailed: { -1 };\n"
+                        "        c := p take: 4 ifFailed { -1 };\n"
                         "        via: Checked := p;\n"
-                        "        d := via take: 0 ifFailed: { [e] (e.text = \"a positive amount\") ifTrue: { -4 } ifFalse: { -5 } };\n"
-                        "        r := guardkit read: \"no such file here.txt\" ifFailed: { [e] (e = IoError notFound) ifTrue: { \"nf\" } ifFalse: { \"other\" } };\n"
+                        "        d := via take: 0 ifFailed { [e] (e.text = \"a positive amount\") ifTrue: { -4 } ifFalse: { -5 } };\n"
+                        "        r := guardkit read: \"no such file here.txt\" ifFailed { [e] (e = IoError notFound) ifTrue: { \"nf\" } ifFalse: { \"other\" } };\n"
                         "        ok := a = 5 and b = -2 and line = 12 and c = 8 and d = -4 and r = \"nf\";\n"
                         "        ok := ok and f = -6 and guardkit firstPart = ContractPart pre and guardkit mode = FileMode read;\n"
                         "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"

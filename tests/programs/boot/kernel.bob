@@ -208,7 +208,7 @@ import pluginApi;
         for i in 0 to: info.moduleCount asInt64 - 1 {
             module: pointer to: Module := (info.modules + i asUInt64 * Module meta size asUInt64) asPointer;
             bytes: pointer to: uint8 := module.base asPointer;
-            library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e]
+            library := Library loadImage: (bytes slice: module.size asInt64) ifFailed { [e]
                 Serial send: "kernel: module \(i) didn't load: \(e)\n";
                 return 7;
             };

@@ -265,6 +265,72 @@ TEST(Parser, OldParametersAreAMigrationErrorWithAFix)
     EXPECT_EQ(again->diagnostics.errorCount(), 0u) << again->diagnosticsText();
 }
 
+// D8.1: `async` in front of a send; a contextual word, so it still works as a name.
+TEST(Parser, AsyncMarksASend)
+{
+    EXPECT_EQ(expectClean("t := async account withdraw: 20;"),
+              "Assign\n"
+              "  target: Ident name=t\n"
+              "  value: AttributedExpr async=true\n"
+              "    expression: Keyword selector=withdraw:\n"
+              "      receiver: Ident name=account\n"
+              "      argument: Int value=20\n");
+    EXPECT_EQ(expectClean("jobs add: async self step;"),
+              "ExprStmt\n"
+              "  expression: Keyword selector=add:\n"
+              "    receiver: Ident name=jobs\n"
+              "    argument: AttributedExpr async=true\n"
+              "      expression: Unary selector=step\n"
+              "        receiver: Self\n");
+    EXPECT_EQ(expectClean("async := 1;"),
+              "Assign\n"
+              "  target: Ident name=async\n"
+              "  value: Int value=1\n");
+    EXPECT_EQ(expectClean("x := async foo: 2;"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: Keyword selector=foo:\n"
+              "    receiver: Ident name=async\n"
+              "    argument: Int value=2\n");
+}
+
+// D8.2: `send ifFailed { [e] … }` is a clause on the whole send in front of it.
+TEST(Parser, FailureHandlerIsAClause)
+{
+    EXPECT_EQ(expectClean("n := self parse: s ifFailed { [e] 0 };"),
+              "Assign\n"
+              "  target: Ident name=n\n"
+              "  value: Keyword selector=ifFailed failureHandler=true\n"
+              "    receiver: Keyword selector=parse:\n"
+              "      receiver: Self\n"
+              "      argument: Ident name=s\n"
+              "    argument: Block\n"
+              "      param: BlockParam name=e\n"
+              "      statement: ExprStmt\n"
+              "        expression: Int value=0\n");
+    EXPECT_EQ(expectClean("t wait ifFailed { };"),
+              "ExprStmt\n"
+              "  expression: Keyword selector=ifFailed failureHandler=true\n"
+              "    receiver: Unary selector=wait\n"
+              "      receiver: Ident name=t\n"
+              "    argument: Block\n");
+
+    const std::string source = "{ n := self parse: s ifFailed: { [e] 0 }; m := t wait ifFailed:{ 1 }; }";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.oldFailureHandler");
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 2u);
+    EXPECT_EQ(bob::lint::applyEdits(source, edits), "{ n := self parse: s ifFailed { [e] 0 }; m := t wait ifFailed{ 1 }; }");
+
+    auto inCondition = parse("{ if self parse: s ifFailed { false } { } }");
+    EXPECT_NE(inCondition->diagnosticsText().find("parse.blockInCondition"), std::string::npos) << inCondition->diagnosticsText();
+}
+
 // Brackets group a type message that is another type's argument or comes before `?`, and nothing else.
 TEST(Parser, TypeBracketsOnlyGroupTypeMessages)
 {

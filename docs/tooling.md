@@ -98,6 +98,7 @@ JSON node:
 | `parse.unnamedTupleElement` | an element without a label in a named tuple literal (`[count: 1, 2]`) |
 | `parse.deferBody` | `defer` without a braced body |
 | `parse.deferParameters` | a parameter on a plain `defer`, or more than one on `defer ifFailed` |
+| `parse.oldFailureHandler` | the pre-phase-19 `send ifFailed: { … }`; the fix-it drops the colon, giving `send ifFailed { … }` (grammar.md, Expressions) |
 
 ## Lint (`lint/lint.h`, P12-14)
 Style checks on a parsed unit, part of bobSyntax so editors and scripts can run them without the compiler. They're warnings, never errors.
@@ -130,6 +131,8 @@ Unknown names go last, in the order written (and are a compile error, `sema.unkn
 **Allocation effects (phase 16).** After analysis every `MessageInfo` has `noalloc` (declared or required), `mayAllocate`, `allocationReason` (`a → b what`) and `runsBlockParam` (the block parameters it runs). `SemanticModel::borrowedMessages`/`borrowedBlocks` are the functions code generation emits without retain or release. `sema::explainEffects()` renders the report behind `bobc --explain-effects`: one line per message, `may allocate: …`, `noalloc (declared|inferred)`, `, if the blocks it runs are: 'f'`, `, borrows its references (no retain or release)`. Python has them as `Message.is_noalloc`, `may_allocate`, `allocation_reason` and `runs_blocks`.
 
 A setter send `p count := v` is a `Keyword` node with selector `count:=` (one part range, covering `count :=`), and a setter declaration is a `Message` with kind `setter`.
+
+**`async` and `ifFailed { }` (phase 19, D8).** `async x foo` is an `AttributedExpr` with property `async=true` and no attributes. `send ifFailed { [e] … }` is a `Keyword` node with selector `ifFailed` and property `failureHandler=true`: the failing send is its receiver, the block its one argument, and its send kind is `failureHandler`. The codes are `sema.asyncUnmarked` (a send of an `@[async]` message without the mark; the fix-it adds `async `, or `(async …)` around a send that is another send's receiver) and `sema.asyncMark` (the mark on anything else; the fix-it removes it). `sema.ifFailedSelector` is gone: `ifFailed` is no longer part of a selector.
 
 **Tuples (phase 17).** The codes are:
 - `sema.invalidTuple`: a type mixing named and unnamed elements, or repeating a label;

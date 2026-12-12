@@ -488,13 +488,9 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         const SendInfo* send = model_.sendOf(node);
-        // `ifFailed: { [e] … }` runs inlined where the send is; in `load: p ifFailed: { … }`
-        // the block isn't an argument of `load:`.
+        // `ifFailed { [e] … }` runs inlined where the send it handles is.
         const Failure* failure = model_.failureOf(node);
         if (failure != nullptr && failure->handler != nullptr) {
-            if (!arguments.empty() && arguments.back() == failure->handler) {
-                arguments.pop_back();
-            }
             walkInlined(failure->handler, effect, false);
         }
         if (send != nullptr && send->kind == SendKind::failureHandler) {

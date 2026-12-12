@@ -22,7 +22,7 @@ program shareable, 0.1.0
         }
         msg logged -> int64 { return log count; }
         # An @[async] send to self is queued behind this message.
-        msg later -> Task of: int64 { return self doubled; }
+        msg later -> Task of: int64 { return async self doubled; }
         @[async] msg doubled -> int64 { return total * 2; }
     }
 
@@ -57,7 +57,7 @@ program shareable, 0.1.0
 
         # Plain and @[async] sends share one order on the object.
         for i in 1 to: 200 {
-            c record: i;
+            async c record: i;
         }
         check that: c logged = 200;
         check that: c inOrder;

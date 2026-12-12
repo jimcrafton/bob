@@ -648,10 +648,6 @@ private:
         }
         // Block arguments: pass-through parameters of the callee.
         std::vector<const Node*> arguments = argumentsOf(node);
-        const Failure* failure = model_.failureOf(node);
-        if (failure != nullptr && failure->handler != nullptr && !arguments.empty() && arguments.back() == failure->handler) {
-            arguments.pop_back();
-        }
         for (size_t j = 0; j < arguments.size() && j < target->params.size(); ++j) {
             if (!isBlock(canonical(target->params[j]->type))) {
                 continue;

@@ -45,8 +45,8 @@ program shareableContracts, 0.1.0
         m: Meter := g;
         check that: g bump = 1 and m bump = 2;
         # Guards that leave early take the turn out of the contract too.
-        check that: (g take: 5 ifFailed: { -7 }) = -7 and (m take: 5 ifFailed: { -8 }) = -8;
-        check that: (g take: 1 ifFailed: { -9 }) = 1;
+        check that: (g take: 5 ifFailed { -7 }) = -7 and (m take: 5 ifFailed { -8 }) = -8;
+        check that: (g take: 1 ifFailed { -9 }) = 1;
         check that: g half = -1 and m half = -1;
         # From other threads: each send waits for the turn, and its contract runs nested inside it.
         a := {

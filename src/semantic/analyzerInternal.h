@@ -60,7 +60,7 @@ struct FunctionContext {
     bool inGuard = false;
     // Inside a `defer` body (design §5.6 item 4.6): nothing in it may leave the scope.
     int inDefer = 0;
-    // Inside an `ifFailed:` block: a `fail` there passes a failure on (error-return traces).
+    // Inside an `ifFailed { }` block: a `fail` there passes a failure on (error-return traces).
     int inFailureHandler = 0;
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
@@ -459,7 +459,7 @@ private:
     bool rootsAtObjectField(const Node* node) const;
     bool isTypeName(const std::string& name) const;
 
-    // With orLeavesLoop, `break` and `continue` count too: an inlined `ifFailed:` handler
+    // With orLeavesLoop, `break` and `continue` count too: an inlined `ifFailed { }` handler
     // ending in one never produces a value.
     bool alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop = false) const;
     bool alwaysReturns(const Node* statement, bool orLeavesLoop = false) const;
@@ -528,6 +528,15 @@ private:
     void applyAsync(MessageInfo* message, const MessageDecl* decl);
     // What a send of `target` answers: its result, or a Task of it when async.
     const Type* sentType(const Node* site, const MessageInfo* target);
+    const Type* checkAsyncMark(const ast::AttributedExpr* mark, const Type* expected);
+    // Sends written `async x foo`, while they're checked, and those found to be @[async].
+    std::unordered_set<const Node*> asyncMarks_;
+    std::unordered_set<const Node*> asyncMarksUsed_;
+    // A send or mark may be checked more than once; each error about the mark is reported once.
+    std::unordered_set<const Node*> asyncReported_;
+    // Every expression that is a send's receiver: `async` in front of one would cover
+    // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
+    std::unordered_set<const Node*> receivers_;
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
@@ -612,25 +621,15 @@ private:
     std::vector<PendingDefer> pendingDefers_;
     void resolvePendingDefers(const MessageInfo* message, bool inSection);
     // After a send of `target` is recorded: its failure goes to the enclosing
-    // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
+    // `ifFailed { }` (when `send` is the one being handled), the error section, or is an error.
     // An @[async] send doesn't fail: its Task carries the failure, to `wait`. Answers the send's type.
     const Type* noteFailingSend(const Node* send, const MessageInfo* target, const Type* result);
     // The same for a send that fails with `failure` without a target message (File's).
     void noteFailure(const Node* send, const std::string& selector, const Type* failure);
-    // Checks `send` with `checkSend` as the failing send that `handler` (an `ifFailed:`
-    // argument) handles; answers the send's result type.
-    const Type* checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
-                                 const std::function<const Type*()>& checkSend);
-    // `x load: p ifFailed: { … }` when the receiver has no `load:ifFailed:`: the send of
-    // `load:` (found by `understands`), handled. Null when it isn't that shape.
-    const Type* checkCombinedIfFailed(const Node* send, const std::string& selector, const std::vector<Node*>& arguments,
-                                      const std::function<bool(const std::string&)>& understands,
-                                      const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend);
+    const Type* checkFailureClause(const ast::KeywordSend* clause);
     void checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result);
     // `LargeInteger quad: 5`: a @[union] is created from one of its fields, the rest zero.
     const Type* checkUnionConstructor(const ast::KeywordSend* send, const RecordInfo* record, SourceRange selectorRange);
-    // A declared selector ending in `ifFailed:` takes over sends that handle the shorter one's failure.
-    void warnIfFailedSelector(const ast::MessageDecl* decl);
     // Adds `type` to what something fails with; false (with an error at `site`) on a second type.
     bool mergeFailure(const Type*& accumulated, const ast::Node*& accumulatedSite, const Type* type, const Node* site, const std::string& what);
     // Where a failing message can't be used yet, overrides that fail differently, and
