@@ -7,12 +7,10 @@ program accessorShadowing, 0.1.0
     class Animal { public { name: string := "animal"; } }
     class Dog inherits Animal { msg name -> string { return "dog"; } }
 
-    extends accessorShadowing {
-        @[static] msg main: args:array -> int32 {
-            d: Dog;
-            a: Animal := d;
-            Console printLine: "\(d name) \(a name)";
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        d: Dog;
+        a: Animal := d;
+        Console printLine: "\(d name) \(a name)";
+        return 0;
     }
 }

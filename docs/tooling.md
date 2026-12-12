@@ -83,7 +83,9 @@ JSON node:
 | `parse.blockInCondition` | an unparenthesised block literal inside an `if`/`while`/`for`/`case` condition |
 | `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable, a field or a unary send (a setter) |
 | `parse.duplicateParameter` | two message parameters with the same name |
-| `parse.messageOutsideClass` | `msg` outside a class or `extends` block |
+| `parse.messageOutsideClass` | `msg` at the top of a fragment (a source with no `program`/`module` header) |
+| `parse.unitExtends` | the pre-phase-19 `extends <unit> { … }` around a unit's own messages; fix-its remove the wrapper and move its lines out (grammar.md, "Unit messages: the old spellings") |
+| `parse.unitMessageStatic` | `@[static]` on a unit's own message; the fix-it removes it |
 | `parse.groupWithParameters` | statement group with block parameters |
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |

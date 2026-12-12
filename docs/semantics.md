@@ -6,8 +6,9 @@ What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compi
 - An attribute bob doesn't read anywhere is `sema.unknownAttribute` (the list is the canonical order in `docs/tooling.md`), so a misspelling can't be silently ignored. A known attribute where it isn't taken is `sema.unsupported` or `sema.invalidAttribute`.
 
 ## Programs and messages
-- An executable is a `program name, version { … }` unit with an `extends name { … }` block. Messages there are **class-side** and must be marked `@[static]`. Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call.
-- The entry point is `@[static] msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
+- An executable is a `program name, version { … }` unit. A `msg` written at unit level (in a module, also inside its `interface { }` or `implementation { }`) is the unit's own message, **class-side** by nature, with no `@[static]` (design §3.6, D6). Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call. In a namespace a message is `sema.invalidNamespace`.
+- The old spellings, `extends name { … }` around them and `@[static]` on each, are migration errors (`parse.unitExtends`, `parse.unitMessageStatic`) whose fix-its `bobc --fix` applies (grammar.md, "Unit messages: the old spellings").
+- The entry point is `msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
 - Messages are compiled to internal LLVM functions named `bob.<program>.<selector>`. The runtime calls `bobMain`, which the compiler generates.
 - **Parameters and `for` loop variables are read-only.** Assigning to them is `sema.assignToReadOnly`.
 - A message with a return type must return on every path (`sema.missingReturn`). `loop { }` without a `break` counts as returning.
@@ -613,7 +614,7 @@ use wire := io.net.tcp;         # name it
 ```
 **Declaring**
 - `namespace a { … }` or `namespace a.b { … }` at unit level, inside an `interface`/`implementation` section, or inside another namespace. A namespace belongs to its unit: `net` in module `io` is `io.net`. The same path may be opened again anywhere in the unit.
-- Inside: classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and namespaces. A section inside a namespace is `sema.sectionInNamespace`; `extends <unit>` (the program's or module's own messages) and `extends Platform` are `sema.invalidNamespace`.
+- Inside: classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and namespaces. A section inside a namespace is `sema.sectionInNamespace`; a `msg` (the unit's own messages) and `extends Platform` are `sema.invalidNamespace`.
 - The same name may be declared in different namespaces of one unit; within one namespace it's `sema.redeclared`, as at unit level.
 
 **Looking a name up.** A plain name is looked for, in order:
@@ -679,8 +680,8 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - Interfaces spell them as written (`p:[pointer to: uint32]`, `volatilePointer to: dev.Regs`). As parameters they need the brackets, like any type message.
 
 **Unsafe regions**
-- The contextual keyword `unsafe` marks a message (`unsafe msg …`, after any attributes: `@[static] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe (p contents)`, with attributes `@[overflow: wrap] unsafe (…)`). It's a keyword only directly before `msg`, `{` or `(`; anywhere else `unsafe` is an ordinary name. Blocks written inside a region are inside it too, C function pointer blocks included. There's no module-level unsafe. `unsafe { … }` is a statement; for a value write `unsafe ( … )` (`parse.unsafeBlockValue`).
-- The old attribute `@[unsafe]` is a migration error (`parse.unsafeAttribute`) whose fix-it moves it to the keyword (`@[static, unsafe] msg` → `@[static] unsafe msg`); the construct is still treated as unsafe, so nothing else is reported. `bobc --fix` applies it, even though it's a parse error.
+- The contextual keyword `unsafe` marks a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe (p contents)`, with attributes `@[overflow: wrap] unsafe (…)`). It's a keyword only directly before `msg`, `{` or `(`; anywhere else `unsafe` is an ordinary name. Blocks written inside a region are inside it too, C function pointer blocks included. There's no module-level unsafe. `unsafe { … }` is a statement; for a value write `unsafe ( … )` (`parse.unsafeBlockValue`).
+- The old attribute `@[unsafe]` is a migration error (`parse.unsafeAttribute`) whose fix-it moves it to the keyword (`@[noalloc, unsafe] msg` → `@[noalloc] unsafe msg`); the construct is still treated as unsafe, so nothing else is reported. `bobc --fix` applies it, even though it's a parse error.
 - These need one (`sema.unsafeRequired`):
   - making a pointer: `address`, `asPointer`, `asPointer:`;
   - reaching memory through one: `contents`, `contents :=`, `p.x`;
@@ -793,7 +794,7 @@ x := f.count;                     # a uint32, 0..127
 
 ## C functions (phase 9c, design §6.6)
 **Declaring**
-- `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
+- `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or at unit level.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records and payload enums (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
@@ -1168,7 +1169,7 @@ class Stats {                                    # shareable: every field is @[a
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
-@[static, async] msg total: values:[array of: int64] -> int64 { … }
+@[async] msg total: values:[array of: int64] -> int64 { … }
 t := self total: numbers;     # Task of: int64
 sum := t wait;
 ```
@@ -1249,7 +1250,7 @@ sum := t wait;
 
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
 ```
-@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
+@[async] msg load: path:string -> Config { … fail ConfigError missing; … }
 t := self load: "app.cfg";                         # Task of: Config fails: ConfigError
 c := t wait ifFailed: { [e] Config defaults };     # or the message's error section
 ```

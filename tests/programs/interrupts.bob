@@ -24,16 +24,14 @@ program interrupts, 0.1.0
         }
     }
 
-    extends interrupts {
-        @[static] msg main: args:array -> int32 {
-            failures := 0;
-            unsafe {
-                kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "pageFault") errorCode: 5 withErrorCode: 1;
-                failures := failures + ((kept = 0 and Asm bobTestNoted = 5) ifTrue: { 0 } ifFalse: { 1 });
-                kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "timer") errorCode: 0 withErrorCode: 0;
-                failures := failures + ((kept = 0 and Asm bobTestNoted = 42) ifTrue: { 0 } ifFalse: { 2 });
-            }
-            return failures;
+    msg main: args:array -> int32 {
+        failures := 0;
+        unsafe {
+            kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "pageFault") errorCode: 5 withErrorCode: 1;
+            failures := failures + ((kept = 0 and Asm bobTestNoted = 5) ifTrue: { 0 } ifFalse: { 1 });
+            kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "timer") errorCode: 0 withErrorCode: 0;
+            failures := failures + ((kept = 0 and Asm bobTestNoted = 42) ifTrue: { 0 } ifFalse: { 2 });
         }
+        return failures;
     }
 }

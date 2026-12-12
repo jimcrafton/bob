@@ -45,7 +45,7 @@ Non-goals (for now)
 | Lexer/Parser | Hand-written recursive descent, ~5k lines | Keep the hand-written approach and rewrite it cleanly for the revised grammar |
 | Grammar | `program`/`lib`/`module` + version, `namespace`, `class`/`record`/`extends`, `public`/`private` scope blocks, `@[flags]`, `msg` declarations, `[T]` return types (now `-> T`, §3.6), `#` comments, `#{ }#` block comments, `:=` | Keep almost all of it (see §3) |
 | Keyword sends | `f add: 3 @num2: 5` | Drop the `@` and use Smalltalk-style keyword tokens (see §3.4) |
-| Entry point | `extends <program> { @[static] msg main: args:array -> int32 }` | Keep. **D6 (decided 2026-12-12, planned for phase 19):** written at unit level, `msg main: args:array -> int32 { … }`, without the wrapper or `@[static]` (§3.6) |
+| Entry point | `msg main: args:array -> int32 { … }` at unit level | Keep. **D6 (decided 2026-12-12, built 2026-12-12 in P19-03):** written at unit level, without the old `extends <program> { … }` wrapper or `@[static]` (§3.6) |
 | Runtime | C API (`Runtime_*`), no CRT, kernel32/user32/shell32 only, own `memset`/`memcpy`, `_fltused`, `/GS-`, custom entry point | Keep the strategy. Remove `<functional>`/`<string>` from the runtime (they drag in the CRT/STL). Add `__chkstk`, `memmove`, `memcmp` |
 | Type descriptors | `Runtime_TypeDescriptor` enum, duplicated in compiler and runtime | Generate one shared header for both sides |
 | Containers | Type-erased arrays/hashtables/dictionaries keyed by type descriptor | Keep type-erased runtime containers. The compiler infers element types and passes stride/type info (§4.5) |
@@ -251,7 +251,7 @@ extends Point {
   - **Why `->`.** It reads as "returns" in C++11 trailing return types, Rust, Swift, Python and TypeScript, and before that in ML and Haskell. bob has no `->` in expressions (pointer fields use `q.id`), so it can't be read as C's member access. In expressions `-` followed by `>` is never valid today, so the new token breaks nothing.
   - **Rejected:** `^T` (it's Smalltalk's return statement, and bob already has `return`); keeping `[T]` and only dropping the redundant outer pair (doesn't fix the block-type collision).
   - **Migration:** the old `[T]` result is `parse.oldResultType`, showing the new spelling. The old form still parses into the same tree, and the diagnostic carries its exact range, so a rewrite can be driven by the parser. The interface writer and bobimport write the new form, so `.bobi` files and generated modules follow on their own. On 2026-11-29 every `.bob` file in the repository was converted from the parser's diagnostics, and the bob code inside the C++ tests and the docs by a checked text rewrite. A few deliberate old spellings remain: the old-form parser tests, the history notes in this document and `grammar.md`, and the syntax review.
-- **Unit-level messages (D6).** **[Decided 2026-12-12, the user's call; planned for phase 19, P19-03]** A `msg` written directly at unit level (in a module, inside its `interface { }` or `implementation { }` section) is the unit's own message, class-side by nature, since there's no instance of a unit. This replaces the `extends <unit> { … }` wrapper and the compulsory `@[static]` on every program message (373 `@[static]` in the repository, most of them this case; SR §2).
+- **Unit-level messages (D6).** **[Decided 2026-12-12, the user's call; built 2026-12-12, P19-03: `parse.unitExtends` and `parse.unitMessageStatic` with fix-its; the interface writer writes unit messages at unit level; bobimport needed no change, since it never wrote `extends <module>`]** A `msg` written directly at unit level (in a module, inside its `interface { }` or `implementation { }` section) is the unit's own message, class-side by nature, since there's no instance of a unit. This replaces the `extends <unit> { … }` wrapper and the compulsory `@[static]` on every program message (373 `@[static]` in the repository, most of them this case; SR §2).
   - Reached as now: `self greet: x` inside the unit, `geometry quadrantOf: p` from outside. `self` stays required: every send has a visible receiver, and unit messages aren't free functions.
   - They may sit anywhere among the unit's classes, records and constants. Namespaces still can't hold messages (`sema.invalidNamespace`). Attributes work as before (`@[extern: "C"]`, `@[noalloc]`, `@[compiletime]`, `unsafe msg`).
   - `extends <unit> { … }` and `@[static]` on a unit-level message become migration errors with fix-its, and the repository is converted from the diagnostics; the interface writer and bobimport write the new form. `extends Platform`, `extends` of any type, and `@[static]` on a class's messages are unchanged (class-side messages are phase 24).
@@ -298,17 +298,15 @@ import core.io;
         msg count -> int64 { return count; }
     }
 
-    extends hello {
-        @[static] msg main: args:array -> int32 {
-            c: Counter;
-            for i in 1 to: 10 {
-                c increment;
-            }
-            if c count > 5 {
-                io out println: "big";
-            }
-            return 0;
+    msg main: args:array -> int32 {
+        c: Counter;
+        for i in 1 to: 10 {
+            c increment;
         }
+        if c count > 5 {
+            io out println: "big";
+        }
+        return 0;
     }
 }
 ```
@@ -942,9 +940,7 @@ extends Platform {
     msg write: bytes:[slice of: uint8] stream:int32 { … }                    # traps' messages, leak reports
     msg halt: reason:int32 { … }                                              # after a trap
 }
-extends hello {
-    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }
-}
+@[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }
 ```
 **Decisions**
 1. **The program supplies the hooks with `extends Platform { … }`.** There's no new syntax. `Platform` is a built-in that exists only under `--profile=freestanding|uefi` (hosted: `sema.platformHosted`). Its four messages have fixed signatures, checked the way protocol requirements are (`sema.invalidPlatform` shows the expected declaration, `sema.unknownPlatformHook` lists the hooks). Each one is optional:
@@ -1001,7 +997,7 @@ msg sum: frame:Frame -> uint32 {
    - Fields of `@[packed]` records have no `address`, since the pointer would be unaligned.
 5. **Checked conversions.** `n asPointer` (integer to pointer) and `p asPointer` (reinterpret) take the target type from context, or from `asPointer: T`. They trap (`invalid pointer`) on address 0 or on misalignment for the target type. Converting to an optional pointer gives nil for 0. `p asUIntPtr` gives the address.
 6. **Small, visible unsafe regions.** `unsafe` marks a message, a `{ }` group or a parenthesised expression, never a whole module (before phase 19, `@[unsafe]`, which could also mark a single statement). Pointer values can be held and passed in ordinary code. Making one (`address`, `asPointer`, `slice:`) and using one (`contents`, `contents :=`, `p.x`, `advancedBy:`) needs `unsafe`. Blocks written inside a region are inside it (built in phase 9), C-function-pointer blocks included.
-   - **`unsafe` becomes a contextual keyword (D5).** **[Decided 2026-12-12, the user's call; built 2026-12-12, P19-02: `parse.unsafeAttribute` with fix-its, applied by `bobc --fix` (which now also applies parse-level fix-its); the statement-level form went with the attribute]** `unsafe { … }`, `unsafe (expr)` and `unsafe msg …` (after any attribute group: `@[static] unsafe msg …`) replace `@[unsafe]`. It's a boundary that changes what code may do, not metadata, so it reads as a keyword, as in Rust, C# and Swift 6.2. It's a keyword only before `{`, `(` or `msg`, none of which is valid after a name today, so a variable, selector or program called `unsafe` still works. `@[unsafe]` becomes a migration error with a fix-it (like `sema.setterSyntax`), and the repository's uses are converted from the diagnostics. The redundant `@[unsafe] ( … )` wrappers inside the window procedures of `examples/win32/hello.bob` and `examples/direct2d/text.bob` go (SR §2 read them as evidence that blocks don't inherit the region; they always did).
+   - **`unsafe` becomes a contextual keyword (D5).** **[Decided 2026-12-12, the user's call; built 2026-12-12, P19-02: `parse.unsafeAttribute` with fix-its, applied by `bobc --fix` (which now also applies parse-level fix-its); the statement-level form went with the attribute]** `unsafe { … }`, `unsafe (expr)` and `unsafe msg …` (after any attribute group: `@[noalloc] unsafe msg …`) replace `@[unsafe]`. It's a boundary that changes what code may do, not metadata, so it reads as a keyword, as in Rust, C# and Swift 6.2. It's a keyword only before `{`, `(` or `msg`, none of which is valid after a name today, so a variable, selector or program called `unsafe` still works. `@[unsafe]` becomes a migration error with a fix-it (like `sema.setterSyntax`), and the repository's uses are converted from the diagnostics. The redundant `@[unsafe] ( … )` wrappers inside the window procedures of `examples/win32/hello.bob` and `examples/direct2d/text.bob` go (SR §2 read them as evidence that blocks don't inherit the region; they always did).
 7. **Names that read well.** Load and store are `p contents` / `p contents := v` (a setter, phase 15), because `value` already means "run this block". Field access goes through the pointer, so it's `p.x`, not `(p contents).x`.
 8. **Records hold optional pointers.** Records start zero-filled, so a pointer field in a record (or a fixed-array element) must be `[pointer to: T]?`, as with `Class`. Class fields and locals can hold non-null pointers.
 
@@ -1052,9 +1048,7 @@ unsafe {
     Kernel sort: buf count: n size: 4 by: { [a, b] a contents - b contents };   # captures nothing: a plain C function
 }
 
-extends hello {
-    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }   # export: has a body
-}
+@[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr { … }   # export: has a body
 ```
 
 **Decisions**
@@ -1656,9 +1650,7 @@ import core, 1.0;
         record Point { x: int32; y: int32; }
         class Shape { … }
         @[constant] ORIGIN := Point x: 0 y: 0;
-        extends geometry {
-            @[static] msg distance: a:Point to: b:Point -> real64 { … }
-        }
+        msg distance: a:Point to: b:Point -> real64 { … }
     }
     implementation {                  # invisible outside (optional: unsectioned items count too)
         record Cache { … }
@@ -1715,7 +1707,7 @@ use rpc := io.net.rpc;              # an alias:               rpc.Call
 ```
 - **Inside its unit.** A namespace belongs to the unit that declares it: `namespace net` in module `io` is `io.net`. Units never add to each other's namespaces, so there's no question of who owns one.
 - **Blocks.** `namespace a { … }` and `namespace a.b { … }` at unit level, in an `interface` or `implementation` section, or inside another namespace. The same namespace may be opened several times in a unit (for example in both sections). A section can't be inside a namespace.
-- **What goes in one:** classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and nested namespaces. The program's and module's own messages (`extends <unit>`) and `extends Platform` stay at unit level: a namespace isn't a value you send to.
+- **What goes in one:** classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and nested namespaces. The program's and module's own messages (`msg` at unit level, D6) and `extends Platform` stay at unit level: a namespace isn't a value you send to.
 - **Qualified by default.** Code inside a namespace sees its own names, then those of the namespaces around it, then the unit's top level, inner names shadowing outer ones. Anything else is written qualified: `net.Socket` (relative to where the code is, so `http.Request` inside `net` works), `io.net.Socket` through the module, `kernel.mm.Page` through a dotted module name. An imported module's top-level names stay unqualified as before, so existing code is unchanged.
 - **`use` lines** follow the imports in the unit header, and apply to the whole unit:
   - `use io.net;` opens every name of the namespace;

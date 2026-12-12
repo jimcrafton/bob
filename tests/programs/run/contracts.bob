@@ -64,27 +64,25 @@ program contracts, 0.1.0
         }
     }
 
-    extends contracts {
-        @[static] msg where: n:int32 -> int32 {
-            r := 0;
-            s: Stack;
-            r := s pop ifFailed: { [e] (e = StackError empty) ifTrue: { 7 } ifFalse: { 8 } };
-            return r;
-        }
+    msg where: n:int32 -> int32 {
+        r := 0;
+        s: Stack;
+        r := s pop ifFailed: { [e] (e = StackError empty) ifTrue: { 7 } ifFalse: { 8 } };
+        return r;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            s: Stack;
-            check that: (s push: 5) = 1 and (s push: 6) = 2;
-            check that: (s pop ifFailed: { -1 }) = 6;
-            check that: (s pop ifFailed: { -1 }) = 5;
-            check that: (s pop ifFailed: { -1 }) = -1;
-            check that: s peekOr = -1;
-            s push: 9;
-            check that: s peekOr = 9 and s allSmall;
-            check that: (self where: 0) = 7;
-            lenient: Lenient;
-            check that: (lenient take: 3) = 3 and (lenient guarded: 3) = 0 and (lenient guarded: 300) = 300;
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        s: Stack;
+        check that: (s push: 5) = 1 and (s push: 6) = 2;
+        check that: (s pop ifFailed: { -1 }) = 6;
+        check that: (s pop ifFailed: { -1 }) = 5;
+        check that: (s pop ifFailed: { -1 }) = -1;
+        check that: s peekOr = -1;
+        s push: 9;
+        check that: s peekOr = 9 and s allSmall;
+        check that: (self where: 0) = 7;
+        lenient: Lenient;
+        check that: (lenient take: 3) = 3 and (lenient guarded: 3) = 0 and (lenient guarded: 300) = 300;
+        return 0;
     }
 }

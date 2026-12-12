@@ -56,32 +56,30 @@ program weakRefs, 0.1.0
         msg ownerName -> string { return owner name; }
     }
 
-    extends weakRefs {
-        @[static] msg main: args:array -> int32 {
-            root := TreeNode name: "root";
-            leaf := TreeNode name: "leaf";
-            root add: leaf;
-            root add: (TreeNode name: "other");
-            check that: leaf parentName = "root";
-            check that: root parentName = "none";
+    msg main: args:array -> int32 {
+        root := TreeNode name: "root";
+        leaf := TreeNode name: "leaf";
+        root add: leaf;
+        root add: (TreeNode name: "other");
+        check that: leaf parentName = "root";
+        check that: root parentName = "none";
 
-            holder: Item? := Item tag: 7;
-            @[weak] w := holder;
-            check that: w <> nil;
-            check that: (w ifNil: { 0 } ifNotNil: { [i] i tag }) = 7;
-            holder := nil;
-            check that: w = nil;
+        holder: Item? := Item tag: 7;
+        @[weak] w := holder;
+        check that: w <> nil;
+        check that: (w ifNil: { 0 } ifNotNil: { [i] i tag }) = 7;
+        holder := nil;
+        check that: w = nil;
 
-            button: Button;
-            button wire;
-            button press;
-            check that: button press = 2;
+        button: Button;
+        button wire;
+        button press;
+        check that: button press = 2;
 
-            customer: Customer;
-            customer issue;
-            check that: (customer card ifNil: { "" } ifNotNil: { [c] c ownerName }) = "ann";
+        customer: Customer;
+        customer issue;
+        check that: (customer card ifNil: { "" } ifNotNil: { [c] c ownerName }) = "ann";
 
-            return 0;
-        }
+        return 0;
     }
 }

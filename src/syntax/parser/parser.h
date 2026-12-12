@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace bob::parser {
@@ -62,6 +63,9 @@ private:
 
     std::vector<ast::Attribute*> parseAttributes();
     bool takeOldUnsafe(std::vector<ast::Attribute*>& attributes);
+    void takeOldStatic(std::vector<ast::Attribute*>& attributes);
+    SourceRange lineRemoval(SourceRange range) const;
+    void reportUnitExtends(const ast::ExtendsDecl* decl, uint32_t headerEnd, uint32_t closeBegin);
     bool atUnsafeMessage(size_t ahead = 0) const;
     ast::Node* parseUnsafeGroup(uint32_t begin);
     ast::Node* parseAttributedExpr(uint32_t begin, std::vector<ast::Attribute*> attributes, bool unsafe);
@@ -145,12 +149,13 @@ private:
     size_t pos_ = 0;
     uint32_t lastEnd_ = 0;
     ast::Node* pendingPrimary_ = nullptr;
-    struct OldUnsafe {
-        const ast::Attribute* attribute = nullptr;
+    // What removing an attribute deletes: its whole `@[…]` group, or it and one comma.
+    struct AttributeRemoval {
         SourceRange removal;
         bool wholeGroup = false;
     };
-    std::vector<OldUnsafe> oldUnsafe_;
+    std::unordered_map<const ast::Attribute*, AttributeRemoval> attributeRemovals_;
+    std::string unitName_;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

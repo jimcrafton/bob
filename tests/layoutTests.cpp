@@ -62,15 +62,15 @@ TEST(Layout, MatchesTheCodeGenerator)
     record HoldsEnums { pad: uint8; token: Token; request: Request; bytes: Bytes; maybe: Token?; vec: Vec; }
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
-    extends layout {
-        @[static] msg main: args:array -> int32 {
+
+        msg main: args:array -> int32 {
             f := { [x: int32] x + 1 };
             g: { int32 -> int32 }? := f;
             o: Mixed? := nil;
             c: char := 'a';
             return 0;
         }
-    }
+
 })";
     bob::DiagnosticEngine diagnostics;
     bob::parser::ParsedUnit parsed = bob::parser::parseSource(source, diagnostics);

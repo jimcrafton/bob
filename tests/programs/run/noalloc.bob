@@ -55,32 +55,30 @@ program noalloc, 0.1.0
         }
     }
 
-    extends noalloc {
-        @[static] msg main: args:array -> int32 {
-            r: Ring;
-            1 to: 5 do: { [i] r add: i; };
-            check that: r sum = 15;
+    msg main: args:array -> int32 {
+        r: Ring;
+        1 to: 5 do: { [i] r add: i; };
+        check that: r sum = 15;
 
-            # Ordinary code may pass an allocating block: the call then allocates.
-            seen: array of: string;
-            r each: { [v] seen add: v printString; };
-            check that: seen count = 5 and (seen at: 4) = "5";
-            check that: r nameLength = 4;
+        # Ordinary code may pass an allocating block: the call then allocates.
+        seen: array of: string;
+        r each: { [v] seen add: v printString; };
+        check that: seen count = 5 and (seen at: 4) = "5";
+        check that: r nameLength = 4;
 
-            d: Device;
-            total := 0;
-            d onByte := { [b] total := total + b asInt32; };
-            d receive: 3u8;
-            d receive: 4u8;
-            check that: total = 7 and d received = 2;
-            plain: { uint8 } := d onByte;
-            plain value: 1u8;
-            check that: total = 8;
+        d: Device;
+        total := 0;
+        d onByte := { [b] total := total + b asInt32; };
+        d receive: 3u8;
+        d receive: 4u8;
+        check that: total = 7 and d received = 2;
+        plain: { uint8 } := d onByte;
+        plain value: 1u8;
+        check that: total = 8;
 
-            tail := Node label: "tail" next: nil;
-            head := Node label: "head!" next: tail;
-            check that: head labelBytes = 9;
-            return 0;
-        }
+        tail := Node label: "tail" next: nil;
+        head := Node label: "head!" next: tail;
+        check that: head labelBytes = 9;
+        return 0;
     }
 }

@@ -55,14 +55,10 @@ public:
                 inSpace(constant->origin, [&]() { writeConstant(*constant); });
             }
         }
-        std::ostringstream messages;
         for (const MessageInfo* message : model_.program.messages) {
             if (message->origin.exported) {
-                messages << "        " << signature(*message, true) << ";\n";
+                out_ << "    " << signature(*message, true) << ";\n";
             }
-        }
-        if (!messages.str().empty()) {
-            out_ << "    extends " << unit_->name << " {\n" << messages.str() << "    }\n";
         }
         for (const auto& extension : model_.extensions) {
             std::ostringstream added;
@@ -321,7 +317,7 @@ private:
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
-        if (isProgram || ((message.owner != nullptr || message.extension != nullptr) && !message.isInstance)) {
+        if (!isProgram && (message.owner != nullptr || message.extension != nullptr) && !message.isInstance) {
             attributes.push_back("static");
         }
         if (message.compileTimeOnly) {

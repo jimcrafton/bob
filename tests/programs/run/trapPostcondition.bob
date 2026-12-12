@@ -9,11 +9,9 @@ program trapPostcondition, 0.1.0
         }
     }
 
-    extends trapPostcondition {
-        @[static] msg main: args:array -> int32 {
-            h: Halver;
-            ok := h half: 8;
-            return h half: 7;
-        }
+    msg main: args:array -> int32 {
+        h: Halver;
+        ok := h half: 8;
+        return h half: 7;
     }
 }

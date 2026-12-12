@@ -12,14 +12,12 @@ program trapPerformFailure, 0.1.0
         }
     }
 
-    extends trapPerformFailure {
-        @[static] msg main: args:array reflector: r:Reflector -> int32 {
-            gauge: Gauge;
-            k: Class := gauge class;
-            # Reflection has no caller to hand the failure to, so it traps.
-            n: int64 := k perform: "read:" on: gauge with: 5 asInt64;
-            m: int64 := k perform: "read:" on: gauge with: 50 asInt64;
-            return (n + m) asInt32;
-        }
+    msg main: args:array reflector: r:Reflector -> int32 {
+        gauge: Gauge;
+        k: Class := gauge class;
+        # Reflection has no caller to hand the failure to, so it traps.
+        n: int64 := k perform: "read:" on: gauge with: 5 asInt64;
+        m: int64 := k perform: "read:" on: gauge with: 50 asInt64;
+        return (n + m) asInt32;
     }
 }

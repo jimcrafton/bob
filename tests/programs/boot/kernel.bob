@@ -194,112 +194,110 @@ import pluginApi;
         }
     }
 
-    extends kernel {
-        @[static] msg check: ok:bool id:uint32 -> uint32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
+    msg check: ok:bool id:uint32 -> uint32 {
+        return ok ifTrue: { 0 } ifFalse: { id };
+    }
+
+    # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which
+    # imports it), and runs each one's plugins: 0, or the id of the check that failed.
+    unsafe msg loadModules: info:[pointer to: BootInfo] -> uint32 {
+        if info.moduleCount <> 2 {
+            return 6;
         }
-
-        # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which
-        # imports it), and runs each one's plugins: 0, or the id of the check that failed.
-        @[static] unsafe msg loadModules: info:[pointer to: BootInfo] -> uint32 {
-            if info.moduleCount <> 2 {
-                return 6;
+        results := "";
+        for i in 0 to: info.moduleCount asInt64 - 1 {
+            module: pointer to: Module := (info.modules + i asUInt64 * Module meta size asUInt64) asPointer;
+            bytes: pointer to: uint8 := module.base asPointer;
+            library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e]
+                Serial send: "kernel: module \(i) didn't load: \(e)\n";
+                return 7;
+            };
+            for c in library classesImplementing: Plugin {
+                plugin: Plugin := c new;
+                first := plugin run: 21;
+                results := results + plugin name + " " + first printString + " " + (plugin run: 100) printString + ";";
             }
-            results := "";
-            for i in 0 to: info.moduleCount asInt64 - 1 {
-                module: pointer to: Module := (info.modules + i asUInt64 * Module meta size asUInt64) asPointer;
-                bytes: pointer to: uint8 := module.base asPointer;
-                library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e]
-                    Serial send: "kernel: module \(i) didn't load: \(e)\n";
-                    return 7;
-                };
-                for c in library classesImplementing: Plugin {
-                    plugin: Plugin := c new;
-                    first := plugin run: 21;
-                    results := results + plugin name + " " + first printString + " " + (plugin run: 100) printString + ";";
-                }
-            }
-            Serial send: "kernel: plugins said " + results + "\n";
-            return self check: results = "doubler, made in a DLL 42 242;" id: 8;
         }
+        Serial send: "kernel: plugins said " + results + "\n";
+        return self check: results = "doubler, made in a DLL 42 242;" id: 8;
+    }
 
-        @[extern: "C"] unsafe msg kernelStart: infoAddress:uint64 -> uint64 {
-            # The heap first: everything below may allocate.
-            next: pointer to: uint64 := heapBase asPointer;
-            next contents := heapBase + 4096;
-            failures: uint32 := 0;
+    @[extern: "C"] unsafe msg kernelStart: infoAddress:uint64 -> uint64 {
+        # The heap first: everything below may allocate.
+        next: pointer to: uint64 := heapBase asPointer;
+        next contents := heapBase + 4096;
+        failures: uint32 := 0;
 
-            # With the wrong magic every other field is a wild pointer: stop at once.
-            info: pointer to: BootInfo := infoAddress asPointer;
-            if info.magic <> bootMagic or info.heapBase <> heapBase {
-                Serial send: "kernel: bad BootInfo, stopping\n";
-                Faults stop: 0x101;
+        # With the wrong magic every other field is a wild pointer: stop at once.
+        info: pointer to: BootInfo := infoAddress asPointer;
+        if info.magic <> bootMagic or info.heapBase <> heapBase {
+            Serial send: "kernel: bad BootInfo, stopping\n";
+            Faults stop: 0x101;
+        }
+        Serial send: "kernel: started at " + info.kernelBase printString + ", no firmware underneath\n";
+
+        # Usable memory (EfiConventionalMemory) from the loader's map.
+        usable: uint64 := 0;
+        count: uint64 := 0;
+        if info.descriptorSize >= MemoryDescriptor meta size asUInt64 {
+            count := info.mapSize / info.descriptorSize;
+        }
+        failures := failures + (self check: count > 0 id: 1);
+        for i in 0 to: count asInt64 - 1 {
+            descriptor: pointer to: MemoryDescriptor := (info.memoryMap + i asUInt64 * info.descriptorSize) asPointer;
+            if descriptor.kind = conventionalMemory {
+                usable := usable + descriptor.pages;
             }
-            Serial send: "kernel: started at " + info.kernelBase printString + ", no firmware underneath\n";
+        }
+        Serial send: "kernel: " + (usable * pageSize / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
+        failures := failures + (self check: usable > 1024 id: 2);
+        failures := failures + (self loadModules: info);
 
-            # Usable memory (EfiConventionalMemory) from the loader's map.
-            usable: uint64 := 0;
-            count: uint64 := 0;
-            if info.descriptorSize >= MemoryDescriptor meta size asUInt64 {
-                count := info.mapSize / info.descriptorSize;
-            }
-            failures := failures + (self check: count > 0 id: 1);
-            for i in 0 to: count asInt64 - 1 {
-                descriptor: pointer to: MemoryDescriptor := (info.memoryMap + i asUInt64 * info.descriptorSize) asPointer;
-                if descriptor.kind = conventionalMemory {
-                    usable := usable + descriptor.pages;
-                }
-            }
-            Serial send: "kernel: " + (usable * pageSize / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
-            failures := failures + (self check: usable > 1024 id: 2);
-            failures := failures + (self loadModules: info);
+        # Our own IDT, in the scratch page the loader set aside.
+        Cpu disableInterrupts;
+        idt := info.scratch;
+        for i in 0 to: (idtGates * gateSize / 8) asInt64 - 1 {
+            entry: pointer to: uint64 := (idt + i asUInt64 * 8) asPointer;
+            entry contents := 0;
+        }
+        timer: Timer;
+        Idt at: idt vector: timerVector handler: (timer interruptEntry: "fire");
+        Idt at: idt vector: 8 handler: (Faults interruptEntry: "double");
+        Idt at: idt vector: 13 handler: (Faults interruptEntry: "protection");
+        Idt at: idt vector: 14 handler: (Faults interruptEntry: "page");
+        Cpu loadIdt: idt limit: (idtGates * gateSize - 1) asUInt16;
 
-            # Our own IDT, in the scratch page the loader set aside.
-            Cpu disableInterrupts;
-            idt := info.scratch;
-            for i in 0 to: (idtGates * gateSize / 8) asInt64 - 1 {
-                entry: pointer to: uint64 := (idt + i asUInt64 * 8) asPointer;
-                entry contents := 0;
-            }
-            timer: Timer;
-            Idt at: idt vector: timerVector handler: (timer interruptEntry: "fire");
-            Idt at: idt vector: 8 handler: (Faults interruptEntry: "double");
-            Idt at: idt vector: 13 handler: (Faults interruptEntry: "protection");
-            Idt at: idt vector: 14 handler: (Faults interruptEntry: "page");
-            Cpu loadIdt: idt limit: (idtGates * gateSize - 1) asUInt16;
+        # No legacy PIC: mask every line, and use the local APIC's timer.
+        pic1: port of: uint8 := pic1Data asPort;
+        pic2: port of: uint8 := pic2Data asPort;
+        pic1 contents := 0xFF;
+        pic2 contents := 0xFF;
+        timer start: 100000 at: Apic base;
+        Cpu enableInterrupts;
+        Serial send: "kernel: timer on, interrupts enabled\n";
 
-            # No legacy PIC: mask every line, and use the local APIC's timer.
-            pic1: port of: uint8 := pic1Data asPort;
-            pic2: port of: uint8 := pic2Data asPort;
-            pic1 contents := 0xFF;
-            pic2 contents := 0xFF;
-            timer start: 100000 at: Apic base;
-            Cpu enableInterrupts;
-            Serial send: "kernel: timer on, interrupts enabled\n";
-
-            # Sleep until an interrupt, then run what the handler deferred.
-            ran: int64 := 0;
-            while timer count < ticksWanted {
-                Cpu halt;
-                ran := ran + Interrupts runDeferred;
-            }
-            Cpu disableInterrupts;
-            timer stop;
+        # Sleep until an interrupt, then run what the handler deferred.
+        ran: int64 := 0;
+        while timer count < ticksWanted {
+            Cpu halt;
             ran := ran + Interrupts runDeferred;
-
-            failures := failures + (self check: timer count >= ticksWanted id: 3);
-            failures := failures + (self check: timer recorded = timer count id: 4);
-            failures := failures + (self check: ran >= 1 and timer reported = ran asUInt64 id: 5);
-            Serial send: "kernel: " + timer count printString + " timer interrupts, deferred work ran " + ran printString + " times\n";
-            if failures = 0 {
-                Serial send: "kernel: boot ok\n";
-            }
-            exit: port of: uint32 := 0xF4 asPort;
-            exit contents := failures;
-            while true {
-                Cpu halt;
-            }
-            return 0;
         }
+        Cpu disableInterrupts;
+        timer stop;
+        ran := ran + Interrupts runDeferred;
+
+        failures := failures + (self check: timer count >= ticksWanted id: 3);
+        failures := failures + (self check: timer recorded = timer count id: 4);
+        failures := failures + (self check: ran >= 1 and timer reported = ran asUInt64 id: 5);
+        Serial send: "kernel: " + timer count printString + " timer interrupts, deferred work ran " + ran printString + " times\n";
+        if failures = 0 {
+            Serial send: "kernel: boot ok\n";
+        }
+        exit: port of: uint32 := 0xF4 asPort;
+        exit contents := failures;
+        while true {
+            Cpu halt;
+        }
+        return 0;
     }
 }

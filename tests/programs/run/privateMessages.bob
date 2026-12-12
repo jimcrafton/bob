@@ -18,19 +18,17 @@ program privateMessages, 0.1.0
         private { msg step: n:int64 { super step: n * 2; } }
     }
 
-    extends privateMessages {
-        @[static] msg run: c:Counter -> int64 {
-            c add: 5;
-            c addOne;
-            return c total * 10 + c stepCount;
-        }
+    msg run: c:Counter -> int64 {
+        c add: 5;
+        c addOne;
+        return c total * 10 + c stepCount;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            plain := self run: (Counter total: 0);
-            doubled := self run: (Doubler total: 0);
-            if plain <> 62 { return 1; }
-            if doubled <> 122 { return 2; }
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        plain := self run: (Counter total: 0);
+        doubled := self run: (Doubler total: 0);
+        if plain <> 62 { return 1; }
+        if doubled <> 122 { return 2; }
+        return 0;
     }
 }

@@ -23,58 +23,56 @@ program largeArrays, 0.1.0
         msg peek -> int32 { return data at: 65535; }
     }
 
-    extends largeArrays {
-        @[static] msg sum: v:[array of: uint8 by: [0 to: 65535]] -> int32 { return (v at: 0) + (v at: 65535); }
-        @[static] msg filled: n:uint8 -> [array of: uint8 by: [0 to: 65535]] {
-            v: array of: uint8 by: [0 to: 65535];
-            v at: 0 put: n;
-            v at: 65535 put: n;
-            return v;
-        }
+    msg sum: v:[array of: uint8 by: [0 to: 65535]] -> int32 { return (v at: 0) + (v at: 65535); }
+    msg filled: n:uint8 -> [array of: uint8 by: [0 to: 65535]] {
+        v: array of: uint8 by: [0 to: 65535];
+        v at: 0 put: n;
+        v at: 65535 put: n;
+        return v;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            failures := 0;
-            a: array of: uint8 by: [0 to: 65535];
-            if (a at: 0) <> 0 or (a at: 65535) <> 0 {
-                failures := failures + 1;
-            }
-            a at: 7 put: 3;
-            b := a;
-            b at: 7 put: 4;
-            if (a at: 7) <> 3 or (b at: 7) <> 4 {
-                failures := failures + 2;
-            }
-            a := b;
-            if (a at: 7) <> 4 {
-                failures := failures + 4;
-            }
-            h: Holder;
-            h poke;
-            if h peek <> 5 {
-                failures := failures + 8;
-            }
-            f: Frame;
-            g := f;
-            if g.tag <> 0 or (g.data at: 4095) <> 0 {
-                failures := failures + 16;
-            }
-            c := self filled: 6;
-            if (self sum: c) <> 12 {
-                failures := failures + 32;
-            }
-            d := c;
-            d at: 0 put: 1;
-            if (self sum: c) <> 12 or (self sum: d) <> 7 {
-                failures := failures + 64;
-            }
-            square: Square;
-            shape: Shape := square;
-            big := shape make;
-            weigh := { [x: Big] x.tag * 10 };
-            if (shape weigh: big) <> 11 or (weigh value: big) <> 20 {
-                failures := failures + 128;
-            }
-            return failures;
+    msg main: args:array -> int32 {
+        failures := 0;
+        a: array of: uint8 by: [0 to: 65535];
+        if (a at: 0) <> 0 or (a at: 65535) <> 0 {
+            failures := failures + 1;
         }
+        a at: 7 put: 3;
+        b := a;
+        b at: 7 put: 4;
+        if (a at: 7) <> 3 or (b at: 7) <> 4 {
+            failures := failures + 2;
+        }
+        a := b;
+        if (a at: 7) <> 4 {
+            failures := failures + 4;
+        }
+        h: Holder;
+        h poke;
+        if h peek <> 5 {
+            failures := failures + 8;
+        }
+        f: Frame;
+        g := f;
+        if g.tag <> 0 or (g.data at: 4095) <> 0 {
+            failures := failures + 16;
+        }
+        c := self filled: 6;
+        if (self sum: c) <> 12 {
+            failures := failures + 32;
+        }
+        d := c;
+        d at: 0 put: 1;
+        if (self sum: c) <> 12 or (self sum: d) <> 7 {
+            failures := failures + 64;
+        }
+        square: Square;
+        shape: Shape := square;
+        big := shape make;
+        weigh := { [x: Big] x.tag * 10 };
+        if (shape weigh: big) <> 11 or (weigh value: big) <> 20 {
+            failures := failures + 128;
+        }
+        return failures;
     }
 }

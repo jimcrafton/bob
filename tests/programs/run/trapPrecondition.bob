@@ -14,11 +14,9 @@ program trapPrecondition, 0.1.0
         }
     }
 
-    extends trapPrecondition {
-        @[static] msg main: args:array -> int32 {
-            r: Robot;
-            r move: 3;
-            return r move: 3;
-        }
+    msg main: args:array -> int32 {
+        r: Robot;
+        r move: 3;
+        return r move: 3;
     }
 }

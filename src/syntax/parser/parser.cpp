@@ -293,22 +293,19 @@ std::vector<Attribute*> Parser::parseAttributes()
         }
         const Token& close = expect(TokenKind::rightBracket, "']' to close the attribute list");
         for (size_t i = groupFirst; i < out.size(); ++i) {
-            if (out[i]->name != "unsafe" || out[i]->value != nullptr) {
-                continue;
-            }
             size_t index = i - groupFirst;
-            OldUnsafe old{out[i], {}, false};
+            AttributeRemoval removal;
             if (out.size() - groupFirst == 1) {
-                old.removal = {groupBegin, close.range.end};
-                old.wholeGroup = true;
+                removal.removal = {groupBegin, close.range.end};
+                removal.wholeGroup = true;
             }
             else if (index > 0) {
-                old.removal = {commas[index - 1].begin, out[i]->range.end};
+                removal.removal = {commas[index - 1].begin, out[i]->range.end};
             }
             else {
-                old.removal = {out[i]->range.begin, out[i + 1]->range.begin};
+                removal.removal = {out[i]->range.begin, out[i + 1]->range.begin};
             }
-            oldUnsafe_.push_back(old);
+            attributeRemovals_[out[i]] = removal;
         }
     }
     return out;
@@ -320,8 +317,8 @@ bool Parser::takeOldUnsafe(std::vector<Attribute*>& attributes)
 {
     bool found = false;
     for (auto it = attributes.begin(); it != attributes.end();) {
-        auto old = std::find_if(oldUnsafe_.begin(), oldUnsafe_.end(), [&](const OldUnsafe& entry) { return entry.attribute == *it; });
-        if (old == oldUnsafe_.end()) {
+        auto old = attributeRemovals_.find(*it);
+        if ((*it)->name != "unsafe" || (*it)->value != nullptr || old == attributeRemovals_.end()) {
             ++it;
             continue;
         }
@@ -329,11 +326,11 @@ bool Parser::takeOldUnsafe(std::vector<Attribute*>& attributes)
         const Token& construct = current();
         bool placeable = construct.kind == TokenKind::leftBrace || construct.kind == TokenKind::leftParen || atWord("msg");
         std::vector<FixIt> fixIts;
-        if (placeable && old->wholeGroup && old->removal.end == lastEnd_) {
-            fixIts.push_back({old->removal, "unsafe"});
+        if (placeable && old->second.wholeGroup && old->second.removal.end == lastEnd_) {
+            fixIts.push_back({old->second.removal, "unsafe"});
         }
         else if (placeable) {
-            SourceRange removal = old->removal;
+            SourceRange removal = old->second.removal;
             while (removal.end < text_.size() && (text_[removal.end] == ' ' || text_[removal.end] == '\t')) {
                 ++removal.end;
             }
@@ -343,10 +340,119 @@ bool Parser::takeOldUnsafe(std::vector<Attribute*>& attributes)
         diagnostics_.error((*it)->range, "parse.unsafeAttribute",
                            "'@[unsafe]' is now the keyword 'unsafe', written just before what it marks: 'unsafe { … }', 'unsafe ( … )' or 'unsafe msg …'",
                            std::move(fixIts));
-        oldUnsafe_.erase(old);
+        attributeRemovals_.erase(old);
         it = attributes.erase(it);
     }
     return found;
+}
+
+// A unit's own messages are class-side by nature (design §3.6, D6), so `@[static]` on one
+// is a migration error; the fix-it removes it, and the line it stood on if it stood alone.
+void Parser::takeOldStatic(std::vector<Attribute*>& attributes)
+{
+    for (auto it = attributes.begin(); it != attributes.end();) {
+        auto old = attributeRemovals_.find(*it);
+        if ((*it)->name != "static" || (*it)->value != nullptr || old == attributeRemovals_.end()) {
+            ++it;
+            continue;
+        }
+        SourceRange removal = old->second.removal;
+        if (old->second.wholeGroup) {
+            while (removal.end < text_.size() &&
+                   (text_[removal.end] == ' ' || text_[removal.end] == '\t' || text_[removal.end] == '\r' || text_[removal.end] == '\n')) {
+                ++removal.end;
+            }
+        }
+        diagnostics_.error((*it)->range, "parse.unitMessageStatic",
+                           "a unit's own messages are class-side already: drop '@[static]' and write 'msg …' at unit level",
+                           {FixIt{removal, ""}});
+        attributeRemovals_.erase(old);
+        it = attributes.erase(it);
+    }
+}
+
+// `range` widened to its whole lines when nothing else stands on them.
+SourceRange Parser::lineRemoval(SourceRange range) const
+{
+    uint32_t begin = range.begin;
+    while (begin > 0 && (text_[begin - 1] == ' ' || text_[begin - 1] == '\t')) {
+        --begin;
+    }
+    uint32_t end = range.end;
+    while (end < text_.size() && (text_[end] == ' ' || text_[end] == '\t')) {
+        ++end;
+    }
+    bool lineStart = begin == 0 || text_[begin - 1] == '\n';
+    bool lineEnd = end == text_.size() || text_[end] == '\r' || text_[end] == '\n';
+    if (!lineStart || !lineEnd) {
+        return {range.begin, end};
+    }
+    if (end < text_.size() && text_[end] == '\r') {
+        ++end;
+    }
+    if (end < text_.size() && text_[end] == '\n') {
+        ++end;
+    }
+    return {begin, end};
+}
+
+// `extends <unit> { … }` is gone (D6): the fix-it removes the wrapper's first and last
+// lines and moves the lines between out by the wrapper's indentation.
+void Parser::reportUnitExtends(const ExtendsDecl* decl, uint32_t headerEnd, uint32_t closeBegin)
+{
+    std::vector<FixIt> fixIts;
+    SourceRange header = lineRemoval({decl->range.begin, headerEnd});
+    SourceRange footer = lineRemoval({closeBegin, closeBegin + 1});
+    fixIts.push_back({header, ""});
+    fixIts.push_back({footer, ""});
+    auto indentAt = [this](uint32_t position) {
+        uint32_t lineBegin = position;
+        while (lineBegin > 0 && text_[lineBegin - 1] != '\n') {
+            --lineBegin;
+        }
+        uint32_t end = lineBegin;
+        while (end < text_.size() && (text_[end] == ' ' || text_[end] == '\t')) {
+            ++end;
+        }
+        return end - lineBegin;
+    };
+    uint32_t inner = 0;
+    if (!decl->members.empty()) {
+        uint32_t outer = indentAt(decl->range.begin);
+        uint32_t first = indentAt(decl->members.front()->range.begin);
+        inner = first > outer ? first - outer : 0;
+    }
+    std::vector<SourceRange> multiLine;
+    for (const Token& token : tokens_) {
+        if (token.range.begin >= header.end && token.range.end <= footer.begin &&
+            std::string_view(text_).substr(token.range.begin, token.range.end - token.range.begin).find('\n') != std::string_view::npos) {
+            multiLine.push_back(token.range);
+        }
+    }
+    bool headerAlone = header.end > 0 && text_[header.end - 1] == '\n';
+    for (uint32_t line = header.end; inner > 0 && headerAlone && line < footer.begin;) {
+        bool insideToken = false;
+        for (SourceRange range : multiLine) {
+            if (range.begin < line && line < range.end) {
+                insideToken = true;
+                break;
+            }
+        }
+        uint32_t spaces = 0;
+        while (spaces < inner && line + spaces < footer.begin && text_[line + spaces] == ' ') {
+            ++spaces;
+        }
+        if (!insideToken && spaces > 0) {
+            fixIts.push_back({{line, line + spaces}, ""});
+        }
+        while (line < footer.begin && text_[line] != '\n') {
+            ++line;
+        }
+        ++line;
+    }
+    diagnostics_.error(decl->target->range, "parse.unitExtends",
+                       "a unit's own messages are written at unit level now: drop 'extends " + unitName_ + " { … }' and write 'msg …' directly in the unit",
+                       std::move(fixIts));
 }
 
 Node* Parser::parseAttributeValue()
@@ -428,6 +534,7 @@ Unit* Parser::parseUnit()
             std::string_view word = advance().text;
             unit->unitKind = word == "program" ? UnitKind::program : word == "lib" ? UnitKind::library : UnitKind::module;
             unit->name = parseQualifiedName(&unit->nameRange);
+            unitName_ = unit->name;
             if (accept(TokenKind::comma)) {
                 unit->version = parseVersion();
             }
@@ -497,9 +604,14 @@ Node* Parser::parseUnitItem()
     }
     else if (atUnsafeMessage() ||
              (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1)))) {
+        if (!unitName_.empty()) {
+            takeOldStatic(attributes);
+        }
         item = parseMessage(oldUnsafe);
-        diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageOutsideClass",
-                           "messages must be declared inside a class or an 'extends' block");
+        if (unitName_.empty()) {
+            diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageOutsideClass",
+                               "a message belongs to a class, an 'extends' block or a 'program'/'module' unit, and this source has no unit header");
+        }
     }
     else {
         return parseStatement(std::move(attributes));
@@ -695,8 +807,9 @@ Node* Parser::parseExtends()
         advance();
         parseTypeNameList(decl->protocols);
     }
-    expect(TokenKind::leftBrace, "'{' to open the extends body");
-    parseList(decl->members, [this]() {
+    bool unitWrapper = !unitName_.empty() && static_cast<TypeName*>(decl->target)->name == unitName_ && decl->protocols.empty();
+    uint32_t headerEnd = expect(TokenKind::leftBrace, "'{' to open the extends body").range.end;
+    parseList(decl->members, [this, unitWrapper]() {
         uint32_t memberBegin = current().range.begin;
         std::vector<Attribute*> attributes;
         if (at(TokenKind::attributeOpen)) {
@@ -705,13 +818,19 @@ Node* Parser::parseExtends()
         if (!atWord("msg") && !atUnsafeMessage()) {
             failExpected("'msg' in the extends body");
         }
+        if (unitWrapper) {
+            takeOldStatic(attributes);
+        }
         Node* member = parseMessage(takeOldUnsafe(attributes));
         member->attributes = std::move(attributes);
         member->range.begin = memberBegin;
         return member;
     });
-    expect(TokenKind::rightBrace, "'}' to close the extends body");
+    uint32_t closeBegin = expect(TokenKind::rightBrace, "'}' to close the extends body").range.begin;
     decl->range = rangeFrom(begin);
+    if (unitWrapper) {
+        reportUnitExtends(decl, headerEnd, closeBegin);
+    }
     return decl;
 }
 

@@ -22,57 +22,55 @@ program externC, 0.1.0
         @[extern: "C"] msg memcmp: a:[pointer to: uint8] b:[pointer to: uint8] count:uint64 -> int32;
     }
 
-    extends externC {
-        # Exports: bob code that C can call under these names.
-        @[extern: "C"] msg bobSwap: p:Pair -> Pair { return Pair a: p.b b: p.a; }
-        @[extern: "C"] msg bobSpread: t:Triple by:int32 -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
-        @[extern: "C"] msg bobApply: f:Combine x:int32 y:int32 -> int32 { return unsafe (f value: x value: y); }
-        @[extern: "C"] msg bobFlip: flag:bool -> bool { return flag not; }
+    # Exports: bob code that C can call under these names.
+    @[extern: "C"] msg bobSwap: p:Pair -> Pair { return Pair a: p.b b: p.a; }
+    @[extern: "C"] msg bobSpread: t:Triple by:int32 -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
+    @[extern: "C"] msg bobApply: f:Combine x:int32 y:int32 -> int32 { return unsafe (f value: x value: y); }
+    @[extern: "C"] msg bobFlip: flag:bool -> bool { return flag not; }
 
-        # The same symbols imported back, so these calls go through the C ABI both ways.
-        @[extern: "C", symbol: "bobSwap"] msg cSwap: p:Pair -> Pair;
-        @[extern: "C", symbol: "bobSpread"] msg cSpread: t:Triple by:int32 -> Triple;
-        @[extern: "C", symbol: "bobApply"] msg cApply: f:Combine x:int32 y:int32 -> int32;
-        @[extern: "C", symbol: "bobFlip"] msg cFlip: flag:bool -> bool;
+    # The same symbols imported back, so these calls go through the C ABI both ways.
+    @[extern: "C", symbol: "bobSwap"] msg cSwap: p:Pair -> Pair;
+    @[extern: "C", symbol: "bobSpread"] msg cSpread: t:Triple by:int32 -> Triple;
+    @[extern: "C", symbol: "bobApply"] msg cApply: f:Combine x:int32 y:int32 -> int32;
+    @[extern: "C", symbol: "bobFlip"] msg cFlip: flag:bool -> bool;
 
-        @[static] msg main: args:array -> int32 {
-            unsafe {
-                swapped := self cSwap: (Pair a: 1 b: 2);
-                check that: swapped.a = 2 and swapped.b = 1;
-                t := self cSpread: (Triple a: 1 b: 2 c: 3) by: 10;
-                check that: t.a = 11 and t.b = 12 and t.c = 13;
-                check that: (self cApply: { [a, b] a * b } x: 6 y: 7) = 42;
-                check that: (self cFlip: false) and (self cFlip: true) not;
+    msg main: args:array -> int32 {
+        unsafe {
+            swapped := self cSwap: (Pair a: 1 b: 2);
+            check that: swapped.a = 2 and swapped.b = 1;
+            t := self cSpread: (Triple a: 1 b: 2 c: 3) by: 10;
+            check that: t.a = 11 and t.b = 12 and t.c = 13;
+            check that: (self cApply: { [a, b] a * b } x: 6 y: 7) = 42;
+            check that: (self cFlip: false) and (self cFlip: true) not;
 
-                buffer: array of: uint8 by: [0 to: 3];
-                other: array of: uint8 by: [0 to: 3];
-                p: pointer to: uint8 := buffer address asPointer;
-                q: pointer to: uint8 := other address asPointer;
-                LibC memset: p value: 7 count: 4;
-                check that: (buffer at: 3) = 7;
-                check that: (LibC memcmp: p b: q count: 4) > 0;
+            buffer: array of: uint8 by: [0 to: 3];
+            other: array of: uint8 by: [0 to: 3];
+            p: pointer to: uint8 := buffer address asPointer;
+            q: pointer to: uint8 := other address asPointer;
+            LibC memset: p value: 7 count: 4;
+            check that: (buffer at: 3) = 7;
+            check that: (LibC memcmp: p b: q count: 4) > 0;
 
-                message := "bob->C";
-                text: array of: uint8 by: [0 to: 15];
-                i := 0;
-                for b in message bytes {
-                    text at: i put: b;
-                    i := i + 1;
-                }
-                length := message bytes count asUInt32;
-                written: uint32 := 0;
-                stderr := Kernel GetStdHandle: stdErrorHandle;
-                check that: stderr <> 0 and stderr <> invalidHandle;
-                ok := Kernel WriteFile: stderr bytes: text address asPointer count: length written: written address overlapped: nil;
-                check that: ok <> 0 and written = length;
+            message := "bob->C";
+            text: array of: uint8 by: [0 to: 15];
+            i := 0;
+            for b in message bytes {
+                text at: i put: b;
+                i := i + 1;
             }
-
-            # A C function held in an optional, compared with nil and unwrapped.
-            f: [cFunction { int32, int32 -> int32 }]? := nil;
-            check that: f = nil;
-            f := { [a, b] a - b };
-            f ifNotNil: { [g] check that: unsafe (g value: 9 value: 4) = 5; };
-            return 0;
+            length := message bytes count asUInt32;
+            written: uint32 := 0;
+            stderr := Kernel GetStdHandle: stdErrorHandle;
+            check that: stderr <> 0 and stderr <> invalidHandle;
+            ok := Kernel WriteFile: stderr bytes: text address asPointer count: length written: written address overlapped: nil;
+            check that: ok <> 0 and written = length;
         }
+
+        # A C function held in an optional, compared with nil and unwrapped.
+        f: [cFunction { int32, int32 -> int32 }]? := nil;
+        check that: f = nil;
+        f := { [a, b] a - b };
+        f ifNotNil: { [g] check that: unsafe (g value: 9 value: 4) = 5; };
+        return 0;
     }
 }

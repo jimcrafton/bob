@@ -452,7 +452,7 @@ PYBIND11_MODULE(bob, m)
                 result.push_back(Message{u.session, info});
             }
             return result;
-        }, "The program's own messages (extends <unit> { … })")
+        }, "The program's own messages (msg at unit level)")
         .def_property_readonly("sends", [](const Unit& u) { return sendsOf(u.session, u.session->sends()); }, "Every send site, in source order")
         .def("class_named", [](const Unit& u, const std::string& name) -> std::optional<Class> {
             for (const sema::ClassInfo* info : u.session->classes()) {

@@ -8,13 +8,11 @@ program leakCycle, 0.1.0
         public { other: Node?; }
     }
 
-    extends leakCycle {
-        @[static] msg main: args:array -> int32 {
-            a: Node;
-            b: Node;
-            a other := b;
-            b other := a;
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        a: Node;
+        b: Node;
+        a other := b;
+        b other := a;
+        return 0;
     }
 }

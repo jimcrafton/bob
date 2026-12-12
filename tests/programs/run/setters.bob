@@ -58,58 +58,56 @@ program setters, 0.1.0
         msg touch -> Holder { reads := reads + 1; return self; }
     }
 
-    extends setters {
-        @[static] msg set: f:Framed to: s:string { f frame := s; }
+    msg set: f:Framed to: s:string { f frame := s; }
 
-        @[static] msg main: args:array reflector: r:Reflector -> int32 {
-            b: Box;
-            b frame := "a";
-            b frame := b frame + "b";
-            check that: b frame = "ab";
+    msg main: args:array reflector: r:Reflector -> int32 {
+        b: Box;
+        b frame := "a";
+        b frame := b frame + "b";
+        check that: b frame = "ab";
 
-            # The same setter through the protocol, for each kind of implementation.
-            g: Gauge;
-            t: Title;
-            for f in [b, g, t] {
-                setters set: f to: "x";
-            }
-            check that: b frame = "x" and g frame = "[x]" and g sets = 1 and t frame = "x";
-            f: Framed := g;
-            f frame := "y";
-            check that: f frame = "[y]";
-
-            # The weak field stays weak through the protocol setter.
-            first: Node;
-            l: Linked := first;
-            l next := Node name: "second";
-            check that: first next = nil;
-            second := Node name: "kept";
-            l next := second;
-            l next ifNotNil: { [n] check that: n name = "kept"; };
-
-            c: Counter;
-            c count := 3;
-            c count := c count + 1;
-            check that: c count = 4;
-
-            temperature: Temperature;
-            temperature fahrenheit := 212;
-            check that: temperature celsius = 100 and temperature fahrenheit = 212;
-
-            # The receiver is evaluated once.
-            h: Holder;
-            h touch box := Box frame: "new";
-            check that: h reads = 1 and h box frame = "new";
-
-            # Reflection lists the custom setter and can send it.
-            names := "";
-            for m in Gauge class messages {
-                names := names + m selector + ";";
-            }
-            check that: names = "frame;frame:=;";
-            Gauge class perform: "frame:=" on: g with: "z";
-            check that: g frame = "[z]" and g sets = 3;
-            return 0;
+        # The same setter through the protocol, for each kind of implementation.
+        g: Gauge;
+        t: Title;
+        for f in [b, g, t] {
+            setters set: f to: "x";
         }
+        check that: b frame = "x" and g frame = "[x]" and g sets = 1 and t frame = "x";
+        f: Framed := g;
+        f frame := "y";
+        check that: f frame = "[y]";
+
+        # The weak field stays weak through the protocol setter.
+        first: Node;
+        l: Linked := first;
+        l next := Node name: "second";
+        check that: first next = nil;
+        second := Node name: "kept";
+        l next := second;
+        l next ifNotNil: { [n] check that: n name = "kept"; };
+
+        c: Counter;
+        c count := 3;
+        c count := c count + 1;
+        check that: c count = 4;
+
+        temperature: Temperature;
+        temperature fahrenheit := 212;
+        check that: temperature celsius = 100 and temperature fahrenheit = 212;
+
+        # The receiver is evaluated once.
+        h: Holder;
+        h touch box := Box frame: "new";
+        check that: h reads = 1 and h box frame = "new";
+
+        # Reflection lists the custom setter and can send it.
+        names := "";
+        for m in Gauge class messages {
+            names := names + m selector + ";";
+        }
+        check that: names = "frame;frame:=;";
+        Gauge class perform: "frame:=" on: g with: "z";
+        check that: g frame = "[z]" and g sets = 3;
+        return 0;
     }
 }

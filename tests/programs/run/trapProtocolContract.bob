@@ -14,10 +14,8 @@ program trapProtocolContract, 0.1.0
         msg level -> int32 { return -3; }
     }
 
-    extends trapProtocolContract {
-        @[static] msg main: args:array -> int32 {
-            b: Broken;
-            return b level;
-        }
+    msg main: args:array -> int32 {
+        b: Broken;
+        return b level;
     }
 }

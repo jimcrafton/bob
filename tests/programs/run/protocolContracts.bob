@@ -65,23 +65,21 @@ program protocolContracts, 0.1.0
         msg withdraw: n:int32 -> int32 { return 0; }
     }
 
-    extends protocolContracts {
-        @[static] msg viaProtocol: m:Meter -> int32 {
-            return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
-        }
+    msg viaProtocol: m:Meter -> int32 {
+        return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
+    }
 
-        @[static] msg main: args:array -> int32 {
-            g: Gauge;
-            check that: g bump = 1 and g bump = 2 and g level = 2;
-            check that: (g take: 1 ifFailed: { -5 }) = 1;
-            check that: (g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } }) = -7;
-            check that: (self viaProtocol: g) = 42;
-            check that: (g half: 4) = 2 and (g half: 3) = -1;
-            s: Savings;
-            check that: (s withdraw: 5) = 0 and (s withdraw: 50) = -1;
-            a: Account;
-            check that: (a withdraw: 4) = 6 and (a withdraw: 7) = -1;
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        g: Gauge;
+        check that: g bump = 1 and g bump = 2 and g level = 2;
+        check that: (g take: 1 ifFailed: { -5 }) = 1;
+        check that: (g take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } }) = -7;
+        check that: (self viaProtocol: g) = 42;
+        check that: (g half: 4) = 2 and (g half: 3) = -1;
+        s: Savings;
+        check that: (s withdraw: 5) = 0 and (s withdraw: 50) = -1;
+        a: Account;
+        check that: (a withdraw: 4) = 6 and (a withdraw: 7) = -1;
+        return 0;
     }
 }

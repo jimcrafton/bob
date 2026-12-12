@@ -24,13 +24,11 @@ program trapShareableContractReentry, 0.1.0
         msg push: gauge:Gauge { gauge add; }
     }
 
-    extends trapShareableContractReentry {
-        @[static] msg main: args:array -> int32 {
-            g: Gauge;
-            feed: Feed;
-            n := g half;
-            g poke: feed;
-            return n;
-        }
+    msg main: args:array -> int32 {
+        g: Gauge;
+        feed: Feed;
+        n := g half;
+        g poke: feed;
+        return n;
     }
 }

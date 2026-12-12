@@ -101,64 +101,62 @@ program uefiInterrupts, 0.1.0
         }
     }
 
-    extends uefiInterrupts {
-        @[static] msg check: ok:bool id:uint32 -> uint32 {
-            return ok ifTrue: { 0 } ifFalse: { id };
-        }
+    msg check: ok:bool id:uint32 -> uint32 {
+        return ok ifTrue: { 0 } ifFalse: { id };
+    }
 
-        @[static] unsafe msg raise: entry:uint64 code:uint64 -> bool {
-            return (Asm bobTestRaiseInterrupt: entry errorCode: code withErrorCode: 1) = 0;
-        }
+    unsafe msg raise: entry:uint64 code:uint64 -> bool {
+        return (Asm bobTestRaiseInterrupt: entry errorCode: code withErrorCode: 1) = 0;
+    }
 
-        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
-            reserved := false;
-            unsafe {
-                base: uint64 := heapBase;
-                table.bootServices ifNotNil: { [boot]
-                    boot.allocatePages ifNotNil: { [allocate]
-                        reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
-                    };
+    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
+        reserved := false;
+        unsafe {
+            base: uint64 := heapBase;
+            table.bootServices ifNotNil: { [boot]
+                boot.allocatePages ifNotNil: { [allocate]
+                    reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
                 };
-                if reserved {
-                    next: pointer to: uint64 := heapBase asPointer;
-                    next contents := heapBase + 4096;
-                }
+            };
+            if reserved {
+                next: pointer to: uint64 := heapBase asPointer;
+                next contents := heapBase + 4096;
             }
-            if reserved not {
-                Serial send: "no heap\n";
-                return 1;
-            }
-
-            kb: Keyboard;
-            failures: uint32 := 0;
-            entry: uint64 := 0;
-            # Three interrupts before normal code catches up: the work is queued once.
-            unsafe {
-                entry := kb interruptEntry: "key";
-                again := kb interruptEntry: "key";
-                ok := (self raise: entry code: 10) and (self raise: entry code: 20) and (self raise: entry code: 30);
-                failures := failures + (self check: ok and again = entry id: 1);
-            }
-            failures := failures + (self check: kb seen = 3 and kb pending = 3 and kb runs = 0 id: 2);
-            ran := Interrupts runDeferred;
-            failures := failures + (self check: ran = 1 and kb runs = 1 and kb handled = 60 and kb pending = 0 id: 3);
-
-            # Once it has run, the next interrupt queues it again.
-            unsafe {
-                failures := failures + (self check: (self raise: entry code: 5) id: 4);
-            }
-            again := Interrupts runDeferred;
-            failures := failures + (self check: again = 1 and kb runs = 2 and kb handled = 65 id: 5);
-            failures := failures + (self check: Interrupts runDeferred = 0 id: 6);
-
-            if failures = 0 {
-                Serial send: "interrupts ok\n";
-            }
-            unsafe {
-                exit: port of: uint32 := 0xF4 asPort;
-                exit contents := failures;
-            }
-            return 0;
         }
+        if reserved not {
+            Serial send: "no heap\n";
+            return 1;
+        }
+
+        kb: Keyboard;
+        failures: uint32 := 0;
+        entry: uint64 := 0;
+        # Three interrupts before normal code catches up: the work is queued once.
+        unsafe {
+            entry := kb interruptEntry: "key";
+            again := kb interruptEntry: "key";
+            ok := (self raise: entry code: 10) and (self raise: entry code: 20) and (self raise: entry code: 30);
+            failures := failures + (self check: ok and again = entry id: 1);
+        }
+        failures := failures + (self check: kb seen = 3 and kb pending = 3 and kb runs = 0 id: 2);
+        ran := Interrupts runDeferred;
+        failures := failures + (self check: ran = 1 and kb runs = 1 and kb handled = 60 and kb pending = 0 id: 3);
+
+        # Once it has run, the next interrupt queues it again.
+        unsafe {
+            failures := failures + (self check: (self raise: entry code: 5) id: 4);
+        }
+        again := Interrupts runDeferred;
+        failures := failures + (self check: again = 1 and kb runs = 2 and kb handled = 65 id: 5);
+        failures := failures + (self check: Interrupts runDeferred = 0 id: 6);
+
+        if failures = 0 {
+            Serial send: "interrupts ok\n";
+        }
+        unsafe {
+            exit: port of: uint32 := 0xF4 asPort;
+            exit contents := failures;
+        }
+        return 0;
     }
 }

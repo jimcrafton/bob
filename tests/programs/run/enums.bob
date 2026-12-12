@@ -23,86 +23,84 @@ program enums, 0.1.0
         msg seenCount -> int32 { return seen count; }
     }
 
-    extends enums {
-        @[static] msg describe: c:Color -> int32 {
-            case c of {
-                Color red:               { return 1; }
-                Color green, Color blue: { return 2; }
-            }
+    msg describe: c:Color -> int32 {
+        case c of {
+            Color red:               { return 1; }
+            Color green, Color blue: { return 2; }
         }
+    }
 
-        @[static] msg isWeekend: d:Day -> bool {
-            case d of {
-                (Day mon to: Day fri): { return false; }
-                Day sat, Day sun:      { return true; }
-            }
+    msg isWeekend: d:Day -> bool {
+        case d of {
+            (Day mon to: Day fri): { return false; }
+            Day sat, Day sun:      { return true; }
         }
+    }
 
-        @[static] msg main: args:array -> int32 {
-            c := Color green;
-            check that: c value = 1 and c ordinal = 1;
-            check that: c succ = Color blue and c pred = Color red;
-            check that: Color first = Color red and Color last = Color blue and Color count = 3;
-            check that: Color red < Color blue and c <> Color red;
+    msg main: args:array -> int32 {
+        c := Color green;
+        check that: c value = 1 and c ordinal = 1;
+        check that: c succ = Color blue and c pred = Color red;
+        check that: Color first = Color red and Color last = Color blue and Color count = 3;
+        check that: Color red < Color blue and c <> Color red;
 
-            k: PciClass := PciClass network;
-            check that: k value = 2;
-            (PciClass fromValue: 3u8) ifNil: { check that: false because: "3 is a PciClass"; } ifNotNil: { [p]
-                check that: p = PciClass display;
-            };
-            check that: (PciClass fromValue: 9) = nil;
+        k: PciClass := PciClass network;
+        check that: k value = 2;
+        (PciClass fromValue: 3u8) ifNil: { check that: false because: "3 is a PciClass"; } ifNotNil: { [p]
+            check that: p = PciClass display;
+        };
+        check that: (PciClass fromValue: 9) = nil;
 
-            # sparse values: ordinal and value differ
-            s := Sparse high;
-            check that: s value = 11 and s ordinal = 2 and s pred = Sparse middle;
-            total := 0;
-            for x in Sparse {
-                total := total + x value;
-            }
-            check that: total = 23;
-
-            # loops over enums and intervals of members
-            count := 0;
-            for col in Color red to: Color green {
-                count := count + 1;
-            }
-            Color do: { [each] count := count + 10; };
-            check that: count = 32;
-
-            check that: (self describe: Color blue) = 2 and (self describe: Color red) = 1;
-            check that: (self isWeekend: Day sun) and (self isWeekend: Day tue) not;
-
-            # enum subranges
-            w: Weekday := Day wed;
-            days := 0;
-            for d in Weekday {
-                days := days + 1;
-            }
-            check that: days = 5 and Weekday last = Day fri and w succ = Day thu;
-
-            # sets of enums are bitmasks
-            p: set of: Perm := [Perm read, Perm write];
-            check that: (p includes: Perm write) and (p includes: Perm exec) not;
-            p := p + [Perm exec];
-            p := p - [Perm write];
-            check that: p value = 5 and p count = 2;
-            p remove: Perm read;
-            p add: Perm write;
-            check that: p = [Perm write, Perm exec] and p isEmpty not;
-            q := (set of: Perm) fromValue: 8;
-            check that: q = nil;
-            bits := 0;
-            for m in p {
-                bits := bits + m ordinal;
-            }
-            check that: bits = 3;
-
-            light: Light;
-            light see: Color red;
-            light see: Color red;
-            light see: Color blue;
-            check that: light color = Color green and light seenCount = 2;
-            return 0;
+        # sparse values: ordinal and value differ
+        s := Sparse high;
+        check that: s value = 11 and s ordinal = 2 and s pred = Sparse middle;
+        total := 0;
+        for x in Sparse {
+            total := total + x value;
         }
+        check that: total = 23;
+
+        # loops over enums and intervals of members
+        count := 0;
+        for col in Color red to: Color green {
+            count := count + 1;
+        }
+        Color do: { [each] count := count + 10; };
+        check that: count = 32;
+
+        check that: (self describe: Color blue) = 2 and (self describe: Color red) = 1;
+        check that: (self isWeekend: Day sun) and (self isWeekend: Day tue) not;
+
+        # enum subranges
+        w: Weekday := Day wed;
+        days := 0;
+        for d in Weekday {
+            days := days + 1;
+        }
+        check that: days = 5 and Weekday last = Day fri and w succ = Day thu;
+
+        # sets of enums are bitmasks
+        p: set of: Perm := [Perm read, Perm write];
+        check that: (p includes: Perm write) and (p includes: Perm exec) not;
+        p := p + [Perm exec];
+        p := p - [Perm write];
+        check that: p value = 5 and p count = 2;
+        p remove: Perm read;
+        p add: Perm write;
+        check that: p = [Perm write, Perm exec] and p isEmpty not;
+        q := (set of: Perm) fromValue: 8;
+        check that: q = nil;
+        bits := 0;
+        for m in p {
+            bits := bits + m ordinal;
+        }
+        check that: bits = 3;
+
+        light: Light;
+        light see: Color red;
+        light see: Color red;
+        light see: Color blue;
+        check that: light color = Color green and light seenCount = 2;
+        return 0;
     }
 }

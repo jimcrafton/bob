@@ -9,77 +9,75 @@ program strings, 0.1.0
         msg greeting -> string { return "hello, " + name; }
     }
 
-    extends strings {
-        @[static] msg main: args:array -> int32 {
-            s := "héllo";
-            check that: s bytes count = 6 and s codepoints count = 5 and s graphemes count = 5;
-            check that: (s bytes at: 0) = 104u8 and (s bytes at: 1) = 195u8;
+    msg main: args:array -> int32 {
+        s := "héllo";
+        check that: s bytes count = 6 and s codepoints count = 5 and s graphemes count = 5;
+        check that: (s bytes at: 0) = 104u8 and (s bytes at: 1) = 195u8;
 
-            t := s + ", " + "wörld";
-            check that: t = "héllo, wörld" and t <> s;
-            check that: "abc" < "abd" and "ab" < "abc" and "b" > "abc";
-            check that: (t startsWith: "hé") and (t endsWith: "rld") and (t includesSubstring: ", w");
-            check that: "" isEmpty and t isEmpty not;
+        t := s + ", " + "wörld";
+        check that: t = "héllo, wörld" and t <> s;
+        check that: "abc" < "abd" and "ab" < "abc" and "b" > "abc";
+        check that: (t startsWith: "hé") and (t endsWith: "rld") and (t includesSubstring: ", w");
+        check that: "" isEmpty and t isEmpty not;
 
-            # grapheme clusters: e + combining acute, a family emoji (ZWJ sequence), two flags
-            accent := "e\u{301}";
-            family := "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
-            flags := "\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}";
-            check that: accent codepoints count = 2 and accent graphemes count = 1;
-            check that: family codepoints count = 5 and family graphemes count = 1;
-            check that: flags codepoints count = 4 and flags graphemes count = 2;
-            check that: "\r\n" graphemes count = 1 and "क्ष" graphemes count = 1;
+        # grapheme clusters: e + combining acute, a family emoji (ZWJ sequence), two flags
+        accent := "e\u{301}";
+        family := "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        flags := "\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}";
+        check that: accent codepoints count = 2 and accent graphemes count = 1;
+        check that: family codepoints count = 5 and family graphemes count = 1;
+        check that: flags codepoints count = 4 and flags graphemes count = 2;
+        check that: "\r\n" graphemes count = 1 and "क्ष" graphemes count = 1;
 
-            pieces := 0;
-            for g in (accent + "x" + family) graphemes {
-                pieces := pieces + 1;
-                if pieces = 1 {
-                    check that: g = accent;
-                }
+        pieces := 0;
+        for g in (accent + "x" + family) graphemes {
+            pieces := pieces + 1;
+            if pieces = 1 {
+                check that: g = accent;
             }
-            check that: pieces = 3;
-
-            sum := 0;
-            for b in "AB" bytes {
-                sum := sum + b asInt32;
-            }
-            "AB" codepoints do: { [c] sum := sum + c value asInt32; };
-            check that: sum = 262;
-
-            c := 'é';
-            check that: c value = 233u32 and c asString = "é" and 'a' < 'b';
-
-            check that: 42 printString = "42" and -7 printString = "-7" and 255u8 printString = "255";
-            check that: true printString = "true" and 2.5 printString = "2.5" and Color green printString = "green";
-            check that: Color red name = "red" and 0.1 printString = "0.1" and 1e20 printString = "1.0e20";
-
-            parts := "a,b,,c" split: ",";
-            check that: parts count = 4 and (parts at: 2) = "" and (parts at: 3) = "c";
-            check that: ("-" join: parts) = "a-b--c";
-
-            bytes := "hé" toUtf8;
-            check that: bytes count = 3;
-            (string fromUtf8: bytes) ifNil: { check that: false because: "the bytes are valid UTF-8"; } ifNotNil: { [back]
-                check that: back = "hé";
-            };
-            bad := [104u8, 255u8];
-            check that: (string fromUtf8: bad) = nil and (string fromUtf8Lossy: bad) = "h\u{FFFD}";
-
-            g: Greeter;
-            check that: g greeting = "hello, world";
-            g name: "bob";
-            check that: g greeting = "hello, bob";
-
-            built := "";
-            for i in 1 to: 100 {
-                built := built + i printString;
-            }
-            check that: built bytes count = 192;
-            maybe: string? := nil;
-            check that: maybe = nil;
-            maybe := "x";
-            check that: maybe <> nil;
-            return 0;
         }
+        check that: pieces = 3;
+
+        sum := 0;
+        for b in "AB" bytes {
+            sum := sum + b asInt32;
+        }
+        "AB" codepoints do: { [c] sum := sum + c value asInt32; };
+        check that: sum = 262;
+
+        c := 'é';
+        check that: c value = 233u32 and c asString = "é" and 'a' < 'b';
+
+        check that: 42 printString = "42" and -7 printString = "-7" and 255u8 printString = "255";
+        check that: true printString = "true" and 2.5 printString = "2.5" and Color green printString = "green";
+        check that: Color red name = "red" and 0.1 printString = "0.1" and 1e20 printString = "1.0e20";
+
+        parts := "a,b,,c" split: ",";
+        check that: parts count = 4 and (parts at: 2) = "" and (parts at: 3) = "c";
+        check that: ("-" join: parts) = "a-b--c";
+
+        bytes := "hé" toUtf8;
+        check that: bytes count = 3;
+        (string fromUtf8: bytes) ifNil: { check that: false because: "the bytes are valid UTF-8"; } ifNotNil: { [back]
+            check that: back = "hé";
+        };
+        bad := [104u8, 255u8];
+        check that: (string fromUtf8: bad) = nil and (string fromUtf8Lossy: bad) = "h\u{FFFD}";
+
+        g: Greeter;
+        check that: g greeting = "hello, world";
+        g name: "bob";
+        check that: g greeting = "hello, bob";
+
+        built := "";
+        for i in 1 to: 100 {
+            built := built + i printString;
+        }
+        check that: built bytes count = 192;
+        maybe: string? := nil;
+        check that: maybe = nil;
+        maybe := "x";
+        check that: maybe <> nil;
+        return 0;
     }
 }

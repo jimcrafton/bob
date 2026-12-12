@@ -113,11 +113,9 @@ Everything lands in `out/build/<preset>/bin`. The parts you'll use:
 ```
 program hello, 1.0.0
 {
-    extends hello {
-        @[static] msg main: args:array -> int32 {
-            Console printLine: "Hello, world";
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        Console printLine: "Hello, world";
+        return 0;
     }
 }
 ```
@@ -128,11 +126,11 @@ hello.exe
 ```
 
 ### Where is main?
-A program is a `program` unit. Its messages live in an `extends <program name> { … }` block, and the entry point is the class-side message `main:`:
-- `@[static] msg main: args:array -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
-- or `@[static] msg main -> int32` when you don't need them.
+A program is a `program` unit. A `msg` written directly in it is the program's own message, sent to the program itself (there's no object of it), and the entry point is the message `main:`:
+- `msg main: args:array -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
+- or `msg main -> int32` when you don't need them.
 
-What `main:` returns is the process's exit code. `@[static]` marks a class-side message (there's no object to send it to; it's sent to the program itself), and `-> int32` is the result type. Part 8 covers both.
+What `main:` returns is the process's exit code, and `-> int32` is the result type (Part 8). (Before phase 19 the program's messages sat in an `extends <program name> { … }` block, each marked `@[static]`; both are errors now, and `bobc --fix` rewrites them.)
 
 ### How do I build a bob program?
 ```
@@ -178,16 +176,14 @@ module wordkit, 1.0.0
             }
         }
 
-        extends wordkit {
-            @[static] msg countFile: path:string -> int64 {
-                text := File readText: path ifFailed: { [e] fail CountError unreadable; };
-                if text isEmpty {
-                    fail CountError empty;
-                }
-                counter: WordCount;
-                counter add: text;
-                return counter total;
+        msg countFile: path:string -> int64 {
+            text := File readText: path ifFailed: { [e] fail CountError unreadable; };
+            if text isEmpty {
+                fail CountError empty;
             }
+            counter: WordCount;
+            counter add: text;
+            return counter total;
         }
     }
 }
@@ -197,17 +193,15 @@ Then the program, `tour.bob`:
 program tour, 1.0.0
 import wordkit;
 {
-    extends tour {
-        @[static] msg main: args:array -> int32 {
-            File write: "the cat sat on the mat\n" to: "a.txt" ifFailed: { [e] return 1; };
-            total := Tasks run: { [group]
-                a := group start: { wordkit countFile: "a.txt" ifFailed: { [e] 0 } };
-                b := group start: { wordkit countFile: "missing.txt" ifFailed: { [e] 0 } };
-                a wait + b wait
-            };
-            Console printLine: "\(total) words";
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        File write: "the cat sat on the mat\n" to: "a.txt" ifFailed: { [e] return 1; };
+        total := Tasks run: { [group]
+            a := group start: { wordkit countFile: "a.txt" ifFailed: { [e] 0 } };
+            b := group start: { wordkit countFile: "missing.txt" ifFailed: { [e] 0 } };
+            a wait + b wait
+        };
+        Console printLine: "\(total) words";
+        return 0;
     }
 }
 ```
@@ -244,12 +238,10 @@ import textkit;
 {
     record Item { name: string; count: int32; }
     class Store { … }
-    extends inventory {
-        @[static] msg main: args:array -> int32 { … }
-    }
+    msg main: args:array -> int32 { … }
 }
 ```
-The body holds classes, records, enums, type declarations, constants and `extends` blocks, in any order. Declarations can refer to each other regardless of order.
+The body holds classes, records, enums, type declarations, constants, `extends` blocks and the unit's own messages, in any order. Declarations can refer to each other regardless of order.
 
 There's one more piece of punctuation to know: `;` ends every statement and declaration, as in Pascal and C. Smalltalk's `.` is used for qualified names and field access instead (`geometry.Point`, `p.x`).
 
@@ -268,12 +260,10 @@ module geometry, 1.4.11
 {
     interface {                     # what importers see
         record Point { x: int32; y: int32; }
-        extends geometry {
-            @[static] msg distanceSquared: a:Point to: b:Point -> int32 {
-                dx := a.x - b.x;
-                dy := a.y - b.y;
-                return dx * dx + dy * dy;
-            }
+        msg distanceSquared: a:Point to: b:Point -> int32 {
+            dx := a.x - b.x;
+            dy := a.y - b.y;
+            return dx * dx + dy * dy;
         }
     }
     implementation {               # private to the module
@@ -342,7 +332,7 @@ use f := io.files;                  # an alias:            f.Socket
 ### What are attributes (`@[...]`), and which ones will I use most?
 An attribute is a note to the compiler, written before what it applies to:
 ```
-@[static] msg main: args:array -> int32 { … }
+@[noalloc] msg checksum: data:[array of: uint8] -> uint32 { … }
 @[constant] LIMIT := 100;
 @[overflow: wrap] { hash := hash * 31 + b; }
 ```
@@ -1462,7 +1452,7 @@ Every way out of the block waits first: its end, a `return` from the message, `b
 ### What does `@[async]` on a message do?
 Sending an `@[async]` message starts its body as a task and answers the `Task` at once:
 ```
-@[static, async] msg slowSquare: n:int64 -> int64 { return n * n; }
+@[async] msg slowSquare: n:int64 -> int64 { return n * n; }
 
 sq := self slowSquare: 12;                          # Task of: int64
 v := sq wait: 2 seconds ifTimedOut: { 0 };
@@ -1471,7 +1461,7 @@ It's allowed on program messages, class-side messages and value-type extensions,
 
 **An `@[async]` message can fail.** The task keeps the failure, and waiting for it is what fails:
 ```
-@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
+@[async] msg load: path:string -> Config { … fail ConfigError missing; … }
 
 t := self load: "app.cfg";                          # Task of: Config fails: ConfigError
 c := t wait ifFailed: { [e] Config defaults };
@@ -1553,14 +1543,12 @@ What can still deadlock is two objects or locks taken in opposite orders by two 
 ### Can I run code at compile time?
 Yes, and it's ordinary bob. The compiler compiles it with the same code generator and runs it in a JIT inside the compiler, against the same runtime:
 ```
-extends tables {
-    @[static] msg squaresUpTo: n:int32 -> array of: int32 {
-        out: array of: int32;
-        for i in 0 to: n {
-            out add: i * i;
-        }
-        return out;
+msg squaresUpTo: n:int32 -> array of: int32 {
+    out: array of: int32;
+    for i in 0 to: n {
+        out add: i * i;
     }
+    return out;
 }
 
 @[constant] SQUARES := tables squaresUpTo: 15;     # computed once, while compiling
@@ -1618,7 +1606,7 @@ w: int32 := c get: "w" of: box;            # the result type comes from context
 ### What is a `Reflector`, and why do I need one to call `perform:`?
 Reading through reflection is harmless; acting through it (`perform:`, `set:of:to:`, `new`, `Class named:`) can do anything. Those four only compile in a program whose `main:` declares a `Reflector` parameter:
 ```
-@[static] msg main: args:array reflector: r:Reflector -> int32 {
+msg main: args:array reflector: r:Reflector -> int32 {
     c set: "w" of: box to: 5i32;
     n: int32 := c perform: "scale:" on: box with: 2i32;
     (Class named: "Rect") ifNotNil: { [k]
@@ -1645,7 +1633,7 @@ Code outside `unsafe` can't corrupt memory, and the rules behind that are each c
 A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
 
 ### What does `unsafe` unlock?
-`unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[static] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
+`unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
 - make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
 - make a slice from a pointer (`slice:`); using a slice is safe;
 - read a field of a `@[union]` record (writing one is safe);
@@ -1676,11 +1664,9 @@ Declare the C function as a message without a body:
 ```
 @[links: "user32"] program io, 1.0.0
 {
-    extends io {
-        @[extern: "C"] msg GetSystemMetrics: index:int32 -> int32;
-        …
-        width := unsafe (self GetSystemMetrics: 0);
-    }
+    @[extern: "C"] msg GetSystemMetrics: index:int32 -> int32;
+    …
+    width := unsafe (self GetSystemMetrics: 0);
 }
 ```
 - The first keyword is the C name; `@[symbol: "X"]` gives another.
@@ -1744,7 +1730,7 @@ bob builds two kinds of DLL:
 - **`bobc --dll mathlib.bob`**: a DLL with C exports, plus an import library and a generated C header with the types laid out as bob lays them out. For use from C or C++.
 - **`bobc --dll=bob api.bob`**: a DLL for other bob code, with full objects, strings, protocols and blocks across the boundary. It shares one runtime (`bobrt.dll`) with the program. A program can import it like a module, or load it at run time as a plugin:
   ```
-  @[static] msg main: args:array reflector: r:Reflector -> int32 {
+  msg main: args:array reflector: r:Reflector -> int32 {
       plugin := Library load: "doubler.dll" ifFailed: { [e] return 1; };
       for c in plugin classesImplementing: Plugin {
           p: Plugin := c new;
@@ -1934,6 +1920,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
 | `sema.unsafeRequired` | the operation needs an `unsafe` region |
 | `parse.unsafeAttribute` | the old `@[unsafe]` spelling; `bobc --fix` moves it to the keyword |
+| `parse.unitExtends`, `parse.unitMessageStatic` | the old `extends <unit> { … }` wrapper and `@[static]` on a unit's own messages; `bobc --fix` removes both |
 | `sema.pointerEscapes`, `sema.stackEscape` | a pointer or `@[stack]` object outlives its frame |
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |

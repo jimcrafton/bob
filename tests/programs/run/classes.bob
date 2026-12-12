@@ -64,68 +64,66 @@ program classes, 0.1.0
         }
     }
 
-    extends classes {
-        @[static] msg listSum: head:Node? -> int32 {
-            total := 0;
-            current := head;
-            loop {
-                found := false;
-                current ifNotNil: { [node]
-                    total := total + node value;
-                    current := node next;
-                    found := true;
-                };
-                if found not {
-                    break;
-                }
+    msg listSum: head:Node? -> int32 {
+        total := 0;
+        current := head;
+        loop {
+            found := false;
+            current ifNotNil: { [node]
+                total := total + node value;
+                current := node next;
+                found := true;
+            };
+            if found not {
+                break;
             }
-            return total;
         }
+        return total;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            c: Counter;
-            c increment;
-            c increment;
-            c addAll: 3;
-            check that: c count = 5;
-            check that: (c sumWithBlock: 4) = 15;
+    msg main: args:array -> int32 {
+        c: Counter;
+        c increment;
+        c increment;
+        c addAll: 3;
+        check that: c count = 5;
+        check that: (c sumWithBlock: 4) = 15;
 
-            p := Point x: 1 y: 2;
-            q := p plus: (Point x: 10 y: 20);
-            check that: q x = 11 and q y = 22;
-            fresh: Point;
-            check that: fresh x = 0 and fresh y = 7;
-            o := Point origin;
-            check that: o x = 0 and o y = 0;
-            fresh x := 5;
-            check that: fresh x = 5;
+        p := Point x: 1 y: 2;
+        q := p plus: (Point x: 10 y: 20);
+        check that: q x = 11 and q y = 22;
+        fresh: Point;
+        check that: fresh x = 0 and fresh y = 7;
+        o := Point origin;
+        check that: o x = 0 and o y = 0;
+        fresh x := 5;
+        check that: fresh x = 5;
 
-            b: Bird;
-            check that: b describe = 41 and b legs = 4;
-            a: Animal := b;
-            check that: a describe = 41;
+        b: Bird;
+        check that: b describe = 41 and b legs = 4;
+        a: Animal := b;
+        check that: a describe = 41;
 
-            head: Node? := nil;
-            for i in 1 to: 5 {
-                n := Node value: i next: head;
-                head := n;
-            }
-            check that: (self listSum: head) = 15;
-            check that: head <> nil;
-            head := nil;
-            check that: head = nil;
-
-            h: Holder;
-            h bump;
-            check that: h bump = 2;
-
-            for k in 1 to: 1000 {
-                temp: Counter;
-                temp increment;
-                other := Point y: k;
-                check that: other y = k and other x = 0;
-            }
-            return 0;
+        head: Node? := nil;
+        for i in 1 to: 5 {
+            n := Node value: i next: head;
+            head := n;
         }
+        check that: (self listSum: head) = 15;
+        check that: head <> nil;
+        head := nil;
+        check that: head = nil;
+
+        h: Holder;
+        h bump;
+        check that: h bump = 2;
+
+        for k in 1 to: 1000 {
+            temp: Counter;
+            temp increment;
+            other := Point y: k;
+            check that: other y = k and other x = 0;
+        }
+        return 0;
     }
 }

@@ -211,8 +211,7 @@ void Analyzer::run(const Unit* unit)
     }
     else if (unit->unitKind == UnitKind::program && model_.program.main == nullptr) {
         error(unit->nameRange, "sema.noMain",
-              "program '" + unit->name + "' has no entry point; add 'extends " + unit->name +
-                  " { @[static] msg main: args:array -> int32 { ... } }'");
+              "program '" + unit->name + "' has no entry point; add 'msg main: args:array -> int32 { ... }'");
     }
 }
 
@@ -248,8 +247,17 @@ void Analyzer::collect(const Unit* unit)
         case NodeKind::recordDecl:
         case NodeKind::classDecl:
         case NodeKind::error:
-        case NodeKind::messageDecl:
             break;
+        case NodeKind::messageDecl: {
+            auto decl = static_cast<const MessageDecl*>(item);
+            if (!space_.empty()) {
+                error(decl->selectorRange, "sema.invalidNamespace",
+                      "'" + decl->selector + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
+                break;
+            }
+            declareMessage(decl);
+            break;
+        }
         case NodeKind::extendsDecl: {
             auto decl = static_cast<const ExtendsDecl*>(item);
             auto target = nodeCast<TypeName>(decl->target);
@@ -1563,10 +1571,6 @@ void Analyzer::declareMessage(const MessageDecl* decl)
         return;
     }
     warnIfFailedSelector(decl);
-    if (!hasAttribute(decl, "static") && !isExtern && !platformHook) {
-        error(decl->selectorRange, "sema.programMessageNotStatic",
-              "messages on the program are class-side; mark '" + decl->selector + "' with @[static]");
-    }
     if (decl->body == nullptr && !importing() && !isExtern) {
         error(decl->selectorRange, "sema.missingBody",
               "'" + decl->selector + "' needs a body; only protocols and C functions (@[extern: \"C\"]) declare messages without one");
@@ -1580,7 +1584,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "static", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");

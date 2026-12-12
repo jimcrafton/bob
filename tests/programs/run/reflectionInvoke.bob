@@ -27,64 +27,62 @@ program reflectionInvoke, 0.1.0
         public { kind: Class; }
     }
 
-    extends reflectionInvoke {
-        @[static] msg main: args:array reflector: r:Reflector -> int32 {
-            rect: Rect;
-            q: Square;
+    msg main: args:array reflector: r:Reflector -> int32 {
+        rect: Rect;
+        q: Square;
 
-            # perform: through the class object, checked against the stored signature.
-            a: int64 := Rect class perform: "area" on: rect;
-            check that: a = 6;
-            k: Class := q class;
-            b: int64 := k perform: "area" on: q;
-            check that: b = 4;
-            # The object's own class decides which implementation runs.
-            c: int64 := Rect class perform: "area" on: q;
-            check that: c = 4;
+        # perform: through the class object, checked against the stored signature.
+        a: int64 := Rect class perform: "area" on: rect;
+        check that: a = 6;
+        k: Class := q class;
+        b: int64 := k perform: "area" on: q;
+        check that: b = 4;
+        # The object's own class decides which implementation runs.
+        c: int64 := Rect class perform: "area" on: q;
+        check that: c = 4;
 
-            # Arguments take their types from the expressions (or, on a named class, from the message).
-            dynamic: Class := rect class;
-            scaled: int64 := dynamic perform: "scale:" on: rect with: 2i64;
-            check that: scaled = 24 and rect w = 4;
-            dynamic perform: "rename:" on: rect with: "renamed";
-            check that: rect label = "renamed";
-            text: string := dynamic perform: "describe:with:prefix:" on: rect with: 7i64 with: 8 with: "n=";
-            check that: text = "n=78";
-            statically := Rect class perform: "scale:" on: rect with: 1;
-            check that: statically = 24;
+        # Arguments take their types from the expressions (or, on a named class, from the message).
+        dynamic: Class := rect class;
+        scaled: int64 := dynamic perform: "scale:" on: rect with: 2i64;
+        check that: scaled = 24 and rect w = 4;
+        dynamic perform: "rename:" on: rect with: "renamed";
+        check that: rect label = "renamed";
+        text: string := dynamic perform: "describe:with:prefix:" on: rect with: 7i64 with: 8 with: "n=";
+        check that: text = "n=78";
+        statically := Rect class perform: "scale:" on: rect with: 1;
+        check that: statically = 24;
 
-            # set:of:to: writes a public field.
-            dynamic set: "w" of: rect to: 10i64;
-            check that: rect w = 10;
-            Rect class set: "h" of: rect to: 7;
-            check that: rect h = 7;
-            dynamic set: "label" of: rect to: "set";
-            check that: rect label = "set";
+        # set:of:to: writes a public field.
+        dynamic set: "w" of: rect to: 10i64;
+        check that: rect w = 10;
+        Rect class set: "h" of: rect to: 7;
+        check that: rect h = 7;
+        dynamic set: "label" of: rect to: "set";
+        check that: rect label = "set";
 
-            # new: a default-constructed object of the class, typed by context.
-            made: Rect := Rect class new;
-            check that: made area = 6;
-            s: Shape := k new;
-            check that: s area = 4 and s class = Square class;
+        # new: a default-constructed object of the class, typed by context.
+        made: Rect := Rect class new;
+        check that: made area = 6;
+        s: Shape := k new;
+        check that: s area = 4 and s class = Square class;
 
-            # Class named: by qualified name, or a bare name only one class has.
-            check that: ((Class named: "reflectionInvoke.Square") ifNil: { false } ifNotNil: { [f] f = Square class });
-            check that: ((Class named: "Rect") ifNil: { false } ifNotNil: { [f] f = Rect class });
-            check that: (Class named: "Nope") = nil;
-            check that: (Class named: "Plain") = nil;
-            check that: q class qualifiedName = "reflectionInvoke.Square";
-            check that: Plain class qualifiedName = "reflectionInvoke.Plain";
+        # Class named: by qualified name, or a bare name only one class has.
+        check that: ((Class named: "reflectionInvoke.Square") ifNil: { false } ifNotNil: { [f] f = Square class });
+        check that: ((Class named: "Rect") ifNil: { false } ifNotNil: { [f] f = Rect class });
+        check that: (Class named: "Nope") = nil;
+        check that: (Class named: "Plain") = nil;
+        check that: q class qualifiedName = "reflectionInvoke.Square";
+        check that: Plain class qualifiedName = "reflectionInvoke.Plain";
 
-            # A name read at runtime, all the way to a new object and a call.
-            name := "reflectionInvoke." + "Rect";
-            area: int64 := 0;
-            (Class named: name) ifNotNil: { [found]
-                shape: Shape := found new;
-                area := found perform: "area" on: shape;
-            };
-            check that: area = 6;
+        # A name read at runtime, all the way to a new object and a call.
+        name := "reflectionInvoke." + "Rect";
+        area: int64 := 0;
+        (Class named: name) ifNotNil: { [found]
+            shape: Shape := found new;
+            area := found perform: "area" on: shape;
+        };
+        check that: area = 6;
 
-            return 0;
-        }
+        return 0;
     }
 }

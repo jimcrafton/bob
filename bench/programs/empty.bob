@@ -1,9 +1,7 @@
 # bench: process start and exit, the baseline every other row includes
 program empty, 1.0.0
 {
-    extends empty {
-        @[static] msg main: args:array -> int32 {
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        return 0;
     }
 }

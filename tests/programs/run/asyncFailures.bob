@@ -32,146 +32,144 @@ program asyncFailures, 0.1.0
         }
     }
 
-    extends asyncFailures {
-        @[static, async] msg digit: n:int32 -> int32 {
-            if n < 0 {
-                fail ParseError empty;
-            }
-            if n > 9 {
-                fail ParseError tooBig;
-            }
-            return n;
+    @[async] msg digit: n:int32 -> int32 {
+        if n < 0 {
+            fail ParseError empty;
         }
-
-        # A heap string error, so each wait's copy is reference counted.
-        @[static, async] msg greet: name:string -> string {
-            if name = "" {
-                fail "nobody to greet, the name was empty";
-            }
-            return "hello " + name;
+        if n > 9 {
+            fail ParseError tooBig;
         }
+        return n;
+    }
 
-        @[static, async] msg validate: n:int32 {
-            if n < 0 {
-                fail n;
-            }
+    # A heap string error, so each wait's copy is reference counted.
+    @[async] msg greet: name:string -> string {
+        if name = "" {
+            fail "nobody to greet, the name was empty";
         }
+        return "hello " + name;
+    }
 
-        # A wait's failure goes to the error section like any failing send.
-        @[static] msg sumOf: a:int32 with: b:int32 -> int32 {
-            x := self digit: a;
-            y := self digit: b;
-            return x wait + y wait;
+    @[async] msg validate: n:int32 {
+        if n < 0 {
+            fail n;
+        }
+    }
 
-            error { [e]
-                case e of {
-                    ParseError empty: { return -1; }
-                    ParseError tooBig: { return -2; }
-                }
+    # A wait's failure goes to the error section like any failing send.
+    msg sumOf: a:int32 with: b:int32 -> int32 {
+        x := self digit: a;
+        y := self digit: b;
+        return x wait + y wait;
+
+        error { [e]
+            case e of {
+                ParseError empty: { return -1; }
+                ParseError tooBig: { return -2; }
             }
         }
+    }
 
-        # When the first wait fails, the second task is never waited on: the section returns
-        # at once and the task runs on, orphaned, released with its Task when it ends. (Tasks
-        # aren't cancelled.) `gate` holds it until the caller has moved on, so waiting on it
-        # here would block forever; `finished` tells the caller it has ended.
-        @[static] msg orphan: gate:Semaphore finished:Semaphore -> int32 {
-            x := self digit: -1;
-            y := {
-                gate acquire;
-                finished release;
-                "made after the caller left"
-            } start;
-            return x wait + (y wait bytes count) asInt32;
+    # When the first wait fails, the second task is never waited on: the section returns
+    # at once and the task runs on, orphaned, released with its Task when it ends. (Tasks
+    # aren't cancelled.) `gate` holds it until the caller has moved on, so waiting on it
+    # here would block forever; `finished` tells the caller it has ended.
+    msg orphan: gate:Semaphore finished:Semaphore -> int32 {
+        x := self digit: -1;
+        y := {
+            gate acquire;
+            finished release;
+            "made after the caller left"
+        } start;
+        return x wait + (y wait bytes count) asInt32;
 
-            error { [e] return -1; }
+        error { [e] return -1; }
+    }
+
+    # Passes the failure on: this message fails in turn.
+    msg strict: n:int32 -> int32 {
+        return (self digit: n) wait;
+
+        error { [e] fail e; }
+    }
+
+    msg main: args:array -> int32 {
+        # Success: the failing task answers its result.
+        check that: ((self digit: 7) wait ifFailed: { -1 }) = 7;
+
+        # Failure: the handler stands in.
+        t := self digit: 12;
+        check that: (t wait ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
+        # Each wait gets the error again.
+        check that: (t wait ifFailed: { -5 }) = -5;
+        check that: t isDone;
+
+        # wait: answers an optional; a failure takes the handler's value.
+        w := (self digit: -1) wait: 10 seconds ifFailed: { [e] nil };
+        check that: w = nil;
+        ok := (self digit: 3) wait: 10 seconds ifFailed: { nil };
+        check that: ok <> nil;
+
+        # wait:ifTimedOut: with a handler.
+        r := (self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed: { [e] 9 };
+        check that: r = 9;
+
+        # String errors.
+        g := self greet: "";
+        message := g wait ifFailed: { [e] e };
+        check that: message = "nobody to greet, the name was empty";
+        check that: (g wait ifFailed: { [e] "again: " + e }) = "again: " + message;
+        check that: ((self greet: "bob") wait ifFailed: { [e] e }) = "hello bob";
+
+        # A task with no result.
+        v := self validate: -4;
+        code: int32 := 0;
+        v wait ifFailed: { [e] code := e; };
+        check that: code = -4;
+        (self validate: 4) wait ifFailed: { code := 1; };
+        check that: code = -4;
+
+        # Error sections, and passing a failure on.
+        check that: (self sumOf: 1 with: 2) = 3;
+        check that: (self sumOf: -1 with: 2) = -1;
+        check that: (self sumOf: 1 with: 20) = -2;
+        check that: ((self strict: 30) ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
+
+        # A record error from an extension message on a value.
+        p := Where line: 0 column: 4;
+        check that: (p checked wait ifFailed: { [e] e.column }) = 4;
+        check that: ((Where line: 2 column: 3) checked wait ifFailed: { [e] -1 }) = 203;
+
+        # A shareable object's queued message.
+        account: Account;
+        account deposit: 50;
+        first := account withdraw: 20;
+        second := account withdraw: 100;
+        check that: (first wait ifFailed: { -1 }) = 30;
+        reason := "";
+        check that: (second wait ifFailed: { [e]
+            reason := e;
+            -1
+        }) = -1;
+        check that: reason = "insufficient funds for this withdrawal";
+
+        gate := Semaphore count: 0;
+        finished := Semaphore count: 0;
+        check that: (self orphan: gate finished: finished) = -1 because: "the section didn't wait for the orphaned task";
+        gate release;
+        finished acquire;
+
+        # Stored and never waited on: its error is released with the task.
+        many: array of: [Task of: int32 fails: ParseError];
+        for i in 1 to: 6 {
+            many add: (self digit: i * 3);
         }
-
-        # Passes the failure on: this message fails in turn.
-        @[static] msg strict: n:int32 -> int32 {
-            return (self digit: n) wait;
-
-            error { [e] fail e; }
+        total: int32 := 0;
+        for job in many {
+            total := total + (job wait ifFailed: { 0 });
         }
-
-        @[static] msg main: args:array -> int32 {
-            # Success: the failing task answers its result.
-            check that: ((self digit: 7) wait ifFailed: { -1 }) = 7;
-
-            # Failure: the handler stands in.
-            t := self digit: 12;
-            check that: (t wait ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
-            # Each wait gets the error again.
-            check that: (t wait ifFailed: { -5 }) = -5;
-            check that: t isDone;
-
-            # wait: answers an optional; a failure takes the handler's value.
-            w := (self digit: -1) wait: 10 seconds ifFailed: { [e] nil };
-            check that: w = nil;
-            ok := (self digit: 3) wait: 10 seconds ifFailed: { nil };
-            check that: ok <> nil;
-
-            # wait:ifTimedOut: with a handler.
-            r := (self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed: { [e] 9 };
-            check that: r = 9;
-
-            # String errors.
-            g := self greet: "";
-            message := g wait ifFailed: { [e] e };
-            check that: message = "nobody to greet, the name was empty";
-            check that: (g wait ifFailed: { [e] "again: " + e }) = "again: " + message;
-            check that: ((self greet: "bob") wait ifFailed: { [e] e }) = "hello bob";
-
-            # A task with no result.
-            v := self validate: -4;
-            code: int32 := 0;
-            v wait ifFailed: { [e] code := e; };
-            check that: code = -4;
-            (self validate: 4) wait ifFailed: { code := 1; };
-            check that: code = -4;
-
-            # Error sections, and passing a failure on.
-            check that: (self sumOf: 1 with: 2) = 3;
-            check that: (self sumOf: -1 with: 2) = -1;
-            check that: (self sumOf: 1 with: 20) = -2;
-            check that: ((self strict: 30) ifFailed: { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
-
-            # A record error from an extension message on a value.
-            p := Where line: 0 column: 4;
-            check that: (p checked wait ifFailed: { [e] e.column }) = 4;
-            check that: ((Where line: 2 column: 3) checked wait ifFailed: { [e] -1 }) = 203;
-
-            # A shareable object's queued message.
-            account: Account;
-            account deposit: 50;
-            first := account withdraw: 20;
-            second := account withdraw: 100;
-            check that: (first wait ifFailed: { -1 }) = 30;
-            reason := "";
-            check that: (second wait ifFailed: { [e]
-                reason := e;
-                -1
-            }) = -1;
-            check that: reason = "insufficient funds for this withdrawal";
-
-            gate := Semaphore count: 0;
-            finished := Semaphore count: 0;
-            check that: (self orphan: gate finished: finished) = -1 because: "the section didn't wait for the orphaned task";
-            gate release;
-            finished acquire;
-
-            # Stored and never waited on: its error is released with the task.
-            many: array of: [Task of: int32 fails: ParseError];
-            for i in 1 to: 6 {
-                many add: (self digit: i * 3);
-            }
-            total: int32 := 0;
-            for job in many {
-                total := total + (job wait ifFailed: { 0 });
-            }
-            check that: total = 3 + 6 + 9;
-            forgotten := self greet: "";
-            return 0;
-        }
+        check that: total = 3 + 6 + 9;
+        forgotten := self greet: "";
+        return 0;
     }
 }

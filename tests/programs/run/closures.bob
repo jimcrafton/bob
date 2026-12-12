@@ -32,84 +32,82 @@ program closures, 0.1.0
         }
     }
 
-    extends closures {
-        # `count` is captured and changed by the returned block: it lives in a box.
-        @[static] msg makeCounter -> { -> int32 } {
-            count := 0;
-            return { count := count + 1; count };
+    # `count` is captured and changed by the returned block: it lives in a box.
+    msg makeCounter -> { -> int32 } {
+        count := 0;
+        return { count := count + 1; count };
+    }
+
+    # Parameters are read-only, so the closure copies them.
+    msg adder: n:int32 -> Transform {
+        return { [x: int32] x + n };
+    }
+
+    msg twice: f:Transform -> Transform {
+        return { [x: int32] f value: (f value: x) };
+    }
+
+    msg curried: a:int32 -> { int32 -> Transform } {
+        return { [b: int32] ({ [c: int32] a + b + c }) };
+    }
+
+    msg handlers -> Handler? {
+        list: Handler?;
+        for i in 1 to: 3 {
+            x := i * 10;
+            list := Handler run: { x } next: list;
         }
+        return list;
+    }
 
-        # Parameters are read-only, so the closure copies them.
-        @[static] msg adder: n:int32 -> Transform {
-            return { [x: int32] x + n };
+    msg sum: list:Handler? -> int32 {
+        total := 0;
+        current := list;
+        while current <> nil {
+            total := total + (current run value);
+            current := current next;
         }
+        return total;
+    }
 
-        @[static] msg twice: f:Transform -> Transform {
-            return { [x: int32] f value: (f value: x) };
-        }
+    msg main: args:array -> int32 {
+        a := self makeCounter;
+        b := self makeCounter;
+        a value;
+        a value;
+        check that: a value = 3;
+        check that: b value = 1;
 
-        @[static] msg curried: a:int32 -> { int32 -> Transform } {
-            return { [b: int32] ({ [c: int32] a + b + c }) };
-        }
+        add5 := self adder: 5;
+        check that: (add5 value: 10) = 15;
+        check that: ((self twice: add5) value: 1) = 11;
+        check that: (((self curried: 1) value: 2) value: 3) = 6;
 
-        @[static] msg handlers -> Handler? {
-            list: Handler?;
-            for i in 1 to: 3 {
-                x := i * 10;
-                list := Handler run: { x } next: list;
-            }
-            return list;
-        }
+        scale := 3;
+        button := Button onPress: { [n: int32] n * scale };
+        check that: (button press: 7) = 21;
+        scale := 4;
+        check that: (button press: 7) = 28;
+        check that: button hover = -1;
+        button onHover := { scale + 100 };
+        check that: button hover = 104;
 
-        @[static] msg sum: list:Handler? -> int32 {
-            total := 0;
-            current := list;
-            while current <> nil {
-                total := total + (current run value);
-                current := current next;
-            }
-            return total;
-        }
+        # each pass of the loop declares a new `x`
+        check that: (self sum: self handlers) = 60;
 
-        @[static] msg main: args:array -> int32 {
-            a := self makeCounter;
-            b := self makeCounter;
-            a value;
-            a value;
-            check that: a value = 3;
-            check that: b value = 1;
+        account: Account;
+        deposit := account depositor;
+        deposit value: 40i64;
+        deposit value: 2i64;
+        check that: account balance = 42i64;
 
-            add5 := self adder: 5;
-            check that: (add5 value: 10) = 15;
-            check that: ((self twice: add5) value: 1) = 11;
-            check that: (((self curried: 1) value: 2) value: 3) = 6;
+        # a stack block still works as before
+        hits := 0;
+        tick := { hits := hits + 1; };
+        tick value;
+        tick value;
+        check that: hits = 2;
 
-            scale := 3;
-            button := Button onPress: { [n: int32] n * scale };
-            check that: (button press: 7) = 21;
-            scale := 4;
-            check that: (button press: 7) = 28;
-            check that: button hover = -1;
-            button onHover := { scale + 100 };
-            check that: button hover = 104;
-
-            # each pass of the loop declares a new `x`
-            check that: (self sum: self handlers) = 60;
-
-            account: Account;
-            deposit := account depositor;
-            deposit value: 40i64;
-            deposit value: 2i64;
-            check that: account balance = 42i64;
-
-            # a stack block still works as before
-            hits := 0;
-            tick := { hits := hits + 1; };
-            tick value;
-            tick value;
-            check that: hits = 2;
-
-            return 0;
-        }
+        return 0;
     }
 }

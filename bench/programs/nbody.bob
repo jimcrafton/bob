@@ -101,20 +101,18 @@ program nbody, 1.0.0
         }
     }
 
-    extends nbody {
-        # The energy to nine decimals, as the benchmarks game prints it, as a positive integer.
-        @[static] msg nanoEnergy: e:real64 -> int64 {
-            return (e negated * 1.0e9 + 0.5) asInt64;
-        }
+    # The energy to nine decimals, as the benchmarks game prints it, as a positive integer.
+    msg nanoEnergy: e:real64 -> int64 {
+        return (e negated * 1.0e9 + 0.5) asInt64;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            system: NBodySystem;
-            before := self nanoEnergy: system energy;
-            for step in 1 to: STEPS {
-                system advance: 0.01;
-            }
-            after := self nanoEnergy: system energy;
-            return ((before * 31 + after) % 1000003) asInt32;
+    msg main: args:array -> int32 {
+        system: NBodySystem;
+        before := self nanoEnergy: system energy;
+        for step in 1 to: STEPS {
+            system advance: 0.01;
         }
+        after := self nanoEnergy: system energy;
+        return ((before * 31 + after) % 1000003) asInt32;
     }
 }

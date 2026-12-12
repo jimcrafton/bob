@@ -23,42 +23,40 @@ program comShapedLeaks, 0.1.0
         msg made -> int64 { return made; }
     }
 
-    extends comShapedLeaks {
-        # Owns the two factories (steps 1 and 2); everything below borrows them.
-        @[static] msg draw: live:Live failAt:int64 -> int64 {
-            factory := live acquire: 1 failAt: failAt ifFailed: { [e] return e; };
-            defer { live release: factory; }
-            writer := live acquire: 2 failAt: failAt ifFailed: { [e] return e; };
-            defer { live release: writer; }
-            return self target: live failAt: failAt;
-        }
+    # Owns the two factories (steps 1 and 2); everything below borrows them.
+    msg draw: live:Live failAt:int64 -> int64 {
+        factory := live acquire: 1 failAt: failAt ifFailed: { [e] return e; };
+        defer { live release: factory; }
+        writer := live acquire: 2 failAt: failAt ifFailed: { [e] return e; };
+        defer { live release: writer; }
+        return self target: live failAt: failAt;
+    }
 
-        # Owns the render target (step 3).
-        @[static] msg target: live:Live failAt:int64 -> int64 {
-            target := live acquire: 3 failAt: failAt ifFailed: { [e] return e; };
-            defer { live release: target; }
-            return self paint: live failAt: failAt;
-        }
+    # Owns the render target (step 3).
+    msg target: live:Live failAt:int64 -> int64 {
+        target := live acquire: 3 failAt: failAt ifFailed: { [e] return e; };
+        defer { live release: target; }
+        return self paint: live failAt: failAt;
+    }
 
-        # Owns the brush and the text format (steps 4 and 5).
-        @[static] msg paint: live:Live failAt:int64 -> int64 {
-            ink := live acquire: 4 failAt: failAt ifFailed: { [e] return e; };
-            defer { live release: ink; }
-            format := live acquire: 5 failAt: failAt ifFailed: { [e] return e; };
-            defer { live release: format; }
-            return 0;
-        }
+    # Owns the brush and the text format (steps 4 and 5).
+    msg paint: live:Live failAt:int64 -> int64 {
+        ink := live acquire: 4 failAt: failAt ifFailed: { [e] return e; };
+        defer { live release: ink; }
+        format := live acquire: 5 failAt: failAt ifFailed: { [e] return e; };
+        defer { live release: format; }
+        return 0;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            for step in 0 to: 6 {
-                live: Live;
-                status := self draw: live failAt: step;
-                failed := step >= 1 and step <= 5;
-                check that: status = (failed ifTrue: { step } ifFalse: { 0 }) because: "the failing step is reported";
-                check that: live made = (failed ifTrue: { step - 1 } ifFalse: { 5 }) because: "acquisition stops at the failure";
-                check that: live count = 0 because: "every path released what it acquired";
-            }
-            return 0;
+    msg main: args:array -> int32 {
+        for step in 0 to: 6 {
+            live: Live;
+            status := self draw: live failAt: step;
+            failed := step >= 1 and step <= 5;
+            check that: status = (failed ifTrue: { step } ifFalse: { 0 }) because: "the failing step is reported";
+            check that: live made = (failed ifTrue: { step - 1 } ifFalse: { 5 }) because: "acquisition stops at the failure";
+            check that: live count = 0 because: "every path released what it acquired";
         }
+        return 0;
     }
 }

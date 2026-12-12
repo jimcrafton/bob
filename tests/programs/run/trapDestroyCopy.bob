@@ -9,13 +9,11 @@ program trapDestroyCopy, 0.1.0
         msg destroy { n := 0; }
     }
 
-    extends trapDestroyCopy {
-        @[static] msg duplicate: t:Thing -> Thing { return t copy; }
+    msg duplicate: t:Thing -> Thing { return t copy; }
 
-        @[static] msg main -> int32 {
-            o: Owner;
-            c := self duplicate: o;
-            return 0;
-        }
+    msg main -> int32 {
+        o: Owner;
+        c := self duplicate: o;
+        return 0;
     }
 }

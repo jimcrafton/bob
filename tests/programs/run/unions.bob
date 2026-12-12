@@ -27,58 +27,56 @@ program unions, 0.1.0
         }
     }
 
-    extends unions {
-        @[static] msg swapHalves: q:Quad -> Quad {
-            out: Quad;
-            unsafe {
-                out.parts.low := q.parts.high asUInt32;
-                out.parts.high := q.parts.low asInt32;
-            }
-            return out;
+    msg swapHalves: q:Quad -> Quad {
+        out: Quad;
+        unsafe {
+            out.parts.low := q.parts.high asUInt32;
+            out.parts.high := q.parts.low asInt32;
+        }
+        return out;
+    }
+
+    msg main: args:array -> int32 {
+        # Zeroed, written through one field, read through another.
+        q: Quad;
+        unsafe {
+            check that: q.whole = 0;
+        }
+        q.whole := 0x0000000500000007;
+        unsafe {
+            check that: q.parts.low = 7 and q.parts.high = 5;
+        }
+        # A nested field is written without unsafe: nothing is read.
+        q.parts.high := -1;
+        unsafe {
+            check that: q.whole = -4294967289;
         }
 
-        @[static] msg main: args:array -> int32 {
-            # Zeroed, written through one field, read through another.
-            q: Quad;
-            unsafe {
-                check that: q.whole = 0;
-            }
-            q.whole := 0x0000000500000007;
-            unsafe {
-                check that: q.parts.low = 7 and q.parts.high = 5;
-            }
-            # A nested field is written without unsafe: nothing is read.
-            q.parts.high := -1;
-            unsafe {
-                check that: q.whole = -4294967289;
-            }
-
-            # Created from one field, the rest zero; passed and returned by value.
-            r := self swapHalves: (Quad whole: 0x0000000200000003);
-            unsafe {
-                check that: r.parts.low = 2 and r.parts.high = 3;
-            }
-
-            b := Bits real: 1.0;
-            unsafe {
-                check that: b.integer = 0x3FF0000000000000;
-            }
-
-            w := Word value: 0x04030201;
-            unsafe {
-                check that: (w.bytes at: 0) = 1 and (w.bytes at: 3) = 4;
-            }
-
-            # Inside a record, and through a pointer.
-            h: Holder;
-            h.quad.whole := 12;
-            unsafe {
-                p := h.quad address;
-                p.parts.high := 1;
-                check that: h.quad.whole = 4294967308;
-                check that: p.parts.low = 12;
-            }
-            return 0;
+        # Created from one field, the rest zero; passed and returned by value.
+        r := self swapHalves: (Quad whole: 0x0000000200000003);
+        unsafe {
+            check that: r.parts.low = 2 and r.parts.high = 3;
         }
+
+        b := Bits real: 1.0;
+        unsafe {
+            check that: b.integer = 0x3FF0000000000000;
+        }
+
+        w := Word value: 0x04030201;
+        unsafe {
+            check that: (w.bytes at: 0) = 1 and (w.bytes at: 3) = 4;
+        }
+
+        # Inside a record, and through a pointer.
+        h: Holder;
+        h.quad.whole := 12;
+        unsafe {
+            p := h.quad address;
+            p.parts.high := 1;
+            check that: h.quad.whole = 4294967308;
+            check that: p.parts.low = 12;
+        }
+        return 0;
     }
 }

@@ -145,6 +145,60 @@ TEST(Parser, OldUnsafeAttributeIsAMigrationErrorWithAFix)
     EXPECT_NE(dump.find("Group unsafe=true"), std::string::npos) << dump;
 }
 
+TEST(Parser, UnitLevelMessages)
+{
+    auto parsed = parse("program p, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n    @[noalloc] unsafe msg go { }\n"
+                        "    msg main -> int32 { return 0; }\n}\n");
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 3u);
+    EXPECT_EQ(items[1]->kind, bob::ast::NodeKind::messageDecl);
+    EXPECT_EQ(items[2]->kind, bob::ast::NodeKind::messageDecl);
+}
+
+// D6: the `extends <unit>` wrapper and `@[static]` on the unit's messages are migration errors;
+// the fix-its remove them and move the wrapper's lines out.
+TEST(Parser, OldUnitWrapperIsAMigrationErrorWithAFix)
+{
+    const std::string source = "program tool, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n"
+                               "    extends tool {\n"
+                               "        # helpers\n"
+                               "        @[static, noalloc] msg twice: n:int32 -> int32 { return n * 2; }\n"
+                               "        @[static]\n"
+                               "        msg main: args:array -> int32 {\n"
+                               "            return self twice: 0;\n"
+                               "        }\n"
+                               "    }\n"
+                               "    @[static] msg extra { }\n"
+                               "    extends string { @[static] msg dashes -> string { return \"--\"; } }\n"
+                               "}\n";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t wrappers = 0;
+    size_t statics = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        wrappers += diagnostic.code == "parse.unitExtends" ? 1 : 0;
+        statics += diagnostic.code == "parse.unitMessageStatic" ? 1 : 0;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(wrappers, 1u) << parsed->diagnosticsText();
+    EXPECT_EQ(statics, 3u) << parsed->diagnosticsText();
+    const std::string fixed = bob::lint::applyEdits(source, edits);
+    EXPECT_EQ(fixed, "program tool, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n"
+                     "    # helpers\n"
+                     "    @[noalloc] msg twice: n:int32 -> int32 { return n * 2; }\n"
+                     "    msg main: args:array -> int32 {\n"
+                     "        return self twice: 0;\n"
+                     "    }\n"
+                     "    msg extra { }\n"
+                     "    extends string { @[static] msg dashes -> string { return \"--\"; } }\n"
+                     "}\n");
+    auto again = parse(fixed);
+    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << again->diagnosticsText();
+}
+
 TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
 {
     struct Case {

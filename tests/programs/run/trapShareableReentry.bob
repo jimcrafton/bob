@@ -13,12 +13,10 @@ program trapShareableReentry, 0.1.0
         msg push: ledger:Ledger { ledger add: 1; }
     }
 
-    extends trapShareableReentry {
-        @[static] msg main: args:array -> int32 {
-            ledger: Ledger;
-            feed: Feed;
-            ledger refresh: feed;
-            return 0;
-        }
+    msg main: args:array -> int32 {
+        ledger: Ledger;
+        feed: Feed;
+        ledger refresh: feed;
+        return 0;
     }
 }

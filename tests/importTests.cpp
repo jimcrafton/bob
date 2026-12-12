@@ -246,24 +246,24 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     std::string output;
     ASSERT_EQ(build("win32.bob", output), 0) << output << result.moduleSource;
     EXPECT_TRUE(llvm::sys::fs::exists(path("user32.lib")));
-    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array -> int32 {\n"
-                        "            unsafe {\n"
-                        "                width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
-                        "                process := Kernel32 GetCurrentProcessId;\n"
-                        "                ticks := Kernel32 GetTickCount64;\n"
-                        "                module := Kernel32 GetModuleHandleW: nil;\n"
-                        "                text := \"h\\u{E9}llo \\u{1F642}\";\n"
-                        "                stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
-                        "                buffer: array of: uint16 by: [0 to: 63];\n"
-                        "                units: pointer to: uint16 := (buffer address) asPointer;\n"
-                        "                n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
-                        "                back := string fromUtf16: units count: n;\n"
-                        "                same := stored <> 0 and n = text utf16Count and back = text;\n"
-                        "                frequency: LARGE_INTEGER;\n"
-                        "                counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
-                        "                same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
-                        "                return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
-                        "            }\n        }\n    }\n}\n");
+    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    msg main: args:array -> int32 {\n"
+                        "        unsafe {\n"
+                        "            width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
+                        "            process := Kernel32 GetCurrentProcessId;\n"
+                        "            ticks := Kernel32 GetTickCount64;\n"
+                        "            module := Kernel32 GetModuleHandleW: nil;\n"
+                        "            text := \"h\\u{E9}llo \\u{1F642}\";\n"
+                        "            stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
+                        "            buffer: array of: uint16 by: [0 to: 63];\n"
+                        "            units: pointer to: uint16 := (buffer address) asPointer;\n"
+                        "            n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
+                        "            back := string fromUtf16: units count: n;\n"
+                        "            same := stored <> 0 and n = text utf16Count and back = text;\n"
+                        "            frequency: LARGE_INTEGER;\n"
+                        "            counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
+                        "            same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
+                        "            return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        }\n    }\n}\n");
     ASSERT_EQ(build("caller.bob", output), 0) << output;
     std::string exe = path("caller.exe");
     llvm::StringRef runArgs[] = {exe};

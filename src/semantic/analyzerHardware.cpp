@@ -510,8 +510,7 @@ void Analyzer::checkFreestandingEntry(const Unit* unit)
         }
     }
     error(unit->nameRange, "sema.noEntry",
-          "freestanding program '" + unit->name + "' has no entry point '" + entry + "'; export it: 'extends " + unit->name +
-              " { @[extern: \"C\"] msg " + entry + ": … { … } }'");
+          "freestanding program '" + unit->name + "' has no entry point '" + entry + "'; export it: '@[extern: \"C\"] msg " + entry + ": … { … }'");
 }
 
 const Type* Analyzer::cpuidResultType()

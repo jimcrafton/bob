@@ -58,11 +58,11 @@ check(str(parser.message("strict:").failure) == "Problem", "strict: converts it 
 check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is a failureHandler send")
 
 # Diagnostics come with stable codes and positions.
-bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array -> int32 { return "x"; } } }')
+bad = bob.analyze_source('program p, 1.0.0 { msg main: args:array -> int32 { return "x"; } }')
 check(not bad.ok and bad.diagnostics[0].code == "sema.typeMismatch" and bad.diagnostics[0].line == 1, "a type error")
 
 # A fix-it: the old setter form `b n: 1` becomes `b n := 1` (phase 15).
-old = 'program p, 1.0.0 { class B { public { n: int64; } } extends p { @[static] msg main: args:array -> int32 { b: B; b n: 1; return 0; } } }'
+old = 'program p, 1.0.0 { class B { public { n: int64; } } msg main: args:array -> int32 { b: B; b n: 1; return 0; } }'
 fixes = bob.analyze_source(old).diagnostics[0].fix_its
 check(len(fixes) == 1 and old[fixes[0][0]:fixes[0][1]] == "n:" and fixes[0][2] == "n :=", "a setter fix-it: " + repr(fixes))
 
@@ -78,13 +78,13 @@ check(len(main) == 1 and main[0].may_allocate and main[0].allocation_reason.star
 
 # A payload enum (phase 13): its payload members and their types.
 tokens = bob.analyze_source('program p, 1.0.0 { enum Token { number: int64; open; } '
-                            'extends p { @[static] msg main: args:array -> int32 { t := Token number: 1; return 0; } } }')
+                            'msg main: args:array -> int32 { t := Token number: 1; return 0; } }')
 token = tokens.enums[0] if tokens.ok else None
 check(token is not None and token.has_payloads and token.members == ["number", "open"], "a payload enum's members")
 check(token is not None and [(p.name, p.type.name) for p in token.payloads] == [("number", "int64")], "a payload enum's payloads")
 
 pairs = bob.analyze_source('program p, 1.0.0 { class K { msg pair -> [count: int32, name: string] { return [count: 1, name: "a"]; } } '
-                           'extends p { @[static] msg main: args:array -> int32 { return 0; } } }')
+                           'msg main: args:array -> int32 { return 0; } }')
 pair = pairs.classes[0].messages[0].result if pairs.ok else None
 check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32, name: string]", "a tuple result's kind and name")
 check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
@@ -94,7 +94,7 @@ check(pair is not None and [(label, t.name) for label, t in pair.elements] == [(
 cleanup = bob.analyze_source('program p, 1.0.0 { class Log { public { text: string; } msg add: s:string { text := text + s; } } '
                              'class Base { public { log: Log; } msg init { log add: "i"; } msg destroy { log add: "d"; } } '
                              'class Leaf inherits Base { msg destroy { log add: "l"; } } class Plain { } '
-                             'extends p { @[static] msg main: args:array -> int32 { return 0; } } }')
+                             'msg main: args:array -> int32 { return 0; } }')
 base = cleanup.class_named("Base") if cleanup.ok else None
 leaf = cleanup.class_named("Leaf") if cleanup.ok else None
 plain = cleanup.class_named("Plain") if cleanup.ok else None

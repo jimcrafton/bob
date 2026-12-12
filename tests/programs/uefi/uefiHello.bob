@@ -65,43 +65,41 @@ program uefiHello, 0.1.0
         }
     }
 
-    extends uefiHello {
-        @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
-            reserved := false;
-            unsafe {
-                base: uint64 := heapBase;
-                table.bootServices ifNotNil: { [boot]
-                    boot.allocatePages ifNotNil: { [allocate]
-                        # AllocateAddress (2) of EfiLoaderData (2).
-                        reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
-                    };
+    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
+        reserved := false;
+        unsafe {
+            base: uint64 := heapBase;
+            table.bootServices ifNotNil: { [boot]
+                boot.allocatePages ifNotNil: { [allocate]
+                    # AllocateAddress (2) of EfiLoaderData (2).
+                    reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
                 };
-                if reserved {
-                    next: pointer to: uint64 := heapBase asPointer;
-                    next contents := heapBase + 4096;
-                }
+            };
+            if reserved {
+                next: pointer to: uint64 := heapBase asPointer;
+                next contents := heapBase + 4096;
             }
-            if reserved not {
-                Serial send: "no heap\n";
-                return 1;
-            }
-
-            Serial send: "hello from bob, " + 42 printString + "\n";
-            items := [0];
-            for i in 1 to: 2000 {
-                items add: i;
-            }
-            total := 0;
-            for item in items {
-                total := total + item;
-            }
-            Serial send: "sum " + total printString + " of " + items count printString + "\n";
-
-            # Index out of range: the runtime writes its message through `write:`, then calls `halt: 8`.
-            if (items at: 5000) = 0 {
-                return 2;
-            }
-            return 3;
         }
+        if reserved not {
+            Serial send: "no heap\n";
+            return 1;
+        }
+
+        Serial send: "hello from bob, " + 42 printString + "\n";
+        items := [0];
+        for i in 1 to: 2000 {
+            items add: i;
+        }
+        total := 0;
+        for item in items {
+            total := total + item;
+        }
+        Serial send: "sum " + total printString + " of " + items count printString + "\n";
+
+        # Index out of range: the runtime writes its message through `write:`, then calls `halt: 8`.
+        if (items at: 5000) = 0 {
+            return 2;
+        }
+        return 3;
     }
 }

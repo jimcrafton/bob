@@ -41,7 +41,7 @@ A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 
 ## Items (unit and namespace level)
 ```
-item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | statement )
+item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | message | statement )
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName] ['implements' typeName {',' typeName}]
               '{' {classMember} '}'
@@ -56,7 +56,13 @@ declName    = identifier [':' type] | keywordSelector type      # `PciClass : ui
 field       = [attributes] keywordPart type [':=' expression] ';'
 keywordPart = keywordSelector | identifier ':'
 ```
-`msg` at unit or namespace level is parsed (for recovery) and reported as `parse.messageOutsideClass`.
+A `msg` at unit level is the unit's own message (design §3.6, D6), a `MessageDecl` in the unit's (or its section's) items. In a namespace it parses the same way and the analyzer rejects it (`sema.invalidNamespace`). In a fragment (no header) it's `parse.messageOutsideClass`.
+
+## Unit messages: the old spellings
+The unit's messages used to sit in `extends <unit> { … }`, each marked `@[static]`. Both are migration errors with fix-its, and the tree is built as before (an `ExtendsDecl`, the message without the attribute):
+- `extends X { … }` where `X` is the unit's own name (and no `implements`) is `parse.unitExtends`, on the name. The fix-its remove the `extends X {` line and the closing `}` line (only the tokens, if something else shares the line) and move each line between out by the wrapper's indentation (4 spaces when the members are indented 4 more than `extends`), leaving lines inside a multi-line token alone.
+- `@[static]` with no value, on a message at unit level or in that wrapper, is `parse.unitMessageStatic`. The fix-it removes it with its comma, or the whole group and the whitespace after it (newlines too, so `msg` moves up to where the group began).
+`@[static]` on a class's or another type's messages is unchanged.
 
 ## Messages
 ```
@@ -186,7 +192,7 @@ attribute   = name [':' binaryExpr] | name '.' … keywordSelector binaryExpr   
 Attributes attach to the unit, items, class members, fields, statements (including groups), and parenthesised expressions.
 
 ## `unsafe`
-`unsafe` is a contextual keyword (design §6.4 item 6, D5): only directly before `msg`, `{` (at the start of a statement) or `(` in an expression, after any attributes (`@[static] unsafe msg`, `@[overflow: wrap] unsafe (a + b)`). Anywhere else it's an ordinary identifier, so a variable, selector or unit may be called `unsafe`. It sets `unsafe` on the `MessageDecl`, `StatementGroup` or `AttributedExpr` (an `AttributedExpr` may have no attributes). `unsafe { … }` followed by a message on the same line is `parse.unsafeBlockValue`: it's a statement, not a block value.
+`unsafe` is a contextual keyword (design §6.4 item 6, D5): only directly before `msg`, `{` (at the start of a statement) or `(` in an expression, after any attributes (`@[noalloc] unsafe msg`, `@[overflow: wrap] unsafe (a + b)`). Anywhere else it's an ordinary identifier, so a variable, selector or unit may be called `unsafe`. It sets `unsafe` on the `MessageDecl`, `StatementGroup` or `AttributedExpr` (an `AttributedExpr` may have no attributes). `unsafe { … }` followed by a message on the same line is `parse.unsafeBlockValue`: it's a statement, not a block value.
 
 The old attribute `@[unsafe]` (with no value) is `parse.unsafeAttribute`. The parser drops it from the attribute list, sets the flag as the keyword would, and attaches fix-its: a lone `@[unsafe]` directly before the construct becomes `unsafe`; otherwise `unsafe` (with its comma, or the whole `@[unsafe]` group and the spaces after it) is removed and `unsafe ` inserted before `msg`, `{` or `(`. Before anything else there's no fix-it.
 

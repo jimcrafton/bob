@@ -42,42 +42,40 @@ program construction, 0.1.0
         msg historyCount -> int64 { return history count; }
     }
 
-    extends construction {
-        @[static] msg main: args:array -> int32 {
-            log: Log;
-            b := Base log: log;
-            check that: b size = 5 and b doubled = 10 and log steps = 1;
-            big := Base log: log size: 21;
-            check that: big doubled = 42;
+    msg main: args:array -> int32 {
+        log: Log;
+        b := Base log: log;
+        check that: b size = 5 and b doubled = 10 and log steps = 1;
+        big := Base log: log size: 21;
+        check that: big doubled = 42;
 
-            # superclass init runs first, then the subclass's
-            trace: Log;
-            d := Derived log: trace size: 1 extra: 9;
-            check that: trace steps = 12 and d doubled = 2 and d extra = 9;
+        # superclass init runs first, then the subclass's
+        trace: Log;
+        d := Derived log: trace size: 1 extra: 9;
+        check that: trace steps = 12 and d doubled = 2 and d extra = 9;
 
-            # default-constructed fields and locals
-            a: Account;
-            check that: a owner name = "nobody" and a balance = 100;
-            ann := Person name: "ann";
-            rich := Account owner: ann balance: 5000;
-            check that: rich owner = ann and rich owner name = "ann";
-            w: Wallet;
-            check that: w account balance = 100 and w historyCount = 2;
+        # default-constructed fields and locals
+        a: Account;
+        check that: a owner name = "nobody" and a balance = 100;
+        ann := Person name: "ann";
+        rich := Account owner: ann balance: 5000;
+        check that: rich owner = ann and rich owner name = "ann";
+        w: Wallet;
+        check that: w account balance = 100 and w historyCount = 2;
 
-            # copy: same class (even through a superclass type), fields shared, init runs again
-            base: Base := d;
-            copied := base copy;
-            check that: trace steps = 1212 and copied size = 1 and copied doubled = 2;
-            check that: copied <> base and copied log = trace;
-            other := ann copy;
-            other name := "bob";
-            check that: ann name = "ann" and other name = "bob";
+        # copy: same class (even through a superclass type), fields shared, init runs again
+        base: Base := d;
+        copied := base copy;
+        check that: trace steps = 1212 and copied size = 1 and copied doubled = 2;
+        check that: copied <> base and copied log = trace;
+        other := ann copy;
+        other name := "bob";
+        check that: ann name = "ann" and other name = "bob";
 
-            for i in 1 to: 100 {
-                temp := Account owner: (Person name: i printString);
-                check that: temp owner name = i printString;
-            }
-            return 0;
+        for i in 1 to: 100 {
+            temp := Account owner: (Person name: i printString);
+            check that: temp owner name = i printString;
         }
+        return 0;
     }
 }
