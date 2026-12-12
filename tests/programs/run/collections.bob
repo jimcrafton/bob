@@ -9,7 +9,7 @@ program collections, 0.1.0
 
     class Inventory {
         private { items: array; }
-        msg add: p:Part { items add: p; }
+        msg add: (p: Part) { items add: p; }
         msg totalWeight -> int32 {
             total := 0;
             for p in items {
@@ -19,7 +19,7 @@ program collections, 0.1.0
         }
     }
 
-    msg sum: nums:[array of: int32] -> int32 {
+    msg sum: (nums: array of: int32) -> int32 {
         total := 0;
         nums do: { [n] total := total + n; };
         return total;
@@ -32,7 +32,7 @@ program collections, 0.1.0
         return n;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a := [1, 2, 3];
         check that: a count = 3 and (a at: 0) = 1 and a last = 3;
         a add: 4;

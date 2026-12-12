@@ -9,7 +9,7 @@ program weakRefs, 0.1.0
             @[weak] parent: TreeNode?;
             children: array of: TreeNode;
         }
-        msg add: child:TreeNode {
+        msg add: (child: TreeNode) {
             child parent := self;
             children add: child;
         }
@@ -56,7 +56,7 @@ program weakRefs, 0.1.0
         msg ownerName -> string { return owner name; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         root := TreeNode name: "root";
         leaf := TreeNode name: "leaf";
         root add: leaf;

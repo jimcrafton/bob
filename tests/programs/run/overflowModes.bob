@@ -1,15 +1,15 @@
 # expect-exit: 0
 program overflowModes, 0.1.0
 {
-    @[overflow: wrap] msg wrapped: x:int8 -> int8 {
+    @[overflow: wrap] msg wrapped: (x: int8) -> int8 {
         return x + 1;
     }
 
-    @[overflow: saturate] msg saturated: x:int8 -> int8 {
+    @[overflow: saturate] msg saturated: (x: int8) -> int8 {
         return x * 2;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         failures := 0;
         if (self wrapped: 127) = -128 {
         } else {

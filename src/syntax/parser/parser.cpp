@@ -916,7 +916,9 @@ Node* Parser::parseMessage(bool unsafe)
     MessageDecl* decl = make<MessageDecl>(begin);
     decl->unsafe = unsafe;
     std::vector<std::string> names;
-    auto addParam = [&](std::string label, SourceRange labelRange, std::string name, SourceRange nameRange, uint32_t paramBegin) {
+    std::vector<FixIt> oldParts;
+    SourceRange firstOld;
+    auto addParam = [&](std::string label, SourceRange labelRange, std::string name, SourceRange nameRange, uint32_t paramBegin, Node* type) {
         if (std::find(names.begin(), names.end(), name) != names.end()) {
             diagnostics_.error(nameRange, "parse.duplicateParameter", "duplicate parameter name '" + name + "'");
         }
@@ -926,9 +928,51 @@ Node* Parser::parseMessage(bool unsafe)
         param->labelRange = labelRange;
         param->name = std::move(name);
         param->nameRange = nameRange;
-        param->type = parseType(false);
+        param->type = type;
         param->range = rangeFrom(paramBegin);
         decl->params.push_back(param);
+    };
+    // `label: (name: Type)`, or `label: (Type)` when the name is the label (design §3.6, D7).
+    auto parseBinding = [&](const std::string& label, SourceRange labelRange, uint32_t paramBegin) {
+        advance();
+        std::string name = label;
+        SourceRange nameRange = labelRange;
+        if (atKeywordPart()) {
+            name = takeKeywordPart(&nameRange);
+        }
+        else if (label.empty()) {
+            failExpected("a parameter name, as in '(other: Point)'");
+        }
+        Node* type = parseType(true);
+        expect(TokenKind::rightParen, "')' to close the parameter, as in '(name: Type)'");
+        addParam(label, labelRange, name, nameRange, paramBegin, type);
+    };
+    // The pre-phase-19 `name:Type` forms: parsed as before, reported once per message with
+    // fix-its that write each part the new way (brackets that only grouped the type go).
+    auto parseOldBinding = [&](const std::string& label, SourceRange labelRange, uint32_t paramBegin, bool named) {
+        std::string name = label;
+        SourceRange nameRange = labelRange;
+        uint32_t replaceBegin = lastEnd_;
+        if (named) {
+            replaceBegin = current().range.begin;
+            name = takeKeywordPart(&nameRange);
+        }
+        uint32_t typeBegin = current().range.begin;
+        Node* type = nullptr;
+        {
+            ValueRestorer<bool> old(oldParameter_, true);
+            type = parseType(false);
+        }
+        std::string typeText(sourceText({typeBegin, lastEnd_}));
+        if (type->kind != NodeKind::tupleType && typeText.size() >= 2 && typeText.front() == '[' && typeText.back() == ']') {
+            typeText = typeText.substr(1, typeText.size() - 2);
+        }
+        std::string binding = "(" + (name == label ? std::string() : name + ": ") + typeText + ")";
+        oldParts.push_back({{replaceBegin, lastEnd_}, named ? binding : " " + binding});
+        if (firstOld.begin == firstOld.end) {
+            firstOld = {paramBegin, lastEnd_};
+        }
+        addParam(label, labelRange, name, nameRange, paramBegin, type);
     };
 
     if (at(TokenKind::binaryOperator)) {
@@ -936,13 +980,16 @@ Node* Parser::parseMessage(bool unsafe)
         decl->messageKind = MessageKind::binary;
         decl->selector = std::string(op.text);
         decl->selectorRange = op.range;
-        if (!atKeywordPart()) {
-            failExpected("a parameter 'name:Type' after the binary selector");
-        }
         uint32_t paramBegin = current().range.begin;
-        SourceRange nameRange;
-        std::string name = takeKeywordPart(&nameRange);
-        addParam("", {}, name, nameRange, paramBegin);
+        if (at(TokenKind::leftParen)) {
+            parseBinding("", {}, paramBegin);
+        }
+        else if (atKeywordPart()) {
+            parseOldBinding("", {}, paramBegin, true);
+        }
+        else {
+            failExpected("a parameter '(name: Type)' after the binary selector");
+        }
     }
     else if (atKeywordPart()) {
         decl->messageKind = MessageKind::keyword;
@@ -952,22 +999,19 @@ Node* Parser::parseMessage(bool unsafe)
             uint32_t paramBegin = current().range.begin;
             SourceRange labelRange;
             std::string label = takeKeywordPart(&labelRange);
-            SourceRange nameRange = labelRange;
-            std::string name;
-            if (first) {
-                if (!atKeywordPart()) {
-                    failExpected("a parameter 'name:Type'");
-                }
-                name = takeKeywordPart(&nameRange);
+            decl->selector += label + ":";
+            if (at(TokenKind::leftParen)) {
+                parseBinding(label, labelRange, paramBegin);
             }
             else if (atKeywordPart()) {
-                name = takeKeywordPart(&nameRange);
+                parseOldBinding(label, labelRange, paramBegin, true);
+            }
+            else if (!first) {
+                parseOldBinding(label, labelRange, paramBegin, false);
             }
             else {
-                name = label;
+                failExpected("a parameter '(name: Type)' or '(Type)'");
             }
-            decl->selector += label + ":";
-            addParam(label, labelRange, name, nameRange, paramBegin);
             first = false;
         }
         decl->selectorRange = rangeFrom(selectorBegin);
@@ -978,13 +1022,16 @@ Node* Parser::parseMessage(bool unsafe)
         decl->messageKind = MessageKind::setter;
         decl->selector = std::string(name.text) + ":=";
         decl->selectorRange = {name.range.begin, assign.range.end};
-        if (!atKeywordPart()) {
-            failExpected("the setter's parameter 'name:Type'");
-        }
         uint32_t paramBegin = current().range.begin;
-        SourceRange paramRange;
-        std::string param = takeKeywordPart(&paramRange);
-        addParam("", {}, param, paramRange, paramBegin);
+        if (at(TokenKind::leftParen)) {
+            parseBinding("", {}, paramBegin);
+        }
+        else if (atKeywordPart()) {
+            parseOldBinding("", {}, paramBegin, true);
+        }
+        else {
+            failExpected("the setter's parameter '(name: Type)'");
+        }
     }
     else if (at(TokenKind::identifier)) {
         const Token& name = advance();
@@ -994,6 +1041,11 @@ Node* Parser::parseMessage(bool unsafe)
     }
     else {
         failExpected("a message pattern (unary, binary or keyword)");
+    }
+    if (!oldParts.empty()) {
+        diagnostics_.error(firstOld, "parse.oldParameter",
+                           "a parameter is written in parentheses after its label: 'put: (value: T)', or 'isFat: (bool)' when the name is the label",
+                           std::move(oldParts));
     }
 
     if (accept(TokenKind::arrow)) {
@@ -1914,12 +1966,14 @@ Node* Parser::parseInterpolatedString(uint32_t begin)
 Node* Parser::parseType(bool allowTypeMessage)
 {
     uint32_t begin = current().range.begin;
+    ValueRestorer<bool> notArgument(typeArgument_, false);
     Node* term = parseTypeTerm();
     if (allowTypeMessage && at(TokenKind::keywordSelector)) {
         TypeMessage* message = make<TypeMessage>(begin);
         message->receiver = term;
         while (at(TokenKind::keywordSelector)) {
             message->selector += advance().text;
+            ValueRestorer<bool> argument(typeArgument_, true);
             message->arguments.push_back(parseTypeTerm());
         }
         message->range = rangeFrom(begin);
@@ -1936,7 +1990,10 @@ Node* Parser::parseTypeTerm()
 {
     uint32_t begin = current().range.begin;
     if (at(TokenKind::leftBracket)) {
-        return parseOptionalSuffix(parseBracketType(), begin);
+        bool argument = typeArgument_;
+        Node* inner = parseBracketType();
+        checkTypeBrackets(inner, begin, argument);
+        return parseOptionalSuffix(inner, begin);
     }
     if (at(TokenKind::leftBrace)) {
         return parseOptionalSuffix(parseBlockType(), begin);
@@ -2017,6 +2074,34 @@ Node* Parser::parseBracketType()
     tuple->elements = std::move(elements);
     tuple->range = rangeFrom(open.range.begin);
     return tuple;
+}
+
+// One bracket rule (design §3.6, D7): brackets group a type message that is an argument of
+// another type (`array of: [Task of: int32]`) or comes before `?`, and nowhere else.
+void Parser::checkTypeBrackets(const Node* inner, uint32_t open, bool argument)
+{
+    bool group = inner->range.begin != open;
+    if (!group || oldParameter_) {
+        return;
+    }
+    bool needed = inner->kind == NodeKind::typeMessage && (argument || atOperator("?"));
+    bool plain = inner->kind == NodeKind::typeName || inner->kind == NodeKind::optionalType || inner->kind == NodeKind::blockType ||
+                 inner->kind == NodeKind::tupleType || inner->kind == NodeKind::typeMessage;
+    if (needed || !plain) {
+        return;
+    }
+    uint32_t openEnd = open + 1;
+    while (openEnd < text_.size() && (text_[openEnd] == ' ' || text_[openEnd] == '\t')) {
+        ++openEnd;
+    }
+    uint32_t closeBegin = lastEnd_ - 1;
+    while (closeBegin > openEnd && (text_[closeBegin - 1] == ' ' || text_[closeBegin - 1] == '\t')) {
+        --closeBegin;
+    }
+    diagnostics_.error({open, lastEnd_}, "parse.typeBrackets",
+                       "brackets only group a type message inside another type ('array of: [Task of: int32]') or before '?' "
+                       "('[array of: int32]?'); write '" + std::string(sourceText({openEnd, closeBegin})) + "' without them",
+                       {FixIt{{open, openEnd}, ""}, FixIt{{closeBegin, lastEnd_}, ""}});
 }
 
 // `{ [R] }` and `{ T [R] }` are the old spellings of `{ -> R }` and `{ T -> R }`.

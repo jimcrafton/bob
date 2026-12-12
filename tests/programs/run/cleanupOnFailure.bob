@@ -14,9 +14,9 @@ program cleanupOnFailure, 0.1.0
     # Every field is @[mutex], so it's shareable and its messages lock.
     class Guarded {
         private { @[mutex] items: array of: int64; }
-        msg push: n:int64 { items use: { [a] a add: n; }; }
+        msg push: (n: int64) { items use: { [a] a add: n; }; }
         # Fails from inside use:, which still unlocks.
-        msg pushPositive: n:int64 {
+        msg pushPositive: (n: int64) {
             items use: { [a]
                 if n < 0 {
                     fail Bad empty;
@@ -33,7 +33,7 @@ program cleanupOnFailure, 0.1.0
         msg finished -> int64 { return done; }
     }
 
-    msg digit: n:int64 -> int64 {
+    msg digit: (n: int64) -> int64 {
         if n < 0 {
             fail Bad empty;
         }
@@ -44,7 +44,7 @@ program cleanupOnFailure, 0.1.0
     }
 
     # A failing send inside a semaphore's use: goes to the section; the unit comes back.
-    msg throughSemaphore: slots:Semaphore n:int64 -> int64 {
+    msg throughSemaphore: (slots: Semaphore) n: (int64) -> int64 {
         total: int64 := 0;
         slots use: { total := self digit: n; };
         return total;
@@ -52,7 +52,7 @@ program cleanupOnFailure, 0.1.0
     }
 
     # Leaving Tasks run: through the section waits for the group's tasks first.
-    msg group: counter:Counter n:int64 -> int64 {
+    msg group: (counter: Counter) n: (int64) -> int64 {
         Tasks run: { [group]
             group start: { counter finish; };
             group start: { counter finish; };
@@ -63,7 +63,7 @@ program cleanupOnFailure, 0.1.0
     }
 
     # Objects and strings made in a loop body, left by continue and break from handlers.
-    msg loopWith: limit:int64 -> int64 {
+    msg loopWith: (limit: int64) -> int64 {
         kept: int64 := 0;
         for i in 0 to: limit {
             box := Box value: i;
@@ -78,18 +78,18 @@ program cleanupOnFailure, 0.1.0
     }
 
     # An object error made in one section, passed on by two more, then dropped.
-    msg inner: n:int64 -> int64 {
+    msg inner: (n: int64) -> int64 {
         return self digit: n;
         error { [e] fail Problem text: "bad digit \(n)"; }
     }
 
-    msg middle: n:int64 -> int64 {
+    msg middle: (n: int64) -> int64 {
         label := "middle \(n)";
         return self inner: n;
         error { [e] fail e; }
     }
 
-    msg outer: n:int64 -> int64 {
+    msg outer: (n: int64) -> int64 {
         box := Box value: n;
         return self middle: n;
         error { [e] fail e; }
@@ -97,7 +97,7 @@ program cleanupOnFailure, 0.1.0
 
     # Leaving a case entry that holds a managed payload binding, by fail and by a
     # failing send that goes to the section.
-    msg describe: c:Conn -> int64 {
+    msg describe: (c: Conn) -> int64 {
         case c of {
             Conn closed: { return 0; }
             Conn named: { [n]
@@ -112,7 +112,7 @@ program cleanupOnFailure, 0.1.0
     }
 
     # ... and by break and continue in a loop.
-    msg lengths: conns:[array of: Conn] -> int64 {
+    msg lengths: (conns: array of: Conn) -> int64 {
         total: int64 := 0;
         for c in conns {
             case c of {
@@ -134,7 +134,7 @@ program cleanupOnFailure, 0.1.0
         return total;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         slots := Semaphore count: 1;
         check that: (self throughSemaphore: slots n: -1) = -1;
         check that: (self throughSemaphore: slots n: 4) = 4 because: "the failed use: gave its unit back";

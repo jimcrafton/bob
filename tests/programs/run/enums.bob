@@ -19,25 +19,25 @@ program enums, 0.1.0
     class Light {
         public { color: Color := Color green; }
         private { seen: set of: Color; }
-        msg see: c:Color { seen add: c; }
+        msg see: (c: Color) { seen add: c; }
         msg seenCount -> int32 { return seen count; }
     }
 
-    msg describe: c:Color -> int32 {
+    msg describe: (c: Color) -> int32 {
         case c of {
             Color red:               { return 1; }
             Color green, Color blue: { return 2; }
         }
     }
 
-    msg isWeekend: d:Day -> bool {
+    msg isWeekend: (d: Day) -> bool {
         case d of {
             (Day mon to: Day fri): { return false; }
             Day sat, Day sun:      { return true; }
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         c := Color green;
         check that: c value = 1 and c ordinal = 1;
         check that: c succ = Color blue and c pred = Color red;

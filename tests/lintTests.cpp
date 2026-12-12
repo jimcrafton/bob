@@ -46,8 +46,8 @@ TEST(Lint, AttributesGoInOneGroupInTheCanonicalOrder)
     EXPECT_EQ(ordered.findings[0].code, "lint.attributeOrder");
     EXPECT_EQ(ordered.fixed, inClass("@[static, async] msg go { }"));
 
-    Linted values = lint(inClass("@[symbol: \"Beep\"] @[extern: \"C\"] @[static] msg Beep: f:uint32 -> bool;"));
-    EXPECT_EQ(values.fixed, inClass("@[static, extern: \"C\", symbol: \"Beep\"] msg Beep: f:uint32 -> bool;"));
+    Linted values = lint(inClass("@[symbol: \"Beep\"] @[extern: \"C\"] @[static] msg Beep: (f: uint32) -> bool;"));
+    EXPECT_EQ(values.fixed, inClass("@[static, extern: \"C\", symbol: \"Beep\"] msg Beep: (f: uint32) -> bool;"));
 
     // Unknown names keep their place after the known ones.
     Linted unknown = lint(inClass("@[zeta] @[static] @[alpha] msg go { }"));

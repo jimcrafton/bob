@@ -8,9 +8,9 @@ program reflectionInvoke, 0.1.0
     @[reflect: invoke] class Rect implements Shape {
         public { w: int64 := 2; h: int64 := 3; label: string := "r"; }
         msg area -> int64 { return w * h; }
-        msg scale: k:int64 -> int64 { w := w * k; h := h * k; return self area; }
-        msg rename: s:string { label := s; }
-        msg describe: a:int64 with: b:int32 prefix: c:string -> string { return c + a printString + b printString; }
+        msg scale: (k: int64) -> int64 { w := w * k; h := h * k; return self area; }
+        msg rename: (s: string) { label := s; }
+        msg describe: (a: int64) with: (b: int32) prefix: (c: string) -> string { return c + a printString + b printString; }
     }
 
     @[reflect: invoke] class Square inherits Rect {
@@ -27,7 +27,7 @@ program reflectionInvoke, 0.1.0
         public { kind: Class; }
     }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         rect: Rect;
         q: Square;
 

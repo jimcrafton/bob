@@ -7,7 +7,7 @@
 // metadata front ends.
 namespace bob::import {
 
-// As interfaces write it: a type with a space in it is grouped when nested.
+// As interfaces write it: a type message is grouped when it's another type's argument.
 std::string grouped(const std::string& type);
 
 bool startsUpper(const std::string& name);

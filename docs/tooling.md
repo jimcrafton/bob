@@ -86,6 +86,8 @@ JSON node:
 | `parse.messageOutsideClass` | `msg` at the top of a fragment (a source with no `program`/`module` header) |
 | `parse.unitExtends` | the pre-phase-19 `extends <unit> { … }` around a unit's own messages; fix-its remove the wrapper and move its lines out (grammar.md, "Unit messages: the old spellings") |
 | `parse.unitMessageStatic` | `@[static]` on a unit's own message; the fix-it removes it |
+| `parse.oldParameter` | a pre-phase-19 parameter, `label: name:Type`; one per message, with a fix-it for each old parameter giving `label: (name: Type)` (grammar.md, "Parameters: the old spellings") |
+| `parse.typeBrackets` | grouping brackets around a type where they aren't needed (`[Point]?`, `x: [array of: int32]`); fix-its remove them (grammar.md, "Brackets in types") |
 | `parse.groupWithParameters` | statement group with block parameters |
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |

@@ -27,7 +27,7 @@ program payloadEnumsManaged, 0.1.0
     enum Small : uint8 { none; byte: uint8; }
     enum Big { empty; span: Span; wide: int64; }
 
-    msg describe: c:Conn -> int32 {
+    msg describe: (c: Conn) -> int32 {
         case c of {
             Conn idle: { return 0; }
             Conn connected: { [s] return s port; }
@@ -38,7 +38,7 @@ program payloadEnumsManaged, 0.1.0
         }
     }
 
-    msg make: n:int32 -> Conn {
+    msg make: (n: int32) -> Conn {
         if n = 0 { return Conn named: "from make " + n printString; }
         return Conn connected: (Socket port: n);
     }
@@ -51,24 +51,24 @@ program payloadEnumsManaged, 0.1.0
         return c;
     }
 
-    @[extern: "C"] msg bobGrow: b:Big -> Big {
+    @[extern: "C"] msg bobGrow: (b: Big) -> Big {
         case b of {
             Big span: { [s] return Big span: (Span start: s.start + 1 length: s.length + 1); }
             Big wide: { [w] return Big wide: w * 2; }
             Big empty: { return Big wide: 7; }
         }
     }
-    @[extern: "C"] msg bobBump: s:Small -> Small {
+    @[extern: "C"] msg bobBump: (s: Small) -> Small {
         case s of {
             Small byte: { [x] return Small byte: x + 1u8; }
         } else {
             return Small none;
         }
     }
-    @[extern: "C", symbol: "bobGrow"] msg cGrow: b:Big -> Big;
-    @[extern: "C", symbol: "bobBump"] msg cBump: s:Small -> Small;
+    @[extern: "C", symbol: "bobGrow"] msg cGrow: (b: Big) -> Big;
+    @[extern: "C", symbol: "bobBump"] msg cBump: (s: Small) -> Small;
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a := Conn connected: (Socket port: 80);
         check that: (self describe: a) = 80;
         b := a;

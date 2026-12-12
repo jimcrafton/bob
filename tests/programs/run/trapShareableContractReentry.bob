@@ -16,15 +16,15 @@ program trapShareableContractReentry, 0.1.0
     @[shareable] class Gauge implements Meter {
         msg level -> int32 { return 0; }
         msg half -> int32 { return 0; }
-        msg poke: feed:Feed { feed push: self; }
+        msg poke: (feed: Feed) { feed push: self; }
         msg add { }
     }
 
     @[shareable] class Feed {
-        msg push: gauge:Gauge { gauge add; }
+        msg push: (gauge: Gauge) { gauge add; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         g: Gauge;
         feed: Feed;
         n := g half;

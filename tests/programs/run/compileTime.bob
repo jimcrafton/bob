@@ -43,7 +43,7 @@ program compileTime, 0.1.0
     }
 
     # Ordinary messages can run at compile time too.
-    msg squaresUpTo: n:int32 -> array of: int32 {
+    msg squaresUpTo: (n: int32) -> array of: int32 {
         result: array of: int32;
         for i in 1 to: n {
             result add: i * i;
@@ -51,14 +51,14 @@ program compileTime, 0.1.0
         return result;
     }
 
-    msg fib: n:int32 -> int64 {
+    msg fib: (n: int32) -> int64 {
         if n < 2 {
             return n asInt64;
         }
         return (self fib: n - 1) + (self fib: n - 2);
     }
 
-    msg crc32: s:string -> uint32 {
+    msg crc32: (s: string) -> uint32 {
         crc := 0xFFFFFFFFu32;
         for b in s bytes {
             crc := (CRC_TABLE at: ((crc xor b) and 255)) xor (crc shr 8);
@@ -66,7 +66,7 @@ program compileTime, 0.1.0
         return crc xor 0xFFFFFFFF;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         check that: CRC_TABLE count = 256 and (CRC_TABLE at: 1) = 0x77073096u32;
         check that: (self crc32: "123456789") = 0xCBF43926u32;
         check that: SQUARES count = 10 and SQUARES last = 100;

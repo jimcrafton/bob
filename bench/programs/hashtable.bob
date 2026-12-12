@@ -1,7 +1,7 @@
 # bench: hashtable (int64 keys): 1,000,000 scattered inserts, then 5 lookup passes
 program hashtable, 1.0.0
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         n: int64 := 1000000;
         table: hashtable keys: int64 values: int64;
         for i in 0 to: n - 1 {

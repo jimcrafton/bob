@@ -4,12 +4,12 @@ program hardware, 0.1.0
     # A record of device ports: plain uint16 port numbers, zero by default.
     record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
-    unsafe msg uartAt: base:uint16 -> Uart {
+    unsafe msg uartAt: (base: uint16) -> Uart {
         data: port of: uint8 := base asPort;
         return Uart data: data lineStatus: (data advancedBy: 5);
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         empty: Uart;
         check that: empty.data asUInt16 = 0;
         com1 := unsafe (self uartAt: 0x3F8);

@@ -22,7 +22,7 @@ program stackObjects, 0.1.0
 
     # The stack object's fields hold heap strings and arrays: every exit path
     # must release them (the harness fails on any leak).
-    msg firstLong: limit:int32 -> int32 {
+    msg firstLong: (limit: int32) -> int32 {
         for i in 1 to: 50 {
             @[stack] l := Label text: "item " + i printString parts: ["a", "b"];
             if i = limit {
@@ -32,7 +32,7 @@ program stackObjects, 0.1.0
         return -1;
     }
 
-    msg sum: n:int32 -> int64 {
+    msg sum: (n: int32) -> int64 {
         @[stack] c: Counter;
         run := { [k: int32]
             @[stack] inner: Counter;
@@ -47,7 +47,7 @@ program stackObjects, 0.1.0
         return total + c count;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         @[stack] label := Label text: "a";
         label child name := "x";
         check that: label describe = "a/x";

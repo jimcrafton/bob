@@ -19,7 +19,7 @@ TEST(Query, SessionListsWhatTheUnitDeclares)
                          "        public { price: int64 := 0; }\n"
                          "        msg cost -> int64 { return price * 2; }\n"
                          "    }\n"
-                         "    msg main: args:array -> int32 { item: Item; return item cost asInt32; }\n"
+                         "    msg main: (args: array) -> int32 { item: Item; return item cost asInt32; }\n"
                          "}\n";
     auto session = bob::query::Session::analyzeSource(source, "shop.bob", {});
     ASSERT_EQ(session->diagnostics().errorCount(), 0u);

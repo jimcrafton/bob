@@ -4,7 +4,7 @@ program trapPerformFailure, 0.1.0
 {
     @[reflect: invoke] class Gauge {
         public { limit: int64 := 10; }
-        msg read: k:int64 -> int64 {
+        msg read: (k: int64) -> int64 {
             if k > limit {
                 fail k;
             }
@@ -12,7 +12,7 @@ program trapPerformFailure, 0.1.0
         }
     }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         gauge: Gauge;
         k: Class := gauge class;
         # Reflection has no caller to hand the failure to, so it traps.

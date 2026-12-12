@@ -1,7 +1,7 @@
 # bench: write a 64 MB file in 64 KB chunks, read it back in 64 KB chunks, then read it whole (readBytes:) ×4
 program fileIo, 1.0.0
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         path := "bobBenchFileIo.tmp";
         chunk: array of: uint8 by: [0 to: 65535];
         for i in 0 to: 65535 {

@@ -2,7 +2,7 @@
 # expect-stderr: bob: runtime trap: value out of range
 program trapPort, 0.1.0
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         n: int32 := 70000;
         # a port number is 0 to: 65535, so making this port traps before any access
         p: port of: uint8 := unsafe (n asPort);

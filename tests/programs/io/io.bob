@@ -5,19 +5,19 @@ program io, 0.1.0
     # 2023-11-14, in nanoseconds since 1970: any real wall clock is later.
     @[constant] someTimeIn2023: int64 := 1700000000000000000;
 
-    msg check: ok:bool id:int32 -> int32 {
+    msg check: (ok: bool) id: (int32) -> int32 {
         return ok ifTrue: { 0 } ifFalse: { id };
     }
 
     # Opens and drops a File: its last release closes the handle.
-    msg openAndDrop: path:string -> bool {
+    msg openAndDrop: (path: string) -> bool {
         f := File open: path mode: FileMode write;
         return f isOpen;
         error { return false; }
     }
 
     # A File held in a local is closed when a later send fails into the section.
-    msg holdThenFail: path:string -> bool {
+    msg holdThenFail: (path: string) -> bool {
         f := File open: path mode: FileMode write;
         text := File readText: path + ".missing";
         return f isOpen and text bytes count > 0;
@@ -25,19 +25,19 @@ program io, 0.1.0
     }
 
     # File failures reach the error section like any failing send's.
-    msg lengthOf: path:string -> int64 {
+    msg lengthOf: (path: string) -> int64 {
         text := File readText: path;
         return text codepoints count;
         error { [e] return e = IoError notFound ifTrue: { -1 } ifFalse: { -2 }; }
     }
 
     # And pass on from it with `fail e`.
-    msg copy: from:string to:target:string {
+    msg copy: (from: string) to:(target: string) {
         File write: (File readBytes: from) to: target;
         error { [e] fail e; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         failures := 0;
         dir := args at: 0;
 

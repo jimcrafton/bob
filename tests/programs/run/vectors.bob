@@ -10,9 +10,9 @@ program vectors, 0.1.0
     class Cloud {
         private { particles: array; }
 
-        msg add: p:Particle { particles add: p; }
+        msg add: (p: Particle) { particles add: p; }
 
-        msg step: dt:real64 {
+        msg step: (dt: real64) {
             for i in 0 to: particles count - 1 {
                 p := particles at: i;
                 p.position := p.position + p.velocity * dt;
@@ -29,11 +29,11 @@ program vectors, 0.1.0
         }
     }
 
-    msg near: a:real64 to: b:real64 -> bool {
+    msg near: (a: real64) to: (b: real64) -> bool {
         return (a - b) abs < 0.002 * b abs;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a := real64x2 x: 1.0 y: 2.0;
         b := real64x2 all: 3.0;
         c := a + b;

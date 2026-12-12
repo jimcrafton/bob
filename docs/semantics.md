@@ -8,7 +8,7 @@ What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compi
 ## Programs and messages
 - An executable is a `program name, version { … }` unit. A `msg` written at unit level (in a module, also inside its `interface { }` or `implementation { }`) is the unit's own message, **class-side** by nature, with no `@[static]` (design §3.6, D6). Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call. In a namespace a message is `sema.invalidNamespace`.
 - The old spellings, `extends name { … }` around them and `@[static]` on each, are migration errors (`parse.unitExtends`, `parse.unitMessageStatic`) whose fix-its `bobc --fix` applies (grammar.md, "Unit messages: the old spellings").
-- The entry point is `msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
+- The entry point is `msg main: (args: array) -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: (r: Reflector)` or `main: (args: array) reflector: (r: Reflector)` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
 - Messages are compiled to internal LLVM functions named `bob.<program>.<selector>`. The runtime calls `bobMain`, which the compiler generates.
 - **Parameters and `for` loop variables are read-only.** Assigning to them is `sema.assignToReadOnly`.
 - A message with a return type must return on every path (`sema.missingReturn`). `loop { }` without a `break` counts as returning.
@@ -73,8 +73,8 @@ An untyped literal takes its type from context: the declared type, the parameter
 
 ## Blocks (phase 3, escaping in phase 8)
 - **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`. Call it with `value`, `value:`, `value:value:` and so on.
-- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: n:int32 -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
-- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: n:int32 -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
+- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: (n: int32) -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
+- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: (n: int32) -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
 - **Inference.**
   - A message parameter typed plain `block` gets its type from how the body uses it. `f value: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
   - If the body doesn't pin it down (never invoked, or only in a cycle of messages), you get `sema.cannotInferBlock`, asking for the annotation.
@@ -179,9 +179,9 @@ There's no `new` (design §4.3a).
 **Setters** (phase 15)
 - `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.
 - **Lookup** is the ordinary one: a message `count:=` (declared, inherited, from a protocol or an extension) wins. Otherwise a public field `count` gives the generated setter, a store. Visibility, overrides, `@[shareable]` (`sema.readOnlyField` from outside) and `@[atomic]` fields work as for any send or store.
-- **Custom setters:** `msg count := n:int64 { … }` replaces the generated one. Inside it, `count := n` is the field store, as anywhere in the class. A setter with no field behind it is a computed property (`msg fahrenheit := f:int64 { celsius := … }`).
+- **Custom setters:** `msg count := (n: int64) { … }` replaces the generated one. Inside it, `count := n` is the field store, as anywhere in the class. A setter with no field behind it is a computed property (`msg fahrenheit := (f: int64) { celsius := … }`).
 - **Rules** (`sema.invalidSetter`): one parameter (the grammar), no result, an instance message, not `@[async]`, `@[deferred]` or `@[interrupt]`. An extension may add a setter to a class. On a value type it's `sema.unsupported`, because `self` is a copy (planned with `@[mutating]`, phase 23).
-- **Protocols** can require setters (`msg frame := r:Rect;`). A public field satisfies a protocol's required getter `frame -> T` or setter `frame := v:T` when its type is exactly `T`, the requirement has no `pre`/`post` and can't fail, and the field isn't `@[mutex]` or `@[spinLock]`. The class then gets a generated accessor message (`MessageInfo::accessorField`), whose function is the field's load or store, for the witness table and for vtable and direct sends. Accessors aren't written to interfaces: an importer makes the same one. A field of the wrong type leaves the requirement missing (`sema.missingRequiredMessage`).
+- **Protocols** can require setters (`msg frame := (r: Rect);`). A public field satisfies a protocol's required getter `frame -> T` or setter `frame := (v: T)` when its type is exactly `T`, the requirement has no `pre`/`post` and can't fail, and the field isn't `@[mutex]` or `@[spinLock]`. The class then gets a generated accessor message (`MessageInfo::accessorField`), whose function is the field's load or store, for the witness table and for vtable and direct sends. Accessors aren't written to interfaces: an importer makes the same one. A field of the wrong type leaves the requirement missing (`sema.missingRequiredMessage`).
 - **The old form** `r count: v`, where `count:` names no message but `count:=` or a public field exists, is `sema.setterSyntax`. Its fix-it replaces `count:` with `count :=` (`bobc --fix` applies it). It's then checked as the setter, so no other errors follow from it. With the setters gone from keyword selectors, `count:` is an ordinary keyword message, which an extension may add.
 - **Symbols:** a setter's function is `bob.<unit>.<Class>.count:set`, because `=` in a COFF export directive would read as an alias.
 - **Reflection** lists custom setters as `count:=` and `perform: "count:="` sends them. Generated accessors aren't listed; fields are listed as fields.
@@ -277,7 +277,7 @@ There's no `new` (design §4.3a).
   - When the class is named statically and the field name is a literal (`Rect class get: "w" of: r`), the same checks happen at compile time: `sema.unknownField` (no public field), `sema.reflectLevel` (the declaring class is below `introspect`) and `sema.typeMismatch`. The runtime lookup still runs, because `obj` might not be a `Rect`.
 - `c qualifiedName` is `"unit.Class"`: the declaring unit's dotted name, then its namespace path if any (`"io.net.Socket"`), then the class name. It's `""` below `introspect`.
 - **Invoke-level operations** need the class at `invoke`, and the program needs a `Reflector`:
-  - `msg main: r:Reflector -> int32` or `msg main: args:array reflector: r:Reflector -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
+  - `msg main: (r: Reflector) -> int32` or `msg main: (args: array) reflector: (r: Reflector) -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
   - When a program uses any of them, or imports a module whose interface says `reflector: "needed"`, and its main has no Reflector, that's `sema.reflectorRequired`. It's reported at the first such send, or at main when only a module needs it. A module or lib that uses them, or imports one that does, writes `reflector: "needed"` in its interface header.
   - Compile-time code can't use them (`sema.reflectorRequired`).
 - `c perform: "sel" on: obj` with zero to three `with:` arguments. The selector's colon count must match the arguments (`sema.blockArity` for a literal). The argument types are the expressions' own types, so an untyped `2` is an `int32`; write `2i64` for an int64 parameter. The result type comes from context. Without one, the message must return nothing.
@@ -482,7 +482,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
 - From the first store into a bare `array`/`dictionary`/`hashtable`/`set` local, field or `[array]` result: `add:`, `at:put:`, an assignment, or a returned value. Later stores must match.
 - Reading the elements before anything is stored is `sema.cannotInferElement`. So is never storing anything.
-- Message **parameters** must spell out the element type (`nums:[array of: int32]`). Specialising a message per element type at each call site (design §4.5) is still to come.
+- Message **parameters** must spell out the element type (`(nums: array of: int32)`). Specialising a message per element type at each call site (design §4.5) is still to come.
 - **Mixed literals**: the elements must share a type. Values that convert to one type give it (`[1, 2.5]` is `real64`), and objects that share a superclass or protocol give that class or protocol. Anything else is `sema.mixedElementTypes`, which names the types (there are no inferred unions; removed 2026-11-27).
 
 **Value semantics**
@@ -677,7 +677,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   - A record field, or a fixed-array element, must be the optional `[pointer to: T]?` (`sema.invalidElementType`), because records and fixed arrays start zero-filled.
   - A slice defaults to empty.
 - Pointers compare by identity with `=`/`<>`. An optional pointer compares with nil, and a non-optional one can't (`sema.typeMismatch`: "is never nil"). A `pointer` and a `volatilePointer` don't compare with each other.
-- Interfaces spell them as written (`p:[pointer to: uint32]`, `volatilePointer to: dev.Regs`). As parameters they need the brackets, like any type message.
+- Interfaces spell them as written (`(p: pointer to: uint32)`, `volatilePointer to: dev.Regs`). Brackets group one only inside another type or before `?` (`[pointer to: uint32]?`), like any type message (grammar.md, "Brackets in types").
 
 **Unsafe regions**
 - The contextual keyword `unsafe` marks a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe (p contents)`, with attributes `@[overflow: wrap] unsafe (…)`). It's a keyword only directly before `msg`, `{` or `(`; anywhere else `unsafe` is an ordinary name. Blocks written inside a region are inside it too, C function pointer blocks included. There's no module-level unsafe. `unsafe { … }` is a statement; for a value write `unsafe ( … )` (`parse.unsafeBlockValue`).
@@ -794,7 +794,7 @@ x := f.count;                     # a uint32, 0..127
 
 ## C functions (phase 9c, design §6.6)
 **Declaring**
-- `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or at unit level.
+- `@[extern: "C"] msg name: (a: T) b: (U) -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or at unit level.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records and payload enums (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
@@ -802,8 +802,8 @@ x := f.count;                     # a uint32, 0..127
 **Variadic C functions (design §6.9 step 6)**
 - `@[extern: "C", variadic: n]` on an import calls a C variadic function: its first `n` parameters are the C function's fixed ones, and the rest are passed as its variadic arguments. Each binding declares the arguments one use passes, so several can share a C symbol through `@[symbol:]`:
   ```
-  @[extern: "C", variadic: 2] msg sprintf: buffer:[pointer to: uint8] format:string n:int32 x:real64 -> int32;
-  @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: buffer:[pointer to: uint8] format:string s:string -> int32;
+  @[extern: "C", variadic: 2] msg sprintf: (buffer: pointer to: uint8) format: (string) n: (int32) x: (real64) -> int32;
+  @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: (buffer: pointer to: uint8) format: (string) s: (string) -> int32;
   ```
 - **C's default promotions** apply to the variadic arguments: integers narrower than 32 bits (and `bool`) widen to `int`, sign-extended when signed; `real32` becomes `double`. On Windows x64 a variadic real also goes in the matching integer register, which LLVM's varargs call does.
 - Strings convert as for any import argument, in the message's encoding.
@@ -860,11 +860,11 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - The escape analysis treats C parameters as not keeping what they're given, so `x address` can be passed.
 
 **`cFunction { T… -> R }`**
-- A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `[cFunction { … }]?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
+- A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `cFunction { … }?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
 - `f value: a …` calls it, inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
-- An optional one (`[cFunction { … }]?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
+- An optional one (`cFunction { … }?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
 - A `string` or `string?` argument for a text-pointer parameter (`[pointer to: uint16]?` as UTF-16, `[pointer to: uint8]?` as UTF-8, optional or not) converts for the call, as an import's string parameter does: a NUL-terminated copy freed after the call, nil for a nil `string?`. A `string?` for a non-optional pointer is `sema.typeMismatch`. A `volatile` pointer never takes one.
 
 **Opaque handles (design §6.9 step 1)**
@@ -924,15 +924,15 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 ## Interrupt handlers (phase 9e, design §6.8)
 ```
 class Kernel {
-    @[interrupt] msg timer: frame:[pointer to: InterruptFrame] { … }
-    @[interrupt: 14] msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 { … }
+    @[interrupt] msg timer: (frame: pointer to: InterruptFrame) { … }
+    @[interrupt: 14] msg pageFault: (frame: pointer to: InterruptFrame) errorCode: (uint64) { … }
 }
 entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 ```
 **Declaration** (`sema.invalidInterrupt` unless noted)
 - `@[interrupt]` or `@[interrupt: n]` with n from 0 to 255 (else `sema.invalidAttribute`) on a message of a class. Like any message, it belongs to the object unless it's `@[static]` (design §6.8 decision 8; class-side handlers before that were written `@[interrupt, static]`). Not on the program, not in a protocol, not with `@[extern:]` or `@[compiletime]`. It returns nothing.
 - `InterruptFrame` is a built-in record `{ rip; cs; rflags; rsp; ss }` of `uint64`, the frame the CPU pushes. Unlike `CpuidResult` it can be named, and a declaration of the same name shadows it. Interfaces spell it unqualified.
-- Parameters: `frame:[pointer to: InterruptFrame]`, then `errorCode:uint64` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
+- Parameters: `(frame: pointer to: InterruptFrame)`, then `errorCode: (uint64)` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
 - Sending the message from bob is `sema.interruptCall`; the error points to `interruptEntry:`.
 - `C interruptEntry: "name"` (safe code) is a `uint64`: the address of the stub for the `@[static]` handler whose first keyword is `name`. The argument must be a string literal (`sema.invalidInterrupt`), naming an interrupt handler of `C` (`sema.unknownInterrupt`, which lists them). It works on imported classes too.
 - **Handlers that belong to an object** (§6.8 decision 8):
@@ -967,10 +967,10 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 ## Freestanding programs (phase 9f, design §6.4)
 ```
 extends Platform {
-    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
-    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
-    msg write: bytes:[slice of: uint8] stream:int32 { … }
-    msg halt: reason:int32 { … }
+    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
+    msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
+    msg write: (bytes: slice of: uint8) stream: (int32) { … }
+    msg halt: (reason: int32) { … }
 }
 ```
 **Profiles.** `--profile=hosted` (the default) is a Windows console program. `--profile=freestanding --entry=<symbol>` and `--profile=uefi` (entry `efi_main`, output `.efi`) build a program with no OS layer.
@@ -1004,7 +1004,7 @@ buffer: array of: uint8 by: [0 to: 4095];
 n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
 spent := Clock nanosecondsToRun: { self work };
 
-msg load: path:string -> int64 {
+msg load: (path: string) -> int64 {
     text := File readText: path;                              # a failure goes to the section
     return text codepoints count;
     error { [e] return e = IoError notFound ifTrue: { 0 } ifFalse: { -1 }; }
@@ -1111,7 +1111,7 @@ class Stats {                                    # shareable: every field is @[a
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
-    msg note: k:string { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
+    msg note: (k: string) { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
 }
 ```
 - **Shareable by inference.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` (at least one) is shareable (`ClassInfo::isSynchronized`). Its messages take no turn and run on many tasks at once.
@@ -1169,7 +1169,7 @@ class Stats {                                    # shareable: every field is @[a
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
-@[async] msg total: values:[array of: int64] -> int64 { … }
+@[async] msg total: (values: array of: int64) -> int64 { … }
 t := self total: numbers;     # Task of: int64
 sum := t wait;
 ```
@@ -1194,9 +1194,9 @@ sum := t wait;
 ```
 @[shareable] class Counter {
     public { total: int64 := 0; }
-    private { msg add: n:int64 { total := total + n; } }
+    private { msg add: (n: int64) { total := total + n; } }
     msg bump { self add: 1; }                  # c bump: waits its turn, then runs here
-    @[async] msg record: n:int64 { … }         # c record: 5: queued on c, answers a Task
+    @[async] msg record: (n: int64) { … }         # c record: 5: queued on c, answers a Task
 }
 ```
 - **Sharing:** a shareable class's objects are shareable values. They can be captured by started blocks and passed to `@[async]` sends.
@@ -1250,7 +1250,7 @@ sum := t wait;
 
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
 ```
-@[async] msg load: path:string -> Config { … fail ConfigError missing; … }
+@[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 t := self load: "app.cfg";                         # Task of: Config fails: ConfigError
 c := t wait ifFailed: { [e] Config defaults };     # or the message's error section
 ```
@@ -1318,11 +1318,11 @@ c := t wait ifFailed: { [e] Config defaults };     # or the message's error sect
 
 ## Error handling (design §5.6 item 4, stages 1–2)
 ```
-msg digit: n:int32 -> int32 {
+msg digit: (n: int32) -> int32 {
     if n < 0 { fail ParseError empty; }       # this message fails with ParseError
     return n;
 }
-msg sum: a:int32 with: b:int32 -> int32 {
+msg sum: (a: int32) with: (b: int32) -> int32 {
     return (self digit: a) + (self digit: b);
     error { [e] return -1; }                    # every failure of the body comes here
 }
@@ -1420,7 +1420,7 @@ bob: error trace, oldest first:
 
 ## Contracts (design §5.6 item 3)
 ```
-msg push: v:int32 -> int32 {
+msg push: (v: int32) -> int32 {
     pre { before := items count; check that: v >= 0; }
     items add: v;
     return items count asInt32;
@@ -1484,13 +1484,13 @@ msg pop -> int32 {
 ```
 @[protocol] class Meter {
     msg level -> int32 { post { [r] check that: r >= 0; } }          # still a requirement
-    @[fails: MeterError] msg take: n:int32 -> int32 {
+    @[fails: MeterError] msg take: (n: int32) -> int32 {
         pre { check that: n > 0; error { fail MeterError badAmount; } }
     }
 }
 class Gauge implements Meter {
     msg level -> int32 { return value; }                              # Meter's post runs here
-    msg take: n:int32 -> int32 { … post { [r] check that: r < 1000; } }   # and may add a post
+    msg take: (n: int32) -> int32 { … post { [r] check that: r < 1000; } }   # and may add a post
 }
 ```
 - **A protocol message whose body holds only `pre`/`post` sections** is still a requirement (`MessageInfo::contractOnly`, `isRequired`), not a default: a class that conforms must implement it. A protocol default (a real body) may have a contract too.
@@ -1549,8 +1549,8 @@ Where it's used:
 class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }
     public { count: int32; }
-    @[noalloc] msg add: v:int32 { data at: head put: v; head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 }; count := count + 1; }
-    @[noalloc] msg each: f:{ int32 } { 0 to: count - 1 do: { [i] f value: (data at: i); }; }
+    @[noalloc] msg add: (v: int32) { data at: head put: v; head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 }; count := count + 1; }
+    @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f value: (data at: i); }; }
 }
 ```
 **The promise.** Running a `@[noalloc]` message, and everything it calls, never calls the allocator to allocate or free and does no retain or release on a heap object. The compiler proves it; when it can't, the error names the path from the message to the first thing that may allocate, as in `'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it`.

@@ -7,7 +7,7 @@ program contracts, 0.1.0
         private { items: array of: int32; limit: int32 := 3; }
 
         # A plain pre and a post that sees pre's local and the result.
-        msg push: v:int32 -> int32 {
+        msg push: (v: int32) -> int32 {
             pre {
                 before := items count;
                 check that: v >= 0;
@@ -51,11 +51,11 @@ program contracts, 0.1.0
 
     # Plain contracts off here: the false check doesn't run, the guard still does.
     @[contracts: off] class Lenient {
-        msg take: n:int32 -> int32 {
+        msg take: (n: int32) -> int32 {
             pre { check that: n > 100; }
             return n;
         }
-        msg guarded: n:int32 -> int32 {
+        msg guarded: (n: int32) -> int32 {
             pre {
                 check that: n > 100;
                 error { return 0; }
@@ -64,14 +64,14 @@ program contracts, 0.1.0
         }
     }
 
-    msg where: n:int32 -> int32 {
+    msg where: (n: int32) -> int32 {
         r := 0;
         s: Stack;
         r := s pop ifFailed: { [e] (e = StackError empty) ifTrue: { 7 } ifFalse: { 8 } };
         return r;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         s: Stack;
         check that: (s push: 5) = 1 and (s push: 6) = 2;
         check that: (s pop ifFailed: { -1 }) = 6;

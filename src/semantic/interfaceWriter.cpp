@@ -107,7 +107,9 @@ private:
     {
         type = canonical(type);
         std::string text = spellBare(type);
-        bool needsGroup = text.find(' ') != std::string::npos && text.front() != '{' && !isTuple(type);
+        bool typeMessage = text.find(": ") != std::string::npos && text.front() != '{' && text.front() != '[' && text.front() != '@' &&
+                           text.rfind("cFunction", 0) != 0;
+        bool needsGroup = typeMessage && !isTuple(type);
         return grouped && needsGroup ? "[" + text + "]" : text;
     }
 
@@ -414,15 +416,17 @@ private:
             out += decl->selector;
         }
         else if (decl->messageKind == ast::MessageKind::binary) {
-            out += decl->selector + " " + message.params[0]->name + ":" + spell(message.params[0]->type, true);
+            out += decl->selector + " (" + message.params[0]->name + ": " + spell(message.params[0]->type, false) + ")";
         }
         else if (decl->messageKind == ast::MessageKind::setter) {
-            out += decl->selector.substr(0, decl->selector.size() - 2) + " := " + message.params[0]->name + ":" + spell(message.params[0]->type, true);
+            out += decl->selector.substr(0, decl->selector.size() - 2) + " := (" + message.params[0]->name + ": " +
+                   spell(message.params[0]->type, false) + ")";
         }
         else {
             for (size_t i = 0; i < decl->params.size(); ++i) {
                 auto param = static_cast<const ast::MessageParam*>(decl->params[i]);
-                out += (i == 0 ? "" : " ") + param->label + ": " + param->name + ":" + spell(message.params[i]->type, true);
+                std::string binding = param->name == param->label ? "" : param->name + ": ";
+                out += (i == 0 ? "" : " ") + param->label + ": (" + binding + spell(message.params[i]->type, false) + ")";
             }
         }
         if (message.returnType != nullptr && message.returnType->kind != TypeKind::voidType) {

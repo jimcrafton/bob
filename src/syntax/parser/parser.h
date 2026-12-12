@@ -136,6 +136,7 @@ private:
     ast::Node* parseType(bool allowTypeMessage);
     ast::Node* parseTypeTerm();
     ast::Node* parseBracketType();
+    void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
     ast::Node* parseBlockType();
     ast::Node* parseOldResultType(const char* example);
     ast::Node* parseOptionalSuffix(ast::Node* inner, uint32_t begin);
@@ -156,6 +157,9 @@ private:
     };
     std::unordered_map<const ast::Attribute*, AttributeRemoval> attributeRemovals_;
     std::string unitName_;
+    // Inside an old `name:Type` parameter, whose fix-it handles the brackets itself.
+    bool oldParameter_ = false;
+    bool typeArgument_ = false;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

@@ -57,7 +57,7 @@ import pluginApi;
     record Ticks { count: uint64; lastStamp: uint64; }
 
     class Serial {
-        @[static] unsafe msg put: b:uint8 {
+        @[static] unsafe msg put: (b: uint8) {
             data: port of: uint8 := 0x3F8 asPort;
             lineStatus := data advancedBy: 5;
             while (lineStatus contents and 0x20) = 0 {
@@ -66,7 +66,7 @@ import pluginApi;
             data contents := b;
         }
 
-        @[static] msg send: text:string {
+        @[static] msg send: (text: string) {
             for b in text bytes {
                 unsafe (Serial put: b);
             }
@@ -83,24 +83,24 @@ import pluginApi;
             return (Cpu readMsr: apicBaseMsr) and mask;
         }
 
-        @[static] unsafe msg at: base:uint64 offset:uint64 put: value:uint32 {
+        @[static] unsafe msg at: (base: uint64) offset: (uint64) put: (value: uint32) {
             register: volatilePointer to: uint32 := (base + offset) asPointer;
             register contents := value;
         }
 
         # One-shot or periodic: the timer counts down from `count` (divided by 16).
-        @[static] unsafe msg startTimer: count:uint32 at: base:uint64 {
+        @[static] unsafe msg startTimer: (count: uint32) at: (base: uint64) {
             Apic at: base offset: apicSpurious put: 0x1FF;                              # enable, spurious vector 0xFF
             Apic at: base offset: apicTimerDivide put: 3;                               # divide by 16
             Apic at: base offset: apicTimerVector put: timerVector asUInt32 or 0x20000; # periodic, on our vector
             Apic at: base offset: apicTimerCount put: count;
         }
 
-        @[static] unsafe msg stopTimerAt: base:uint64 {
+        @[static] unsafe msg stopTimerAt: (base: uint64) {
             Apic at: base offset: apicTimerVector put: 0x10000;                         # masked
         }
 
-        @[static] unsafe msg endOfInterruptAt: base:uint64 {
+        @[static] unsafe msg endOfInterruptAt: (base: uint64) {
             Apic at: base offset: apicEndOfInterrupt put: 0;
         }
     }
@@ -114,7 +114,7 @@ import pluginApi;
             @[spinLock] last: Ticks;
         }
 
-        @[interrupt] unsafe msg fire: frame:[pointer to: InterruptFrame] {
+        @[interrupt] unsafe msg fire: (frame: pointer to: InterruptFrame) {
             ticks add: 1;
             last use: { [t]
                 t.count := t.count + 1;
@@ -124,7 +124,7 @@ import pluginApi;
             Apic endOfInterruptAt: apicBase;
         }
 
-        unsafe msg start: count:uint32 at: base:uint64 {
+        unsafe msg start: (count: uint32) at: (base: uint64) {
             apicBase := base;
             Apic startTimer: count at: base;
         }
@@ -146,11 +146,11 @@ import pluginApi;
 
     # Faults stop QEMU with the vector, so a crash shows up as a distinct exit status.
     class Faults {
-        @[static, interrupt: 8] unsafe msg double: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x108; }
-        @[static, interrupt: 13] unsafe msg protection: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x10D; }
-        @[static, interrupt: 14] unsafe msg page: frame:[pointer to: InterruptFrame] errorCode:uint64 { Faults stop: 0x10E; }
+        @[static, interrupt: 8] unsafe msg double: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x108; }
+        @[static, interrupt: 13] unsafe msg protection: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x10D; }
+        @[static, interrupt: 14] unsafe msg page: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x10E; }
 
-        @[static] unsafe msg stop: code:uint32 {
+        @[static] unsafe msg stop: (code: uint32) {
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := code;
             while true {
@@ -161,7 +161,7 @@ import pluginApi;
 
     # A 64-bit interrupt gate: present, ring 0, the handler's address split across the 16 bytes.
     class Idt {
-        @[static] unsafe msg at: idt:uint64 vector:uint64 handler:uint64 {
+        @[static] unsafe msg at: (idt: uint64) vector: (uint64) handler: (uint64) {
             selector := Cpu codeSegment;
             low := (handler and 0xFFFF) or (selector shl 16) or (0x8Eu64 shl 40) or (((handler shr 16) and 0xFFFF) shl 48);
             high := handler shr 32;
@@ -172,7 +172,7 @@ import pluginApi;
     }
 
     extends Platform {
-        unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? {
+        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * pageSize > heapBase + heapPages * pageSize {
@@ -182,25 +182,25 @@ import pluginApi;
             return start asPointer;
         }
 
-        unsafe msg write: bytes:[slice of: uint8] stream:int32 {
+        unsafe msg write: (bytes: slice of: uint8) stream: (int32) {
             for b in bytes {
                 Serial put: b;
             }
         }
 
-        unsafe msg halt: reason:int32 {
+        unsafe msg halt: (reason: int32) {
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := reason asUInt32;
         }
     }
 
-    msg check: ok:bool id:uint32 -> uint32 {
+    msg check: (ok: bool) id: (uint32) -> uint32 {
         return ok ifTrue: { 0 } ifFalse: { id };
     }
 
     # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which
     # imports it), and runs each one's plugins: 0, or the id of the check that failed.
-    unsafe msg loadModules: info:[pointer to: BootInfo] -> uint32 {
+    unsafe msg loadModules: (info: pointer to: BootInfo) -> uint32 {
         if info.moduleCount <> 2 {
             return 6;
         }
@@ -222,7 +222,7 @@ import pluginApi;
         return self check: results = "doubler, made in a DLL 42 242;" id: 8;
     }
 
-    @[extern: "C"] unsafe msg kernelStart: infoAddress:uint64 -> uint64 {
+    @[extern: "C"] unsafe msg kernelStart: (infoAddress: uint64) -> uint64 {
         # The heap first: everything below may allocate.
         next: pointer to: uint64 := heapBase asPointer;
         next contents := heapBase + 4096;

@@ -5,11 +5,11 @@ program strings, 0.1.0
 
     class Greeter {
         private { name: string := "world"; }
-        msg name: n:string { name := n; }
+        msg name: (n: string) { name := n; }
         msg greeting -> string { return "hello, " + name; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         s := "héllo";
         check that: s bytes count = 6 and s codepoints count = 5 and s graphemes count = 5;
         check that: (s bytes at: 0) = 104u8 and (s bytes at: 1) = 195u8;

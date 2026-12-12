@@ -13,7 +13,7 @@ program alignment, 0.1.0
         public { spaced: Spaced; count: int32 := 1; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         check that: Line meta alignment = 64 and Line meta size = 64;
         check that: Spaced meta size = 32 and Holder meta size = 128;
 

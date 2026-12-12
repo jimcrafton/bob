@@ -11,7 +11,7 @@ program smallStrings, 0.1.0
         public { name: string; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         empty := "";
         seven := "seven77";
         fifteen := "fifteen-bytes!!";

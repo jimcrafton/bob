@@ -4,7 +4,7 @@ program trapSubrangeCounter, 0.1.0
 {
     type Slot := 0 to: 3;
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         # k + 1 can't overflow (so it has no overflow test), but it can leave 0 to: 3:
         # the fourth pass of the loop stores 4 and traps
         k: Slot := 0;

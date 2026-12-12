@@ -28,13 +28,13 @@ program bitFields, 0.1.0
         msg isReady -> bool { return ready = 5; }
     }
 
-    msg bump: f:Flags -> Flags {
+    msg bump: (f: Flags) -> Flags {
         out := f;
         out.count := f.count + 1;
         return out;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         f: Flags;
         check that: f.ready = 0 and f.count = 0 and f.mode = 0;
         f.ready := 5;

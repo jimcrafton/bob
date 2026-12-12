@@ -220,7 +220,7 @@ extends Point {
   msg toString: t:int32 isFat:bool -> string    # compact form, still valid
   ```
   Parsing: after a keyword token in a message declaration, a second keyword token (`value:`) means "rename". A type name means "compact". Parameter names must be unique within a declaration.
-- **Parenthesised parameter bindings and one bracket rule (D7).** **[Decided 2026-12-12, the user's call; planned for phase 19, P19-05; replaces the two forms above]** Every part of a declaration is `label: ( binding )`:
+- **Parenthesised parameter bindings and one bracket rule (D7).** **[Decided 2026-12-12, the user's call; built 2026-12-12, P19-05: `parse.oldParameter` and `parse.typeBrackets` with fix-its; the interface writer and bobimport write the new form; replaces the two forms above, so this section's older examples show the old spelling]** Every part of a declaration is `label: ( binding )`:
   ```
   msg firstOver: (limit: int32) among: (values: array of: int32)   # selector firstOver:among:
   msg toString: (t: int32) isFat: (bool)                           # (bool): the name is the label, isFat

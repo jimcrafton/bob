@@ -21,7 +21,7 @@ program payloadEnumsKeys, 0.1.0
         return p;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         h: hashtable keys: Token values: int32;
         h at: (Token number: 1) put: 10;
         h at: (Token word: "hi") put: 20;

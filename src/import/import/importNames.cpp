@@ -9,8 +9,9 @@ namespace bob::import {
 
 std::string grouped(const std::string& type)
 {
-    bool compound = type.find(' ') != std::string::npos || type.back() == '?';
-    return compound && type.front() != '{' ? "[" + type + "]" : type;
+    // Brackets only group a type message used as an argument (design §3.6, D7).
+    bool typeMessage = type.find(": ") != std::string::npos && type.front() != '{' && type.front() != '[' && type.rfind("cFunction", 0) != 0;
+    return typeMessage ? "[" + type + "]" : type;
 }
 
 bool startsUpper(const std::string& name)

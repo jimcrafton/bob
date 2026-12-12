@@ -12,7 +12,7 @@ program subranges, 0.1.0
         port: Port;
     }
 
-    msg grade: p:Percent -> int32 {
+    msg grade: (p: Percent) -> int32 {
         case p of {
             (0 to: 49):   { return 1; }
             (50 to: 89):  { return 2; }
@@ -20,11 +20,11 @@ program subranges, 0.1.0
         }
     }
 
-    msg map: v:VirtAddr to: p:PhysAddr -> uint64 {
+    msg map: (v: VirtAddr) to: (p: PhysAddr) -> uint64 {
         return v value + p value;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         pct: Percent := 40;
         n := pct + 1;
         check that: n = 41;

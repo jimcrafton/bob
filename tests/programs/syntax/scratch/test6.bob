@@ -4,7 +4,7 @@ module test1 , 99.4.11
 
 {
 
-	msg main: args:array -> int32 {
+	msg main: (args: array) -> int32 {
 		runtime.system print: "hello"	;
 		return 0;
 	}

@@ -5,11 +5,11 @@ import shapes, 2.0;
     # A program's own Point shadows geometry's.
     record Point { a: int8; }
 
-    msg check: ok:bool id:int32 -> int32 {
+    msg check: (ok: bool) id: (int32) -> int32 {
         return ok ifTrue: { 0 } ifFalse: { id };
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         failures := 0;
 
         p := geometry.Point x: -2 y: 5;

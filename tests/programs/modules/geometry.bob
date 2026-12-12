@@ -27,14 +27,14 @@ module geometry, 1.4.11
                 @[weak] target: Square?;
                 onChange: { int32 -> int32 };
             }
-            msg fire: n:int32 -> int32 { return onChange value: n; }
+            msg fire: (n: int32) -> int32 { return onChange value: n; }
         }
 
         @[constant] ORIGIN := Point x: 0 y: 0;
         @[constant] SQUARES := self squaresUpTo: 5;
         @[constant] NAME := "geometry";
 
-        msg quadrantOf: p:Point -> Quadrant {
+        msg quadrantOf: (p: Point) -> Quadrant {
             if p.x >= 0 and p.y >= 0 {
                 return Quadrant first;
             }
@@ -47,21 +47,21 @@ module geometry, 1.4.11
             return Quadrant fourth;
         }
 
-        msg manhattan: a:Point to: b:Point -> int32 {
+        msg manhattan: (a: Point) to: (b: Point) -> int32 {
             return Helper distance: a to: b;
         }
 
         # A closure made in the module and called by the importer.
-        msg scaler: k:int32 -> Scale {
+        msg scaler: (k: int32) -> Scale {
             return { [x: int32] x * k };
         }
 
         # Keeps the block: the importer's literal must become a heap closure.
-        msg watch: s:Square with: f:{ int32 -> int32 } -> Watcher {
+        msg watch: (s: Square) with: (f: { int32 -> int32 }) -> Watcher {
             return Watcher target: s onChange: f;
         }
 
-        msg squaresUpTo: n:int32 -> array of: int32 {
+        msg squaresUpTo: (n: int32) -> array of: int32 {
             result: array of: int32;
             for i in 1 to: n {
                 result add: i * i;
@@ -69,7 +69,7 @@ module geometry, 1.4.11
             return result;
         }
 
-        msg totalArea: shapes:[array of: Shape] -> int32 {
+        msg totalArea: (shapes: array of: Shape) -> int32 {
             total := 0;
             for s in shapes {
                 total := total + s area;
@@ -81,7 +81,7 @@ module geometry, 1.4.11
     implementation {
         # Not visible to importers.
         class Helper {
-            @[static] msg distance: a:Point to: b:Point -> int32 {
+            @[static] msg distance: (a: Point) to: (b: Point) -> int32 {
                 return (a.x - b.x) abs + (a.y - b.y) abs;
             }
         }

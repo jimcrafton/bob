@@ -7,7 +7,7 @@ program trapReflectNew, 0.1.0
         public { n: int32 := 1; }
     }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         p: Plain;
         k: Class := p class;
         made: Plain := k new;

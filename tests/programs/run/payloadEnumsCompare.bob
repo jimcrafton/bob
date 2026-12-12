@@ -12,7 +12,7 @@ program payloadEnumsCompare, 0.1.0
     enum Opt { none; maybe: int32?; text: string?; }
     enum Conn { idle; connected: Socket; }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a := Token number: 42;
         c := Token word: "hi";
         d := Token word: "h" + "i";

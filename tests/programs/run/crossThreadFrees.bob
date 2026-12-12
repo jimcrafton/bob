@@ -4,7 +4,7 @@
 # remote lists, and the next round's tasks reuse them. No leak report expected.
 program crossThreadFrees, 0.1.0
 {
-    msg build: seed:int64 -> array of: string {
+    msg build: (seed: int64) -> array of: string {
         parts: array of: string;
         for i in 0 to: 20000 {
             parts add: "part " + (i + seed) printString;
@@ -12,7 +12,7 @@ program crossThreadFrees, 0.1.0
         return parts;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         total: int64 := 0;
         for round in 1 to: 6 {
             a := { crossThreadFrees build: round } start;

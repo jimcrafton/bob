@@ -298,8 +298,8 @@ void Analyzer::applyInterrupt(MessageInfo* message, const MessageDecl* decl)
     bool wantsErrorCode = vector >= 0 && vector < 32 && pushesErrorCode(vector);
     const Type* frame = types_.pointerTo(interruptFrameType(), false);
     std::string shape = wantsErrorCode ? "'msg " + decl->selector.substr(0, decl->selector.find(':')) +
-                                             ": frame:[pointer to: InterruptFrame] errorCode:uint64'"
-                                       : "'msg " + decl->selector.substr(0, decl->selector.find(':')) + ": frame:[pointer to: InterruptFrame]'";
+                                             ": (frame: pointer to: InterruptFrame) errorCode: (uint64)'"
+                                       : "'msg " + decl->selector.substr(0, decl->selector.find(':')) + ": (frame: pointer to: InterruptFrame)'";
     std::string why = vector < 0          ? "a plain '@[interrupt]' handler (IRQs and software interrupts) gets no error code"
                       : wantsErrorCode    ? "the CPU pushes an error code for vector " + std::to_string(vector)
                       : vector < 32       ? "the CPU pushes no error code for vector " + std::to_string(vector)
@@ -410,10 +410,10 @@ struct PlatformHook {
 };
 
 const PlatformHook platformHooks[] = {
-    {"allocatePages:", "a", 'o', "msg allocatePages: count:uint64 -> [pointer to: uint8]?"},
-    {"freePages:count:", "pa", 'v', "msg freePages: pages:[pointer to: uint8] count:uint64"},
-    {"write:stream:", "si", 'v', "msg write: bytes:[slice of: uint8] stream:int32"},
-    {"halt:", "i", 'v', "msg halt: reason:int32"},
+    {"allocatePages:", "a", 'o', "msg allocatePages: (count: uint64) -> [pointer to: uint8]?"},
+    {"freePages:count:", "pa", 'v', "msg freePages: (pages: pointer to: uint8) count: (uint64)"},
+    {"write:stream:", "si", 'v', "msg write: (bytes: slice of: uint8) stream: (int32)"},
+    {"halt:", "i", 'v', "msg halt: (reason: int32)"},
     {"nanoseconds", "", 'n', "msg nanoseconds -> int64"},
 };
 

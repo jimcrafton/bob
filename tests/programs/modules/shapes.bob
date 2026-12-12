@@ -16,7 +16,7 @@ import geometry, 1.4;
             s := Square side: 1;
             return s;
         }
-        msg corner: r:Rectangle -> Quadrant {
+        msg corner: (r: Rectangle) -> Quadrant {
             return geometry quadrantOf: r corner;
         }
     }

@@ -9,24 +9,24 @@ program tuples, 0.1.0
     @[constant] PAIRS: array of: [int32, string] := [[1, "one"], [2, "two"]];
 
     @[reflect: invoke] class Probe {
-        msg split: n:int32 -> [high: int32, low: int32] { return [high: n / 10, low: n % 10]; }
+        msg split: (n: int32) -> [high: int32, low: int32] { return [high: n / 10, low: n % 10]; }
     }
 
     class Holder {
         public { last: [count: int32, name: string] := [count: 0, name: ""]; }
-        msg note: n:int32 { last := [count: n, name: "#" + n printString]; }
+        msg note: (n: int32) { last := [count: n, name: "#" + n printString]; }
     }
 
     msg pos -> [int32, int32] { return [3, 4]; }
-    msg pair: n:int32 -> [count: int32, name: string] { return [count: n, name: "n=" + n printString]; }
+    msg pair: (n: int32) -> [count: int32, name: string] { return [count: n, name: "n=" + n printString]; }
     msg holder -> [Box, string] { b: Box; b label := "boxed"; return [b, "s" + "t"]; }
-    msg sum: t:[int32, int32] -> int32 { [a, b] := t; return a + b; }
-    msg find: key:string -> [int64, string]? {
+    msg sum: (t: [int32, int32]) -> int32 { [a, b] := t; return a + b; }
+    msg find: (key: string) -> [int64, string]? {
         if key = "" { return nil; }
         return [key bytes count, key];
     }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         # results, destructuring and swapping
         [x, y] := self pos;
         check that: x = 3 and y = 4;

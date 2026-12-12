@@ -4,7 +4,7 @@ program construction, 0.1.0
     class Log {
         public { steps: int64; }
         # Appends a digit: the order of construction steps reads left to right.
-        msg step: n:int64 { steps := steps * 10 + n; }
+        msg step: (n: int64) { steps := steps * 10 + n; }
     }
 
     class Base {
@@ -42,7 +42,7 @@ program construction, 0.1.0
         msg historyCount -> int64 { return history count; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         log: Log;
         b := Base log: log;
         check that: b size = 5 and b doubled = 10 and log steps = 1;

@@ -7,7 +7,7 @@ program scopeExit, 0.1.0
 {
     class Log {
         public { text: string := ""; }
-        msg add: s:string { text := text + s; }
+        msg add: (s: string) { text := text + s; }
     }
     class Res {
         public { name: string; log: Log; }
@@ -16,7 +16,7 @@ program scopeExit, 0.1.0
     # A shareable class whose destroy reports to another shareable object.
     @[shareable] class Tally {
         public { closed: int64 := 0; }
-        msg close: n:int64 { closed := n; }
+        msg close: (n: int64) { closed := n; }
     }
     @[shareable] class Pool {
         public { tally: Tally; total: int64 := 0; }
@@ -31,7 +31,7 @@ program scopeExit, 0.1.0
 
     class Guarded {
         private { @[mutex] items: array of: int64; }
-        msg push: n:int64 log:Log {
+        msg push: (n: int64) log: (Log) {
             items use: { [a]
                 defer { log add: "u"; }
                 r := Res name: "m" log: log;

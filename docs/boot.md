@@ -65,7 +65,7 @@ $LASTEXITCODE
 `esp` and `modules` are scratch; delete them afterwards.
 
 ## The loader (bootLoader.bob)
-- **UEFI tables as records.** `SystemTable`, `BootServices` (up to `ExitBootServices`), `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `[cFunction { … }]?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry value: … value: …` inside `@[unsafe]`.
+- **UEFI tables as records.** `SystemTable`, `BootServices` (up to `ExitBootServices`), `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry value: … value: …` inside `unsafe`.
 - **Protocols** come from `HandleProtocol` with the GUID as a two-word record (`Guid low: … high: …`, the GUID's bytes little-endian).
 - **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
 - **PE loading** reads header fields a byte at a time, because not all PE fields are aligned and `asPointer` traps on a misaligned address:

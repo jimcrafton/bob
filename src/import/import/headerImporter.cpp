@@ -469,7 +469,7 @@ bool Importer::mapTypedef(CXType type, std::string& out, std::string& why)
         return false;
     }
     if (declared_.count(name) != 0) {
-        out = functionAliases_.count(name) != 0 ? "[" + name + "]?" : handles_.count(name) != 0 ? name + "?" : name;
+        out = functionAliases_.count(name) != 0 || handles_.count(name) != 0 ? name + "?" : name;
         return true;
     }
     CXType canonical = clang_getCanonicalType(type);
@@ -516,7 +516,7 @@ bool Importer::mapTypedef(CXType type, std::string& out, std::string& why)
             }
             functionAliases_.insert(name);
             declare(name, "@[alias] type " + name + " := " + function + ";");
-            out = "[" + name + "]?";
+            out = name + "?";
             return true;
         }
     }
@@ -719,7 +719,7 @@ bool Importer::mapType(CXType type, std::string& out, std::string& why)
             if (!mapFunctionType(sugaredFunction(pointee), function, why)) {
                 return false;
             }
-            out = "[" + function + "]?";
+            out = function + "?";
             return true;
         }
         // A pointer to a struct that's only declared: an opaque address.
@@ -832,7 +832,7 @@ void Importer::bindFunctions()
                 std::vector<std::string> labels = parameterLabels(raw);
                 std::string message = "@[extern: \"C\", symbol: \"" + name + "\"" + (wide ? ", strings: utf16" : "") + "] msg " + name;
                 for (size_t i = 0; i < types.size(); ++i) {
-                    message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
+                    message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
                 }
                 if (!resultType.empty()) {
                     message += " -> " + resultType;

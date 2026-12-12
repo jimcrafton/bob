@@ -19,7 +19,7 @@ program asyncFailures, 0.1.0
         private { balance: int64 := 0; }
 
         # Queued on the object; the failure comes back through the Task.
-        @[async] msg withdraw: n:int64 -> int64 {
+        @[async] msg withdraw: (n: int64) -> int64 {
             if n > balance {
                 fail "insufficient funds for this withdrawal";
             }
@@ -27,12 +27,12 @@ program asyncFailures, 0.1.0
             return balance;
         }
 
-        msg deposit: n:int64 {
+        msg deposit: (n: int64) {
             balance := balance + n;
         }
     }
 
-    @[async] msg digit: n:int32 -> int32 {
+    @[async] msg digit: (n: int32) -> int32 {
         if n < 0 {
             fail ParseError empty;
         }
@@ -43,21 +43,21 @@ program asyncFailures, 0.1.0
     }
 
     # A heap string error, so each wait's copy is reference counted.
-    @[async] msg greet: name:string -> string {
+    @[async] msg greet: (name: string) -> string {
         if name = "" {
             fail "nobody to greet, the name was empty";
         }
         return "hello " + name;
     }
 
-    @[async] msg validate: n:int32 {
+    @[async] msg validate: (n: int32) {
         if n < 0 {
             fail n;
         }
     }
 
     # A wait's failure goes to the error section like any failing send.
-    msg sumOf: a:int32 with: b:int32 -> int32 {
+    msg sumOf: (a: int32) with: (b: int32) -> int32 {
         x := self digit: a;
         y := self digit: b;
         return x wait + y wait;
@@ -74,7 +74,7 @@ program asyncFailures, 0.1.0
     # at once and the task runs on, orphaned, released with its Task when it ends. (Tasks
     # aren't cancelled.) `gate` holds it until the caller has moved on, so waiting on it
     # here would block forever; `finished` tells the caller it has ended.
-    msg orphan: gate:Semaphore finished:Semaphore -> int32 {
+    msg orphan: (gate: Semaphore) finished: (Semaphore) -> int32 {
         x := self digit: -1;
         y := {
             gate acquire;
@@ -87,13 +87,13 @@ program asyncFailures, 0.1.0
     }
 
     # Passes the failure on: this message fails in turn.
-    msg strict: n:int32 -> int32 {
+    msg strict: (n: int32) -> int32 {
         return (self digit: n) wait;
 
         error { [e] fail e; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         # Success: the failing task answers its result.
         check that: ((self digit: 7) wait ifFailed: { -1 }) = 7;
 

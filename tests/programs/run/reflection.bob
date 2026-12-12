@@ -30,15 +30,15 @@ program reflection, 0.1.0
     class Panel {
         public { title: string := "main"; owner: Rect?; }
         private { secret: int32 := 9; }
-        msg resize: w:int64 by: h:int32 -> bool { return w > 0; }
+        msg resize: (w: int64) by: (h: int32) -> bool { return w > 0; }
         msg reset { secret := 0; }
     }
 
-    msg nameOf: s:Shape -> string {
+    msg nameOf: (s: Shape) -> string {
         return s class name;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         r: Rect;
         q: Square;
 

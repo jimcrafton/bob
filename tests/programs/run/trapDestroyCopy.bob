@@ -9,7 +9,7 @@ program trapDestroyCopy, 0.1.0
         msg destroy { n := 0; }
     }
 
-    msg duplicate: t:Thing -> Thing { return t copy; }
+    msg duplicate: (t: Thing) -> Thing { return t copy; }
 
     msg main -> int32 {
         o: Owner;

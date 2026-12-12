@@ -2,11 +2,11 @@
 # expect-stderr: bob: runtime trap: integer overflow
 program trapOverflow, 0.1.0
 {
-    msg bump: x:int8 -> int8 {
+    msg bump: (x: int8) -> int8 {
         return x + 1;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         v := self bump: 127;
         return v;
     }

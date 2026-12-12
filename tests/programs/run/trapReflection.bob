@@ -6,7 +6,7 @@ program trapReflection, 0.1.0
         public { w: int64 := 2; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         r: Rect;
         k: Class := r class;
         # w is an int64; asking for an int32 is checked against the stored type

@@ -6,7 +6,7 @@ program destroy, 0.1.0
 {
     class Log {
         public { text: string := ""; @[weak] watched: Watched?; }
-        msg add: s:string { text := text + s; }
+        msg add: (s: string) { text := text + s; }
     }
 
     # Each level of the chain says when its destroy runs; a field outlives all of them.
@@ -45,12 +45,12 @@ program destroy, 0.1.0
 
     enum Bad { tooBig; }
 
-    msg chain: log:Log {
+    msg chain: (log: Log) {
         leaf := Leaf log: log name: "1" tag: (Tag log: log name: "1");
         log add: "|";
     }
 
-    msg nested: log:Log {
+    msg nested: (log: Log) {
         outer := Base log: log name: "o" tag: nil;
         {
             inner := Base log: log name: "i" tag: nil;
@@ -59,7 +59,7 @@ program destroy, 0.1.0
         log add: "+";
     }
 
-    msg branch: log:Log taken:bool {
+    msg branch: (log: Log) taken: (bool) {
         if taken {
             x := Base log: log name: "x" tag: nil;
             log add: ".";
@@ -70,7 +70,7 @@ program destroy, 0.1.0
         log add: ";";
     }
 
-    msg early: log:Log stop:bool -> int64 {
+    msg early: (log: Log) stop: (bool) -> int64 {
         a := Base log: log name: "a" tag: nil;
         if stop {
             b := Base log: log name: "b" tag: nil;
@@ -79,7 +79,7 @@ program destroy, 0.1.0
         return 2;
     }
 
-    msg loops: log:Log {
+    msg loops: (log: Log) {
         for i in 1 to: 4 {
             each := Base log: log name: "\(i)" tag: nil;
             if i = 2 {
@@ -93,7 +93,7 @@ program destroy, 0.1.0
         log add: "!";
     }
 
-    msg check: log:Log n:int64 -> int64 {
+    msg check: (log: Log) n: (int64) -> int64 {
         held := Base log: log name: "f" tag: nil;
         if n > 1 {
             inner := Base log: log name: "g" tag: nil;
@@ -102,7 +102,7 @@ program destroy, 0.1.0
         return n;
     }
 
-    msg section: log:Log -> int64 {
+    msg section: (log: Log) -> int64 {
         held := Base log: log name: "s" tag: nil;
         v := self check: log n: 5;
         return v;
@@ -112,7 +112,7 @@ program destroy, 0.1.0
         }
     }
 
-    msg heap: log:Log -> Base {
+    msg heap: (log: Log) -> Base {
         kept := Base log: log name: "h" tag: nil;
         return kept;
     }

@@ -211,7 +211,7 @@ void Analyzer::run(const Unit* unit)
     }
     else if (unit->unitKind == UnitKind::program && model_.program.main == nullptr) {
         error(unit->nameRange, "sema.noMain",
-              "program '" + unit->name + "' has no entry point; add 'msg main: args:array -> int32 { ... }'");
+              "program '" + unit->name + "' has no entry point; add 'msg main: (args: array) -> int32 { ... }'");
     }
 }
 
@@ -807,8 +807,8 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
         }
         else if (type->pending && isDynamicContainer(type)) {
             error(param->type, "sema.cannotInferElement",
-                  "write the element type of parameter '" + param->name + "', such as '" + param->name + ":[" + type->name +
-                      (type->kind == TypeKind::hashtable ? " keys: K values: V]'" : " of: T]'") +
+                  "write the element type of parameter '" + param->name + "', such as '(" + param->name + ": " + type->name +
+                      (type->kind == TypeKind::hashtable ? " keys: K values: V)'" : " of: T)'") +
                       "; specialising messages per element type is planned");
             type = types_.error();
         }
@@ -1604,8 +1604,8 @@ void Analyzer::declareMessage(const MessageDecl* decl)
         }
         else if (type->pending && isDynamicContainer(type)) {
             error(param->type, "sema.cannotInferElement",
-                  "write the element type of parameter '" + param->name + "', such as '" + param->name + ":[" + type->name +
-                      (type->kind == TypeKind::hashtable ? " keys: K values: V]'" : " of: T]'") +
+                  "write the element type of parameter '" + param->name + "', such as '(" + param->name + ": " + type->name +
+                      (type->kind == TypeKind::hashtable ? " keys: K values: V)'" : " of: T)'") +
                       "; specialising messages per element type is planned");
             type = types_.error();
         }
@@ -1689,7 +1689,7 @@ const Type* Analyzer::resolveType(const Node* node)
             }
             if (builtin->kind == TypeKind::reflector && !allowReflector_) {
                 error(node, "sema.invalidReflector",
-                      "'Reflector' is only the type of main's parameter: 'msg main: args:array reflector: r:Reflector -> int32'");
+                      "'Reflector' is only the type of main's parameter: 'msg main: (args: array) reflector: (r: Reflector) -> int32'");
                 return types_.error();
             }
             return builtin;

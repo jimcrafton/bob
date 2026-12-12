@@ -12,7 +12,7 @@ import win32;
 {
     # ASCII text into a NUL-terminated UTF-16 buffer, for the one string a record holds
     # (WNDCLASSEXW's class name must outlive the call). Arguments are plain strings.
-    msg wide: text:string into: target:[slice of: uint16] {
+    msg wide: (text: string) into: (target: slice of: uint16) {
         i := 0;
         for b in text bytes {
             check that: b < 128 because: "the class name is ASCII";
@@ -22,7 +22,7 @@ import win32;
         target at: i put: 0u16;
     }
 
-    unsafe msg paint: window:HWND? -> int64 {
+    unsafe msg paint: (window: HWND?) -> int64 {
         paint: PAINTSTRUCT;
         text := "Hello, Win32, from bob! \u{1F642}";
         dc := User32 BeginPaint: window paint: paint address;
@@ -33,7 +33,7 @@ import win32;
         return 0;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         nameBuffer: array of: uint16 by: [0 to: 63];
         painted := false;
         unsafe {

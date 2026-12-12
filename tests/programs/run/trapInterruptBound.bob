@@ -4,10 +4,10 @@ program trapInterruptBound, 0.1.0
 {
     class Device {
         private { @[atomic] ticks: uint64 := 0; }
-        @[interrupt] msg irq: frame:[pointer to: InterruptFrame] { ticks add: 1; }
+        @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { ticks add: 1; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         first: Device;
         second: Device;
         a := first interruptEntry: "irq";

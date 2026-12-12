@@ -12,7 +12,7 @@ program trapWaitOnOwnQueue, 0.1.0
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         job: Job;
         return job run asInt32;
     }

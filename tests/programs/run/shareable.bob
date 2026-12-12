@@ -6,12 +6,12 @@ program shareable, 0.1.0
         public { total: int64 := 0; }
         private {
             log: array of: int64;
-            msg add: n:int64 { total := total + n; }
+            msg add: (n: int64) { total := total + n; }
         }
         msg bump { self add: 1; }
-        msg bumpBy: n:int64 { self add: n; }
+        msg bumpBy: (n: int64) { self add: n; }
         # Queued on the object, run in the order they were sent.
-        @[async] msg record: n:int64 { log add: n; }
+        @[async] msg record: (n: int64) { log add: n; }
         msg inOrder -> bool {
             for i in 1 to: log count - 1 {
                 if (log at: i - 1) > (log at: i) {
@@ -28,23 +28,23 @@ program shareable, 0.1.0
 
     # A subclass of a shareable class is shareable too.
     @[shareable] class Tally inherits Counter {
-        msg bumpBy: n:int64 { super bumpBy: n * 10; }
+        msg bumpBy: (n: int64) { super bumpBy: n * 10; }
     }
 
-    @[protocol] class Sink { msg take: n:int64; }
+    @[protocol] class Sink { msg take: (n: int64); }
 
     @[shareable] class Box implements Sink {
         public { sum: int64 := 0; }
-        msg take: n:int64 { sum := sum + n; }
+        msg take: (n: int64) { sum := sum + n; }
     }
 
-    msg hammer: c:Counter times:int64 {
+    msg hammer: (c: Counter) times: (int64) {
         for i in 1 to: times {
             c bump;
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         c: Counter;
         workers: int64 := 8;
         bumpsEach: int64 := 20000;

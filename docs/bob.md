@@ -113,7 +113,7 @@ Everything lands in `out/build/<preset>/bin`. The parts you'll use:
 ```
 program hello, 1.0.0
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         Console printLine: "Hello, world";
         return 0;
     }
@@ -127,7 +127,7 @@ hello.exe
 
 ### Where is main?
 A program is a `program` unit. A `msg` written directly in it is the program's own message, sent to the program itself (there's no object of it), and the entry point is the message `main:`:
-- `msg main: args:array -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
+- `msg main: (args: array) -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
 - or `msg main -> int32` when you don't need them.
 
 What `main:` returns is the process's exit code, and `-> int32` is the result type (Part 8). (Before phase 19 the program's messages sat in an `extends <program name> { … }` block, each marked `@[static]`; both are errors now, and `bobc --fix` rewrites them.)
@@ -158,7 +158,7 @@ module wordkit, 1.0.0
 
         class WordCount {
             public { words: dictionary of: int64; }
-            msg add: text:string {
+            msg add: (text: string) {
                 for line in text split: "\n" {
                     for word in line split: " " {
                         if word isEmpty not {
@@ -176,7 +176,7 @@ module wordkit, 1.0.0
             }
         }
 
-        msg countFile: path:string -> int64 {
+        msg countFile: (path: string) -> int64 {
             text := File readText: path ifFailed: { [e] fail CountError unreadable; };
             if text isEmpty {
                 fail CountError empty;
@@ -193,7 +193,7 @@ Then the program, `tour.bob`:
 program tour, 1.0.0
 import wordkit;
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         File write: "the cat sat on the mat\n" to: "a.txt" ifFailed: { [e] return 1; };
         total := Tasks run: { [group]
             a := group start: { wordkit countFile: "a.txt" ifFailed: { [e] 0 } };
@@ -238,7 +238,7 @@ import textkit;
 {
     record Item { name: string; count: int32; }
     class Store { … }
-    msg main: args:array -> int32 { … }
+    msg main: (args: array) -> int32 { … }
 }
 ```
 The body holds classes, records, enums, type declarations, constants, `extends` blocks and the unit's own messages, in any order. Declarations can refer to each other regardless of order.
@@ -260,7 +260,7 @@ module geometry, 1.4.11
 {
     interface {                     # what importers see
         record Point { x: int32; y: int32; }
-        msg distanceSquared: a:Point to: b:Point -> int32 {
+        msg distanceSquared: (a: Point) to: (b: Point) -> int32 {
             dx := a.x - b.x;
             dy := a.y - b.y;
             return dx * dx + dy * dy;
@@ -332,7 +332,7 @@ use f := io.files;                  # an alias:            f.Socket
 ### What are attributes (`@[...]`), and which ones will I use most?
 An attribute is a note to the compiler, written before what it applies to:
 ```
-@[noalloc] msg checksum: data:[array of: uint8] -> uint32 { … }
+@[noalloc] msg checksum: (data: array of: uint8) -> uint32 { … }
 @[constant] LIMIT := 100;
 @[overflow: wrap] { hash := hash * 31 + b; }
 ```
@@ -478,7 +478,7 @@ Labels are constants, comma-separated lists of them, or parenthesised ranges, an
 ```
 enum Day { mon; tue; wed; thu; fri; sat; sun; }
 
-msg kindOf: d:Day -> string {
+msg kindOf: (d: Day) -> string {
     case d of {
         (Day mon to: Day fri): { return "workday"; }
         Day sat, Day sun: { return "weekend"; }
@@ -545,11 +545,11 @@ In braces, the parameter types, then `->` and the result:
 A shape can be named, and blocks match by shape, so any block of that shape is one:
 ```
 type Transform := { int32 -> int32 };
-msg adder: n:int32 -> Transform { return { [x] x + n }; }
+msg adder: (n: int32) -> Transform { return { [x] x + n }; }
 ```
 A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
 ```
-msg apply: f:block to: v:int32 -> int32 { return f value: v; }
+msg apply: (f: block) to: (v: int32) -> int32 { return f value: v; }
 ```
 A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] x * 10 } to: 4` needs no annotation.
 
@@ -624,7 +624,7 @@ Inside them `return`, `break` and `continue` work as in the surrounding code.
 ### How does bob handle errors? Are there exceptions?
 No exceptions, and nothing ever unwinds the stack. A message that can fail says so with `fail`, and the caller must handle it:
 ```
-msg digit: c:char -> int32 {
+msg digit: (c: char) -> int32 {
     if c < '0' or c > '9' {
         fail c;                                  # this message fails with a char
     }
@@ -642,7 +642,7 @@ v := self digit: c ifFailed: { return -1; };
 ```
 **Or handle every failure of a message in its `error` section**, which stands in for the rest of the body:
 ```
-msg parse: s:string -> int32 {
+msg parse: (s: string) -> int32 {
     n := 0;
     for c in s codepoints {
         n := n * 10 + (self digit: c);
@@ -679,7 +679,7 @@ A message can state what must be true when it starts and when it returns:
 ```
 class Stack {
     private { items: array of: int32; }
-    msg push: v:int32 -> int32 {
+    msg push: (v: int32) -> int32 {
         pre { before := items count; check that: v >= 0; }
         items add: v;
         return items count asInt32;
@@ -785,7 +785,7 @@ Any type can be optional. A class optional is a pointer that may be null; any ot
 ### What is flow narrowing?
 After a test proves an optional local or parameter isn't nil, the compiler lets you use it as the value:
 ```
-msg sum: list:Link? -> int32 {
+msg sum: (list: Link?) -> int32 {
     total := 0;
     cursor := list;
     while cursor <> nil {
@@ -877,7 +877,7 @@ The n-body benchmark written with `real64x2` compiles to the same instructions a
 ### How do I answer several values? What are tuples?
 A tuple is a fixed group of values. You write its type the way you write its literal: brackets, with or without names.
 ```
-msg divide: a:int32 by: b:int32 -> [quotient: int32, remainder: int32] {
+msg divide: (a: int32) by: (b: int32) -> [quotient: int32, remainder: int32] {
     return [quotient: a / b, remainder: a % b];
 }
 
@@ -905,7 +905,7 @@ for [key, value] in pairs { … }
 | `hashtable` | `h: hashtable keys: int64 values: string;` | integer, enum, `char`, `bool`, string or comparable payload-enum keys |
 | `set` | `s: set of: string := ["a"];` | an enum set is a bitmask |
 
-Element types are inferred from a literal or from the first thing stored, so `d: dictionary;` followed by `d at: "one" put: 1;` makes it a dictionary of `int32`. Message parameters spell the type out: `nums:[array of: int32]`.
+Element types are inferred from a literal or from the first thing stored, so `d: dictionary;` followed by `d at: "one" put: 1;` makes it a dictionary of `int32`. Message parameters spell the type out: `(nums: array of: int32)`.
 ```
 a := [1, 2, 3];
 a add: 4;
@@ -971,7 +971,7 @@ class Rect implements Shape {
 }
 ```
 - Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
-- Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Parameters are written `name:Type`: `msg moveBy: dx:int32 dy:int32` is the message `moveBy:dy:`. A later parameter can give itself a different name from its keyword: `msg at: i:int64 put: value:int32` has the selector `at:put:` and uses `i` and `value` in its body.
+- Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
 - Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance.
@@ -983,7 +983,7 @@ A setter is a message like any other, so you can write your own, declared the wa
 ```
 class Counter {
     public { count: int64; }
-    msg count := n:int64 {
+    msg count := (n: int64) {
         pre { check that: n >= 0; }
         count := n;                 # inside the class, the field itself
     }
@@ -991,12 +991,12 @@ class Counter {
 class Temperature {
     public { celsius: int64; }
     msg fahrenheit -> int64 { return celsius * 9 / 5 + 32; }
-    msg fahrenheit := f:int64 { celsius := (f - 32) * 5 / 9; }
+    msg fahrenheit := (f: int64) { celsius := (f - 32) * 5 / 9; }
 }
 ```
 - A setter takes one parameter and answers nothing. Yours replaces the generated one.
 - A setter with no field behind it, like `fahrenheit`, is a **computed property**.
-- A protocol can require one (`msg frame := r:Rect;`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
+- A protocol can require one (`msg frame := (r: Rect);`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
 - `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.
 
 ### How do I create an object?
@@ -1074,7 +1074,7 @@ extends string {
 record Size { w: int32; h: int32; }
 extends Size {
     msg area -> int32 { return w * h; }
-    @[static] msg square: side:int32 -> Size { return Size w: side h: side; }
+    @[static] msg square: (side: int32) -> Size { return Size w: side h: side; }
 }
 ```
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
@@ -1086,8 +1086,8 @@ On a class, yes: a binary message is declared like a keyword message with an ope
 ```
 class Money {
     public { cents: int64; }
-    msg + other:Money -> Money { return Money cents: cents + other cents; }
-    msg < other:Money -> bool { return cents < other cents; }
+    msg + (other: Money) -> Money { return Money cents: cents + other cents; }
+    msg < (other: Money) -> bool { return cents < other cents; }
 }
 
 total := (Money cents: 150) + (Money cents: 275);
@@ -1112,8 +1112,8 @@ Not yet: `for x in e` works on ranges, enums, subranges, strings' views, arrays,
 ```
 class Playlist {
     private { songs: array of: string; }
-    msg add: song:string { songs add: song; }
-    msg do: action:block {
+    msg add: (song: string) { songs add: song; }
+    msg do: (action: block) {
         for song in songs {
             action value: song;
         }
@@ -1379,7 +1379,7 @@ log write: "second line\n" ifFailed: { };
 log close;
 text := File readText: path ifFailed: { [e] return 3; };
 
-msg lengthOf: path:string -> int64 {
+msg lengthOf: (path: string) -> int64 {
     text := File readText: path;
     return text codepoints count;
     error { [e] return (e = IoError notFound) ifTrue: { 0 } ifFalse: { -1 }; }
@@ -1452,7 +1452,7 @@ Every way out of the block waits first: its end, a `return` from the message, `b
 ### What does `@[async]` on a message do?
 Sending an `@[async]` message starts its body as a task and answers the `Task` at once:
 ```
-@[async] msg slowSquare: n:int64 -> int64 { return n * n; }
+@[async] msg slowSquare: (n: int64) -> int64 { return n * n; }
 
 sq := self slowSquare: 12;                          # Task of: int64
 v := sq wait: 2 seconds ifTimedOut: { 0 };
@@ -1461,7 +1461,7 @@ It's allowed on program messages, class-side messages and value-type extensions,
 
 **An `@[async]` message can fail.** The task keeps the failure, and waiting for it is what fails:
 ```
-@[async] msg load: path:string -> Config { … fail ConfigError missing; … }
+@[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 
 t := self load: "app.cfg";                          # Task of: Config fails: ConfigError
 c := t wait ifFailed: { [e] Config defaults };
@@ -1479,7 +1479,7 @@ It's close to one. A shareable object can be used from many tasks, and its messa
 ```
 @[shareable] class Account {
     public { balance: int64; }
-    msg deposit: n:int64 { balance := balance + n; }
+    msg deposit: (n: int64) { balance := balance + n; }
 }
 
 acct := Account balance: 0;
@@ -1510,7 +1510,7 @@ class Stats {
     public { @[atomic] hits: int64; }
     private { @[mutex] words: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
-    msg note: w:string {
+    msg note: (w: string) {
         words use: { [t] t at: w put: (t at: w ifAbsent: { 0 }) + 1; };
     }
 }
@@ -1543,7 +1543,7 @@ What can still deadlock is two objects or locks taken in opposite orders by two 
 ### Can I run code at compile time?
 Yes, and it's ordinary bob. The compiler compiles it with the same code generator and runs it in a JIT inside the compiler, against the same runtime:
 ```
-msg squaresUpTo: n:int32 -> array of: int32 {
+msg squaresUpTo: (n: int32) -> array of: int32 {
     out: array of: int32;
     for i in 0 to: n {
         out add: i * i;
@@ -1606,7 +1606,7 @@ w: int32 := c get: "w" of: box;            # the result type comes from context
 ### What is a `Reflector`, and why do I need one to call `perform:`?
 Reading through reflection is harmless; acting through it (`perform:`, `set:of:to:`, `new`, `Class named:`) can do anything. Those four only compile in a program whose `main:` declares a `Reflector` parameter:
 ```
-msg main: args:array reflector: r:Reflector -> int32 {
+msg main: (args: array) reflector: (r: Reflector) -> int32 {
     c set: "w" of: box to: 5i32;
     n: int32 := c perform: "scale:" on: box with: 2i32;
     (Class named: "Rect") ifNotNil: { [k]
@@ -1664,7 +1664,7 @@ Declare the C function as a message without a body:
 ```
 @[links: "user32"] program io, 1.0.0
 {
-    @[extern: "C"] msg GetSystemMetrics: index:int32 -> int32;
+    @[extern: "C"] msg GetSystemMetrics: (index: int32) -> int32;
     …
     width := unsafe (self GetSystemMetrics: 0);
 }
@@ -1730,7 +1730,7 @@ bob builds two kinds of DLL:
 - **`bobc --dll mathlib.bob`**: a DLL with C exports, plus an import library and a generated C header with the types laid out as bob lays them out. For use from C or C++.
 - **`bobc --dll=bob api.bob`**: a DLL for other bob code, with full objects, strings, protocols and blocks across the boundary. It shares one runtime (`bobrt.dll`) with the program. A program can import it like a module, or load it at run time as a plugin:
   ```
-  msg main: args:array reflector: r:Reflector -> int32 {
+  msg main: (args: array) reflector: (r: Reflector) -> int32 {
       plugin := Library load: "doubler.dll" ifFailed: { [e] return 1; };
       for c in plugin classesImplementing: Plugin {
           p: Plugin := c new;
@@ -1752,10 +1752,10 @@ So treat a DLL's interface like a C++ library's ABI: bump the DLL's version when
 A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
 ```
 extends Platform {
-    unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
-    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
-    msg write: bytes:[slice of: uint8] stream:int32 { … }
-    msg halt: reason:int32 { … }
+    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
+    msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
+    msg write: (bytes: slice of: uint8) stream: (int32) { … }
+    msg halt: (reason: int32) { … }
 }
 ```
 The runtime's allocator asks `allocatePages:` for memory, console output and trap reports go to `write:stream:`, and a trap ends in `halt:`. Leave out `allocatePages:` and any allocation traps. Code that never allocates pulls in no heap at all, and a freestanding program that doesn't allocate is under 1 KB. The compiler checks that the hooks, and everything they call, never allocate or reference count, since the runtime calls them from inside its allocator. There are no threads and no `File` in a freestanding program.
@@ -1797,7 +1797,7 @@ class Timer {
         @[atomic] ticks: uint64 := 0;
         @[spinLock] last: Ticks;
     }
-    @[interrupt] unsafe msg fire: frame:[pointer to: InterruptFrame] {
+    @[interrupt] unsafe msg fire: (frame: pointer to: InterruptFrame) {
         ticks add: 1;
         last use: { [t] t.count := t.count + 1; };
         self report;                            # deferred: runs later, outside the interrupt
@@ -1819,7 +1819,7 @@ error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes
 ```
 - **What's fine:** arithmetic, records, enums, fixed arrays, pointers, slices and ports; stack objects and stack blocks; string literals; reading fields and locals; calling other messages that are clean.
 - **What isn't:** making strings, growing containers, heap objects and closures, storing references into fields, reading `@[weak]` references, calling code the compiler can't see (C imports and other modules' messages need `@[noalloc]` on their declarations).
-- **Blocks pass through.** `msg each: f:{ int32 }` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
+- **Blocks pass through.** `msg each: (f: { int32 })` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
 - **Stored callbacks** need a type that says so: `@[noalloc] type ByteHandler := { uint8 };`. A field of that type can be called from noalloc code, and only a block that doesn't allocate can be stored in it.
 - Protocols and base classes can require it: an implementation or override of a `@[noalloc]` message is checked as `@[noalloc]`. Interrupt handlers and `Platform` hooks always are.
 
@@ -1884,7 +1884,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | unit | `program name, 1.0.0` / `module` / `lib`, then `import x, 1.4;` and `use x.y;` lines, then `{ … }` |
 | namespace | `namespace net { … }`, `namespace net.http { … }` |
 | declaration | `x: T;`, `x: T := e;`, `x := e;` |
-| message | `msg sel: a:T b:U -> R { … }`; `msg size -> int32;` is a required (protocol) message |
+| message | `msg sel: (a: T) b: (U) -> R { … }`; `msg size -> int32;` is a required (protocol) message |
 | send | `r unary`, `a + b`, `r key: x other: y` |
 | block | `{ [a, b: T] statements }` |
 | block type | `{ T, U -> R }` |

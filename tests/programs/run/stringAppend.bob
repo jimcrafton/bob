@@ -3,13 +3,13 @@ program stringAppend, 0.1.0
 {
     # `s := s + …` appends in place only when nothing else holds the string;
     # every other holder must keep seeing its own value.
-    msg grown: s:string -> string {
+    msg grown: (s: string) -> string {
         t := s;
         t := t + "!";
         return t;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         # From a literal (immortal): copied, the literal is untouched.
         s := "ab";
         s := s + "cd";

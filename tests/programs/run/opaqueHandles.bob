@@ -8,9 +8,9 @@ program opaqueHandles, 1.0.0
     record Slot { owner: Window?; count: int32; }
     @[constant] BROADCAST := 65535;
 
-    unsafe msg windowAt: n:uint64 -> Window? { return Window fromValue: n; }
-    msg same: a:Window as: b:Frame -> bool { return a = b; }
-    msg main: args:array -> int32 {
+    unsafe msg windowAt: (n: uint64) -> Window? { return Window fromValue: n; }
+    msg same: (a: Window) as: (b: Frame) -> bool { return a = b; }
+    msg main: (args: array) -> int32 {
         none := unsafe (opaqueHandles windowAt: 0);
         ok := none = nil;
         some := unsafe (opaqueHandles windowAt: BROADCAST);

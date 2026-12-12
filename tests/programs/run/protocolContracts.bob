@@ -16,14 +16,14 @@ program protocolContracts, 0.1.0
             post { [r] check that: r = before + 1; }
         }
         # A guard fails with the declared failure.
-        @[fails: MeterError] msg take: n:int32 -> int32 {
+        @[fails: MeterError] msg take: (n: int32) -> int32 {
             pre {
                 check that: n > 0;
                 error { fail MeterError badAmount; }
             }
         }
         # A guard that answers a stand-in result.
-        msg half: n:int32 -> int32 {
+        msg half: (n: int32) -> int32 {
             pre {
                 check that: n % 2 = 0;
                 error { return -1; }
@@ -38,19 +38,19 @@ program protocolContracts, 0.1.0
             value := value + 1;
             return value;
         }
-        msg take: n:int32 -> int32 {
+        msg take: (n: int32) -> int32 {
             value := value - n;
             return value;
             # An implementation may promise more.
             post { [r] check that: r < 1000; }
         }
-        msg half: n:int32 -> int32 { return n / 2; }
+        msg half: (n: int32) -> int32 { return n / 2; }
     }
 
     # Overrides run the contract of the message they override.
     class Account {
         private { balance: int32 := 10; }
-        msg withdraw: n:int32 -> int32 {
+        msg withdraw: (n: int32) -> int32 {
             pre {
                 check that: n <= balance;
                 error { return -1; }
@@ -62,14 +62,14 @@ program protocolContracts, 0.1.0
     }
 
     class Savings inherits Account {
-        msg withdraw: n:int32 -> int32 { return 0; }
+        msg withdraw: (n: int32) -> int32 { return 0; }
     }
 
-    msg viaProtocol: m:Meter -> int32 {
+    msg viaProtocol: (m: Meter) -> int32 {
         return m take: 0 ifFailed: { [e] (e = MeterError badAmount) ifTrue: { 42 } ifFalse: { 43 } };
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         g: Gauge;
         check that: g bump = 1 and g bump = 2 and g level = 2;
         check that: (g take: 1 ifFailed: { -5 }) = 1;

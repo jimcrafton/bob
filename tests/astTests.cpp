@@ -66,7 +66,7 @@ TEST(Ast, FindInnermostNode)
 
 TEST(Ast, NameRangesPointAtTheName)
 {
-    std::string source = "{ class Widget { msg resize: w:int32 by: h:int32 { } } }";
+    std::string source = "{ class Widget { msg resize: (w: int32) by: (h: int32) { } } }";
     auto parsed = parse(source);
     auto classDecl = nodeCast<ClassDecl>(parsed->unit.unit->items.front());
     ASSERT_NE(classDecl, nullptr);

@@ -8,7 +8,7 @@ program leakCycle, 0.1.0
         public { other: Node?; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a: Node;
         b: Node;
         a other := b;

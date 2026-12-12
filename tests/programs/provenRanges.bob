@@ -20,19 +20,19 @@ program provenRanges, 0.1.0
     }
 
     # proven: twice a Small plus one is at most 9, inside Slot
-    msg doubled: s:Small -> int32 {
+    msg doubled: (s: Small) -> int32 {
         d: Slot := s * 2 + 1;
         return d;
     }
 
     # proven: a Small plus one can't overflow; not proven: that it stays in Small
-    msg increment: s:Small -> int32 {
+    msg increment: (s: Small) -> int32 {
         next: Small := s + 1;
         return next;
     }
 
     # not proven: an int32 parameter could be anything
-    msg anything: n:int32 -> int32 {
+    msg anything: (n: int32) -> int32 {
         s: Small := n;
         return n + 1 + s;
     }
@@ -47,7 +47,7 @@ program provenRanges, 0.1.0
         return sum;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         return self loopIndex + (self doubled: 2) + (self increment: 3) + (self anything: 1) + (self lanes) asInt32;
     }
 }

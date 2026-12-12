@@ -27,7 +27,7 @@ program unions, 0.1.0
         }
     }
 
-    msg swapHalves: q:Quad -> Quad {
+    msg swapHalves: (q: Quad) -> Quad {
         out: Quad;
         unsafe {
             out.parts.low := q.parts.high asUInt32;
@@ -36,7 +36,7 @@ program unions, 0.1.0
         return out;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         # Zeroed, written through one field, read through another.
         q: Quad;
         unsafe {

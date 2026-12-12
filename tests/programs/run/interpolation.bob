@@ -11,9 +11,9 @@ program interpolation, 0.1.0
         msg describe -> string { return "(\(x), \(y))"; }
     }
 
-    msg twice: n:int32 -> int32 { return n * 2; }
+    msg twice: (n: int32) -> int32 { return n * 2; }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         n := 42;
         name := "world";
         check that: "hello, \(name)!" = "hello, world!";

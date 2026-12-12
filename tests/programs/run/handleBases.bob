@@ -9,7 +9,7 @@ program handleBases, 0.1.0
 
     type Twice := cFunction { int32 -> int32 };
     type Measure := cFunction { [pointer to: uint16]?, [pointer to: uint8]? -> int64 };
-    record Table { twice: [Twice]?; measure: [Measure]?; missing: [Twice]?; }
+    record Table { twice: Twice?; measure: Measure?; missing: Twice?; }
 
     extends HGDIOBJ {
         msg bits -> uint64 { return self value; }
@@ -19,11 +19,11 @@ program handleBases, 0.1.0
         msg doubled -> uint64 { return self bits * 2; }
     }
 
-    msg bitsOf: o:HGDIOBJ? -> uint64 {
+    msg bitsOf: (o: HGDIOBJ?) -> uint64 {
         return o ifNil: { 0 } ifNotNil: { [h] h bits };
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         brush := unsafe (HSOLID fromValue: 21);
         check that: (self bitsOf: brush) = 21;
         check that: (self bitsOf: nil) = 0;

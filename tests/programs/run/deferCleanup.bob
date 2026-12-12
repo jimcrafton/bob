@@ -5,20 +5,20 @@ program deferCleanup, 0.1.0
 {
     class Log {
         public { text: string := ""; }
-        msg add: s:string { text := text + s; }
+        msg add: (s: string) { text := text + s; }
     }
 
     enum Bad { tooBig; }
 
     class Problem { public { text: string; } }
 
-    msg plain: log:Log {
+    msg plain: (log: Log) {
         defer { log add: "1"; }
         defer { log add: "2"; }
         log add: "b";
     }
 
-    msg early: log:Log stop:bool -> int64 {
+    msg early: (log: Log) stop: (bool) -> int64 {
         defer { log add: "x"; }
         if stop {
             defer { log add: "i"; }
@@ -28,14 +28,14 @@ program deferCleanup, 0.1.0
         return 2;
     }
 
-    msg seesExit: log:Log -> int64 {
+    msg seesExit: (log: Log) -> int64 {
         n := 1;
         defer { log add: "\(n)"; }
         n := 7;
         return n;
     }
 
-    msg loops: log:Log {
+    msg loops: (log: Log) {
         for i in 1 to: 4 {
             defer { log add: "\(i)"; }
             if i = 2 {
@@ -58,7 +58,7 @@ program deferCleanup, 0.1.0
         log add: "!";
     }
 
-    msg risky: log:Log n:int64 -> int64 {
+    msg risky: (log: Log) n: (int64) -> int64 {
         defer { log add: "d"; }
         defer ifFailed { log add: "F"; }
         defer ifFailed { [e]
@@ -72,7 +72,7 @@ program deferCleanup, 0.1.0
         return n;
     }
 
-    msg failsWithObject: log:Log n:int64 -> int64 {
+    msg failsWithObject: (log: Log) n: (int64) -> int64 {
         defer ifFailed { [e] log add: e text; }
         if n > 2 {
             fail Problem text: "P";
@@ -80,7 +80,7 @@ program deferCleanup, 0.1.0
         return n;
     }
 
-    msg section: log:Log n:int64 -> int64 {
+    msg section: (log: Log) n: (int64) -> int64 {
         defer { log add: "s"; }
         defer ifFailed { [e] log add: "f"; }
         v := self risky: log n: n;
@@ -93,7 +93,7 @@ program deferCleanup, 0.1.0
         }
     }
 
-    msg passOn: log:Log -> int64 {
+    msg passOn: (log: Log) -> int64 {
         v := self risky: log n: 9;
         return v;
         error { [e]
@@ -102,7 +102,7 @@ program deferCleanup, 0.1.0
         }
     }
 
-    msg inlined: log:Log flag:bool {
+    msg inlined: (log: Log) flag: (bool) {
         flag ifTrue: {
             defer { log add: "T"; }
             log add: "t";
@@ -114,7 +114,7 @@ program deferCleanup, 0.1.0
         log add: "\(v)";
     }
 
-    msg block: log:Log {
+    msg block: (log: Log) {
         run := { [k:int64]
             defer { log add: "k"; }
             log add: "\(k)";

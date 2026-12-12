@@ -4,7 +4,7 @@ program trapBitField, 0.1.0
 {
     record Flags { @[bits: 3] ready: uint32; @[bits: 5] rest: uint32; }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         f: Flags;
         n: uint32 := 7;
         f.ready := n;

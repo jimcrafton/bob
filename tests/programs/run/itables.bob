@@ -14,7 +14,7 @@ program itables, 0.1.0
 
     # refinement: Scalable's slots start with Shape's
     @[protocol] class Scalable inherits Shape {
-        msg scale: k:int32;
+        msg scale: (k: int32);
     }
 
     @[protocol] class Named {
@@ -25,7 +25,7 @@ program itables, 0.1.0
         public { w: int32 := 2; h: int32 := 3; }
         msg area -> int32 { return w * h; }
         msg bounds -> Size { return Size w: w h: h; }
-        msg scale: k:int32 { w := w * k; h := h * k; }
+        msg scale: (k: int32) { w := w * k; h := h * k; }
         msg name -> string { return "rect"; }
     }
 
@@ -40,17 +40,17 @@ program itables, 0.1.0
         msg bounds -> Size { return Size w: 1 h: 1; }
     }
 
-    msg widthOf: s:Shape -> int32 {
+    msg widthOf: (s: Shape) -> int32 {
         b := s bounds;
         return b.w;
     }
 
-    msg grow: s:Scalable -> int32 {
+    msg grow: (s: Scalable) -> int32 {
         s scale: 2;
         return s area;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         r := Rect w: 4 h: 5;
         check that: (self widthOf: r) = 4;
         check that: r summary = "area 20!";

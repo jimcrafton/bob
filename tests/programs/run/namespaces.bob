@@ -41,13 +41,13 @@ use wire := net.tcp;
         }
     }
 
-    msg distance: a:Point to: b:geo.Point -> int32 {
+    msg distance: (a: Point) to: (b: geo.Point) -> int32 {
         dx := a.x - b.x;
         dy := a.y - b.y;
         return dx * dx + dy * dy;
     }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         # opened by `use geo;`
         p := Point x: 3 y: 4;
         check that: (self distance: p to: ORIGIN) = 25;

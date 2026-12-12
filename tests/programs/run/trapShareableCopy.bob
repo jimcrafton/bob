@@ -16,11 +16,11 @@ program trapShareableCopy, 0.1.0
         private { helper: Helper; }
     }
 
-    msg copyOf: c:Counter -> Counter {
+    msg copyOf: (c: Counter) -> Counter {
         return c copy;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         plain: Counter;
         fine := self copyOf: plain;
         logged: Logged;

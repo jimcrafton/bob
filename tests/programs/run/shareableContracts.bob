@@ -12,7 +12,7 @@ program shareableContracts, 0.1.0
             pre { before := self level; }
             post { [r] check that: r = before + 1 and self level = r; }
         }
-        @[fails: MeterError] msg take: n:int32 -> int32 {
+        @[fails: MeterError] msg take: (n: int32) -> int32 {
             pre {
                 check that: n <= self level;
                 error { fail MeterError badAmount; }
@@ -33,14 +33,14 @@ program shareableContracts, 0.1.0
             value := value + 1;
             return value;
         }
-        msg take: n:int32 -> int32 {
+        msg take: (n: int32) -> int32 {
             value := value - n;
             return value;
         }
         msg half -> int32 { return value / 2; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         g: Gauge;
         m: Meter := g;
         check that: g bump = 1 and m bump = 2;

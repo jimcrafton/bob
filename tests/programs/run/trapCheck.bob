@@ -13,7 +13,7 @@ program trapCheck, 0.1.0
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         s := Stack items: [1, 2];
         check that: s pop = 2;
         return s pop;

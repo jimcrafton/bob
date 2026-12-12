@@ -1,7 +1,7 @@
 # expect-exit: 0
 program arithmetic, 0.1.0
 {
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         check that: 2 + 3 * 4 = 14;
         check that: (2 + 3) * 4 = 20;
         check that: 7 / 2 = 3;

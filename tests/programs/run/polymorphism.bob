@@ -10,14 +10,14 @@ program polymorphism, 0.1.0
     }
 
     @[protocol] class Scalable inherits Shape {
-        msg scaleBy: factor:int32;
+        msg scaleBy: (factor: int32);
     }
 
     class Square implements Scalable {
         private { side: int32 := 2; }
         msg area -> int32 { return side * side; }
         msg name -> int32 { return 1; }
-        msg scaleBy: factor:int32 { side := side * factor; }
+        msg scaleBy: (factor: int32) { side := side * factor; }
     }
 
     class Circle implements Shape {
@@ -46,20 +46,20 @@ program polymorphism, 0.1.0
         msg legs -> int32 { return 2; }
     }
 
-    msg describe: s:Shape -> int32 {
+    msg describe: (s: Shape) -> int32 {
         return s describe;
     }
 
-    msg grow: s:Scalable -> int32 {
+    msg grow: (s: Scalable) -> int32 {
         s scaleBy: 3;
         return s area;
     }
 
-    msg total: a:Animal -> int32 {
+    msg total: (a: Animal) -> int32 {
         return a report;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         square: Square;
         circle: Circle;
         check that: (self describe: square) = 401;

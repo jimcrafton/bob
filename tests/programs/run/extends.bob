@@ -30,26 +30,26 @@ program extends, 0.1.0
     # A record: fields by name; self is a copy, so a message answers a new value.
     extends Size {
         msg area -> int32 { return w * h; }
-        msg scaledBy: k:int32 -> Size { return Size w: w * k h: h * k; }
+        msg scaledBy: (k: int32) -> Size { return Size w: w * k h: h * k; }
         msg isSquare -> bool { return w = h; }
-        @[static] msg square: side:int32 -> Size { return Size w: side h: side; }
+        @[static] msg square: (side: int32) -> Size { return Size w: side h: side; }
     }
 
     # Built-in value types.
     extends string {
         msg shout -> string { return self + "!"; }
-        msg repeated: n:int32 -> string {
+        msg repeated: (n: int32) -> string {
             out := "";
             n timesRepeat: { out := out + self; };
             return out;
         }
-        @[static] msg dashes: n:int32 -> string { return "-" repeated: n; }
+        @[static] msg dashes: (n: int32) -> string { return "-" repeated: n; }
     }
 
     extends int32 {
         msg squared -> int32 { return self * self; }
         msg isEven -> bool { return self % 2 = 0; }
-        msg clampLow: low:int32 high: high:int32 -> int32 { return (self max: low) min: high; }
+        msg clampLow: (low: int32) high: (int32) -> int32 { return (self max: low) min: high; }
     }
 
     extends real64 {
@@ -79,10 +79,10 @@ program extends, 0.1.0
 
     extends Meters {
         msg asKilometers -> int64 { return self value / 1000; }
-        msg plus: other:Meters -> Meters { return Meters fromValue: self value + other value; }
+        msg plus: (other: Meters) -> Meters { return Meters fromValue: self value + other value; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         p := Point x: 3 y: 4;
         d: Describable := p;
         check that: p doubled = 14;

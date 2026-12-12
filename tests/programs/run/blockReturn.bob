@@ -18,10 +18,10 @@ program blockReturn, 0.1.0
         }
     }
 
-    msg apply: f:{ int32 -> string } to: n:int32 -> string { return f value: n; }
+    msg apply: (f: { int32 -> string }) to: (n: int32) -> string { return f value: n; }
 
     # The inlined block's return leaves the message; the block function's doesn't.
-    msg firstOver: limit:int32 among: values:[array of: int32] -> int32 {
+    msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 {
         check := { [v: int32] if v > limit { return true; } false };
         for v in values {
             (check value: v) ifTrue: { return v; };
@@ -29,7 +29,7 @@ program blockReturn, 0.1.0
         return 0;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         # Inferred result from the returns and the last expression.
         root := { [n: int32]
             for i in 0 to: n {

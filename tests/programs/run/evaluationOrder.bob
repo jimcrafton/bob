@@ -5,15 +5,15 @@ program evaluationOrder, 0.1.0
 {
     class Log {
         private { seen: string := ""; }
-        msg note: n:int32 -> int32 {
+        msg note: (n: int32) -> int32 {
             seen := seen + n printString;
             return n;
         }
-        msg failAt: n:int32 -> int32 {
+        msg failAt: (n: int32) -> int32 {
             seen := seen + n printString;
             fail n;
         }
-        msg box: n:int32 -> Box {
+        msg box: (n: int32) -> Box {
             seen := seen + n printString;
             return Box n: n;
         }
@@ -26,16 +26,16 @@ program evaluationOrder, 0.1.0
 
     class Box {
         public { n: int32 := 0; }
-        msg + other:Box -> Box { return Box n: n + other n; }
-        msg add: a:int32 to: b:int32 -> int32 { return n + a + b; }
+        msg + (other: Box) -> Box { return Box n: n + other n; }
+        msg add: (a: int32) to: (b: int32) -> int32 { return n + a + b; }
     }
 
-    msg sum: log:Log -> int32 {
+    msg sum: (log: Log) -> int32 {
         return (log failAt: 1) + (log note: 2);
         error { [e] return e negated; }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         log: Log;
         a := (log note: 1) + (log note: 2);
         check that: log take = "12" because: "arithmetic";

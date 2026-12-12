@@ -63,7 +63,7 @@ TEST(Layout, MatchesTheCodeGenerator)
     class Base { public { a: uint8; b: int64; } }
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
 
-        msg main: args:array -> int32 {
+        msg main: (args: array) -> int32 {
             f := { [x: int32] x + 1 };
             g: { int32 -> int32 }? := f;
             o: Mixed? := nil;

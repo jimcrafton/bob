@@ -6,12 +6,12 @@ program setters, 0.1.0
 {
     @[protocol] class Framed {
         msg frame -> string;
-        msg frame := f:string;
+        msg frame := (f: string);
     }
 
     @[protocol] class Linked {
         msg next -> Node?;
-        msg next := n:Node?;
+        msg next := (n: Node?);
     }
 
     # Satisfied by public fields: the compiler makes their getters and setters messages.
@@ -29,13 +29,13 @@ program setters, 0.1.0
         private { raw: string := ""; }
         public { sets: int64; }
         msg frame -> string { return raw; }
-        msg frame := f:string { raw := "[" + f + "]"; sets := sets + 1; }
+        msg frame := (f: string) { raw := "[" + f + "]"; sets := sets + 1; }
     }
 
     # A custom setter with a contract replaces the generated one; inside, `count :=` is the field.
     class Counter {
         public { count: int64; }
-        msg count := n:int64 {
+        msg count := (n: int64) {
             pre { check that: n >= 0; }
             count := n;
         }
@@ -45,7 +45,7 @@ program setters, 0.1.0
     class Temperature {
         public { celsius: int64; }
         msg fahrenheit -> int64 { return celsius * 9 / 5 + 32; }
-        msg fahrenheit := f:int64 { celsius := (f - 32) * 5 / 9; }
+        msg fahrenheit := (f: int64) { celsius := (f - 32) * 5 / 9; }
     }
 
     # @[shareable]: from outside, the protocol setter takes the object's turn.
@@ -58,9 +58,9 @@ program setters, 0.1.0
         msg touch -> Holder { reads := reads + 1; return self; }
     }
 
-    msg set: f:Framed to: s:string { f frame := s; }
+    msg set: (f: Framed) to: (s: string) { f frame := s; }
 
-    msg main: args:array reflector: r:Reflector -> int32 {
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
         b: Box;
         b frame := "a";
         b frame := b frame + "b";

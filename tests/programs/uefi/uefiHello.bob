@@ -9,8 +9,8 @@ program uefiHello, 0.1.0
     @[constant] heapPages: uint64 := 1024;
 
     record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
-    type AllocatePages := cFunction { uint32, uint32, uint64, [pointer to: uint64] -> uint64 };
-    record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: [AllocatePages]?; }
+    type AllocatePages := cFunction { uint32, uint32, uint64, pointer to: uint64 -> uint64 };
+    record BootServices { header: TableHeader; raiseTpl: uint64; restoreTpl: uint64; allocatePages: AllocatePages?; }
     record SystemTable {
         header: TableHeader;
         vendor: uint64;
@@ -26,7 +26,7 @@ program uefiHello, 0.1.0
     }
 
     class Serial {
-        @[static] unsafe msg put: b:uint8 {
+        @[static] unsafe msg put: (b: uint8) {
             data: port of: uint8 := 0x3F8 asPort;
             lineStatus := data advancedBy: 5;
             while (lineStatus contents and 0x20) = 0 {
@@ -35,7 +35,7 @@ program uefiHello, 0.1.0
             data contents := b;
         }
 
-        @[static] msg send: text:string {
+        @[static] msg send: (text: string) {
             for b in text bytes {
                 unsafe (Serial put: b);
             }
@@ -43,7 +43,7 @@ program uefiHello, 0.1.0
     }
 
     extends Platform {
-        unsafe msg allocatePages: count:uint64 -> [pointer to: uint8]? {
+        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? {
             next: pointer to: uint64 := heapBase asPointer;
             start := next contents;
             if start + count * 4096 > heapBase + heapPages * 4096 {
@@ -53,19 +53,19 @@ program uefiHello, 0.1.0
             return start asPointer;
         }
 
-        unsafe msg write: bytes:[slice of: uint8] stream:int32 {
+        unsafe msg write: (bytes: slice of: uint8) stream: (int32) {
             for b in bytes {
                 Serial put: b;
             }
         }
 
-        unsafe msg halt: reason:int32 {
+        unsafe msg halt: (reason: int32) {
             exit: port of: uint32 := 0xF4 asPort;
             exit contents := reason asUInt32;
         }
     }
 
-    @[extern: "C"] msg efi_main: image:uintptr table:[pointer to: SystemTable] -> uintptr {
+    @[extern: "C"] msg efi_main: (image: uintptr) table: (pointer to: SystemTable) -> uintptr {
         reserved := false;
         unsafe {
             base: uint64 := heapBase;

@@ -5,7 +5,7 @@ program trapPrecondition, 0.1.0
     class Robot {
         public { remaining: int32 := 5; }
 
-        msg move: steps:int32 -> int32 {
+        msg move: (steps: int32) -> int32 {
             pre {
                 check that: steps <= remaining;
             }
@@ -14,7 +14,7 @@ program trapPrecondition, 0.1.0
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         r: Robot;
         r move: 3;
         return r move: 3;

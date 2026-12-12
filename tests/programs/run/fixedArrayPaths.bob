@@ -24,9 +24,9 @@ program fixedArrayPaths, 0.1.0
         }
     }
 
-    msg sum: v:[array of: int32 by: [0 to: 3]] -> int32 { return (v at: 0) + (v at: 3); }
+    msg sum: (v: array of: int32 by: [0 to: 3]) -> int32 { return (v at: 0) + (v at: 3); }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         failures := 0;
         a: array of: P by: Slot;
         (a at: Slot b).x := 5;

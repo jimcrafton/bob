@@ -9,12 +9,12 @@ program largeArrays, 0.1.0
     record Big { tag: int32; data: array of: uint8 by: [0 to: 65535]; }
 
     class Shape {
-        msg weigh: b:Big -> int32 { return b.tag; }
+        msg weigh: (b: Big) -> int32 { return b.tag; }
         msg make -> Big { b: Big; b.tag := 2; b.data at: 65535 put: 9; return b; }
     }
 
     class Square inherits Shape {
-        msg weigh: b:Big -> int32 { return b.tag + (b.data at: 65535); }
+        msg weigh: (b: Big) -> int32 { return b.tag + (b.data at: 65535); }
     }
 
     class Holder {
@@ -23,15 +23,15 @@ program largeArrays, 0.1.0
         msg peek -> int32 { return data at: 65535; }
     }
 
-    msg sum: v:[array of: uint8 by: [0 to: 65535]] -> int32 { return (v at: 0) + (v at: 65535); }
-    msg filled: n:uint8 -> [array of: uint8 by: [0 to: 65535]] {
+    msg sum: (v: array of: uint8 by: [0 to: 65535]) -> int32 { return (v at: 0) + (v at: 65535); }
+    msg filled: (n: uint8) -> array of: uint8 by: [0 to: 65535] {
         v: array of: uint8 by: [0 to: 65535];
         v at: 0 put: n;
         v at: 65535 put: n;
         return v;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         failures := 0;
         a: array of: uint8 by: [0 to: 65535];
         if (a at: 0) <> 0 or (a at: 65535) <> 0 {

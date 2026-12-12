@@ -68,11 +68,10 @@ The unit's messages used to sit in `extends <unit> { … }`, each marked `@[stat
 ```
 message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
-            | binaryOperator keywordPart paramType                # binary:  msg + other:Point
-            | keywordPart keywordPart paramType                   # keyword: msg at: i:int64
-              { keywordPart [keywordPart] paramType }             #          put: value:int32  (rename) | isFat:bool (compact)
-            | identifier ':=' keywordPart paramType               # setter:  msg count := n:int64
-paramType   = typeTerm                                            # no unbracketed type messages, see below
+            | binaryOperator '(' keywordPart type ')'             # binary:  msg + (other: Point)
+            | keywordPart binding { keywordPart binding }         # keyword: msg at: (i: int64) put: (value: int32)
+            | identifier ':=' '(' keywordPart type ')'            # setter:  msg count := (n: int64)
+binding     = '(' [keywordPart] type ')'                          # (name: Type), or (Type) when the name is the label
 body        = '{' { statement | errorSection | contractSection } '}'   # at most one of each section
 errorSection = 'error' block [';']                                # block: '{' ['[' blockParam ']'] statementList '}'
 contractSection = ('pre' | 'post') '{' ['[' blockParam ']'] { statement | errorSection } '}' [';']
@@ -86,11 +85,14 @@ contractSection = ('pre' | 'post') '{' ['[' blockParam ']'] { statement | errorS
 - **The `error` section** (design §5.6 item 4) is contextual: `error` followed by `{` at the start of a statement at the body's top level. It may stand anywhere among the statements (by convention last). It has at most one parameter (`parse.sectionParameters`) and appears at most once (`parse.duplicateSection`). Inside a nested block or statement it's `parse.misplacedSection`. Elsewhere `error` is an ordinary name (`error := 1`).
 - The parser keeps the section in the body's statement list as an `ErrorSection` node (`errorSectionOf(decl)` finds it), so generic walkers see it.
 
-The selector is every label plus `:` (`toString:isFat:`). For later parameters, a second keyword part means "rename" (`put: value:T` gives label `put`, name `value`). Otherwise the label is also the name. Duplicate parameter names are an error.
+The selector is every label plus `:` (`toString:isFat:`). Outside the parentheses is always the selector; inside is the parameter, spelled like a local (D7, phase 19). `put: (value: T)` gives label `put`, name `value`; `isFat: (bool)` names the parameter after its label. Duplicate parameter names are an error.
 
-**A setter** (`msg count := n:int64`, phase 15) is declared the way it's sent. Its selector is `count:=` and its `MessageDecl` has `messageKind` `setter`. It has exactly one parameter, with no label. Whether it may have a result is the analyzer's rule (`sema.invalidSetter`).
+**A setter** (`msg count := (n: int64)`, phase 15) is declared the way it's sent. Its selector is `count:=` and its `MessageDecl` has `messageKind` `setter`. It has exactly one parameter, with no label. Whether it may have a result is the analyzer's rule (`sema.invalidSetter`). A binary or setter parameter must be named (`(other: Point)`); `(Point)` is `parse.expected`.
 
-**Parameter types must be simple or bracketed.** `msg sum: nums:[array of: int32]`. Unbracketed, `int32 isFat:` would read as a type message.
+**The `)` ends the type**, so a parameter's type is a full `type` and a type message needs no brackets: `msg sum: (nums: array of: int32)`. The bracket rule (Types, below) applies inside, as everywhere: `(p: [pointer to: uint8]?)`.
+
+## Parameters: the old spellings
+Before phase 19 a parameter was written `name:Type` after its label, with type messages in brackets: `msg at: i:int64 put: value:int32`, `isFat:bool` (compact), `msg + other:Point`, `msg count := n:int64`, `nums:[array of: int32]`. Every old form still parses into the same tree, so tools can convert it, but the message reports one `parse.oldParameter` on its first old parameter, with a fix-it for each: the old text becomes `(name: Type)`, or `(Type)` when the name is the label; a compact part gets a space after the `:`. The type is copied as written, without one pair of grouping brackets (`[array of: int32]` → `array of: int32`; a tuple keeps its brackets). Old and new parts may mix in one message while it's being converted.
 
 ## Statements
 ```
@@ -176,9 +178,10 @@ typeTerm    = '[' typeList ']' ['?']
 typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]
 ```
 - One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
+- **Brackets in types (the one bracket rule, D7).** Grouping brackets are for a type message that is another type message's argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or that comes before `?` (`[array of: int32]?`), and nowhere else. Anywhere else, grouping a type name, an optional, a block type or a type message is `parse.typeBrackets`, with fix-its that remove both brackets and the spaces just inside them: `[Point]?` → `Point?`, `x: [array of: int32]` → `x: array of: int32`, `cFunction { [pointer to: uint64] }` → `cFunction { pointer to: uint64 }`. Tuples aren't grouping and are left alone. The old `{ [T] }` result form is reported as that, not as this. Inside an old-form parameter (`nums:[array of: int32]`) the brackets were needed, so only `parse.oldParameter` is reported; once it's converted, a redundant pair inside shows up on the next run.
 - A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
 - The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
-- Attributes may come before a block type in any type position: `f:@[noalloc] { uint8 }`, `type H := @[noalloc] { uint8 };`, `[@[noalloc] { }]`. They go in `BlockType::attributes`. Anything other than `{` after the attributes is `parse.expected` (`a block type after the attributes, as in '@[noalloc] { uint8 }'`). Which attributes are allowed is the analyzer's call (semantics.md § `@[noalloc]`).
+- Attributes may come before a block type in any type position: `(f: @[noalloc] { uint8 })`, `type H := @[noalloc] { uint8 };`, `@[noalloc] { }?`. They go in `BlockType::attributes`. Anything other than `{` after the attributes is `parse.expected` (`a block type after the attributes, as in '@[noalloc] { uint8 }'`). Which attributes are allowed is the analyzer's call (semantics.md § `@[noalloc]`).
 - `cFunction { int32 -> int32 }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, `Task of: int64`, `Task of: Config fails: ConfigError` and `Task fails: E`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.

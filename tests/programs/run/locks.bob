@@ -17,15 +17,15 @@ program locks, 0.1.0
             @[mutex] queue: array of: int64;
         }
         msg hit { hits add: 1; }
-        msg addApples: n:int64 { totals use: { [t] t.apples := t.apples + n; }; }
+        msg addApples: (n: int64) { totals use: { [t] t.apples := t.apples + n; }; }
         msg apples -> int64 { return totals use: { [t] t.apples }; }
-        msg see: key:string { seen use: { [d] d at: key put: (d at: key ifAbsent: { 0 }) + 1; }; }
-        msg seen: key:string -> int64 { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
-        msg push: n:int64 { queue use: { [q] q add: n; }; }
+        msg see: (key: string) { seen use: { [d] d at: key put: (d at: key ifAbsent: { 0 }) + 1; }; }
+        msg seen: (key: string) -> int64 { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
+        msg push: (n: int64) { queue use: { [q] q add: n; }; }
         # Parks until a value is there; every release wakes it to look again.
         msg take -> int64 { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
         # Leaving with `return` still unlocks.
-        msg firstOver: limit:int64 -> int64 {
+        msg firstOver: (limit: int64) -> int64 {
             queue use: { [q]
                 for v in q {
                     if v > limit {
@@ -62,7 +62,7 @@ program locks, 0.1.0
         msg mostAtOnce -> int64 { return most; }
     }
 
-    msg spin: n:int64 -> int64 {
+    msg spin: (n: int64) -> int64 {
         total: int64 := 0;
         for i in 1 to: n {
             total := (total + i) % 1000003;
@@ -70,7 +70,7 @@ program locks, 0.1.0
         return total;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         stats: Stats;
         workers: int64 := 8;
         hitsEach: int64 := 20000;

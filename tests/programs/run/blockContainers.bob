@@ -3,19 +3,19 @@ program blockContainers, 0.1.0
 {
     class Counter {
         public { handlers: array of: { int32 -> int32 }; }
-        msg on: h:{ int32 -> int32 } { handlers add: h; }
-        msg fire: v:int32 -> int32 {
+        msg on: (h: { int32 -> int32 }) { handlers add: h; }
+        msg fire: (v: int32) -> int32 {
             s := 0;
             for h in handlers { s := s + (h value: v); }
             return s;
         }
     }
 
-    msg adder: k:int32 -> { int32 -> int32 } {
+    msg adder: (k: int32) -> { int32 -> int32 } {
         return { [x] x + k };
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         k := 10;
 
         # Block literals take their parameter types from the element type.

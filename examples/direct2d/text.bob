@@ -13,7 +13,7 @@
 program text, 1.0.0
 import direct2d;
 {
-    msg wide: text:string into: target:[slice of: uint16] {
+    msg wide: (text: string) into: (target: slice of: uint16) {
         i := 0;
         for b in text bytes {
             check that: b < 128 because: "the class name is ASCII";
@@ -54,7 +54,7 @@ import direct2d;
 
     # Draws a frame and a centred line of text; answers the first failing HRESULT, or 0.
     # Owns the two factories; everything below borrows them.
-    unsafe msg draw: window:HWND -> int32 {
+    unsafe msg draw: (window: HWND) -> int32 {
         factory := text d2dFactory ifFailed: { [e] return e; };
         writer := text writeFactory ifFailed: { [e]
             factory release;
@@ -67,7 +67,7 @@ import direct2d;
     }
 
     # Owns the render target.
-    unsafe msg draw: window:HWND factory: factory:ID2D1Factory writer: writer:IDWriteFactory -> int32 {
+    unsafe msg draw: (window: HWND) factory: (ID2D1Factory) writer: (IDWriteFactory) -> int32 {
         properties: D2D1_RENDER_TARGET_PROPERTIES;
         windowProperties: D2D1_HWND_RENDER_TARGET_PROPERTIES;
         windowProperties.hwnd := window;
@@ -81,7 +81,7 @@ import direct2d;
     }
 
     # Owns the brush and the text format.
-    unsafe msg paint: target:ID2D1HwndRenderTarget writer: writer:IDWriteFactory -> int32 {
+    unsafe msg paint: (target: ID2D1HwndRenderTarget) writer: (IDWriteFactory) -> int32 {
         ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil ifFailed: { [e] return e; };
         format := writer createTextFormat: "Segoe UI" fontCollection: nil fontWeight: DWRITE_FONT_WEIGHT_NORMAL
             fontStyle: DWRITE_FONT_STYLE_NORMAL fontStretch: DWRITE_FONT_STRETCH_NORMAL fontSize: 28.0 localeName: "en-us"
@@ -111,7 +111,7 @@ import direct2d;
         return status;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         nameBuffer: array of: uint16 by: [0 to: 63];
         drawn := -1;
         unsafe {

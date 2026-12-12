@@ -883,7 +883,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' isn't bound: " + why);
             continue;
         }
-        body += " " + slot + ": [" + function + "]?;";
+        body += " " + slot + ": " + function + "?;";
 
         MethodDefSig signature = method.Signature();
         std::vector<MethodParam> params = paramsOf(method, signature);
@@ -947,7 +947,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
                 ok = spell(*param.sig, Spot{Use::param, param.flags, param.isConst, 24}, spelled, why);
                 arguments.push_back(labels[i]);
             }
-            declaration += (i == 0 ? ": " : " " + labels[i] + ": ") + labels[i] + ":" + grouped(spelled);
+            declaration += (i == 0 ? ": (" + labels[i] + ": " : " " + labels[i] + ": (") + spelled + ")";
         }
         if (!ok) {
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' has no wrapper: " + why);
@@ -1145,7 +1145,7 @@ bool Importer::spellElement(const TypeSig::value_type& type, int pointers, const
         out = bound.textUnits == 16 ? "[pointer to: uint16]?" : "[pointer to: uint8]?";
         return true;
     case Kind::delegate:
-        out = "[" + bound.name + "]?";
+        out = bound.name + "?";
         return true;
     case Kind::record:
         if (!bound.done && spot.use != Use::pointee) {
@@ -1224,7 +1224,7 @@ void Importer::bindFunctions()
                 std::vector<std::string> labels = parameterLabels(names);
                 std::string message = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg " + name;
                 for (size_t i = 0; i < types.size(); ++i) {
-                    message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
+                    message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
                 }
                 if (!resultType.empty()) {
                     message += " -> " + resultType;

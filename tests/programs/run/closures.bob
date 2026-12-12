@@ -11,7 +11,7 @@ program closures, 0.1.0
             onPress: { int32 -> int32 };
             onHover: { -> int32 }?;
         }
-        msg press: n:int32 -> int32 { return onPress value: n; }
+        msg press: (n: int32) -> int32 { return onPress value: n; }
         msg hover -> int32 {
             return onHover ifNil: { -1 } ifNotNil: { [f] f value };
         }
@@ -39,15 +39,15 @@ program closures, 0.1.0
     }
 
     # Parameters are read-only, so the closure copies them.
-    msg adder: n:int32 -> Transform {
+    msg adder: (n: int32) -> Transform {
         return { [x: int32] x + n };
     }
 
-    msg twice: f:Transform -> Transform {
+    msg twice: (f: Transform) -> Transform {
         return { [x: int32] f value: (f value: x) };
     }
 
-    msg curried: a:int32 -> { int32 -> Transform } {
+    msg curried: (a: int32) -> { int32 -> Transform } {
         return { [b: int32] ({ [c: int32] a + b + c }) };
     }
 
@@ -60,7 +60,7 @@ program closures, 0.1.0
         return list;
     }
 
-    msg sum: list:Handler? -> int32 {
+    msg sum: (list: Handler?) -> int32 {
         total := 0;
         current := list;
         while current <> nil {
@@ -70,7 +70,7 @@ program closures, 0.1.0
         return total;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         a := self makeCounter;
         b := self makeCounter;
         a value;

@@ -13,7 +13,7 @@ program payloadEnums, 0.1.0
     record Span { start: int32; length: int32; }
     enum Shape : uint8 { empty; span: Span; point: Span; }
 
-    msg weight: t:Token -> int64 {
+    msg weight: (t: Token) -> int64 {
         case t of {
             Token number, Token count2: { [n] return n * 2; }
             Token real:  { [r] return r asInt64; }
@@ -22,7 +22,7 @@ program payloadEnums, 0.1.0
         }
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         check that: (self weight: (Token number: 21)) = 42;
         check that: (self weight: (Token count2: 5)) = 10;
         check that: (self weight: (Token flag: true)) = 1;

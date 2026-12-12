@@ -5,15 +5,15 @@ program classes, 0.1.0
         private { count: int64; }
         msg increment { count := count + 1; }
         msg count -> int64 { return count; }
-        msg addAll: n:int32 {
+        msg addAll: (n: int32) {
             n timesRepeat: { self increment; };
         }
-        msg each: n:int32 do: f:block {
+        msg each: (n: int32) do: (f: block) {
             for i in 1 to: n {
                 f value: i;
             }
         }
-        msg sumWithBlock: n:int32 -> int64 {
+        msg sumWithBlock: (n: int32) -> int64 {
             self each: n do: { [i] count := count + i asInt64; };
             return count;
         }
@@ -27,7 +27,7 @@ program classes, 0.1.0
         @[static] msg origin -> Point {
             return Point x: 0 y: 0;
         }
-        msg plus: other:Point -> Point {
+        msg plus: (other: Point) -> Point {
             return Point x: x + other.x y: y + other.y;
         }
     }
@@ -64,7 +64,7 @@ program classes, 0.1.0
         }
     }
 
-    msg listSum: head:Node? -> int32 {
+    msg listSum: (head: Node?) -> int32 {
         total := 0;
         current := head;
         loop {
@@ -81,7 +81,7 @@ program classes, 0.1.0
         return total;
     }
 
-    msg main: args:array -> int32 {
+    msg main: (args: array) -> int32 {
         c: Counter;
         c increment;
         c increment;
