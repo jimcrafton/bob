@@ -1,0 +1,106 @@
+# expect-exit: 0
+program tuples, 0.1.0
+{
+    class Box { public { label: string := ""; } }
+    enum Color { red; green; blue; }
+    enum Reading { none; sample: [at: int64, value: real64]; }
+
+    @[constant] ORIGIN := [x: 0, y: 0];
+    @[constant] PAIRS: array of: [int32, string] := [[1, "one"], [2, "two"]];
+
+    @[reflect: invoke] class Probe {
+        msg split: n:int32 -> [high: int32, low: int32] { return [high: n / 10, low: n % 10]; }
+    }
+
+    class Holder {
+        public { last: [count: int32, name: string] := [count: 0, name: ""]; }
+        msg note: n:int32 { last := [count: n, name: "#" + n printString]; }
+    }
+
+    extends tuples {
+        @[static] msg pos -> [int32, int32] { return [3, 4]; }
+        @[static] msg pair: n:int32 -> [count: int32, name: string] { return [count: n, name: "n=" + n printString]; }
+        @[static] msg holder -> [Box, string] { b: Box; b label := "boxed"; return [b, "s" + "t"]; }
+        @[static] msg sum: t:[int32, int32] -> int32 { [a, b] := t; return a + b; }
+        @[static] msg find: key:string -> [int64, string]? {
+            if key = "" { return nil; }
+            return [key bytes count, key];
+        }
+
+        @[static] msg main: args:array reflector: r:Reflector -> int32 {
+            # results, destructuring and swapping
+            [x, y] := self pos;
+            check that: x = 3 and y = 4;
+            [x, y] := [y, x];
+            check that: x = 4 and y = 3;
+
+            # labelled access and assignment
+            p := self pair: 7;
+            check that: p.count = 7 and p.name = "n=7";
+            p.name := "changed";
+            p.count := p.count + 1;
+            check that: p printString = "[count: 8, name: \"changed\"]";
+            check that: (self pair: 5).name = "n=5";
+
+            # labels checked in order, `_` skips
+            [count: c, name: _] := self pair: 9;
+            check that: c = 9;
+
+            # named converts to unnamed; a literal takes the expected labels
+            u: [int32, string] := p;
+            check that: u printString = "[8, \"changed\"]";
+            q: [count: int32, name: string] := [1, "a"];
+            check that: q.name = "a";
+            check that: (self sum: [20, 22]) = 42;
+
+            # references inside tuples
+            [o, s] := self holder;
+            check that: o label = "boxed" and s = "st";
+
+            # optional tuples
+            (self find: "abc") ifNotNil: { [t] [n, k] := t; check that: n = 3 and k = "abc"; } ifNil: { check that: false; };
+            check that: (self find: "") = nil;
+
+            # containers and loops
+            pairs: array of: [int64, string] := [];
+            pairs add: [1, "one"];
+            pairs add: [2, "two"];
+            total: int64 := 0;
+            names := "";
+            for [k, v] in pairs {
+                total := total + k;
+                names := names + v;
+            }
+            check that: total = 3 and names = "onetwo";
+            index: dictionary of: [count: int32, color: Color];
+            index at: "a" put: [count: 1, color: Color blue];
+            (index at: "a") ifNotNil: { [e] check that: e.color = Color blue and e.count = 1; } ifNil: { check that: false; };
+
+            # equality and hashing
+            check that: (self pair: 1) = (self pair: 1) and (self pair: 1) <> (self pair: 2);
+            check that: (self pos) = [3, 4];
+            seen: set of: [int32, string];
+            seen add: (self pair: 1);
+            seen add: (self pair: 1);
+            seen add: (self pair: 2);
+            check that: seen count = 2;
+
+            # fields of objects, payloads and constants
+            h: Holder;
+            h note: 4;
+            check that: (h last).count = 4 and (h last).name = "#4";
+            reading := Reading sample: [at: 10, value: 2.5];
+            check that: reading = (Reading sample: [at: 10, value: 2.5]);
+            check that: ORIGIN.x = 0 and PAIRS count = 2;
+            for [n, word] in PAIRS {
+                check that: n > 0 and word bytes count = 3;
+            }
+
+            # reflection
+            probe: Probe;
+            parts: [high: int32, low: int32] := Probe class perform: "split:" on: probe with: 42;
+            check that: parts.high = 4 and parts.low = 2;
+            return 0;
+        }
+    }
+}
