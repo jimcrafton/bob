@@ -513,6 +513,17 @@ private:
             }
         };
         switch (send->kind) {
+        case SendKind::blockContext: {
+            // Each entry is set like a declaration; the block itself goes where the send's value goes.
+            const BlockContextInfo& context = model_.blockContexts.at(node->id);
+            for (size_t i = 0; i < context.locals.size(); ++i) {
+                declare(context.locals[i]);
+                walkExpression(context.initializers[i], valueEffect(context.locals[i]));
+                define(context.locals[i], node, context.initializers[i], false);
+            }
+            walkExpression(receiver, effect);
+            return;
+        }
         case SendKind::constantValue:
         case SendKind::metaInfo:
         case SendKind::metaFields:

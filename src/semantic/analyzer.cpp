@@ -3898,6 +3898,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         check != nullptr && check->name == "check" && (selector == "that:" || selector == "that:because:") && lookupLocal("check") == nullptr) {
         return checkContractCheck(send);
     }
+    if (selector == "context:" && send->receiver->kind == NodeKind::blockLiteral) {
+        return checkBlockContext(send, expected);
+    }
     // `totals use: { … }`: the one place a @[mutex] field may be named.
     if (selector == "use:" || selector == "waitUntil:then:") {
         mutexReceivers_.insert(send->receiver);
@@ -4448,6 +4451,75 @@ bool Analyzer::runArguments(const KeywordSend* send, const Type* runnable, std::
     }
     arguments = *listed;
     return true;
+}
+
+// `{ … } context: [count: 0]` (D18): each entry becomes a hidden local of the enclosing
+// function, set where the block is made; inside the block the entry's name means that
+// local, so the block captures it like any variable (a snapshot, or state kept between runs).
+const Type* Analyzer::checkBlockContext(const KeywordSend* send, const Type* expected)
+{
+    auto literal = static_cast<const BlockLiteral*>(send->receiver);
+    auto entries = nodeCast<TupleLiteral>(send->arguments[0]);
+    if (entries == nullptr || context_.locals == nullptr) {
+        check(send->arguments[0], nullptr);
+        error(send->arguments[0], "sema.blockContext",
+              entries == nullptr ? "a block's context entries are named, as in '{ … } context: [count: 0]'"
+                                 : "a block's context entries need a message or block to live in");
+        return check(literal, expected);
+    }
+    BlockContextInfo info;
+    info.send = send;
+    bool failed = false;
+    for (size_t i = 0; i < entries->elements.size(); ++i) {
+        const std::string& name = entries->labels[i];
+        SourceRange at = entries->labelRanges[i];
+        const Type* type = check(entries->elements[i], nullptr);
+        for (size_t j = 0; j < i; ++j) {
+            if (entries->labels[j] == name) {
+                error(at, "sema.blockContext", "the context already has an entry '" + name + "'");
+                failed = true;
+            }
+        }
+        for (const Node* param : literal->params) {
+            if (static_cast<const BlockParam*>(param)->name == name) {
+                error(at, "sema.blockContext", "'" + name + "' is a parameter of the block, so it can't also be a context entry");
+                failed = true;
+            }
+        }
+        if (isTypeName(name)) {
+            error(at, "sema.redeclared", "'" + name + "' is a type name and can't be used for a variable");
+            failed = true;
+        }
+        if (type == types_.error()) {
+            failed = true;
+            continue;
+        }
+        if (type->kind == TypeKind::nilType) {
+            error(entries->elements[i], "sema.blockContext", "'nil' alone has no type; give the entry a typed value");
+            failed = true;
+            continue;
+        }
+        if (!isValueType(type) || type->kind == TypeKind::voidType || type->pending) {
+            error(entries->elements[i], "sema.blockContext", "a context entry holds a value, and '" + typeName(type) + "' isn't one");
+            failed = true;
+            continue;
+        }
+        info.names.push_back(name);
+        info.locals.push_back(declareLocal(" context." + name + std::to_string(send->id), type, send, at));
+        info.initializers.push_back(entries->elements[i]);
+    }
+    pushScope();
+    for (size_t i = 0; i < info.names.size(); ++i) {
+        scopes_.back()[info.names[i]] = info.locals[i];
+    }
+    const Type* type = check(literal, expected);
+    popScope();
+    if (failed || type == types_.error()) {
+        return type;
+    }
+    addSend(send, SendKind::blockContext, "context:", type, type);
+    model_.blockContexts[send->id] = std::move(info);
+    return type;
 }
 
 // `value`, `value:`, `value:value:` (before D18): a migration error, fixed to `run` / `run:`.

@@ -89,6 +89,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic payload enum tag test (no call)";
     case SendKind::blockInvoke:
         return "block call, indirect through the block's function pointer";
+    case SendKind::blockContext:
+        return "tier 0, sets the block's context entries (no call)";
     case SendKind::inlineIf:
     case SendKind::inlineToDo:
     case SendKind::inlineTimesRepeat:

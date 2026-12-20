@@ -2341,6 +2341,19 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         return value;
     }
+    case SendKind::blockContext: {
+        const sema::BlockContextInfo& context = model_.blockContexts.at(node->id);
+        for (size_t i = 0; i < context.locals.size(); ++i) {
+            const sema::LocalInfo* local = context.locals[i];
+            llvm::Value* value = emitOwnedAs(context.initializers[i], local->type);
+            // As for a declaration: each pass of a loop makes the block a new context.
+            if (isBoxed(local) && !loops_.empty()) {
+                allocateBox(local);
+            }
+            storeLocal(local, value);
+        }
+        return emit(static_cast<const KeywordSend*>(node)->receiver);
+    }
     case SendKind::blockInvoke: {
         if (auto unary = nodeCast<UnarySend>(node)) {
             return emitInvoke(unary->receiver, {}, send.operandType);

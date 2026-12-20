@@ -591,7 +591,8 @@ enum class SendKind : uint8_t {
     sliceIsEmpty,
     sliceAt,           // bounds-checked
     sliceAtPut,
-    cFunctionInvoke,   // `f value: a` on a cFunction (operandType), through the C ABI
+    cFunctionInvoke,   // `f run: a` on a cFunction (operandType), through the C ABI
+    blockContext,      // `{ … } context: [count: 0]` (D18): sets the entries' locals, answers the block
 
     // I/O ports and processor instructions (design §6.7); operandType is the port type
     portFromInteger,   // `n asPort` -> resultType; traps outside 0 to: 65535
@@ -732,6 +733,16 @@ struct ForDoInfo {
     bool returns = false;
 };
 
+// `{ … } context: [count: 0]` (design §5.5, D18): each entry is a hidden local of the
+// enclosing function, set from its initializer where the block is made and seen inside the
+// block under the entry's name. The block captures it like any other variable.
+struct BlockContextInfo {
+    const ast::KeywordSend* send = nullptr;
+    std::vector<std::string> names;
+    std::vector<LocalInfo*> locals;
+    std::vector<const ast::Node*> initializers;
+};
+
 // All results are keyed by AST node id so tools can query them for any node.
 // An imported module or lib, read from its interface file.
 struct ModuleInfo {
@@ -782,6 +793,8 @@ public:
     std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
     std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
     std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;
+    // Keyed by the `context:` send's id.
+    std::unordered_map<ast::NodeId, BlockContextInfo> blockContexts;
     std::vector<std::unique_ptr<ClassInfo>> classes;
     std::vector<std::unique_ptr<EnumInfo>> enums;
     std::vector<std::unique_ptr<NamedTypeInfo>> namedTypes;

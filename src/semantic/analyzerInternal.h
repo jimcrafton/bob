@@ -252,6 +252,7 @@ private:
     const Type* checkBlockValue(const std::vector<Node*>& statements, const Type* expected, bool hasExpectation);
     const Type* checkBlockInvoke(const Node* send, const Type* blockType, const std::vector<Node*>& arguments, const Type* expected);
     bool runArguments(const KeywordSend* send, const Type* runnable, std::vector<Node*>& arguments);
+    const Type* checkBlockContext(const KeywordSend* send, const Type* expected);
     void reportOldValue(const Node* send, const Type* runnable);
     bool unify(const Type* pending, const Type* concrete, const Node* site);
     BlockInfo* newBlockInfo(const BlockLiteral* literal, bool inlined);

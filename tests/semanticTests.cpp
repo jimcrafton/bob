@@ -3012,6 +3012,43 @@ TEST(Semantic, LabelledBlocks)
     }
 }
 
+// D18 (P19-08c): `{ … } context: [name: value]` declares hidden locals the block captures.
+TEST(Semantic, BlockContextEntries)
+{
+    auto good = analyzeMain("n := 1;\ntick := { count := count + n; return count; } context: [count: 10];\n"
+                            "same: { -> int32 } := { return k; } context: [k: 3];\nreturn tick run + same run;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    const bob::sema::LocalInfo* count = nullptr;
+    for (const auto& local : good->model.locals) {
+        if (local->name.rfind(" context.count", 0) == 0) {
+            count = local.get();
+        }
+    }
+    ASSERT_NE(count, nullptr);
+    EXPECT_EQ(count->type->name, "int32");
+    EXPECT_TRUE(count->captured);
+    EXPECT_EQ(good->model.blockContexts.size(), 2u);
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"b := { } context: [1];\nreturn 0;", "sema.blockContext", "entries are named"},
+        {"b := { [k: int32] return k; } context: [k: 1];\nreturn 0;", "sema.blockContext", "is a parameter of the block"},
+        {"b := { } context: [k: 1, k: 2];\nreturn 0;", "sema.blockContext", "already has an entry 'k'"},
+        {"b := { } context: [k: nil];\nreturn 0;", "sema.blockContext", "'nil' alone"},
+        {"b := { return k; } context: [j: 1];\nreturn 0;", "sema.undeclared", "'k'"},
+        {"b := { } context: [k: 1];\nn := k;\nreturn 0;", "sema.undeclared", "'k'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, CFunctionsRunWithRun)
 {
     auto good = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\n"

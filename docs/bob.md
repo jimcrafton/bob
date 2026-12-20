@@ -565,6 +565,19 @@ n := area width: 3 height: 4;          # 12, the same as 'area run: [3, 4]'
 ```
 The labels belong to the type, so the literal's own names (`w`, `h`) are only names inside it. They work like a tuple's labels: a labelled block can go where an unlabelled one of the same shape is expected, but not the other way round, and `area run: [width: 3, height: 4]` must give the labels in order. Brackets in a block type still mean a tuple: `{ [x: int32, y: int32] -> int32 }` takes one tuple.
 
+### Can a block keep state of its own?
+Yes: give it a context when you make it. The entries are variables only the block sees, set once, when the block is made:
+```
+msg counter -> { -> int32 } {
+    return { count := count + 1; return count; } context: [count: 0];
+}
+
+c := self counter;
+c run;                                 # 1
+c run;                                 # 2
+```
+Each block `counter` makes has its own `count`, and it lasts as long as the block. The same form takes a snapshot: `{ return n; } context: [n: n]` keeps the `n` the block was made with, while a plain `{ return n; }` sees `n` as it is when it runs (next question). A block made in a loop gets a fresh context on each pass.
+
 ### How do blocks capture variables?
 By reference. A block sees and changes the variables around it, and the change is visible outside:
 ```
