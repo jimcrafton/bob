@@ -1,0 +1,43 @@
+# expect-exit: 0
+# Compile-time questions about a block (design §5.5, D18): its parameters and result, what
+# it captures and how, whether it escapes and why, and how it's compiled.
+program blockMeta, 0.1.0
+{
+    msg counter -> { -> int32 } {
+        made := { count := count + 1; return count; } context: [count: 0];
+        check that: made meta representation = "heapClosure";
+        check that: made meta escapes;
+        check that: made meta escapeReason = "returned";
+        entries := made meta context;
+        check that: entries count = 1;
+        check that: (entries at: 0).name = "count";
+        check that: (entries at: 0).held = "box";
+        return made;
+    }
+
+    msg main -> int32 {
+        area: { width: int32, height: int32 -> int32 } := { [w, h] return w * h; };
+        parameters := area meta parameters;
+        check that: parameters count = 2;
+        check that: (parameters at: 0).label = "width";
+        check that: (parameters at: 1).typeName = "int32";
+        check that: area meta resultType typeName = "int32";
+        check that: area meta representation = "function";
+        check that: area meta escapes = false;
+        check that: area meta escapeReason = "";
+
+        n := 3;
+        add := { [x: int32] return x + n; };
+        check that: add meta representation = "stackFunction";
+        check that: (add meta context at: 0).held = "reference";
+        check that: (add run: 1) = 4;
+
+        nothing := { };
+        check that: nothing meta resultType typeName = "void";
+        check that: nothing meta parameters count = 0;
+
+        c := self counter;
+        check that: c run = 1;
+        return 0;
+    }
+}
