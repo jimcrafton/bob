@@ -240,7 +240,7 @@ TEST(Semantic, HandleBasesAndCFunctionCalls)
                             "general: HGDIOBJ? := b;\n"
                             "m: Measure? := nil;\n"
                             "s: string? := nil;\n"
-                            "unsafe { m value: \"text\"; m value: s; m value: nil; }\n"
+                            "unsafe { m run: \"text\"; m run: s; m run: nil; }\n"
                             "return 0;",
                             "", items);
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
@@ -248,7 +248,7 @@ TEST(Semantic, HandleBasesAndCFunctionCalls)
     auto bad = analyzeMain("g := unsafe (HGDIOBJ fromValue: 8);\n"
                            "g ifNotNil: { [h] b: HBRUSH := h; };\n"
                            "m: Measure? := nil;\n"
-                           "m value: \"text\";\n"
+                           "m run: \"text\";\n"
                            "t: Strict? := nil;\n"
                            "s: string? := nil;\n"
                            "unsafe (t value: s);\n"
@@ -416,7 +416,7 @@ TEST(Semantic, NamespacesScopeTheirNames)
 
 TEST(Semantic, BareBlockParameterIsInferredFromTheBody)
 {
-    auto a = analyzeMain("return self apply: { [n] n * 2 } to: 21;", "msg apply: (f: block) to: (x: int32) -> int32 { return f value: x; }");
+    auto a = analyzeMain("return self apply: { [n] n * 2 } to: 21;", "msg apply: (f: block) to: (x: int32) -> int32 { return f run: x; }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::LocalInfo* f = localNamed(*a, "f");
     ASSERT_NE(f, nullptr);
@@ -443,7 +443,7 @@ TEST(Semantic, ReturnInABlockLeavesTheBlock)
     auto a = analyzeMain("b := { return 1; };\n"
                          "c := { [n: int32] for i in 0 to: n { if i * i > n { return i; } } n };\n"
                          "d: { int32 -> int32 } := { [n] if n > 0 { return 1; } else { return 2; } };\n"
-                         "x := 1;\n(x > 0) ifTrue: { return 2; };\nreturn b value + (c value: 10) + (d value: 3);");
+                         "x := 1;\n(x > 0) ifTrue: { return 2; };\nreturn b run + (c run: 10) + (d run: 3);");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::LocalInfo* b = localNamed(*a, "b");
     ASSERT_NE(b, nullptr);
@@ -524,7 +524,7 @@ bool isBoxed(const Analyzed& analyzed, const std::string& name)
 
 TEST(Semantic, NamedBlockTypesNameTheShape)
 {
-    auto a = analyzeMain("f: Transform := { [x: int32] x * 2 };\ng: { int32 -> int32 } := f;\nh: Handler := nil;\nreturn f value: 1;", "",
+    auto a = analyzeMain("f: Transform := { [x: int32] x * 2 };\ng: { int32 -> int32 } := f;\nh: Handler := nil;\nreturn f run: 1;", "",
                          "type Transform := { int32 -> int32 };\n"
                          "type Handler := { -> int32 }?;\n"
                          "type Bare := block;");
@@ -537,7 +537,7 @@ TEST(Semantic, NamedBlockTypesNameTheShape)
 
 TEST(Semantic, EscapingBlocksBecomeHeapClosures)
 {
-    auto a = analyzeMain("k := 1;\nf := { k + 1 };\nf value;\n"
+    auto a = analyzeMain("k := 1;\nf := { k + 1 };\nf run;\n"
                          "j := 2;\ng := self keep: { j };\n"
                          "q := 3;\nh: { -> int32 }?;\nloop { h := { q }; break; }\n"
                          "return 0;",
@@ -579,7 +579,7 @@ TEST(Semantic, WeakAndUnownedReferences)
 
 TEST(Semantic, CapturedObjectsLeaveTheStack)
 {
-    auto a = analyzeMain("local: Box;\nf := { local size };\nf value;\nreturn 0;",
+    auto a = analyzeMain("local: Box;\nf := { local size };\nf run;\nreturn 0;",
                          "msg make -> { -> int32 } { kept: Box; return { kept size }; }",
                          "class Box { public { size: int32 := 4; } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
@@ -595,7 +595,7 @@ TEST(Semantic, CapturedObjectsLeaveTheStack)
 
 TEST(Semantic, BlockArityMismatch)
 {
-    auto a = analyzeMain("return self apply: { [a, b] a } to: 1;", "msg apply: (f: { int32 -> int32 }) to: (x: int32) -> int32 { return f value: x; }");
+    auto a = analyzeMain("return self apply: { [a, b] a } to: 1;", "msg apply: (f: { int32 -> int32 }) to: (x: int32) -> int32 { return f run: x; }");
     EXPECT_TRUE(a->hasCode("sema.blockArity")) << a->text();
 }
 
@@ -608,7 +608,7 @@ TEST(Semantic, InlinedMessagesNeedBlockLiterals)
 
 TEST(Semantic, CapturesAreRecorded)
 {
-    auto a = analyzeMain("total := 0;\nlimit := 3;\nf := { [x: int32] total := total + x + limit; };\nf value: 1;\nreturn total;");
+    auto a = analyzeMain("total := 0;\nlimit := 3;\nf := { [x: int32] total := total + x + limit; };\nf run: 1;\nreturn total;");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::BlockInfo* block = nullptr;
     for (const auto& info : a->model.blockInfos) {
@@ -880,7 +880,7 @@ TEST(Semantic, OptionalLocalsNarrowAfterANilCheck)
         auto a = analyzeMain(body, "", items);
         EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
     }
-    auto parameter = analyzeMain("return 0;", "msg run: (p: C?) -> int32 { if p = nil { return 0; } b := { p f }; return b value; }", items);
+    auto parameter = analyzeMain("return 0;", "msg run: (p: C?) -> int32 { if p = nil { return 0; } b := { p f }; return b run; }", items);
     EXPECT_EQ(parameter->diagnostics.errorCount(), 0u) << parameter->text();
 }
 
@@ -1581,8 +1581,8 @@ TEST(Semantic, AlignmentRules)
 
 TEST(Semantic, ExternCRules)
 {
-    auto a = analyzeMain("n := 3;\nt := self tick;\nf: Op := { [x] x + n };\ng: Op := { [x] x * 2 };\nr := g value: 1;\nmissing: Op;\n"
-                         "unsafe { ok := (self tick) asInt32 + (g value: 2); }\nreturn 0;",
+    auto a = analyzeMain("n := 3;\nt := self tick;\nf: Op := { [x] x + n };\ng: Op := { [x] x * 2 };\nr := g run: 1;\nmissing: Op;\n"
+                         "unsafe { ok := (self tick) asInt32 + (g run: 2); }\nreturn 0;",
                          "@[extern: \"C\", symbol: \"GetTickCount\"] msg tick -> uint32;\n"
                          "@[extern: \"C\"] msg takesString: (s: string) { }\n"
                          "@[extern: \"C\"] msg takesSlice: (s: slice of: uint8);\n"
@@ -1617,7 +1617,7 @@ TEST(Semantic, BlocksInsideAnUnsafeRegionAreInsideIt)
 {
     auto a = analyzeMain("unsafe {\n"
                          "    f: Op := { [x] v := x; ((v address) contents) + 1 };\n"
-                         "    r := f value: 3;\n"
+                         "    r := f run: 3;\n"
                          "    (r > 0) ifTrue: { r := (r address) contents; };\n"
                          "}\n"
                          "h: Op := { [x] v := x; (v address) contents };\n"
@@ -1709,7 +1709,7 @@ TEST(Semantic, InterruptHandlersMustNotAllocateOrTouchReferenceCounting)
     // Plain data, pointers, reals, Cpu instructions, @[noalloc] C imports, static calls of clean code,
     // string literals, stack objects and stack blocks are all fine (a handler is @[noalloc]).
     auto clean = analyzeHandler("rip := frame.rip; half: real64 := rip asReal64 / 2.0; Port poke: (K twice: rip) + half asUInt64; Cpu pause; "
-                                "s := \"hello\"; c: C; f: { int32 -> int32 } := { [x] x + 1 }; n := f value: 3;",
+                                "s := \"hello\"; c: C; f: { int32 -> int32 } := { [x] x + 1 }; n := f run: 3;",
                                 "@[static] msg twice: (v: uint64) -> uint64 { return v * 2; }");
     EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     EXPECT_TRUE(clean->model.classNamed("K")->classMethods.at("tick:")->noalloc);
@@ -1743,7 +1743,7 @@ TEST(Semantic, Noalloc)
     const std::string items = "@[noalloc] type ByteHandler := { uint8 };\n"
                               "class Ring {\n"
                               "    public { count: int32; name: string; }\n"
-                              "    @[noalloc] msg each: (f: { int32 }) { 1 to: count do: { [i] f value: i; }; }\n"
+                              "    @[noalloc] msg each: (f: { int32 }) { 1 to: count do: { [i] f run: i; }; }\n"
                               "    @[noalloc] msg forward: (f: { int32 }) { self each: f; }\n"
                               "    @[noalloc] msg sum -> int32 { total := 0; self each: { [x] total := total + x; }; return total; }\n"
                               "    @[noalloc] msg label -> int64 { n := name; return n bytes count; }\n"
@@ -1751,7 +1751,7 @@ TEST(Semantic, Noalloc)
                               "}\n"
                               "class Device {\n"
                               "    public { onByte: ByteHandler := { [b] }; }\n"
-                              "    @[noalloc] msg receive: (b: uint8) { onByte value: b; }\n"
+                              "    @[noalloc] msg receive: (b: uint8) { onByte run: b; }\n"
                               "}\n";
     auto clean = analyzeMain("r: Ring; t := r sum; names: array of: string; r each: { [x] names add: x printString; };\n"
                              "d: Device; d onByte := { [b] t := t + b asInt32; }; plain: { uint8 } := d onByte; return t;",
@@ -1778,7 +1778,7 @@ TEST(Semantic, Noalloc)
          "'C go' is @[noalloc] but may allocate: go makes a string"},
         {"class Big { public { data: array of: uint8 by: [0 to: 4999]; } }\nclass C { @[noalloc] msg go { b: Big; } }", "sema.noalloc.heapObject",
          "go creates a 'Big' on the heap"},
-        {"class C { public { f: { int32 } := { [x] }; } @[noalloc] msg go { f value: 1; } }", "sema.noalloc.unknownTarget",
+        {"class C { public { f: { int32 } := { [x] }; } @[noalloc] msg go { f run: 1; } }", "sema.noalloc.unknownTarget",
          "go runs a block whose code isn't known here"},
         {items + "class C { public { f: { int32 } := { [x] }; r: Ring; } @[noalloc] msg go { r each: f; } }", "sema.noalloc.unknownTarget",
          "go passes a block that may allocate to 'each:', which runs it"},
@@ -2280,7 +2280,7 @@ TEST(Semantic, AsyncMarksExactlyTheAsyncSends)
 TEST(Semantic, IfFailedSelectorIsAnOrdinaryMessage)
 {
     auto a = analyzeMain("b := { 2 }; return self load: 1 ifFailed: b;",
-                         "msg load: (n: int32) ifFailed: (b: { -> int32 }) -> int32 { return n + b value; }");
+                         "msg load: (n: int32) ifFailed: (b: { -> int32 }) -> int32 { return n + b run; }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
 }
 
@@ -2867,4 +2867,125 @@ TEST(Semantic, ProtocolContracts)
         }
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
     }
+}
+
+// `for x in obj` over a class's bool-answering `do:` (D19, P19-09).
+TEST(Semantic, ForOverDoChecksTheBlockAndTheBody)
+{
+    const std::string bag = "class Bag { msg do: (f: { int32 -> bool }) { f run: 1; } }\n";
+    struct Case {
+        const char* items;
+        const char* body;
+        const char* extra;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"class Bag { msg do: (f: { int32 -> int32 }) { f run: 1; } }\n", "b: Bag;\nfor v in b { }\nreturn 0;", "", "sema.notIterable",
+         "answers 'bool'"},
+        {"", "b: Bag;\nfor v: int64 in b { }\nreturn 0;", "", "sema.typeMismatch", "but this 'do:' gives 'int32'"},
+        // A plain `block` is inferred from `f value: 1` as answering nothing, so it can't drive a loop.
+        {"class Bag { msg do: (f: block) { f run: 1; } }\n", "b: Bag;\nfor v: int32 in b { }\nreturn 0;", "", "sema.notIterable",
+         "not '{ int32 }'"},
+        {"", "b: Bag;\nfor [x, y] in b { }\nreturn 0;", "", "sema.notIterable", "binds one name"},
+        {"", "b: Bag;\nfor v in b { fail 1; }\nreturn 0;", "", "sema.failInBlock", ""},
+        {"", "b: Bag;\nfor v in b { n := self risky; }\nreturn 0;", "msg risky -> int32 { fail 1; }\n", "sema.unhandledFailure", ""},
+    };
+    for (const Case& c : cases) {
+        std::string items = std::string(c.items).empty() ? bag : c.items;
+        auto a = analyzeMain(c.body, c.extra, items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
+// After lowering, a `for` over a `do:` still shows tools its written type.
+TEST(Semantic, ForOverDoKeepsItsTypeChild)
+{
+    auto a = analyzeMain("b: Bag;\nfor v: int32 in b { }\nreturn 0;", "",
+                         "class Bag { msg do: (f: { int32 -> bool }) { f run: 1; } }\n");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    std::vector<bob::ast::Node*> pending{a->parsed.unit};
+    const bob::ast::ForStmt* loop = nullptr;
+    while (!pending.empty() && loop == nullptr) {
+        bob::ast::Node* node = pending.back();
+        pending.pop_back();
+        if (node->kind == bob::ast::NodeKind::forStmt) {
+            loop = static_cast<const bob::ast::ForStmt*>(node);
+            break;
+        }
+        for (const bob::ast::ChildRef& child : bob::ast::childrenOf(node)) {
+            pending.push_back(child.node);
+        }
+    }
+    ASSERT_NE(loop, nullptr);
+    ASSERT_NE(loop->lowered, nullptr);
+    std::vector<std::string> roles;
+    for (const bob::ast::ChildRef& child : bob::ast::childrenOf(loop)) {
+        roles.push_back(child.role);
+    }
+    EXPECT_EQ(roles, (std::vector<std::string>{"type", "iterable", "lowered"}));
+}
+
+// D18 (P19-08a): blocks and C function pointers run with `run` / `run:`; a list passes
+// one argument per parameter.
+TEST(Semantic, BlocksRunWithRun)
+{
+    auto good = analyzeMain("add := { [a: int32, b: int32] return a + b; };\ntwice := { [x: int32] return x * 2; };\n"
+                            "seven := { return 7; };\nfirst := { [pt: [x: int32, y: int32]] return pt.x; };\n"
+                            "return (add run: [1, 2]) + (twice run: 4) + seven run + (first run: [x: 1, y: 2]) + (self use: add);",
+                            "msg use: (f: block) -> int32 { return f run: [3, 4]; }\n");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"seven := { return 7; };\nreturn seven run: 1;", "sema.blockArity", "takes no arguments; send it 'run'"},
+        {"add := { [a: int32, b: int32] return a + b; };\nreturn add run: 1;", "sema.blockArity", "needs a list of 2"},
+        {"add := { [a: int32, b: int32] return a + b; };\nreturn add run: [1, 2, 3];", "sema.blockArity", "not 3"},
+        {"twice := { [x: int32] return x * 2; };\nreturn twice value: 4;", "sema.blockValue", "fix: replace 'value:' with 'run:'"},
+        {"seven := { return 7; };\nreturn seven value;", "sema.blockValue", "fix: replace 'value' with 'run'"},
+        {"add := { [a: int32, b: int32] return a + b; };\nreturn add value: 1 value: 2;", "sema.blockValue", "not 'value'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+
+    // With the source text (as bobc gives it), the spaces around each `value:` go too.
+    Analyzed old;
+    old.source = "program p, 1.0.0\n{\nmsg main: (args: array) -> int32 {\nadd := { [a: int32, b: int32] return a + b; };\n"
+                 "return add value: (1 + 0) value: 2;\n}\n}\n";
+    old.parsed = bob::parser::parseSource(old.source, old.diagnostics);
+    bob::SourceFile file("test.bob", old.source);
+    bob::sema::AnalyzeOptions withSource;
+    withSource.source = &file;
+    bob::sema::analyze(old.parsed.unit, old.model, old.diagnostics, withSource);
+    std::string fixed = old.source;
+    std::vector<bob::FixIt> fixes;
+    for (const auto& diagnostic : old.diagnostics.diagnostics()) {
+        if (diagnostic.code == "sema.blockValue") {
+            fixes = diagnostic.fixIts;
+        }
+    }
+    ASSERT_EQ(fixes.size(), 3u) << old.text();
+    for (auto it = fixes.rbegin(); it != fixes.rend(); ++it) {
+        fixed.replace(it->range.begin, it->range.end - it->range.begin, it->replacement);
+    }
+    EXPECT_NE(fixed.find("return add run: [(1 + 0), 2];"), std::string::npos) << fixed;
+}
+
+TEST(Semantic, CFunctionsRunWithRun)
+{
+    auto good = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\n"
+                            "two: cFunction { int32, int32 -> int32 } := { [a, b] return a + b; };\n"
+                            "return unsafe ((one run: 3) + (two run: [1, 2]));");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    auto old = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\nreturn unsafe (one value: 3);");
+    EXPECT_TRUE(old->hasCode("sema.blockValue")) << old->text();
+    EXPECT_NE(old->text().find("a C function runs with"), std::string::npos) << old->text();
 }

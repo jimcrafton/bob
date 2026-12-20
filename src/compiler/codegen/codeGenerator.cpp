@@ -2346,7 +2346,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
             return emitInvoke(unary->receiver, {}, send.operandType);
         }
         auto keyword = static_cast<const KeywordSend*>(node);
-        return emitInvoke(keyword->receiver, keyword->arguments, send.operandType);
+        return emitInvoke(keyword->receiver, send.arguments, send.operandType);
     }
     case SendKind::inlineIf:
         return emitInlinedIf(static_cast<const KeywordSend*>(node), send);

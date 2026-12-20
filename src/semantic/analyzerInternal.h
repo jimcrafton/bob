@@ -249,6 +249,8 @@ private:
     const Type* checkBlockLiteral(const BlockLiteral* block, const Type* expected);
     const Type* checkBlockValue(const std::vector<Node*>& statements, const Type* expected, bool hasExpectation);
     const Type* checkBlockInvoke(const Node* send, const Type* blockType, const std::vector<Node*>& arguments, const Type* expected);
+    bool runArguments(const KeywordSend* send, const Type* runnable, std::vector<Node*>& arguments);
+    void reportOldValue(const Node* send, const Type* runnable);
     bool unify(const Type* pending, const Type* concrete, const Node* site);
     BlockInfo* newBlockInfo(const BlockLiteral* literal, bool inlined);
     const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected);
@@ -539,6 +541,7 @@ private:
     std::unordered_set<const Node*> asyncMarksUsed_;
     // A send or mark may be checked more than once; each error about the mark is reported once.
     std::unordered_set<const Node*> asyncReported_;
+    std::unordered_set<const Node*> oldValueReported_;
     // Every expression that is a send's receiver: `async` in front of one would cover
     // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
     std::unordered_set<const Node*> receivers_;

@@ -103,7 +103,7 @@ program scopeExit, 0.1.0
             keeper saved := { shared name };
         }
         check that: log text = "~s1";
-        check that: (keeper saved ifNil: { "" } ifNotNil: { [f] f value }) = "s2";
+        check that: (keeper saved ifNil: { "" } ifNotNil: { [f] f run }) = "s2";
         keeper saved := nil;
         check that: log text = "~s1~s2";
         return 0;

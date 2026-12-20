@@ -42,7 +42,7 @@ program stackObjects, 0.1.0
         };
         total := 0i64;
         for i in 1 to: n {
-            total := total + (run value: i);
+            total := total + (run run: i);
         }
         return total + c count;
     }

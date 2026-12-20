@@ -25,7 +25,7 @@ program externC, 0.1.0
     # Exports: bob code that C can call under these names.
     @[extern: "C"] msg bobSwap: (p: Pair) -> Pair { return Pair a: p.b b: p.a; }
     @[extern: "C"] msg bobSpread: (t: Triple) by: (int32) -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
-    @[extern: "C"] msg bobApply: (f: Combine) x: (int32) y: (int32) -> int32 { return unsafe (f value: x value: y); }
+    @[extern: "C"] msg bobApply: (f: Combine) x: (int32) y: (int32) -> int32 { return unsafe (f run: [x, y]); }
     @[extern: "C"] msg bobFlip: (flag: bool) -> bool { return flag not; }
 
     # The same symbols imported back, so these calls go through the C ABI both ways.
@@ -70,7 +70,7 @@ program externC, 0.1.0
         f: cFunction { int32, int32 -> int32 }? := nil;
         check that: f = nil;
         f := { [a, b] a - b };
-        f ifNotNil: { [g] check that: unsafe (g value: 9 value: 4) = 5; };
+        f ifNotNil: { [g] check that: unsafe (g run: [9, 4]) = 5; };
         return 0;
     }
 }

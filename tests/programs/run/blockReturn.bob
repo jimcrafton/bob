@@ -18,13 +18,13 @@ program blockReturn, 0.1.0
         }
     }
 
-    msg apply: (f: { int32 -> string }) to: (n: int32) -> string { return f value: n; }
+    msg apply: (f: { int32 -> string }) to: (n: int32) -> string { return f run: n; }
 
     # The inlined block's return leaves the message; the block function's doesn't.
     msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 {
         check := { [v: int32] if v > limit { return true; } false };
         for v in values {
-            (check value: v) ifTrue: { return v; };
+            (check run: v) ifTrue: { return v; };
         }
         return 0;
     }
@@ -39,7 +39,7 @@ program blockReturn, 0.1.0
             }
             n
         };
-        if (root value: 49) <> 7 or (root value: 50) <> 8 {
+        if (root run: 49) <> 7 or (root run: 50) <> 8 {
             return 1;
         }
 
@@ -64,16 +64,16 @@ program blockReturn, 0.1.0
             }
             total := total + n;
         };
-        add value: 3;
-        add value: -10;
-        add value: 4;
+        add run: 3;
+        add run: -10;
+        add run: 4;
         if total <> 7 {
             return 3;
         }
 
         finder := Finder names: ["ada", "bob", "cy"];
         find := finder matcher;
-        if (find value: "bob") <> 1 or (find value: "zed") <> -1 {
+        if (find run: "bob") <> 1 or (find run: "zed") <> -1 {
             return 4;
         }
 

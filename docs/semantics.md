@@ -73,13 +73,13 @@ An untyped literal takes its type from context: the declared type, the parameter
   ```
   msg do: (f: { int32 -> bool }) {
       for v in items {
-          if (f value: v) not {
+          if (f run: v) not {
               return;
           }
       }
   }
   ```
-  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). If the `do:` takes plain `block`, the written type is the only source, and leaving it out is `sema.cannotInferBlock` ("write it: 'for x: T in …'"). Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
+  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). A `do:` taking plain `block` doesn't work: plain-block inference gives `f run: v` no result, so the block is inferred as `{ T }` and the loop is `sema.notIterable` even with a written type; declare the parameter `{ T -> bool }`. (`checkForDoBody` also reports `sema.cannotInferBlock`, "write it: 'for x: T in …'", if the `do:` parameter has no type at all, which nothing reaches today.) Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
   - **One name.** A destructuring pattern (`for (a, b) in obj`) is `sema.notIterable`; destructure inside the body.
   - **The body keeps loop meaning,** even though it runs inside the block:
     - reaching the end, or `continue`, makes the block answer `true`;
@@ -92,11 +92,13 @@ An untyped literal takes its type from context: the declared type, the parameter
 - `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
 
 ## Blocks (phase 3, escaping in phase 8)
-- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`. Call it with `value`, `value:`, `value:value:` and so on.
+- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`.
+- **Running one (D18, P19-08a): `run` and `run:`.** `b run` runs a block with no parameters, `b run: x` one with one parameter, and `b run: [x, y]` one with several. The list is written where the call is and shaped like the parameter list: its elements are passed one per parameter, and no list or tuple is built (`SendInfo::arguments` holds the element nodes). A one-parameter block gets its argument whole, even a list or tuple (`first run: [x: 1, y: 2]` passes one tuple). A labelled list (`[width: 3, height: 4]`) is accepted for several parameters; its labels are checked from P19-08b. Errors, all `sema.blockArity`: `run:` on a block with no parameters ("send it 'run'"), and for several parameters an argument that isn't a list or a list of the wrong length ("needs a list of 2, such as 'run: [a, b]'"). A tuple *value* (a variable) doesn't spread: write the list, or destructure first. A plain `block` parameter takes its arity from the first `run:` it meets: a list of two or more means that many parameters, anything else one.
+- **`value`, `value:`, `value:value:` (before D18)** on a block or a C function pointer is `sema.blockValue` with a fix-it: `value` → `run`, `value: x` → `run: x`, `value: x value: y` → `run: [x, y]` (with the source text, as `bobc --fix` has it, the spaces around each `value:` go too). The send is still checked as a run, so nothing else is reported. `value` on anything else (enums, `char`, handles, distinct types, a task's `t value`) is unchanged.
 - **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: (n: int32) -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
 - **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: (n: int32) -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
 - **Inference.**
-  - A message parameter typed plain `block` gets its type from how the body uses it. `f value: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
+  - A message parameter typed plain `block` gets its type from how the body uses it. `f run: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
   - If the body doesn't pin it down (never invoked, or only in a cycle of messages), you get `sema.cannotInferBlock`, asking for the annotation.
   - A block literal's parameter types come from the expected block type. Without one, write them, as in `{ [i: int32] … }`.
   - A local declared `b: block := …` takes its type from the initializer.
@@ -883,7 +885,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `cFunction { … }?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
-- `f value: a …` calls it, inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
+- `f run`, `f run: a` or `f run: [a, b]` calls it (as for blocks, D18; `value…` is `sema.blockValue`), inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
 - An optional one (`cFunction { … }?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
 - A `string` or `string?` argument for a text-pointer parameter (`[pointer to: uint16]?` as UTF-16, `[pointer to: uint8]?` as UTF-8, optional or not) converts for the call, as an import's string parameter does: a NUL-terminated copy freed after the call, nil for a nil `string?`. A `string?` for a non-optional pointer is `sema.typeMismatch`. A `volatile` pointer never takes one.
 
@@ -1092,7 +1094,7 @@ jobs: array of: [Task of: string];
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
 - **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `@[unsafe]` code is outside the check.
-- `{ … } value` still runs a block in place.
+- `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
 ```
@@ -1576,7 +1578,7 @@ class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }
     public { count: int32; }
     @[noalloc] msg add: (v: int32) { data at: head put: v; head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 }; count := count + 1; }
-    @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f value: (data at: i); }; }
+    @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f run: (data at: i); }; }
 }
 ```
 **The promise.** Running a `@[noalloc]` message, and everything it calls, never calls the allocator to allocate or free and does no retain or release on a heap object. The compiler proves it; when it can't, the error names the path from the message to the first thing that may allocate, as in `'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it`.
@@ -1604,7 +1606,7 @@ class Ring {
 - **Fine:** arithmetic, comparisons, records, enums, bit sets, inlined blocks and loops, pointers, slices, ports, `Cpu`, `@[atomic]` plain data, locks, deferred sends, and calls of messages whose own effect is clean (through a vtable: every implementation in the unit).
 
 **Blocks** (decision D2, proposals.md §1.9)
-- **Block parameters are pass-through.** Running a block parameter (`f value: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
+- **Block parameters are pass-through.** Running a block parameter (`f run: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
 - **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f:@[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
   - A `@[noalloc]` block converts to the plain shape, never the reverse (`sema.typeMismatch`). A literal takes the type it's given, and then its body is checked on its own: `this block is @[noalloc] but may allocate: makes a string`. Inside it, a parameter of the enclosing message isn't known (the block may outlive the call), and reading a reference variable that the enclosing code assigns again is an allocation.
   - Calling a `@[noalloc]` block is fine anywhere. That's how a stored callback, such as a driver's byte handler, is reached from noalloc code.

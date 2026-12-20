@@ -504,6 +504,9 @@ private:
             }
             return;
         }
+        if (send->kind == SendKind::blockInvoke || send->kind == SendKind::cFunctionInvoke) {
+            arguments.assign(send->arguments.begin(), send->arguments.end());
+        }
         auto walkArguments = [&](const Effect& each) {
             for (const Node* argument : arguments) {
                 walkExpression(argument, each);

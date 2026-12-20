@@ -119,8 +119,8 @@ program deferCleanup, 0.1.0
             defer { log add: "k"; }
             log add: "\(k)";
         };
-        run value: 1;
-        run value: 2;
+        run run: 1;
+        run run: 2;
     }
 
     msg main -> int32 {

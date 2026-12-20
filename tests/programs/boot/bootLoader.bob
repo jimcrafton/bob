@@ -218,7 +218,7 @@ program bootLoader, 0.1.0
         found: uint64 := at;
         status: uint64 := 1;
         using.allocatePages ifNotNil: { [allocate]
-            status := allocate value: (at = 0 ifTrue: { anyPages } ifFalse: { atAddress }) value: loaderData value: count value: found address;
+            status := allocate run: [(at = 0 ifTrue: { anyPages } ifFalse: { atAddress }), loaderData, count, found address];
         };
         return status = 0 ifTrue: { found } ifFalse: { 0 };
     }
@@ -228,18 +228,18 @@ program bootLoader, 0.1.0
         found: uint64 := 0;
         status: uint64 := 1;
         using.handleProtocol ifNotNil: { [handle]
-            status := handle value: on value: id address value: found address;
+            status := handle run: [on, id address, found address];
         };
         return status = 0 ifTrue: { found } ifFalse: { 0 };
     }
 
     unsafe msg free: (pages: uint64) count: (uint64) using: (pointer to: BootServices) {
-        using.freePages ifNotNil: { [release] release value: pages value: count; };
+        using.freePages ifNotNil: { [release] release run: [pages, count]; };
     }
 
     unsafe msg close: (file: uint64) {
         handle: pointer to: FileProtocol := file asPointer;
-        handle.close ifNotNil: { [close] close value: file; };
+        handle.close ifNotNil: { [close] close run: file; };
     }
 
     # Reads the whole file `name` from the root of the device the loader came from
@@ -253,7 +253,7 @@ program bootLoader, 0.1.0
         fs: pointer to: SimpleFileSystem := fsAddress asPointer;
         root: uint64 := 0;
         status: uint64 := 1;
-        fs.openVolume ifNotNil: { [open] status := open value: fsAddress value: root address; };
+        fs.openVolume ifNotNil: { [open] status := open run: [fsAddress, root address]; };
         if status <> 0 or root = 0 {
             fail LoadError noVolume;
         }
@@ -292,7 +292,7 @@ program bootLoader, 0.1.0
         handle: pointer to: FileProtocol := directory asPointer;
         file: uint64 := 0;
         status: uint64 := 1;
-        handle.open ifNotNil: { [open] status := open value: directory value: file address value: textPointer value: fileModeRead value: 0; };
+        handle.open ifNotNil: { [open] status := open run: [directory, file address, textPointer, fileModeRead, 0]; };
         self free: text count: 1 using: using;
         if status <> 0 or file = 0 {
             fail LoadError notFound;
@@ -305,14 +305,14 @@ program bootLoader, 0.1.0
         handle: pointer to: FileProtocol := file asPointer;
         length: uint64 := 0;
         status: uint64 := 1;
-        handle.setPosition ifNotNil: { [seek] status := seek value: file value: 0xFFFFFFFFFFFFFFFF; };
+        handle.setPosition ifNotNil: { [seek] status := seek run: [file, 0xFFFFFFFFFFFFFFFF]; };
         if status = 0 {
             status := 1;
-            handle.getPosition ifNotNil: { [tell] status := tell value: file value: length address; };
+            handle.getPosition ifNotNil: { [tell] status := tell run: [file, length address]; };
         }
         if status = 0 {
             status := 1;
-            handle.setPosition ifNotNil: { [seek] status := seek value: file value: 0; };
+            handle.setPosition ifNotNil: { [seek] status := seek run: [file, 0]; };
         }
         if status <> 0 or length = 0 {
             fail LoadError unreadable;
@@ -326,7 +326,7 @@ program bootLoader, 0.1.0
         status := 1;
         handle.read ifNotNil: { [read]
             got := length;
-            status := read value: file value: got address value: buffer;
+            status := read run: [file, got address, buffer];
         };
         if status <> 0 or got <> length {
             self free: buffer count: count using: using;
@@ -473,7 +473,7 @@ program bootLoader, 0.1.0
             version: uint32 := 0;
             status: uint64 := 1;
             boot.getMemoryMap ifNotNil: { [get]
-                status := get value: mapSize address value: infoPage value: key address value: descriptorSize address value: version address;
+                status := get run: [mapSize address, infoPage, key address, descriptorSize address, version address];
             };
             if status <> bufferTooSmall or descriptorSize = 0 {
                 return self abort: "can't size the memory map" code: 7;
@@ -498,13 +498,13 @@ program bootLoader, 0.1.0
                     mapSize := mapPages * pageSize;
                     status := 1;
                     boot.getMemoryMap ifNotNil: { [get]
-                        status := get value: mapSize address value: map value: key address value: descriptorSize address value: version address;
+                        status := get run: [mapSize address, map, key address, descriptorSize address, version address];
                     };
                     info.mapSize := mapSize;
                     info.descriptorSize := descriptorSize;
                     boot.exitBootServices ifNotNil: { [leave]
                         if status = 0 {
-                            left := (leave value: image value: key) = 0;
+                            left := (leave run: [image, key]) = 0;
                         }
                     };
                 }
@@ -518,7 +518,7 @@ program bootLoader, 0.1.0
             address: uint64 := entry;
             place: pointer to: uint64 := slot address asPointer;
             place contents := address;
-            slot.entry ifNotNil: { [start] result := start value: infoPage; };
+            slot.entry ifNotNil: { [start] result := start run: infoPage; };
             return self abort: "the kernel returned" code: 8;
         }
     }

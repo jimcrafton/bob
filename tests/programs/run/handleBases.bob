@@ -54,11 +54,11 @@ program handleBases, 0.1.0
             return count;
         } missing: nil;
         unsafe {
-            check that: (table.twice value: 21) = 42;
-            check that: (table.measure value: "héllo" value: "héllo") = 5006;
+            check that: (table.twice run: 21) = 42;
+            check that: (table.measure run: ["héllo", "héllo"]) = 5006;
             maybe: string? := nil;
-            check that: (table.measure value: maybe value: "ab") = 2;
-            table.missing value: 1;
+            check that: (table.measure run: [maybe, "ab"]) = 2;
+            table.missing run: 1;
         }
         return 1;
     }

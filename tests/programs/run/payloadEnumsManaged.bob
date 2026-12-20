@@ -34,7 +34,7 @@ program payloadEnumsManaged, 0.1.0
             Conn named: { [n] return n bytes count asInt32; }
             Conn queued: { [q] return q count asInt32; }
             Conn maybe: { [s] if s = nil { return -1; } return 1; }
-            Conn action: { [b] return b value: 10; }
+            Conn action: { [b] return b run: 10; }
         }
     }
 

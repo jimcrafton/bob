@@ -34,7 +34,7 @@ import shapes, 2.0;
 
         # Closures and weak references across the module boundary.
         triple := geometry scaler: 3;
-        failures := failures + (self check: (triple value: 5) = 15 id: 10);
+        failures := failures + (self check: (triple run: 5) = 15 id: 10);
         offset := 100;
         watcher := geometry watch: sq with: { [n: int32] n + offset };
         offset := 200;

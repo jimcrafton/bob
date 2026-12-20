@@ -527,11 +527,13 @@ As in C, with the undefined cases made defined:
 A block is a piece of code in braces that you can pass around and run later: a closure. It can take parameters, written in brackets at the start, and its value is its last expression:
 ```
 square := { [i: int32] i * i };
-n := square value: 5;                  # 25
+n := square run: 5;                    # 25
 greet := { Console printLine: "hi"; };
-greet value;
+greet run;
+add := { [a: int32, b: int32] a + b };
+m := add run: [3, 4];                  # 7
 ```
-You run a block by sending it `value`, `value:`, `value:value:` and so on, one `value:` per parameter.
+You run a block by sending it `run` when it takes nothing, `run: x` when it takes one argument, and `run: [x, y]` when it takes several. The list is shaped like the parameter list, and each element goes to one parameter; no list is built. (Before phase 19 this was `value`, `value:`, `value:value:`; that's an error now, and `bobc --fix` rewrites it.) C function pointers run the same way.
 
 ### How do I write a block's type?
 In braces, the parameter types, then `->` and the result:
@@ -550,7 +552,7 @@ msg adder: (n: int32) -> Transform { return { [x] x + n }; }
 ```
 A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
 ```
-msg apply: (f: block) to: (v: int32) -> int32 { return f value: v; }
+msg apply: (f: block) to: (v: int32) -> int32 { return f run: v; }
 ```
 A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] x * 10 } to: 4` needs no annotation.
 
@@ -568,7 +570,7 @@ Yes. A block can be returned, stored in a field or a container, and passed on:
 ```
 class Button {
     public { onPress: { -> int32 }; }
-    msg press -> int32 { return onPress value; }
+    msg press -> int32 { return onPress run; }
 }
 clicks := 0;
 b := Button onPress: { clicks := clicks + 1; clicks };
@@ -1109,21 +1111,30 @@ It keeps the operator's precedence, so `a + b * c` still multiplies first. Two e
 There's no way yet to give your own type its own `=` or hash for the containers to use. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
 
 ### Can I iterate over my own collection with `for … in`?
-Not yet: `for x in e` works on ranges, enums, subranges, strings' views, arrays, fixed arrays, slices and sets, and anything else is `sema.notIterable`. The bob idiom is a `do:` message that takes a block:
+Yes: give the class a `do:` that takes a block with one parameter answering `bool`, and stop as soon as the block answers `false`:
 ```
 class Playlist {
     private { songs: array of: string; }
     msg add: (song: string) { songs add: song; }
-    msg do: (action: block) {
+    msg do: (action: { string -> bool }) {
         for song in songs {
-            action value: song;
+            if (action run: song) not {
+                return;
+            }
         }
     }
 }
 
-list do: { [s] Console printLine: s; };
+for s in list {
+    if s = "" {
+        break;
+    }
+    Console printLine: s;
+}
 ```
-`action` is a plain `block`, and its type is inferred from `action value: song`. Unlike the built-in `do:`, yours isn't inlined: the block is a real closure, though one that doesn't escape lives on the stack and allocates nothing. A `return` inside it leaves the block, not the message around it.
+The loop runs as `list do: { [s] … }`, and its body keeps its loop meaning. Reaching the end or `continue` makes the block answer `true`, and `break` makes it answer `false`. A `return` leaves the message the loop is in, not the block. The loop variable gets its type from the block's parameter, so declare the block type in full: a plain `block` isn't enough here. A `do:` that runs the block again after it answered `false`, or after the loop has ended, traps. The body can't `fail` yet: set a variable, `break`, and fail after the loop.
+
+You can still send `do:` with a block of your own (`list do: { [s] Console printLine: s; return true; };`). Unlike the built-in `do:`, yours isn't inlined. The block is a real closure, but one that doesn't escape lives on the stack and allocates nothing.
 
 ### Does bob have generics?
 No, by decision. There are no type parameters on classes, records or messages. What covers most of what generics are used for:

@@ -72,7 +72,7 @@ program uefiHello, 0.1.0
             table.bootServices ifNotNil: { [boot]
                 boot.allocatePages ifNotNil: { [allocate]
                     # AllocateAddress (2) of EfiLoaderData (2).
-                    reserved := (allocate value: 2 value: 2 value: heapPages value: base address) = 0;
+                    reserved := (allocate run: [2, 2, heapPages, base address]) = 0;
                 };
             };
             if reserved {

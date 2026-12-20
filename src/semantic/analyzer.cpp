@@ -3569,7 +3569,10 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (const Type* result = checkPointerUnary(send, receiver, expected)) {
         return result;
     }
-    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && selector == "value") {
+    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && (selector == "run" || selector == "value")) {
+        if (selector == "value") {
+            reportOldValue(send, receiver);
+        }
         return checkCFunctionInvoke(send, canonical(canonical(receiver)->inner), {});
     }
     if (isClass(receiver) || isOptional(receiver)) {
@@ -3578,10 +3581,13 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (receiver->kind == TypeKind::meta && isClass(receiver->instance)) {
         return checkClassSideSend(send, receiver->instance->classInfo, selector, {}, send->selectorRange);
     }
-    if (isBlock(receiver) && selector == "value") {
-        return checkBlockInvoke(send, receiver, {}, expected);
-    }
-    if (isCFunction(receiver) && selector == "value") {
+    if ((isBlock(receiver) || isCFunction(receiver)) && (selector == "run" || selector == "value")) {
+        if (selector == "value") {
+            reportOldValue(send, receiver);
+        }
+        if (isBlock(receiver)) {
+            return checkBlockInvoke(send, receiver, {}, expected);
+        }
         return checkCFunctionInvoke(send, canonical(receiver), {});
     }
     if (receiver->kind == TypeKind::meta && receiver->program != nullptr) {
@@ -3908,9 +3914,17 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
                                  selector == "ifNotNil:ifNil:")) {
         return checkInlinedIfNil(send, receiver, expected);
     }
-    // `table.draw value: …` on a `[cFunction { … }]?` field: called directly, trapping on nil.
-    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && valueSelectorArity(selector) > 0) {
-        return checkCFunctionInvoke(send, canonical(canonical(receiver)->inner), send->arguments);
+    // `table.draw run: …` on a `cFunction { … }?` field: called directly, trapping on nil.
+    if (isOptional(receiver) && isCFunction(canonical(receiver)->inner) && (selector == "run:" || valueSelectorArity(selector) > 0)) {
+        const Type* cFunction = canonical(canonical(receiver)->inner);
+        std::vector<Node*> arguments = send->arguments;
+        if (selector != "run:") {
+            reportOldValue(send, receiver);
+        }
+        else if (!runArguments(send, cFunction, arguments)) {
+            return types_.error();
+        }
+        return checkCFunctionInvoke(send, cFunction, arguments);
     }
     if (isClass(receiver) || isOptional(receiver)) {
         return checkInstanceSend(send, send->receiver, receiver, selector, send->arguments, selectorRange);
@@ -3955,11 +3969,18 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (isInteger(receiver) && selector == "timesRepeat:") {
         return checkInlinedTimesRepeat(send, receiver);
     }
-    if (isBlock(receiver) && valueSelectorArity(selector) > 0) {
-        return checkBlockInvoke(send, receiver, send->arguments, expected);
-    }
-    if (isCFunction(receiver) && valueSelectorArity(selector) > 0) {
-        return checkCFunctionInvoke(send, canonical(receiver), send->arguments);
+    if ((isBlock(receiver) || isCFunction(receiver)) && (selector == "run:" || valueSelectorArity(selector) > 0)) {
+        std::vector<Node*> arguments = send->arguments;
+        if (selector != "run:") {
+            reportOldValue(send, receiver);
+        }
+        else if (!runArguments(send, receiver, arguments)) {
+            return types_.error();
+        }
+        if (isBlock(receiver)) {
+            return checkBlockInvoke(send, receiver, arguments, expected);
+        }
+        return checkCFunctionInvoke(send, receiver, arguments);
     }
 
     if (receiver->kind == TypeKind::meta && receiver->program != nullptr) {
@@ -4256,7 +4277,8 @@ const Type* Analyzer::checkCFunctionInvoke(const Node* send, const Type* cFuncti
               "a C function pointer may point anywhere, so calling it needs an unsafe region: 'unsafe msg', 'unsafe { … }' or "
               "'unsafe ( … )'");
     }
-    addSend(send, SendKind::cFunctionInvoke, "value", cFunction, cFunction->result);
+    addSend(send, SendKind::cFunctionInvoke, "run", cFunction, cFunction->result);
+    model_.sends[send->id].arguments = arguments;
     return cFunction->result;
 }
 
@@ -4332,8 +4354,115 @@ const Type* Analyzer::checkBlockInvoke(const Node* send, const Type* blockType, 
     if (result == nullptr) {
         result = types_.voidType();
     }
-    addSend(send, SendKind::blockInvoke, "value", blockType, result);
+    addSend(send, SendKind::blockInvoke, "run", blockType, result);
+    model_.sends[send->id].arguments = arguments;
     return result;
+}
+
+namespace {
+
+// `[a, b]` or `[x: a, y: b]` written as the argument of `run:`.
+const std::vector<Node*>* listedArguments(const Node* argument)
+{
+    if (auto list = nodeCast<ArrayLiteral>(argument)) {
+        return &list->elements;
+    }
+    if (auto tuple = nodeCast<TupleLiteral>(argument)) {
+        return &tuple->elements;
+    }
+    return nullptr;
+}
+
+}
+
+// `run: x` gives a one-parameter block x whole; for several parameters the argument is
+// a list shaped like the parameter list, and each element is passed on its own.
+bool Analyzer::runArguments(const KeywordSend* send, const Type* runnable, std::vector<Node*>& arguments)
+{
+    Node* argument = send->arguments[0];
+    const std::vector<Node*>* listed = listedArguments(argument);
+    Type* pending = runnable->pending ? const_cast<Type*>(runnable) : nullptr;
+    size_t arity = runnable->params.size();
+    if (pending != nullptr && !pending->arityKnown) {
+        // An inferred block takes its arity from the send: a list of several is several.
+        arity = listed != nullptr && listed->size() >= 2 ? listed->size() : 1;
+        pending->params.assign(arity, nullptr);
+        pending->arityKnown = true;
+    }
+    const char* what = isCFunction(runnable) ? "C function" : "block";
+    if (arity == 0) {
+        check(argument, nullptr);
+        error(send->partRanges[0], "sema.blockArity", std::string("this ") + what + " takes no arguments; send it 'run'");
+        return false;
+    }
+    if (arity == 1) {
+        arguments = {argument};
+        return true;
+    }
+    if (listed == nullptr || listed->size() != arity) {
+        check(argument, nullptr);
+        std::string count = std::to_string(arity);
+        error(argument, "sema.blockArity",
+              std::string("this ") + what + " takes " + count + " arguments, so 'run:' needs a list of " + count + ", such as 'run: [a, b]'" +
+                  (listed == nullptr ? "" : ", not " + std::to_string(listed->size())));
+        return false;
+    }
+    arguments = *listed;
+    return true;
+}
+
+// `value`, `value:`, `value:value:` (before D18): a migration error, fixed to `run` / `run:`.
+void Analyzer::reportOldValue(const Node* send, const Type* runnable)
+{
+    if (importing() || !oldValueReported_.insert(send).second) {
+        return;
+    }
+    std::vector<FixIt> fixes;
+    if (auto unary = nodeCast<UnarySend>(send)) {
+        fixes.push_back(FixIt{unary->selectorRange, "run"});
+    }
+    else if (auto keyword = nodeCast<KeywordSend>(send)) {
+        if (keyword->partRanges.size() == 1) {
+            fixes.push_back(FixIt{keyword->partRanges[0], "run:"});
+        }
+        else {
+            // The spaces around each `value:` go with it. Without the source text, a
+            // parenthesised argument's range (which stops inside its parentheses) limits
+            // what can be removed.
+            std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+            auto spaceAfter = [&](uint32_t at, const Node* next) {
+                if (text.empty()) {
+                    return next->parenthesized ? at : next->range.begin;
+                }
+                while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) {
+                    ++at;
+                }
+                return at;
+            };
+            auto spaceBefore = [&](uint32_t at, const Node* previous) {
+                if (text.empty()) {
+                    return previous->parenthesized ? at : previous->range.end;
+                }
+                while (at > 0 && (text[at - 1] == ' ' || text[at - 1] == '\t')) {
+                    --at;
+                }
+                return at;
+            };
+            const auto& parts = keyword->partRanges;
+            fixes.push_back(FixIt{{parts[0].begin, spaceAfter(parts[0].end, keyword->arguments[0])}, "run: ["});
+            for (size_t i = 1; i < parts.size(); ++i) {
+                uint32_t from = spaceBefore(parts[i].begin, keyword->arguments[i - 1]);
+                uint32_t to = text.empty() ? parts[i].end : spaceAfter(parts[i].end, keyword->arguments[i]);
+                fixes.push_back(FixIt{{from, to}, text.empty() ? "," : ", "});
+            }
+            fixes.push_back(FixIt{{keyword->range.end, keyword->range.end}, "]"});
+        }
+    }
+    bool cFunction = isCFunction(canonical(runnable)) || (isOptional(runnable) && isCFunction(canonical(canonical(runnable)->inner)));
+    diagnostics_.error(send->range, "sema.blockValue",
+                       std::string("a ") + (cFunction ? "C function" : "block") +
+                           " runs with 'run' (no arguments), 'run: x' (one) or 'run: [x, y]' (several), not 'value'",
+                       fixes);
 }
 
 const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selector, const Type* expected)

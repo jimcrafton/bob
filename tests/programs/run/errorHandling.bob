@@ -232,7 +232,7 @@ program errorHandling, 0.1.0
 
         # Handled inside a block that runs as its own function.
         digitOf := { [n: int32] p digit: n ifFailed { [e] -5 } };
-        check that: (digitOf value: -1) = -5 and (digitOf value: 3) = 3;
+        check that: (digitOf run: -1) = -5 and (digitOf run: 3) = 3;
 
         # An object error nobody looks at is released.
         ignored := p strict: 500 ifFailed { 0 };

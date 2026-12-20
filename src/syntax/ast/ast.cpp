@@ -336,7 +336,8 @@ std::vector<ChildRef> childrenOf(const Node* node)
         auto n = static_cast<const ForStmt*>(node);
         addAll(out, "pattern", n->pattern);
         if (n->lowered != nullptr) {
-            // The lowered send holds the type and the body's statements in its block.
+            // The body's statements live in the lowered send's block.
+            addOne(out, "type", n->variableType);
             addOne(out, "iterable", n->iterable);
             addOne(out, "lowered", n->lowered);
             break;

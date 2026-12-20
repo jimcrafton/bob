@@ -63,7 +63,7 @@ program narrowing, 0.1.0
             return 0;
         }
         b := { list value * 2 };
-        return b value;
+        return b run;
     }
 
     msg main: (args: array) -> int32 {

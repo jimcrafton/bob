@@ -11,9 +11,9 @@ program closures, 0.1.0
             onPress: { int32 -> int32 };
             onHover: { -> int32 }?;
         }
-        msg press: (n: int32) -> int32 { return onPress value: n; }
+        msg press: (n: int32) -> int32 { return onPress run: n; }
         msg hover -> int32 {
-            return onHover ifNil: { -1 } ifNotNil: { [f] f value };
+            return onHover ifNil: { -1 } ifNotNil: { [f] f run };
         }
     }
 
@@ -44,7 +44,7 @@ program closures, 0.1.0
     }
 
     msg twice: (f: Transform) -> Transform {
-        return { [x: int32] f value: (f value: x) };
+        return { [x: int32] f run: (f run: x) };
     }
 
     msg curried: (a: int32) -> { int32 -> Transform } {
@@ -64,7 +64,7 @@ program closures, 0.1.0
         total := 0;
         current := list;
         while current <> nil {
-            total := total + (current run value);
+            total := total + (current run run);
             current := current next;
         }
         return total;
@@ -73,15 +73,15 @@ program closures, 0.1.0
     msg main: (args: array) -> int32 {
         a := self makeCounter;
         b := self makeCounter;
-        a value;
-        a value;
-        check that: a value = 3;
-        check that: b value = 1;
+        a run;
+        a run;
+        check that: a run = 3;
+        check that: b run = 1;
 
         add5 := self adder: 5;
-        check that: (add5 value: 10) = 15;
-        check that: ((self twice: add5) value: 1) = 11;
-        check that: (((self curried: 1) value: 2) value: 3) = 6;
+        check that: (add5 run: 10) = 15;
+        check that: ((self twice: add5) run: 1) = 11;
+        check that: (((self curried: 1) run: 2) run: 3) = 6;
 
         scale := 3;
         button := Button onPress: { [n: int32] n * scale };
@@ -97,15 +97,15 @@ program closures, 0.1.0
 
         account: Account;
         deposit := account depositor;
-        deposit value: 40i64;
-        deposit value: 2i64;
+        deposit run: 40i64;
+        deposit run: 2i64;
         check that: account balance = 42i64;
 
         # a stack block still works as before
         hits := 0;
         tick := { hits := hits + 1; };
-        tick value;
-        tick value;
+        tick run;
+        tick run;
         check that: hits = 2;
 
         return 0;

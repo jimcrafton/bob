@@ -20,7 +20,7 @@ program noalloc, 0.1.0
         }
 
         @[noalloc] msg each: (f: { int32 }) {
-            0 to: count - 1 do: { [i] f value: (data at: i); };
+            0 to: count - 1 do: { [i] f run: (data at: i); };
         }
 
         @[noalloc] msg sum -> int32 {
@@ -40,7 +40,7 @@ program noalloc, 0.1.0
         public { onByte: ByteHandler := { [b] }; received: int32; }
 
         @[noalloc] msg receive: (b: uint8) {
-            onByte value: b;
+            onByte run: b;
             received := received + 1;
         }
     }
@@ -73,7 +73,7 @@ program noalloc, 0.1.0
         d receive: 4u8;
         check that: total = 7 and d received = 2;
         plain: { uint8 } := d onByte;
-        plain value: 1u8;
+        plain run: 1u8;
         check that: total = 8;
 
         tail := Node label: "tail" next: nil;

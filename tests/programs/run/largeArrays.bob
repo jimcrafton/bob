@@ -70,7 +70,7 @@ program largeArrays, 0.1.0
         shape: Shape := square;
         big := shape make;
         weigh := { [x: Big] x.tag * 10 };
-        if (shape weigh: big) <> 11 or (weigh value: big) <> 20 {
+        if (shape weigh: big) <> 11 or (weigh run: big) <> 20 {
             failures := failures + 128;
         }
         return failures;

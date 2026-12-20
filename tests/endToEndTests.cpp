@@ -221,7 +221,7 @@ TEST_F(EndToEnd, ExplainDispatchReportsEachSend)
     llvm::raw_string_ostream err(diagnostics);
     bob::driver::Driver driver(out, err);
     EXPECT_EQ(driver.run(options), 0) << diagnostics;
-    EXPECT_NE(output.find("'value:' -> block call"), std::string::npos) << output;
+    EXPECT_NE(output.find("'run:' -> block call"), std::string::npos) << output;
     EXPECT_NE(output.find("'apply:to:' -> tier 1, direct call to 'blocks apply:to:'"), std::string::npos) << output;
     EXPECT_NE(output.find("'*' -> tier 0, intrinsic int32 (overflow: trap)"), std::string::npos) << output;
     EXPECT_NE(output.find("'ifTrue:ifFalse:' -> tier 0, inlined control flow"), std::string::npos) << output;
@@ -770,11 +770,11 @@ TEST_F(Modules, NoallocCrossModules)
                          "        class Counter {\n"
                          "            public { total: int64; }\n"
                          "            @[noalloc] msg add: (v: int64) { total := total + v; }\n"
-                         "            @[noalloc] msg each: (f: { int64 }) { f value: total; }\n"
+                         "            @[noalloc] msg each: (f: { int64 }) { f run: total; }\n"
                          "            msg count -> int64 { return total; }\n"
                          "        }\n"
                          "        @[noalloc] msg twice: (v: int64) -> int64 { return v * 2; }\n"
-                         "        @[noalloc] msg fire: (t: Tick) { t value: 7; }\n"
+                         "        @[noalloc] msg fire: (t: Tick) { t run: 7; }\n"
                          "    }\n}\n");
     write("probe.bob", "program probe, 1.0.0\nimport sensors;\n{\n"
                        "    class Meter implements Sink { public { sum: int64; } msg put: (v: int64) { sum := sum + v; } }\n"
@@ -1133,7 +1133,7 @@ TEST_F(Modules, DllWithCExports)
                          "            case s of { Shape point: { [p] return p.x + p.y; } Shape size: { [n] return n asInt32; } } else { return -1; }\n"
                          "        }\n"
                          "        @[extern: \"C\"] msg mathBits: (b: Bits) -> uint64 { return unsafe (b.integer); }\n"
-                         "        @[extern: \"C\"] msg mathApply: (f: Op) x: (int32) -> int32 { return unsafe (f value: x); }\n"
+                         "        @[extern: \"C\"] msg mathApply: (f: Op) x: (int32) -> int32 { return unsafe (f run: x); }\n"
                          "        @[extern: \"C\"] msg mathTag: (t: [pointer to: Tag]?) w: (Wide) -> int32 { return w.a asInt32; }\n"
                          "        @[extern: \"C\"] msg mathGreeting -> int32 { s := \"hello\" + \", \" + \"world\"; return s bytes count asInt32; }\n"
                          "    }\n}\n");
@@ -1333,7 +1333,7 @@ TEST_F(Modules, ContainersOfBlocksInAnInterface)
                         "    msg main: (args: array) -> int32 {\n"
                         "        bus: Bus;\n        k := 5;\n"
                         "        bus on: \"a\" do: { [x] x + k };\n        bus on: \"b\" do: { [x] x * 2 };\n"
-                        "        sum := 0;\n        for h in bus all { sum := sum + (h value: 10); }\n"
+                        "        sum := 0;\n        for h in bus all { sum := sum + (h run: 10); }\n"
                         "        return (sum = 35) ifTrue: { 0 } ifFalse: { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("listen.bob", output), 0) << output;
@@ -1347,7 +1347,7 @@ TEST_F(Modules, CFunctionsInAnInterface)
     write("clib.bob", "module clib, 1.0.0\n{\n    interface {\n"
                       "        type Op := cFunction { int32 -> int32 };\n"
                       "        class C { @[extern: \"C\"] msg memset: (dst: pointer to: uint8) value: (int32) count: (uint64) -> [pointer to: uint8]?; }\n"
-                      "        @[extern: \"C\"] msg clibTwice: (f: Op) x: (int32) -> int32 { return unsafe (f value: (f value: x)); }\n"
+                      "        @[extern: \"C\"] msg clibTwice: (f: Op) x: (int32) -> int32 { return unsafe (f run: (f run: x)); }\n"
                       "    }\n}\n");
     ASSERT_EQ(build("clib.bob", output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("clib.bobi"));

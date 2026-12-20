@@ -697,6 +697,9 @@ struct SendInfo {
     const ConstValue* value = nullptr;
     // `perform:`: the type each `with:` argument is passed as.
     std::vector<const Type*> argumentTypes;
+    // blockInvoke / cFunctionInvoke: what the block receives, one node per parameter
+    // (`b run: [x, y]` gives x and y; no list is built).
+    std::vector<ast::Node*> arguments;
     // `x address` of a local (or a field of one): the pointer must not outlive the frame.
     bool frameBound = false;
     // A send or field read from outside a @[shareable] object: it takes the object's turn

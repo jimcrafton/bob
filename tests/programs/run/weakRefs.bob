@@ -36,7 +36,7 @@ program weakRefs, 0.1.0
             };
         }
         msg press -> int32 {
-            return onPress ifNil: { 0 } ifNotNil: { [f] f value };
+            return onPress ifNil: { 0 } ifNotNil: { [f] f run };
         }
     }
 

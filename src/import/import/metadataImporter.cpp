@@ -953,17 +953,31 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' has no wrapper: " + why);
             continue;
         }
-        std::string call = "comTable." + slot;
-        for (size_t i = 0; i < arguments.size(); ++i) {
-            call += " value: " + arguments[i];
-        }
+        std::string slotFunction = "comTable." + slot;
+        auto runWith = [&](const std::vector<std::string>& passed) {
+            if (passed.empty()) {
+                return slotFunction + " run";
+            }
+            if (passed.size() == 1) {
+                return slotFunction + " run: " + passed[0];
+            }
+            std::string list = slotFunction + " run: [";
+            for (size_t i = 0; i < passed.size(); ++i) {
+                list += (i == 0 ? "" : ", ") + passed[i];
+            }
+            return list + "]";
+        };
+        std::vector<std::string> withResult = arguments;
+        withResult.push_back("comResult address");
+        std::string call = runWith(arguments);
+        std::string callWithResult = runWith(withResult);
         std::string text;
         if (answers) {
             std::string answered = answerIsHandle ? answerType.substr(0, answerType.size() - 1) : answerType;
             declaration += " -> " + answered;
             text += prelude;
             text += answerIsHandle ? "        comResult: uint64 := 0;\n" : "        comResult: " + answerType + ";\n";
-            text += "        comStatus := " + call + " value: comResult address;\n";
+            text += "        comStatus := " + callWithResult + ";\n";
             text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
             if (answerIsHandle) {
                 text += "        (" + answered + " fromValue: comResult) ifNotNil: { [made] return made; };\n";
@@ -978,7 +992,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             declaration += " -> " + value;
             text += prelude;
             text += "        comResult: " + value + ";\n";
-            text += "        " + call + " value: comResult address;\n";
+            text += "        " + callWithResult + ";\n";
             text += "        return comResult;\n";
         }
         else if (!resultType.empty()) {
