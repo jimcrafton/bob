@@ -116,6 +116,18 @@ check(plain is not None and plain.init is None and plain.destroy is None, "Plain
 destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
 check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
 
+# Blocks (D18): the same answers as `b meta …`.
+blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '
+                            'msg main: (args: array) -> int32 { n := 3; add := { [x: int32] return x + n; }; '
+                            'plain := { [x: int32] return x; }; return (add run: 1) + (plain run: 2); } }')
+found = blocks.blocks if blocks.ok else []
+check([b.representation for b in found] == ["heapClosure", "stackFunction", "function"], "block representations: " +
+      repr([b.representation for b in found]))
+check(len(found) == 3 and found[0].escapes and found[0].escape_reason == "returned" and found[0].context == [("count", "box")],
+      "a returned counter keeps its context entry in a box")
+check(len(found) == 3 and not found[1].escapes and found[1].context == [("n", "reference")], "a stack block reads n in place")
+check(len(found) == 3 and found[2].context == [] and found[2].type.name == "{ int32 -> int32 }" and found[2].line == 1, "a plain block")
+
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")
 check(shapes.kind == "module" and shapes.ok, "a module: " + "; ".join(str(d) for d in shapes.diagnostics))

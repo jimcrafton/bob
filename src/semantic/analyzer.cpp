@@ -200,8 +200,10 @@ void Analyzer::run(const Unit* unit)
     checkFailingMessages();
     checkExports(unit);
     checkReflector(unit);
+    resolveBlockMeta();
     if (diagnostics_.errorCount() == 0) {
         analyzeEscapes(model_, diagnostics_);
+        answerBlockMeta();
         checkCapturedAlignment();
         for (const auto& message : model_.messages) {
             if (message->isDestroy && message->selfEscapes && !message->imported) {
@@ -2364,6 +2366,7 @@ void Analyzer::checkStatement(const Node* statement)
         model_.localRefs[decl->id] = local;
         if (decl->initializer != nullptr) {
             noteAssignment(local, model_.typeOf(decl->initializer));
+            noteBlockValue(local, decl->initializer);
         }
         for (const Attribute* attribute : statement->attributes) {
             if (attribute->name == "align" && alignAttribute(attribute, local->align) && !isPointee(type)) {
@@ -2488,6 +2491,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             const Type* valueType = check(assignment->value, local->type);
             requireAssignable(assignment->value, valueType, local->type, "assign");
             noteAssignment(local, valueType);
+            noteBlockValue(local, assignment->value);
             return;
         }
         if (const FieldInfo* field = selfField(identifier->name)) {
@@ -2548,6 +2552,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
         model_.localRefs[assignment->id] = local;
         model_.localRefs[identifier->id] = local;
         remember(identifier, valueType);
+        noteBlockValue(local, assignment->value);
         return;
     }
 
@@ -4505,7 +4510,7 @@ const Type* Analyzer::checkBlockContext(const KeywordSend* send, const Type* exp
             continue;
         }
         info.names.push_back(name);
-        info.locals.push_back(declareLocal(" context." + name + std::to_string(send->id), type, send, at));
+        info.locals.push_back(declareLocal(" context" + std::to_string(send->id) + "." + name, type, send, at));
         info.initializers.push_back(entries->elements[i]);
     }
     pushScope();

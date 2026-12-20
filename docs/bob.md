@@ -583,9 +583,10 @@ By reference. A block sees and changes the variables around it, and the change i
 ```
 count := 0;
 bump := { count := count + 1; };
-bump value;
-bump value;          # count is 2
+bump run;
+bump run;            # count is 2
 ```
+To see what a block captures and how it holds each variable, ask it at compile time: `bump meta context` answers `[name: "count", held: "reference"]` here. `bump meta representation` says how it's compiled (`stackFunction` here, `heapClosure` once it escapes), and `bump meta escapes` and `escapeReason` say whether it outlives the message and why. `bobc --explain-dispatch` prints the same for every block, and Python has it as `unit.blocks`. These questions are about one block, so they need the literal or a variable given one once; a parameter could hold any block of its type, so it only answers `meta parameters` and `meta resultType`.
 
 ### Can I return or store a block? What does "escaping" mean in bob?
 Yes. A block can be returned, stored in a field or a container, and passed on:

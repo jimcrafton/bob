@@ -906,4 +906,17 @@ public:
     const ExtensionInfo* extensionOf(const Type* type) const;
 };
 
+// How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.
+enum class BlockRepresentation : uint8_t { inlined, function, stackFunction, heapClosure, cFunction };
+BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block);
+const char* blockRepresentationName(BlockRepresentation representation);
+// The block outlives the frame that made it; `reason` says why.
+bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::string* reason = nullptr);
+// How a block holds a variable it captures: in place (a stack block), in a shared box, or a copy.
+enum class CaptureHolding : uint8_t { reference, box, copy };
+CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local);
+const char* captureHoldingName(CaptureHolding holding);
+// The name a captured variable is written with: a context entry's hidden local gives the entry's name.
+std::string capturedName(const LocalInfo* local);
+
 }

@@ -3020,7 +3020,7 @@ TEST(Semantic, BlockContextEntries)
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
     const bob::sema::LocalInfo* count = nullptr;
     for (const auto& local : good->model.locals) {
-        if (local->name.rfind(" context.count", 0) == 0) {
+        if (local->name.rfind(" context", 0) == 0 && bob::sema::capturedName(local.get()) == "count") {
             count = local.get();
         }
     }
@@ -3045,6 +3045,37 @@ TEST(Semantic, BlockContextEntries)
     for (const Case& c : cases) {
         auto a = analyzeMain(c.body);
         EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
+// D18 (P19-08d): `b meta …` on a block; per-block answers wait for escape analysis.
+TEST(Semantic, BlockMetaQueries)
+{
+    auto good = analyzeMain("n := 1;\nb := { return n; };\nr := b meta representation;\nk := b meta context;\nreturn b run;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    bool answered = false;
+    for (const auto& [id, send] : good->model.sends) {
+        if (send.op == "representation" && send.value != nullptr) {
+            answered = send.value->text == "stackFunction";
+        }
+    }
+    EXPECT_TRUE(answered);
+
+    struct Case {
+        const char* body;
+        const char* extra;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"b := { return 1; };\nb := { return 2; };\nr := b meta escapes;\nreturn 0;", "", "needs to know which block this is"},
+        {"r := self pick: { return 1; };\nreturn 0;", "msg pick: (f: { -> int32 }) -> string { return f meta representation; }",
+         "needs to know which block this is"},
+        {"b := { return 1; };\nr := b meta size2;\nreturn 0;", "", "for a block parameters, resultType, context"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, c.extra);
+        EXPECT_TRUE(a->hasCode("sema.invalidMeta") || a->hasCode("sema.unknownMessage")) << c.body << "\n" << a->text();
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
     }
 }

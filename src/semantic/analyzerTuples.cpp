@@ -185,6 +185,7 @@ void Analyzer::checkDestructuring(const Destructuring* statement)
             }
             requireAssignable(element, type, local->type, "assign");
             noteAssignment(local, type);
+            noteBlockValue(local, nullptr);
             continue;
         }
         if (selfField(element->name) != nullptr) {
@@ -199,6 +200,7 @@ void Analyzer::checkDestructuring(const Destructuring* statement)
         LocalInfo* local = declareLocal(element->name, type, element, element->nameRange);
         model_.implicitDeclarations.insert(element->id);
         model_.localRefs[element->id] = local;
+        noteBlockValue(local, nullptr);
     }
 }
 

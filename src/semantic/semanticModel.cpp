@@ -345,4 +345,82 @@ ModuleInfo* SemanticModel::moduleNamed(std::string_view name) const
     return nullptr;
 }
 
+BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block)
+{
+    if (block->inlined) {
+        return BlockRepresentation::inlined;
+    }
+    if (model.cFunctionBlocks.count(block) != 0) {
+        return BlockRepresentation::cFunction;
+    }
+    if (block->captures.empty()) {
+        return BlockRepresentation::function;
+    }
+    return model.stackBlocks.count(block) != 0 ? BlockRepresentation::stackFunction : BlockRepresentation::heapClosure;
+}
+
+const char* blockRepresentationName(BlockRepresentation representation)
+{
+    switch (representation) {
+    case BlockRepresentation::inlined:
+        return "inlined";
+    case BlockRepresentation::function:
+        return "function";
+    case BlockRepresentation::stackFunction:
+        return "stackFunction";
+    case BlockRepresentation::heapClosure:
+        return "heapClosure";
+    case BlockRepresentation::cFunction:
+        return "cFunction";
+    }
+    return "";
+}
+
+bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::string* reason)
+{
+    if (block->inlined || model.cFunctionBlocks.count(block) != 0 || model.stackBlocks.count(block) != 0) {
+        return false;
+    }
+    if (reason != nullptr) {
+        auto why = model.blockEscapes.find(block);
+        *reason = why != model.blockEscapes.end() ? why->second : "made where escape analysis doesn't look (a field's initializer or compile-time code)";
+    }
+    return true;
+}
+
+CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local)
+{
+    if (block->inlined || model.stackBlocks.count(block) != 0) {
+        return CaptureHolding::reference;
+    }
+    // As code generation does: a started block (design §10.4) always gets copies.
+    if (local->readOnly || model.startedBlocks.count(block) != 0) {
+        return CaptureHolding::copy;
+    }
+    return CaptureHolding::box;
+}
+
+const char* captureHoldingName(CaptureHolding holding)
+{
+    switch (holding) {
+    case CaptureHolding::reference:
+        return "reference";
+    case CaptureHolding::box:
+        return "box";
+    case CaptureHolding::copy:
+        return "copy";
+    }
+    return "";
+}
+
+std::string capturedName(const LocalInfo* local)
+{
+    // `" context<send id>.<entry>"`, so it never clashes with a name that can be written.
+    if (local->name.rfind(" context", 0) == 0) {
+        size_t dot = local->name.find('.');
+        return dot != std::string::npos ? local->name.substr(dot + 1) : local->name;
+    }
+    return local->name;
+}
+
 }

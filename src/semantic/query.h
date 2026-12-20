@@ -47,6 +47,8 @@ public:
     std::vector<const sema::EnumInfo*> enums() const;
     // The program's own messages (`msg` at unit level).
     std::vector<const sema::MessageInfo*> programMessages() const;
+    // Every block literal written in the unit, in source order.
+    std::vector<const sema::BlockInfo*> blocks() const;
 
     // Every send site in the unit, in source order.
     std::vector<SendSite> sends() const;

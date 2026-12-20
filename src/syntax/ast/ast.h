@@ -520,6 +520,7 @@ public:
 
     Node* byId(NodeId id) const;
     size_t size() const { return nodes_.size(); }
+    NodeId firstId() const { return firstId_; }
 
 private:
     NodeId firstId_ = 1;

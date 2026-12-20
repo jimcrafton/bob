@@ -262,7 +262,7 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
         else if (model.stackBlocks.count(block) != 0) {
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
-                text += (i == 0 ? "" : ", ") + block->captures[i]->name;
+                text += (i == 0 ? "" : ", ") + capturedName(block->captures[i]);
             }
             text += " by reference (stack environment, no allocation)";
         }
@@ -270,11 +270,13 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
                 const LocalInfo* captured = block->captures[i];
-                text += (i == 0 ? "" : ", ") + captured->name + (captured->readOnly ? " (copied)" : " (boxed)");
+                bool copied = captureHolding(model, block, captured) == CaptureHolding::copy;
+                text += (i == 0 ? "" : ", ") + capturedName(captured) + (copied ? " (copied)" : " (boxed)");
             }
             auto why = model.blockEscapes.find(block);
             text += " -> heap closure" + (why != model.blockEscapes.end() ? " (" + why->second + ")" : std::string());
         }
+        text += std::string(" [") + blockRepresentationName(blockRepresentation(model, block)) + "]";
         lines.push_back({node->range.begin, text});
     }
 

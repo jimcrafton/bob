@@ -93,6 +93,11 @@ struct Enum {
     const sema::EnumInfo* info = nullptr;
 };
 
+struct Block {
+    SessionPtr session;
+    const sema::BlockInfo* info = nullptr;
+};
+
 struct Diagnostic {
     std::string severity;
     std::string code;
@@ -408,6 +413,32 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("line", [](const Enum& e) { return e.info->decl != nullptr ? locate(e.session, e.info->decl->nameRange.begin).line : 0; })
         .def("__repr__", [](const Enum& e) { return "<bob.Enum " + e.info->name + ">"; });
 
+    py::class_<Block>(m, "Block", "A block literal: the same answers as 'b meta …' (design §5.5)")
+        .def_property_readonly("type", [](const Block& b) { return typeOf(b.session, b.info->type); }, "Its type; parameters and result are on it")
+        .def_property_readonly("representation", [](const Block& b) {
+            return std::string(sema::blockRepresentationName(sema::blockRepresentation(b.session->model(), b.info)));
+        }, "'inlined', 'function', 'stackFunction', 'heapClosure' or 'cFunction'")
+        .def_property_readonly("escapes", [](const Block& b) { return sema::blockEscapes(b.session->model(), b.info); },
+                               "True when it outlives the frame that made it")
+        .def_property_readonly("escape_reason", [](const Block& b) {
+            std::string reason;
+            sema::blockEscapes(b.session->model(), b.info, &reason);
+            return reason;
+        }, "Why it escapes, or ''")
+        .def_property_readonly("context", [](const Block& b) {
+            std::vector<std::pair<std::string, std::string>> result;
+            for (const sema::LocalInfo* captured : b.info->captures) {
+                result.emplace_back(sema::capturedName(captured),
+                                    sema::captureHoldingName(sema::captureHolding(b.session->model(), b.info, captured)));
+            }
+            return result;
+        }, "What it captures, as (name, held) pairs; held is 'reference', 'box' or 'copy'")
+        .def_property_readonly("line", [](const Block& b) { return locate(b.session, b.info->node->range.begin).line; })
+        .def_property_readonly("column", [](const Block& b) { return locate(b.session, b.info->node->range.begin).column; })
+        .def("__repr__", [](const Block& b) {
+            return "<bob.Block " + sema::typeName(b.info->type) + " at line " + std::to_string(locate(b.session, b.info->node->range.begin).line) + ">";
+        });
+
     py::class_<Unit>(m, "Unit", "An analyzed program, module or lib")
         .def_property_readonly("path", [](const Unit& u) { return u.session->file().path(); })
         .def_property_readonly("name", [](const Unit& u) { return u.session->unit() != nullptr ? u.session->unit()->name : std::string(); })
@@ -463,6 +494,13 @@ PYBIND11_MODULE(bob, m)
             }
             return result;
         }, "The program's own messages (msg at unit level)")
+        .def_property_readonly("blocks", [](const Unit& u) {
+            std::vector<Block> result;
+            for (const sema::BlockInfo* info : u.session->blocks()) {
+                result.push_back(Block{u.session, info});
+            }
+            return result;
+        }, "Every block literal, in source order")
         .def_property_readonly("sends", [](const Unit& u) { return sendsOf(u.session, u.session->sends()); }, "Every send site, in source order")
         .def("class_named", [](const Unit& u, const std::string& name) -> std::optional<Class> {
             for (const sema::ClassInfo* info : u.session->classes()) {

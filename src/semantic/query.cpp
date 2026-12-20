@@ -116,6 +116,20 @@ std::vector<const sema::EnumInfo*> Session::enums() const
     return result;
 }
 
+std::vector<const sema::BlockInfo*> Session::blocks() const
+{
+    std::vector<const sema::BlockInfo*> result;
+    for (const auto& info : model_.blockInfos) {
+        // Not the ones the analyzer makes (a `for … in` over `do:`): they have no source of their own.
+        if (info->node != nullptr && info->node->id < model_.syntheticNodes.firstId()) {
+            result.push_back(info.get());
+        }
+    }
+    std::stable_sort(result.begin(), result.end(),
+                     [](const sema::BlockInfo* a, const sema::BlockInfo* b) { return a->node->range.begin < b->node->range.begin; });
+    return result;
+}
+
 std::vector<const sema::MessageInfo*> Session::programMessages() const
 {
     return std::vector<const sema::MessageInfo*>(model_.program.messages.begin(), model_.program.messages.end());

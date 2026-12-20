@@ -418,6 +418,16 @@ private:
     bool requireEmbeddable(const Node* node, const Type* type, const char* what);
     const Type* checkMeta(const UnarySend* send, const Type* receiver);
     const Type* checkMetaQuery(const UnarySend* send, const Type* metaType);
+    // `b meta parameters`, `resultType`, `context`, `escapes`, `escapeReason`, `representation` (D18).
+    const Type* checkBlockMeta(const UnarySend* send, const Type* subject);
+    // The block literal a value surely is: a literal, `{ … } context: […]`, or a variable given
+    // one of those once and never assigned again. Null when that isn't known.
+    const BlockInfo* metaBlock(const Node* value, int depth = 0) const;
+    // A block variable's values, for metaBlock; null for a value that isn't an expression.
+    void noteBlockValue(const LocalInfo* local, const Node* value);
+    // After checking: which block each per-block query asks about; after escape analysis, the answers.
+    void resolveBlockMeta();
+    void answerBlockMeta();
     const Type* checkCompilerSend(const KeywordSend* send);
     const ConstValue* makeConst(ConstValue value);
     ClassInfo* fieldMetaClass();
@@ -545,6 +555,14 @@ private:
     // A send or mark may be checked more than once; each error about the mark is reported once.
     std::unordered_set<const Node*> asyncReported_;
     std::unordered_set<const Node*> oldValueReported_;
+    std::unordered_map<const LocalInfo*, std::vector<const Node*>> blockValues_;
+    struct BlockMetaQuery {
+        const UnarySend* send = nullptr;
+        const Node* value = nullptr;
+        ConstValue* answer = nullptr;
+        const BlockInfo* block = nullptr;
+    };
+    std::vector<BlockMetaQuery> blockMetaQueries_;
     // Every expression that is a send's receiver: `async` in front of one would cover
     // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
     std::unordered_set<const Node*> receivers_;
