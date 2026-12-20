@@ -24,6 +24,6 @@ program opaqueHandles, 1.0.0
         ok := ok and slot.owner = some;
         device := unsafe (Device fromValue: 7);
         ok := ok and device <> nil;
-        return ok ifTrue: { 0 } ifFalse: { 1 };
+        return if ok { 0 } else { 1 };
     }
 }

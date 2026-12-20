@@ -24,7 +24,7 @@ program blocks, 0.1.0
 
     msg firstAbove: (limit: int32) -> int32 {
         1 to: 100 do: { [i]
-            (i * i > limit) ifTrue: {
+            if i * i > limit {
                 return i;
             };
         };
@@ -54,7 +54,7 @@ program blocks, 0.1.0
         nested := { [x: int32] ({ [y: int32] y + outer } run: x) * 2 };
         check that: (nested run: 1) = 12;
 
-        m := (outer > 3) ifTrue: { 100 } ifFalse: { 200 };
+        m := if outer > 3 { 100 } else { 200 };
         check that: m = 100;
 
         check that: (self firstAbove: 50) = 8;
@@ -65,7 +65,7 @@ program blocks, 0.1.0
 
         hits := 0;
         1 to: 10 do: { [i]
-            (i > 4) ifTrue: {
+            if i > 4 {
                 break;
             };
             hits := hits + 1;

@@ -30,6 +30,6 @@ program untypedConstants, 1.0.0
         big := ALL_BITS;
         wide := WIDE;
         ok := ok and small = TYPED and low < 0 and big = 4294967295i64 and wide = 18446744073709551615u64;
-        return ok ifTrue: { 0 } ifFalse: { 1 };
+        return if ok { 0 } else { 1 };
     }
 }

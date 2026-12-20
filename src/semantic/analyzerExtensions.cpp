@@ -17,7 +17,7 @@ namespace {
 const std::set<std::string> numberSelectors{
     "negated", "abs", "sqrt", "max:", "min:", "wrapAdd:", "wrapSub:", "wrapMul:", "satAdd:", "satSub:", "satMul:", "to:", "to:do:", "timesRepeat:",
     "asPointer", "asPointer:", "asPort", "asPort:", "asUIntPtr", "milliseconds", "seconds", "microseconds", "nanoseconds"};
-const std::set<std::string> boolSelectors{"not", "ifTrue:", "ifFalse:", "ifTrue:ifFalse:", "ifFalse:ifTrue:"};
+const std::set<std::string> boolSelectors{"isFalse", "not", "ifTrue:", "ifFalse:", "ifTrue:ifFalse:", "ifFalse:ifTrue:"};
 const std::set<std::string> stringSelectors{"bytes", "codepoints", "graphemes", "isEmpty", "toUtf8", "size", "length", "count",
                                             "startsWith:", "endsWith:", "includesSubstring:", "split:", "join:"};
 const std::set<std::string> ordinalSelectors{"value", "ordinal", "succ", "pred", "name", "to:"};

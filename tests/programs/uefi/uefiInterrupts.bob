@@ -102,7 +102,7 @@ program uefiInterrupts, 0.1.0
     }
 
     msg check: (ok: bool) id: (uint32) -> uint32 {
-        return ok ifTrue: { 0 } ifFalse: { id };
+        return if ok { 0 } else { id };
     }
 
     unsafe msg raise: (entry: uint64) code: (uint64) -> bool {
@@ -123,7 +123,7 @@ program uefiInterrupts, 0.1.0
                 next contents := heapBase + 4096;
             }
         }
-        if reserved not {
+        if reserved isFalse {
             Serial send: "no heap\n";
             return 1;
         }

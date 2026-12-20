@@ -16,7 +16,7 @@ program interrupts, 0.1.0
 
         @[static, interrupt: 14] unsafe msg pageFault: (frame: pointer to: InterruptFrame) errorCode: (uint64) {
             sane := frame.cs <> 0 and frame.ss <> 0 and frame.rsp <> 0 and frame.rip <> 0;
-            Asm bobTestNote: (sane ifTrue: { errorCode } ifFalse: { 0 });
+            Asm bobTestNote: (if sane { errorCode } else { 0 });
         }
 
         @[static, interrupt] unsafe msg timer: (frame: pointer to: InterruptFrame) {
@@ -28,9 +28,9 @@ program interrupts, 0.1.0
         failures := 0;
         unsafe {
             kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "pageFault") errorCode: 5 withErrorCode: 1;
-            failures := failures + ((kept = 0 and Asm bobTestNoted = 5) ifTrue: { 0 } ifFalse: { 1 });
+            failures := failures + (if kept = 0 and Asm bobTestNoted = 5 { 0 } else { 1 });
             kept := Asm bobTestRaiseInterrupt: (Kernel interruptEntry: "timer") errorCode: 0 withErrorCode: 0;
-            failures := failures + ((kept = 0 and Asm bobTestNoted = 42) ifTrue: { 0 } ifFalse: { 2 });
+            failures := failures + (if kept = 0 and Asm bobTestNoted = 42 { 0 } else { 2 });
         }
         return failures;
     }

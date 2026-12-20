@@ -1,5 +1,6 @@
 #include "analyzer.h"
 #include "lint/lint.h"
+#include <algorithm>
 #include "parser/parser.h"
 
 #include <gtest/gtest.h>
@@ -443,7 +444,7 @@ TEST(Semantic, ReturnInABlockLeavesTheBlock)
     auto a = analyzeMain("b := { return 1; };\n"
                          "c := { [n: int32] for i in 0 to: n { if i * i > n { return i; } } n };\n"
                          "d: { int32 -> int32 } := { [n] if n > 0 { return 1; } else { return 2; } };\n"
-                         "x := 1;\n(x > 0) ifTrue: { return 2; };\nreturn b run + (c run: 10) + (d run: 3);");
+                         "x := 1;\nif x > 0 { return 2; }\nreturn b run + (c run: 10) + (d run: 3);");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     const bob::sema::LocalInfo* b = localNamed(*a, "b");
     ASSERT_NE(b, nullptr);
@@ -601,7 +602,7 @@ TEST(Semantic, BlockArityMismatch)
 
 TEST(Semantic, InlinedMessagesNeedBlockLiterals)
 {
-    auto a = analyzeMain("b := { 1 };\nx := 1;\n(x > 0) ifTrue: b;\n1 to: 3 do: { };\nreturn 0;");
+    auto a = analyzeMain("b := { 1 };\nx := 1;\nx timesRepeat: b;\n1 to: 3 do: { };\nreturn 0;");
     EXPECT_TRUE(a->hasCode("sema.inlinedNeedsBlock")) << a->text();
     EXPECT_EQ(a->diagnostics.errorCount(), 2u) << a->text();
 }
@@ -867,7 +868,7 @@ TEST(Semantic, OptionalLocalsNarrowAfterANilCheck)
     const char* accepted[] = {
         "z: C? := nil;\nif z <> nil { z f; }\nif z = nil { return 1; }\nz f;\nreturn 0;",
         "head: C;\ncursor: C? := head;\nn := 0;\nwhile cursor <> nil { n := n + cursor f; cursor := cursor next; }\nreturn n;",
-        "z: C? := nil;\nif (z <> nil) and (z f > 0) { }\nif (z = nil) or (z f > 0) { }\nif (z = nil) not { z f; }\nreturn 0;",
+        "z: C? := nil;\nif (z <> nil) and (z f > 0) { }\nif (z = nil) or (z f > 0) { }\nif (z = nil) isFalse { z f; }\nreturn 0;",
         "z: C? := nil;\nif z = nil { } else { z f; }\nreturn 0;",
         "z: C? := nil;\nif z = nil { head: C; z := head; }\nz f;\nreturn 0;",
         "z: C? := nil;\nif z = nil { return 0; }\nw := z;\nw f;\nw := nil;\nreturn 0;",
@@ -901,7 +902,7 @@ TEST(Semantic, NarrowingStopsWhereTheValueCouldChange)
         // a block may run after the local changes
         "z: C? := nil;\nif z <> nil { b := { z f }; }\nreturn 0;",
         // what one branch learns doesn't reach its sibling
-        "z: C? := nil;\nflag := true;\nflag ifTrue: { if z = nil { return 1; } } ifFalse: { z f; };\nreturn 0;",
+        "z: C? := nil;\nflag := true;\nif flag { if z = nil { return 1; } } else { z f; }\nreturn 0;",
         // weak references can become nil at any time
         "head: C;\n@[weak] w := head;\nif w <> nil { w f; }\nreturn 0;",
     };
@@ -1618,7 +1619,7 @@ TEST(Semantic, BlocksInsideAnUnsafeRegionAreInsideIt)
     auto a = analyzeMain("unsafe {\n"
                          "    f: Op := { [x] v := x; ((v address) contents) + 1 };\n"
                          "    r := f run: 3;\n"
-                         "    (r > 0) ifTrue: { r := (r address) contents; };\n"
+                         "    if r > 0 { r := (r address) contents; }\n"
                          "}\n"
                          "h: Op := { [x] v := x; (v address) contents };\n"
                          "return 0;",
@@ -2359,7 +2360,7 @@ TEST(Semantic, BuiltinErrorEnumsByName)
 {
     // Named in an expression before any type mentions them.
     auto a = analyzeMain("x := ContractPart post; k := TraceKind caught; m := FileMode read;\n"
-                         "return (x = ContractPart post and k <> TraceKind fails) ifTrue: { 0 } ifFalse: { 1 };",
+                         "return if x = ContractPart post and k <> TraceKind fails { 0 } else { 1 };",
                          "", "");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     auto mine = analyzeMain("x := ContractPart mine; return 0;", "", "enum ContractPart { mine; theirs; }");
@@ -2977,6 +2978,70 @@ TEST(Semantic, BlocksRunWithRun)
         fixed.replace(it->range.begin, it->range.end - it->range.begin, it->replacement);
     }
     EXPECT_NE(fixed.find("return add run: [(1 + 0), 2];"), std::string::npos) << fixed;
+}
+
+// D17 (P19-04c): the ifTrue: family and `not` are migration errors whose fix-its give `if`
+// statements, `if` expressions and `isFalse`; the fixed program has no errors.
+TEST(Semantic, OldIfTrueMigration)
+{
+    auto analyzeSource = [](const std::string& source) {
+        auto result = std::make_unique<Analyzed>();
+        result->source = source;
+        result->parsed = bob::parser::parseSource(result->source, result->diagnostics);
+        bob::SourceFile file("test.bob", result->source);
+        bob::sema::AnalyzeOptions withSource;
+        withSource.source = &file;
+        bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, withSource);
+        return result;
+    };
+    std::string source = "program p, 1.0.0\n{\nmsg main: (args: array) -> int32 {\nn := 3;\ndone := false;\n"
+                         "a := n > 2 ifTrue: { 10 } ifFalse: { 20; };\n"
+                         "b := (n = 3) ifFalse: { 1 } ifTrue: { 2 };\n"
+                         "(n > 1) ifTrue: { a := a + 1; };\n"
+                         "n = 4 ifFalse: { b := b + 1; } ifTrue: { b := 0; };\n"
+                         "done not ifTrue: { a := a + 1; };\n"
+                         "c := (n > 0 ifTrue: { 1 } ifFalse: { 2 }) + 1;\n"
+                         "k := { [x: int32] x > 0 ifTrue: { 5 } ifFalse: { 6 } };\n"
+                         "return a + b + c + (k run: 1);\n}\n}\n";
+    auto old = analyzeSource(source);
+    std::vector<bob::FixIt> fixes;
+    size_t migrations = 0;
+    for (const auto& diagnostic : old->diagnostics.diagnostics()) {
+        if (diagnostic.code == "sema.oldIfTrue" || diagnostic.code == "sema.oldNot") {
+            ++migrations;
+            fixes.insert(fixes.end(), diagnostic.fixIts.begin(), diagnostic.fixIts.end());
+        }
+    }
+    EXPECT_EQ(migrations, 8u) << old->text();
+    EXPECT_EQ(old->diagnostics.errorCount(), migrations) << old->text();
+    std::sort(fixes.begin(), fixes.end(), [](const bob::FixIt& x, const bob::FixIt& y) { return x.range.begin > y.range.begin; });
+    std::string fixed = source;
+    for (const bob::FixIt& fix : fixes) {
+        fixed.replace(fix.range.begin, fix.range.end - fix.range.begin, fix.replacement);
+    }
+    const char* expected[] = {
+        "a := if n > 2 { 10 } else { 20 };",
+        "b := if (n = 3) isFalse { 1 } else { 2 };",
+        "if n > 1 { a := a + 1; };",
+        "if (n = 4) isFalse { b := b + 1; } else { b := 0; };",
+        "if done isFalse { a := a + 1; };",
+        "c := (if n > 0 { 1 } else { 2 }) + 1;",
+        "k := { [x: int32] (if x > 0 { 5 } else { 6 }) };",
+    };
+    for (const char* line : expected) {
+        EXPECT_NE(fixed.find(line), std::string::npos) << line << "\n" << fixed;
+    }
+    auto again = analyzeSource(fixed);
+    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << fixed << "\n" << again->text();
+
+    // An arm with statements, where a value is wanted: the error has no fix-it.
+    auto hand = analyzeSource("program p, 1.0.0\n{\nmsg main: (args: array) -> int32 {\nn := 1;\n"
+                              "x := n > 0 ifTrue: { y := 2; y } ifFalse: { 3 };\nreturn x;\n}\n}\n");
+    EXPECT_TRUE(hand->hasCode("sema.oldIfTrue")) << hand->text();
+    EXPECT_NE(hand->text().find("an arm with statements needs the 'if' statement"), std::string::npos) << hand->text();
+    // A class's own ifTrue: is an ordinary message.
+    auto own = analyzeMain("f: Flag;\nreturn f ifTrue: { 1 };", "", "class Flag { msg ifTrue: (b: { -> int32 }) -> int32 { return b run; } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
 }
 
 // D18 (P19-08b): labelled block types, the shorthand send and the D1 label rules.

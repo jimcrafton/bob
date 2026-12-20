@@ -56,13 +56,14 @@ program scopeExit, 0.1.0
 
         log text := "";
         flag := true;
-        kept := flag ifTrue: {
+        kept: Res? := nil;
+        if flag {
             r := Res name: "r" log: log;
-            r
-        } ifFalse: {
-            Res name: "q" log: log
-        };
-        check that: log text = "" and kept name = "r";
+            kept := r;
+        } else {
+            kept := Res name: "q" log: log;
+        }
+        check that: (log text = "") and (kept <> nil) and (kept name = "r");
 
         log text := "";
         total := Tasks run: { [group]

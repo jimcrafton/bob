@@ -1,6 +1,6 @@
 # expect-exit: 0
 # `return` in a block that isn't inlined leaves that block, like a C++ lambda;
-# in an inlined block (ifTrue:, to:do: ...) it still leaves the message.
+# in an inlined block (to:do: ...) it still leaves the message.
 program blockReturn, 0.1.0
 {
     class Finder {
@@ -24,7 +24,7 @@ program blockReturn, 0.1.0
     msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 {
         check := { [v: int32] if v > limit { return true; } false };
         for v in values {
-            (check run: v) ifTrue: { return v; };
+            if check run: v { return v; };
         }
         return 0;
     }

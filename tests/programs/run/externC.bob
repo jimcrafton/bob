@@ -26,7 +26,7 @@ program externC, 0.1.0
     @[extern: "C"] msg bobSwap: (p: Pair) -> Pair { return Pair a: p.b b: p.a; }
     @[extern: "C"] msg bobSpread: (t: Triple) by: (int32) -> Triple { return Triple a: t.a + by b: t.b + by c: t.c + by; }
     @[extern: "C"] msg bobApply: (f: Combine) x: (int32) y: (int32) -> int32 { return unsafe (f run: [x, y]); }
-    @[extern: "C"] msg bobFlip: (flag: bool) -> bool { return flag not; }
+    @[extern: "C"] msg bobFlip: (flag: bool) -> bool { return flag isFalse; }
 
     # The same symbols imported back, so these calls go through the C ABI both ways.
     @[extern: "C", symbol: "bobSwap"] msg cSwap: (p: Pair) -> Pair;
@@ -41,7 +41,7 @@ program externC, 0.1.0
             t := self cSpread: (Triple a: 1 b: 2 c: 3) by: 10;
             check that: t.a = 11 and t.b = 12 and t.c = 13;
             check that: (self cApply: { [a, b] a * b } x: 6 y: 7) = 42;
-            check that: (self cFlip: false) and (self cFlip: true) not;
+            check that: (self cFlip: false) and (self cFlip: true) isFalse;
 
             buffer: array of: uint8 by: [0 to: 3];
             other: array of: uint8 by: [0 to: 3];

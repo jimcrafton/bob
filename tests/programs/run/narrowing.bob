@@ -112,7 +112,7 @@ program narrowing, 0.1.0
         }
         check that: got = 1;
         maybe := b;
-        if (maybe = nil) not {
+        if (maybe = nil) isFalse {
             got := maybe value;
         }
         check that: got = 2;

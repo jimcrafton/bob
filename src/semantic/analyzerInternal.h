@@ -254,6 +254,7 @@ private:
     bool runArguments(const KeywordSend* send, const Type* runnable, std::vector<Node*>& arguments);
     const Type* checkBlockContext(const KeywordSend* send, const Type* expected);
     void reportOldValue(const Node* send, const Type* runnable);
+    void reportOldIfTrue(const KeywordSend* send, bool statementForm, bool blockValue);
     bool unify(const Type* pending, const Type* concrete, const Node* site);
     BlockInfo* newBlockInfo(const BlockLiteral* literal, bool inlined);
     const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected);
@@ -573,6 +574,10 @@ private:
         std::vector<std::pair<const Node*, const Type*>> arms;
     };
     CaseValue* caseValue_ = nullptr;
+    // The expression last checked as a statement, and as a block's value, so a migration
+    // fix-it (sema.oldIfTrue) can tell an `if` statement from an `if` expression.
+    const Node* statementExpression_ = nullptr;
+    const Node* blockValueExpression_ = nullptr;
     struct BlockMetaQuery {
         const UnarySend* send = nullptr;
         const Node* value = nullptr;

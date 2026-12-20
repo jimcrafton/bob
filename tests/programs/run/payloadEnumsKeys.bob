@@ -42,7 +42,7 @@ program payloadEnumsKeys, 0.1.0
         check that: (s includes: (Token number: 2));
         a := [Token open, Token word: "z"];
         check that: (a includes: (Token word: "z"));
-        check that: (a includes: (Token word: "y")) not;
+        check that: (a includes: (Token word: "y")) isFalse;
         check that: FIRST = (Word number: 42);
         check that: WORD printString = "Word word: \"compile time\"";
         check that: LIST count = 2;

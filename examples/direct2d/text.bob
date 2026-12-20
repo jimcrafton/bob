@@ -121,10 +121,11 @@ import direct2d;
             windowClass: WNDCLASSEXW;
             windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
             windowClass.lpfnWndProc := { [window, message, wParam, lParam]
-                (message = WM_DESTROY) ifTrue: {
+                if message = WM_DESTROY {
                     User32 PostQuitMessage: 0;
-                    0i64
-                } ifFalse: { User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam }
+                    return 0i64;
+                }
+                return User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
             windowClass.lpszClassName := className;

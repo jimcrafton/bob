@@ -224,7 +224,7 @@ TEST_F(EndToEnd, ExplainDispatchReportsEachSend)
     EXPECT_NE(output.find("'run:' -> block call"), std::string::npos) << output;
     EXPECT_NE(output.find("'apply:to:' -> tier 1, direct call to 'blocks apply:to:'"), std::string::npos) << output;
     EXPECT_NE(output.find("'*' -> tier 0, intrinsic int32 (overflow: trap)"), std::string::npos) << output;
-    EXPECT_NE(output.find("'ifTrue:ifFalse:' -> tier 0, inlined control flow"), std::string::npos) << output;
+    EXPECT_NE(output.find("'timesRepeat:' -> tier 0, inlined control flow"), std::string::npos) << output;
     EXPECT_NE(output.find("captures total by reference"), std::string::npos) << output;
 }
 
@@ -597,7 +597,7 @@ TEST_F(Modules, ReflectionAcrossModules)
                              "        a := plugins sizeOf: \"plugins.Widget\";\n"
                              "        b := plugins sizeOf: \"Hidden\";\n"
                              "        missing := plugins sizeOf: \"host.Widget\";\n"
-                             "        return (a = 6 and b = 6 and missing = 0) ifTrue: { 0 } ifFalse: { 1 };\n"
+                             "        return if a = 6 and b = 6 and missing = 0 { 0 } else { 1 };\n"
                              "    }\n}\n";
     auto program = [&](const std::string& reflector) {
         std::string text = body;
@@ -1025,11 +1025,11 @@ TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
                      "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
                      "        s := maker square;\n        mine: Square;\n"
                      "        check that: s class = mine class;\n"
-                     "        check that: (s class <> mine class) not;\n"
+                     "        check that: (s class <> mine class) isFalse;\n"
                      "        check that: maker squareClass = Square class;\n"
                      "        check that: (s class isKindOf: Shape class);\n"
                      "        check that: (s class isKindOf: Square class);\n"
-                     "        check that: (Shape class isKindOf: maker squareClass) not;\n"
+                     "        check that: (Shape class isKindOf: maker squareClass) isFalse;\n"
                      "        check that: (Class named: \"Square\") <> nil;\n"
                      "        return 0;\n    }\n}\n");
     std::string output;
@@ -1054,7 +1054,7 @@ TEST_F(Modules, PluginLoadedAtRunTime)
                          "        }\n    }\n}\n");
     write("host.bob", "program host, 1.0.0\nimport pluginApi;\n{\n"
                       "    msg failureOf: (path: string) -> int32 {\n"
-                      "        library := Library load: path ifFailed { [e] return (e = IoError notFound) ifTrue: { 1 } ifFalse: { 2 }; };\n"
+                      "        library := Library load: path ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };\n"
                       "        return 0;\n    }\n"
                       "    msg main: (args: array) reflector: (r: Reflector) -> int32 {\n"
                       "        check that: (self failureOf: \"noSuchPlugin.dll\") = 1;\n"
@@ -1126,7 +1126,7 @@ TEST_F(Modules, DllWithCExports)
                          "        record Flags { @[bits: 3] ready: uint32; @[bits: 7] count: int32; @[bits: 2] mode: uint32; }\n"
                          "        @[extern: \"C\"] msg mathFlags: (f: Flags) -> int32 { return f.count * 10 + f.ready asInt32 + f.mode asInt32 * 1000; }\n"
                          "        @[extern: \"C\"] msg mathCombine: (a: int32) b: (int32) mode: (Mode) -> int32 {\n"
-                         "            return (mode = Mode multiply) ifTrue: { a * b } ifFalse: { a + b };\n"
+                         "            return if mode = Mode multiply { a * b } else { a + b };\n"
                          "        }\n"
                          "        @[extern: \"C\"] msg mathLength: (p: Point) -> int32 { return p.x abs + p.y abs; }\n"
                          "        @[extern: \"C\"] msg mathShape: (s: Shape) -> int32 {\n"
@@ -1246,7 +1246,7 @@ TEST_F(Modules, ImportLibrariesFromDefFiles)
     const std::string user32 = "    class User32 { @[extern: \"C\"] msg GetSystemMetrics: (index: int32) -> int32; }\n";
     auto program = [&](const std::string& head, const std::string& call) {
         return head + " program app, 1.0.0\n{\n" + user32 + "    msg main: (args: array) -> int32 {\n"
-               "        return " + call + " > 0 ifTrue: { 0 } ifFalse: { 1 };\n    }\n}\n";
+               "        return if " + call + " > 0 { 0 } else { 1 };\n    }\n}\n";
     };
 
     // @[links:] with the .def next to the source.
@@ -1269,7 +1269,7 @@ TEST_F(Modules, ImportLibrariesFromDefFiles)
     ASSERT_TRUE(static_cast<bool>(written));
     EXPECT_NE(std::string((*written)->getBuffer()).find(", links: \"user32\"]"), std::string::npos) << std::string((*written)->getBuffer());
     write("viewer.bob", "program viewer, 1.0.0\nimport screen;\n{\n    msg main: (args: array) -> int32 {\n"
-                        "        return screen width > 0 ifTrue: { 0 } ifFalse: { 1 };\n    }\n}\n");
+                        "        return if screen width > 0 { 0 } else { 1 };\n    }\n}\n");
     ASSERT_EQ(build("viewer.bob", output), 0) << output;
     EXPECT_EQ(runExe(workPath("viewer.exe")).exitCode, 0);
 
@@ -1334,7 +1334,7 @@ TEST_F(Modules, ContainersOfBlocksInAnInterface)
                         "        bus: Bus;\n        k := 5;\n"
                         "        bus on: \"a\" do: { [x] x + k };\n        bus on: \"b\" do: { [x] x * 2 };\n"
                         "        sum := 0;\n        for h in bus all { sum := sum + (h run: 10); }\n"
-                        "        return (sum = 35) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if sum = 35 { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("listen.bob", output), 0) << output;
     RunResult run = runExe(workPath("listen.exe"));
@@ -1361,7 +1361,7 @@ TEST_F(Modules, CFunctionsInAnInterface)
                       "        b: array of: uint8 by: [0 to: 1];\n"
                       "        unsafe { C memset: b address asPointer value: 3 count: 2; }\n"
                       "        n := clib clibTwice: { [x] x + 1 } x: (b at: 1);\n"
-                      "        return (n = 5) ifTrue: { 0 } ifFalse: { 1 };\n"
+                      "        return if n = 5 { 0 } else { 1 };\n"
                       "    }\n}\n");
     ASSERT_EQ(build("useC.bob", output), 0) << output;
     RunResult run = runExe(workPath("useC.exe"));
@@ -1374,7 +1374,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     const char* asmClass = "        class Asm { @[extern: \"C\"] msg bobTestAddTwo: (a: int64) b: (int64) -> int64; }\n";
     write("asmProgram.bob", std::string("program asmProgram, 1.0.0\n{\n") + asmClass +
                                 "    msg main: (args: array) -> int32 {\n"
-                                "        return unsafe ((Asm bobTestAddTwo: 40 b: 2) = 42) ifTrue: { 0 } ifFalse: { 1 };\n"
+                                "        return if unsafe ((Asm bobTestAddTwo: 40 b: 2) = 42) { 0 } else { 1 };\n"
                                 "    }\n}\n");
     ASSERT_EQ(build("asmProgram.bob", output, false, {BOB_TEST_ASM_OBJECT}), 0) << output;
     EXPECT_EQ(runExe(workPath("asmProgram.exe")).exitCode, 0);
@@ -1393,7 +1393,7 @@ TEST_F(Modules, AssembledObjectsLinkIntoProgramsAndModules)
     write("useAsm.bob", "program useAsm, 1.0.0\nimport asmLib;\n{\n"
                         "    msg main: (args: array) -> int32 {\n"
                         "        d := asmLib.Device status: unsafe (0x64 asPort);\n"
-                        "        return ((asmLib addTwo: 5 b: 6) = 11 and (asmLib statusOf: d) = 0x64) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if (asmLib addTwo: 5 b: 6) = 11 and (asmLib statusOf: d) = 0x64 { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("useAsm.bob", output), 0) << output;
     EXPECT_EQ(runExe(workPath("useAsm.exe")).exitCode, 0);
@@ -1484,7 +1484,7 @@ TEST_F(Modules, InterruptHandlersInAnInterface)
     write("useIrqs.bob", "program useIrqs, 1.0.0\nimport irqs;\n{\n"
                          "    msg main: (args: array) -> int32 {\n"
                          "        entry := irqs.Handlers interruptEntry: \"protection\";\n"
-                         "        return (entry <> 0) ifTrue: { 0 } ifFalse: { 1 };\n"
+                         "        return if entry <> 0 { 0 } else { 1 };\n"
                          "    }\n}\n");
     ASSERT_EQ(build("useIrqs.bob", output), 0) << output;
     EXPECT_EQ(runExe(workPath("useIrqs.exe")).exitCode, 0);
@@ -1508,7 +1508,7 @@ TEST_F(Modules, PointersInAnInterface)
     write("useDev.bob", "program useDev, 1.0.0\nimport dev;\n{\n"
                         "    msg main: (args: array) -> int32 {\n"
                         "        n: uint32 := 3;\n        got: uint32 := unsafe (dev read: n address);\n"
-                        "        return (got = 3) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if got = 3 { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("useDev.bob", output), 0) << output;
     RunResult run = runExe(workPath("useDev.exe"));
@@ -1531,7 +1531,7 @@ TEST_F(Modules, AlignedRecordsInAnInterface)
     write("useCache.bob", "program useCache, 1.0.0\nimport cache;\n{\n"
                           "    msg main: (args: array) -> int32 {\n"
                           "        line := cache make: 42;\n"
-                          "        return (line.b = 42 and Line meta size = 64) ifTrue: { 0 } ifFalse: { 1 };\n"
+                          "        return if line.b = 42 and Line meta size = 64 { 0 } else { 1 };\n"
                           "    }\n}\n");
     ASSERT_EQ(build("useCache.bob", output), 0) << output;
     RunResult run = runExe(workPath("useCache.exe"));
@@ -1632,7 +1632,7 @@ use f := io.files;
             p := kernel.mm.Page base: 1;
             ok := s describe = "80 plain" and r open describe = "8080 secure" and t port = 80 and g path = "a.txt" and
                   p.base = 1 and kernel.mm size = 4096;
-            return ok ifTrue: { 0 } ifFalse: { 1 };
+            return if ok { 0 } else { 1 };
         }
 
 }
@@ -1696,7 +1696,7 @@ TEST_F(Modules, AsyncMessagesAcrossModules)
 
     write("user.bob", "program user, 1.0.0\nimport crunch;\n{\n    msg main: (args: array) -> int32 {\n"
                       "        t := async crunch total: [1i64, 2i64, 3i64];\n"
-                      "        return (t wait = 6) ifTrue: { 0 } ifFalse: { 1 };\n"
+                      "        return if t wait = 6 { 0 } else { 1 };\n"
                       "    }\n}\n");
     ASSERT_EQ(build("user.bob", output), 0) << output;
     RunResult run = runExe(workPath("user.exe"));
@@ -1744,7 +1744,7 @@ TEST_F(Modules, ShareableClassesAcrossModules)
                         "        };\n"
                         "        a double;\n"
                         "        ok := a balance = 8010 and (async a audit) wait = 8010 and notes count = 8000;\n"
-                        "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if ok { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("teller.bob", output), 0) << output;
     RunResult run = runExe(workPath("teller.exe"));
@@ -1793,7 +1793,7 @@ TEST_F(Modules, LockFieldsAcrossModules)
                         "            }\n"
                         "        };\n"
                         "        ok := m ticks = 8000 and m noted = 4;\n"
-                        "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if ok { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     RunResult run = runExe(workPath("reader.exe"));
@@ -1835,7 +1835,7 @@ TEST_F(Modules, ExtensionsAcrossModules)
                                "        c := Counter count: 0;\n"
                                "        c bumpTwice;\n"
                                "        ok := s limit = 5 and \"hi\" shout = \"hi!\" and (string banner: \"x\") = \"** x **\";\n"
-                               "        return (ok and c isBig and c count = 2) ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        return if ok and c isBig and c count = 2 { 0 } else { 1 };\n"
                                "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     RunResult run = runExe(workPath("reader.exe"));
@@ -1881,17 +1881,17 @@ TEST_F(Modules, FailuresAcrossModules)
 
     const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    msg main: (args: array) -> int32 {\n";
     write("reader.bob", head + "        g := Gauge value: -1;\n"
-                               "        a := g next ifFailed { [e] (e = Bad low) ifTrue: { 7 } ifFalse: { 8 } };\n"
+                               "        a := g next ifFailed { [e] (if e = Bad low { 7 } else { 8 }) };\n"
                                "        s: Source := g;\n"
                                "        b := s next ifFailed { 9 };\n"
                                "        q: Quiet;\n"
                                "        d := q run: 5;\n"
                                "        l: Loud;\n"
                                "        base: Base := l;\n"
-                               "        f := base run: 0 ifFailed { [e] (e = Bad high) ifTrue: { 11 } ifFalse: { 12 } };\n"
+                               "        f := base run: 0 ifFailed { [e] (if e = Bad high { 11 } else { 12 }) };\n"
                                "        base := q;\n"
                                "        h := base run: 2 ifFailed { 0 };\n"
-                               "        return (a = 7 and b = 9 and d = 10 and f = 11 and h = 4) ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        return if a = 7 and b = 9 and d = 10 and f = 11 and h = 4 { 0 } else { 1 };\n"
                                "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     RunResult run = runExe(workPath("reader.exe"));
@@ -1961,11 +1961,11 @@ TEST_F(Modules, ContractsAcrossModules)
                                "        g: Gauge;\n"
                                "        ok := shared and g bump = 1 and g bump = 2 and g level = 2;\n"
                                "        a := g take: 1 ifFailed { -5 };\n"
-                               "        b := g take: 0 ifFailed { [e] (e = MeterError badAmount) ifTrue: { -7 } ifFalse: { -8 } };\n"
+                               "        b := g take: 0 ifFailed { [e] (if e = MeterError badAmount { -7 } else { -8 }) };\n"
                                "        m: Meter := g;\n"
                                "        c := m take: 0 ifFailed { 42 };\n"
                                "        ok := ok and a = 1 and b = -7 and c = 42 and (g half: 4) = 2 and (g half: 3) = -1 and (m half: 5) = -1;\n"
-                               "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                               "        return if ok { 0 } else { 1 };\n"
                                "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     RunResult run = runExe(workPath("reader.exe"));
@@ -2042,16 +2042,16 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                         "        t: Tank;\n"
                         "        a := t fill: 5 ifFailed { -1 };\n"
                         "        line: int32 := 0;\n"
-                        "        b := t fill: 500 ifFailed { [e] line := e.line; (e.part = ContractPart pre) ifTrue: { -2 } ifFalse: { -3 } };\n"
-                        "        f := t fill: 200 ifFailed { [e: ContractFailure] ((guardkit describe: e) = \"fits\") ifTrue: { -6 } ifFalse: { -7 } };\n"
+                        "        b := t fill: 500 ifFailed { [e] line := e.line; (if e.part = ContractPart pre { -2 } else { -3 }) };\n"
+                        "        f := t fill: 200 ifFailed { [e: ContractFailure] (if (guardkit describe: e) = \"fits\" { -6 } else { -7 }) };\n"
                         "        p: Pump;\n"
                         "        c := p take: 4 ifFailed { -1 };\n"
                         "        via: Checked := p;\n"
-                        "        d := via take: 0 ifFailed { [e] (e.text = \"a positive amount\") ifTrue: { -4 } ifFalse: { -5 } };\n"
-                        "        r := guardkit read: \"no such file here.txt\" ifFailed { [e] (e = IoError notFound) ifTrue: { \"nf\" } ifFalse: { \"other\" } };\n"
+                        "        d := via take: 0 ifFailed { [e] (if e.text = \"a positive amount\" { -4 } else { -5 }) };\n"
+                        "        r := guardkit read: \"no such file here.txt\" ifFailed { [e] (if e = IoError notFound { \"nf\" } else { \"other\" }) };\n"
                         "        ok := a = 5 and b = -2 and line = 12 and c = 8 and d = -4 and r = \"nf\";\n"
                         "        ok := ok and f = -6 and guardkit firstPart = ContractPart pre and guardkit mode = FileMode read;\n"
-                        "        return ok ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "        return if ok { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;
     RunResult run = runExe(workPath("reader.exe"));

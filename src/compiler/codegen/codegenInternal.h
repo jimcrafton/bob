@@ -225,7 +225,6 @@ private:
     llvm::Function* emitBlockFunction(const sema::BlockInfo* info);
     llvm::Value* emitInlinedBody(const BlockLiteral* literal, const Type* resultType);
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
-    llvm::Value* emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info);
     llvm::Value* emitIfExpression(const IfExpr* expression);
     llvm::Value* emitCaseExpression(const CaseExpr* expression);
     // A case entry's body and its else: statements, or for a case expression one arm's value.

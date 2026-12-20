@@ -99,7 +99,7 @@ program asyncFailures, 0.1.0
 
         # Failure: the handler stands in.
         t := async self digit: 12;
-        check that: (t wait ifFailed { [e] (e = ParseError tooBig) ifTrue: { 100 } ifFalse: { 200 } }) = 100;
+        check that: (t wait ifFailed { [e] (if e = ParseError tooBig { 100 } else { 200 }) }) = 100;
         # Each wait gets the error again.
         check that: (t wait ifFailed { -5 }) = -5;
         check that: t isDone;
@@ -133,7 +133,7 @@ program asyncFailures, 0.1.0
         check that: (self sumOf: 1 with: 2) = 3;
         check that: (self sumOf: -1 with: 2) = -1;
         check that: (self sumOf: 1 with: 20) = -2;
-        check that: ((self strict: 30) ifFailed { [e] (e = ParseError tooBig) ifTrue: { 7 } ifFalse: { 8 } }) = 7;
+        check that: ((self strict: 30) ifFailed { [e] (if e = ParseError tooBig { 7 } else { 8 }) }) = 7;
 
         # A record error from an extension message on a value.
         p := Where line: 0 column: 4;

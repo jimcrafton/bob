@@ -53,7 +53,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 | `and`, `or`, `xor` | `bool` | `bool`; `and`/`or` **short-circuit** |
 | `x negated`, `x abs` | signed integer or real (`abs` also unsigned) | same |
 | `x sqrt` | real (an integer is `sema.typeMismatch`, convert it with `asReal64`) | same; the LLVM `sqrt` intrinsic (one `sqrtsd`/`sqrtss`, no libm), IEEE correctly rounded, NaN below zero |
-| `b not` | `bool` | `bool` |
+| `b isFalse` | `bool` | `bool`, the negation (`b not` is `sema.oldNot` with a fix-it, P19-04c) |
 | `x asInt8 … asUInt64 asReal32 asReal64` | numeric | target type, **checked** |
 | `a max: b`, `a min: b` | numeric | common type |
 | `a wrapAdd:`/`wrapSub:`/`wrapMul: b` | integers | always wraps |
@@ -86,7 +86,7 @@ An untyped literal takes its type from context: the declared type, the parameter
   ```
   msg do: (f: { int32 -> bool }) {
       for v in items {
-          if (f run: v) not {
+          if (f run: v) isFalse {
               return;
           }
       }
@@ -150,11 +150,18 @@ An untyped literal takes its type from context: the declared type, the parameter
   - A class field of block type with no initializer is **required**: the constructor message must pass it (`Button onPress: { … }`). A private one needs an initializer.
 - **Values and ARC.** A block value is `{function, environment}`, and block values are reference counted like strings: copying retains the environment, dropping it releases it. A stack environment carries the immortal flag, so those calls return at once, and a block that captures nothing has a null environment.
 - **Inlined messages.** These compile to plain branches and loops, with no closure:
-  - `b ifTrue: { … }`, `ifFalse:`, `ifTrue:ifFalse:`, `ifFalse:ifTrue:` with block literals. The two-branch forms produce a value when both branches end in expressions of a common type: `m := (x > 3) ifTrue: { 100 } ifFalse: { 200 };`.
   - `a to: b do: { [i] … }` behaves like `for i in a to: b`.
   - `n timesRepeat: { … }`.
 
-  Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them, and inside the `ifTrue:` family they apply to the surrounding loop.
+  Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them.
+- **The `ifTrue:` family is gone** (D17, P19-04c). `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:` and `ifFalse:ifTrue:` sent to a `bool` are `sema.oldIfTrue`; a class's own message of that name is an ordinary send. The analyzer still checks the blocks (so other errors in them are reported) but nothing compiles. With the source text, the error carries fix-its, which `bobc --fix` applies:
+  - used as a statement, or with no value: `(n > 1) ifTrue: { … }` → `if n > 1 { … }`, `c ifTrue: { … } ifFalse: { … }` → `if c { … } else { … }`;
+  - its value used: `x := c ifTrue: { a } ifFalse: { b };` → `x := if c { a } else { b };`, the `;` after an arm's expression dropped; as a block's last expression (its value) the `if` is parenthesised, since at a statement's start `if` is the statement: `ifFailed { [e] (if e = E bad { 1 } else { 2 }) }`;
+  - `ifFalse:` negates with `isFalse`: `c ifFalse: { … }` → `if c isFalse { … }`, with parentheses when the condition is a binary or keyword send (`if (a = b) isFalse { … }`);
+  - the receiver's parentheses go (`if a = b`) unless it holds a block, where a condition needs them.
+
+  Where the value is used and an arm has statements, the error has no fix-it: write the `if` statement and assign or `return` in each branch.
+- **`not` is gone** too: `b not` on a `bool` is `sema.oldNot`, fixed to `b isFalse`.
 - **`return`** (design §5.5, 2026-11-30) leaves the function it's in. In the message body and inlined blocks that's the message. In any other block it's the block, like a C++ lambda, and nothing ever unwinds the stack.
   - With a known block type, `return x;` must be assignable to its result (`sema.typeMismatch`). A bare `return;` is only for a block with no result (`sema.missingReturnValue`). A value in a block with no result is `sema.unexpectedReturnValue`, and the message says the `return` leaves the block, not the message.
   - An inferred block's result is the common type of its returns' values and its last expression. The last expression only counts when the end can be reached (`alwaysReturns`). Mixing `return;` with `return x;` is `sema.missingReturnValue`. A block that returns a value but can also end without one is `sema.missingBlockValue`, and so is a typed block whose end is reachable without a value.
@@ -292,7 +299,7 @@ There's no `new` (design §4.3a).
 - An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
 
 **Scope exit** (phase 18, design §6.1)
-- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`ifTrue:`, `do:`, `ifNotNil:`, `ifFailed { }`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
+- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`do:`, `ifNotNil:`, `ifFailed { }`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
 - When the scope is left, by falling off its end, `return`, `fail`, a failure going to the `error` section, `break` or `continue`, its `defer`s run (below), then its variables are released and its stack objects destroyed, in reverse order of declaration. Leaving several scopes at once does this for each, innermost first, and leaves each `Tasks run:` group (waiting for it) and `use:` lock in between.
 - The body's own variables go when it's left, before the `error` section or `post` runs (neither can see them).
 - A value a scope produces (the last expression of an inlined block, a returned value) is taken (+1) before the scope's variables go.
@@ -451,7 +458,7 @@ return list value;                     # narrowed for the rest of the message
 ```
 - **What proves it:**
   - `x <> nil` (when true), `x = nil` (when false), either way round;
-  - `a and b` (both sides' facts when it's true), `a or b` (both sides' when it's false), `c not` (swapped);
+  - `a and b` (both sides' facts when it's true), `a or b` (both sides' when it's false), `c isFalse` (swapped);
   - parentheses are transparent.
 - **Where it applies:**
   - an `if`'s branches;
@@ -464,8 +471,8 @@ return list value;                     # narrowed for the rest of the message
   - `y := x` with a narrowed `x` declares `y` with `x`'s declared (optional) type, narrowed.
   - `y: T? := value` starts narrowed.
 - **What ends it, so a narrowed read is always sound:**
-  - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifTrue:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
-  - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifTrue:ifFalse:`, `ifNil:ifNotNil:`, case entries) or the code after the send.
+  - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifNotNil:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
+  - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifNil:ifNotNil:`, case entries) or the code after the send.
   - **Blocks that run as their own function** may run at any later time. Inside one, only narrowed parameters (read-only) stay narrowed. A local such a block assigns is never narrowed again in that message, since any later send could run the block.
 - **Never narrowed:**
   - fields, since a send could change them;
@@ -1067,7 +1074,7 @@ spent := Clock nanosecondsToRun: { self work };
 msg load: (path: string) -> int64 {
     text := File readText: path;                              # a failure goes to the section
     return text codepoints count;
-    error { [e] return e = IoError notFound ifTrue: { 0 } ifFalse: { -1 }; }
+    error { [e] return if e = IoError notFound { 0 } else { -1 }; }
 }
 ```
 **Names.** `Console`, `Clock` and `File` are built-ins like `Cpu`. `File`, `IoError` and `FileMode` are created the first time a unit uses them, unless it declares those names itself (then its own wins).
@@ -1144,7 +1151,7 @@ total := Tasks run: { [group]
 ```
 - **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). Its value, when it ends in an expression, is the send's value.
 - **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
-- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `ifTrue:` count. From another block it is `sema.groupOutsideRun`.
+- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
 - **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
@@ -1401,14 +1408,14 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - an untyped literal takes the type already in use;
   - a narrower number widens to it (`int32` into `int64`);
   - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
-- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed { }` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed { }` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
+- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed { }` blocks outside the body, it leaves the message. Inlined blocks (`do:`, `to:do:`, `ifFailed { }` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
 - `fail` ends a path like `return` does (for "returns a value on every path").
 
 **A send that can fail must be handled** (`sema.unhandledFailure`, reported once per send even where the analyzer checks an operand twice, as in `(self f: 1) > 0`). There are two ways:
 - **`ifFailed { [e] … }` after the send** (D8.2). It's a clause on the whole send in front of it, unary, binary or keyword: `p next ifFailed { … }`, `(a + b) ifFailed { … }`, `p load: f ifFailed { … }`. It isn't part of any selector, so a message may have an `ifFailed:` part like any other word.
   - Only a send can fail: after anything else it's `sema.cannotFail` ("only a send can fail"). `async x foo ifFailed { … }` puts it on the send that starts the task, which can't fail.
   - The old `ifFailed: { … }` is the parse error `parse.oldFailureHandler` (docs/grammar.md), with a fix-it.
-  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves on every path (`return`, `fail`, and in a loop `break` or `continue`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
+  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves on every path (`return`, `fail`, and in a loop `break` or `continue`). Where the result is an optional, `{ nil }` produces it (as does a `nil` arm of an `if` expression).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.
   - Inside a block that runs as its own function this is the only way.
@@ -1493,7 +1500,7 @@ msg push: (v: int32) -> int32 {
     post { [result] check that: items count = before + 1 because: "push adds one item"; }
 }
 msg pop -> int32 {
-    pre { check that: items isEmpty not; error { fail StackError empty; } }   # a guard
+    pre { check that: items isEmpty isFalse; error { fail StackError empty; } }   # a guard
     return items removeLast;
 }
 ```
@@ -1615,7 +1622,7 @@ Where it's used:
 class Ring {
     private { data: array of: int32 by: [0 to: 15]; head: int32; }
     public { count: int32; }
-    @[noalloc] msg add: (v: int32) { data at: head put: v; head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 }; count := count + 1; }
+    @[noalloc] msg add: (v: int32) { data at: head put: v; head := if head = 15 { 0 } else { head + 1 }; count := count + 1; }
     @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f run: (data at: i); }; }
 }
 ```

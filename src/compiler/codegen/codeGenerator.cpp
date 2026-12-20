@@ -2369,8 +2369,6 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         auto keyword = static_cast<const KeywordSend*>(node);
         return emitInvoke(keyword->receiver, send.arguments, send.operandType);
     }
-    case SendKind::inlineIf:
-        return emitInlinedIf(static_cast<const KeywordSend*>(node), send);
     case SendKind::inlineToDo: {
         auto keyword = static_cast<const KeywordSend*>(node);
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
@@ -2671,58 +2669,6 @@ llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*
         args.push_back(emitAs(arguments[i], blockType->params[i]));
     }
     return builder_.CreateCall(blockFunctionType(blockType), function, args);
-}
-
-llvm::Value* Generator::emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info)
-{
-    const BlockLiteral* whenTrue = nullptr;
-    const BlockLiteral* whenFalse = nullptr;
-    const std::string& selector = send->selector;
-    if (selector == "ifTrue:" || selector == "ifTrue:ifFalse:") {
-        whenTrue = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenFalse = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
-    }
-    else {
-        whenFalse = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenTrue = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
-    }
-    const Type* resultType = info.resultType;
-    bool wantsValue = resultType->kind != TypeKind::voidType;
-
-    llvm::Value* condition = emitAs(send->receiver, model_.types.boolType());
-    llvm::BasicBlock* trueBlock = llvm::BasicBlock::Create(context_, "iftrue", function_);
-    llvm::BasicBlock* falseBlock = llvm::BasicBlock::Create(context_, "iffalse", function_);
-    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifend", function_);
-    builder_.CreateCondBr(condition, trueBlock, falseBlock);
-
-    std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
-    auto branch = [&](llvm::BasicBlock* start, const BlockLiteral* literal) {
-        builder_.SetInsertPoint(start);
-        size_t mark = temporaries_.size();
-        llvm::Value* value = literal != nullptr ? emitInlinedBody(literal, resultType) : nullptr;
-        flushTemporaries(mark);
-        if (!blockTerminated()) {
-            if (wantsValue) {
-                incoming.push_back({value, builder_.GetInsertBlock()});
-            }
-            builder_.CreateBr(merge);
-        }
-    };
-    branch(trueBlock, whenTrue);
-    branch(falseBlock, whenFalse);
-
-    builder_.SetInsertPoint(merge);
-    if (!wantsValue) {
-        return nullptr;
-    }
-    if (incoming.empty()) {
-        return llvm::UndefValue::get(llvmType(resultType));
-    }
-    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()));
-    for (const auto& [value, from] : incoming) {
-        phi->addIncoming(value, from);
-    }
-    return phi;
 }
 
 // The case statement's code, each arm storing its owned value in one slot.

@@ -52,12 +52,12 @@ program errorHandling, 0.1.0
         msg strict: (n: int32) -> int32 {
             return self digit: n;
 
-            error { [e] fail Problem text: "bad digit" code: ((e = ParseError tooBig) ifTrue: { 1 } ifFalse: { 2 }); }
+            error { [e] fail Problem text: "bad digit" code: (if e = ParseError tooBig { 1 } else { 2 }); }
         }
 
         # A record error, failing from inside an inlined block.
         msg at: (line: int32) -> int32 {
-            (line = 0) ifTrue: { fail Where line: 1 column: 7; };
+            if line = 0 { fail Where line: 1 column: 7; };
             return line * 2;
         }
 
@@ -220,13 +220,13 @@ program errorHandling, 0.1.0
         base: Shape;
         square: Square;
         shape: Shape := square;
-        a := base area: 0 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
-        b := shape area: -1 ifFailed { [e] (e = ParseError empty) ifTrue: { 50 } ifFalse: { 60 } };
+        a := base area: 0 ifFailed { [e] (if e = ParseError empty { 50 } else { 60 }) };
+        b := shape area: -1 ifFailed { [e] (if e = ParseError empty { 50 } else { 60 }) };
         c := shape area: 3 ifFailed { 0 };
         check that: a = 50 and b = 60 and c = 9;
 
         m := Meters value: 7;
-        h := m halved ifFailed { [e] (e = "odd") ifTrue: { -1 } ifFalse: { -2 } };
+        h := m halved ifFailed { [e] (if e = "odd" { -1 } else { -2 }) };
         even := (Meters value: 8) halved ifFailed { 0 };
         check that: h = -1 and even = 4;
 
@@ -254,7 +254,7 @@ program errorHandling, 0.1.0
         source: Source := countdown;
         t1 := source take ifFailed { -1 };
         t2 := source take ifFailed { -1 };
-        t3 := source take ifFailed { [e] (e = ParseError empty) ifTrue: { -2 } ifFalse: { -3 } };
+        t3 := source take ifFailed { [e] (if e = ParseError empty { -2 } else { -3 }) };
         check that: t1 = 1 and t2 = 0 and t3 = -2;
         forever: Forever;
         source := forever;

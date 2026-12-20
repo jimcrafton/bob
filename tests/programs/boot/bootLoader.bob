@@ -218,9 +218,9 @@ program bootLoader, 0.1.0
         found: uint64 := at;
         status: uint64 := 1;
         using.allocatePages ifNotNil: { [allocate]
-            status := allocate run: [(at = 0 ifTrue: { anyPages } ifFalse: { atAddress }), loaderData, count, found address];
+            status := allocate run: [(if at = 0 { anyPages } else { atAddress }), loaderData, count, found address];
         };
-        return status = 0 ifTrue: { found } ifFalse: { 0 };
+        return if status = 0 { found } else { 0 };
     }
 
     unsafe msg protocol: (guid: Guid) on: (uint64) using: (pointer to: BootServices) -> uint64 {
@@ -230,7 +230,7 @@ program bootLoader, 0.1.0
         using.handleProtocol ifNotNil: { [handle]
             status := handle run: [on, id address, found address];
         };
-        return status = 0 ifTrue: { found } ifFalse: { 0 };
+        return if status = 0 { found } else { 0 };
     }
 
     unsafe msg free: (pages: uint64) count: (uint64) using: (pointer to: BootServices) {
@@ -494,7 +494,7 @@ program bootLoader, 0.1.0
             # ExitBootServices allows only GetMemoryMap and another try.
             left := false;
             for attempt in 1 to: 3 {
-                if left not {
+                if left isFalse {
                     mapSize := mapPages * pageSize;
                     status := 1;
                     boot.getMemoryMap ifNotNil: { [get]
@@ -509,7 +509,7 @@ program bootLoader, 0.1.0
                     };
                 }
             }
-            if left not {
+            if left isFalse {
                 return self abort: "ExitBootServices failed" code: 11;
             }
 

@@ -41,6 +41,6 @@ program cStrings, 1.0.0
             ok := ok and (cStrings first8: "abcdef" count: 4) = 4;
         }
         ok := ok and "héllo \u{1F642}" utf16Count = 8;
-        return ok ifTrue: { 0 } ifFalse: { 1 };
+        return if ok { 0 } else { 1 };
     }
 }

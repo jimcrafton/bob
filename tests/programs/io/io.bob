@@ -6,7 +6,7 @@ program io, 0.1.0
     @[constant] someTimeIn2023: int64 := 1700000000000000000;
 
     msg check: (ok: bool) id: (int32) -> int32 {
-        return ok ifTrue: { 0 } ifFalse: { id };
+        return if ok { 0 } else { id };
     }
 
     # Opens and drops a File: its last release closes the handle.
@@ -28,7 +28,7 @@ program io, 0.1.0
     msg lengthOf: (path: string) -> int64 {
         text := File readText: path;
         return text codepoints count;
-        error { [e] return e = IoError notFound ifTrue: { -1 } ifFalse: { -2 }; }
+        error { [e] return if e = IoError notFound { -1 } else { -2 }; }
     }
 
     # And pass on from it with `fail e`.
@@ -84,7 +84,7 @@ program io, 0.1.0
         out write: "abc" ifFailed { [e] failures := failures + 100; };
         out write: "def" ifFailed { failures := failures + 100; };
         out close;
-        failures := failures + (self check: out isOpen not id: 8);
+        failures := failures + (self check: out isOpen isFalse id: 8);
         closedError := IoError other;
         out write: "x" ifFailed { [e] closedError := e; };
         failures := failures + (self check: closedError = IoError closed id: 9);
@@ -114,7 +114,7 @@ program io, 0.1.0
         keep close;
         failures := failures + (self check: (self openAndDrop: locked) id: 16);
         held := dir + "\\held.txt";
-        failures := failures + (self check: (self holdThenFail: held) not and (self openAndDrop: held) id: 20);
+        failures := failures + (self check: (self holdThenFail: held) isFalse and (self openAndDrop: held) id: 20);
 
         # A failure passed on through an error section.
         copied := dir + "\\copy.txt";

@@ -195,7 +195,7 @@ import pluginApi;
     }
 
     msg check: (ok: bool) id: (uint32) -> uint32 {
-        return ok ifTrue: { 0 } ifFalse: { id };
+        return if ok { 0 } else { id };
     }
 
     # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which

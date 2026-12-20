@@ -69,7 +69,7 @@ program enums, 0.1.0
         check that: count = 32;
 
         check that: (self describe: Color blue) = 2 and (self describe: Color red) = 1;
-        check that: (self isWeekend: Day sun) and (self isWeekend: Day tue) not;
+        check that: (self isWeekend: Day sun) and (self isWeekend: Day tue) isFalse;
 
         # enum subranges
         w: Weekday := Day wed;
@@ -81,13 +81,13 @@ program enums, 0.1.0
 
         # sets of enums are bitmasks
         p: set of: Perm := [Perm read, Perm write];
-        check that: (p includes: Perm write) and (p includes: Perm exec) not;
+        check that: (p includes: Perm write) and (p includes: Perm exec) isFalse;
         p := p + [Perm exec];
         p := p - [Perm write];
         check that: p value = 5 and p count = 2;
         p remove: Perm read;
         p add: Perm write;
-        check that: p = [Perm write, Perm exec] and p isEmpty not;
+        check that: p = [Perm write, Perm exec] and p isEmpty isFalse;
         q := (set of: Perm) fromValue: 8;
         check that: q = nil;
         bits := 0;

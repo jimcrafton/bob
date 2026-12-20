@@ -194,7 +194,7 @@ import core.collections, 2.0.0;
             }
 
             # blocks as values and block messages
-            mx := (a > b) ifTrue: { a } ifFalse: { b };
+            mx := if a > b { a } else { b };
             1 to: 10 do: { [i] z := z + i; };
             items do: { [each] io out println: each; };
             sq := { [i: int32] i * i };

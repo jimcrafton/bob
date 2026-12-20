@@ -80,7 +80,7 @@ program uefiHello, 0.1.0
                 next contents := heapBase + 4096;
             }
         }
-        if reserved not {
+        if reserved isFalse {
             Serial send: "no heap\n";
             return 1;
         }

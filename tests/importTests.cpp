@@ -262,7 +262,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
                         "            frequency: LARGE_INTEGER;\n"
                         "            counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
                         "            same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
-                        "            return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
+                        "            return if width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same { 0 } else { 1 };\n"
                         "        }\n    }\n}\n");
     ASSERT_EQ(build("caller.bob", output), 0) << output;
     std::string exe = path("caller.exe");

@@ -103,7 +103,7 @@ program deferCleanup, 0.1.0
     }
 
     msg inlined: (log: Log) flag: (bool) {
-        flag ifTrue: {
+        if flag {
             defer { log add: "T"; }
             log add: "t";
         };

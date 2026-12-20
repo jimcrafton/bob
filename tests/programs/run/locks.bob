@@ -131,7 +131,7 @@ program locks, 0.1.0
         # compare:swap:, exchange: and subtract: on bool, enum and unsigned fields.
         first := stats claim;
         second := stats claim;
-        check that: first and second not and stats flagged;
+        check that: first and second isFalse and stats flagged;
         before := stats start;
         check that: before = Phase idle and stats phaseNow = Phase busy;
         check that: stats countDown = 2 and stats countDown = 1;

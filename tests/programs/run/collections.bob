@@ -86,7 +86,7 @@ program collections, 0.1.0
         seen: set of: string := ["a", "b"];
         seen add: "a";
         seen add: "c";
-        check that: seen count = 3 and (seen includes: "c") and (seen includes: "d") not;
+        check that: seen count = 3 and (seen includes: "c") and (seen includes: "d") isFalse;
         seen remove: "a";
         check that: seen count = 2;
 

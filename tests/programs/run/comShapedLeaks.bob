@@ -53,8 +53,8 @@ program comShapedLeaks, 0.1.0
             live: Live;
             status := self draw: live failAt: step;
             failed := step >= 1 and step <= 5;
-            check that: status = (failed ifTrue: { step } ifFalse: { 0 }) because: "the failing step is reported";
-            check that: live made = (failed ifTrue: { step - 1 } ifFalse: { 5 }) because: "acquisition stops at the failure";
+            check that: status = (if failed { step } else { 0 }) because: "the failing step is reported";
+            check that: live made = (if failed { step - 1 } else { 5 }) because: "acquisition stops at the failure";
             check that: live count = 0 because: "every path released what it acquired";
         }
         return 0;

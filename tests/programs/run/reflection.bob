@@ -46,7 +46,7 @@ program reflection, 0.1.0
         check that: r class = Rect class;
         check that: q class <> Rect class;
         check that: (q class isKindOf: Rect class);
-        check that: (r class isKindOf: Square class) not;
+        check that: (r class isKindOf: Square class) isFalse;
 
         # superclass is optional: Rect has none, Square's is Rect.
         check that: r class superclass = nil;
@@ -55,7 +55,7 @@ program reflection, 0.1.0
         # respondsTo: counts inherited messages; the name can be built at runtime.
         check that: (q class respondsTo: "area");
         check that: (q class respondsTo: "side");
-        check that: (r class respondsTo: "side") not;
+        check that: (r class respondsTo: "side") isFalse;
         check that: (r class respondsTo: "ar" + "ea");
 
         # Through a protocol: the dynamic class.
@@ -64,7 +64,7 @@ program reflection, 0.1.0
         # `none` emits no name and no selectors; `identity` both.
         s: Secret;
         check that: s class name = "";
-        check that: (s class respondsTo: "reveal") not;
+        check that: (s class respondsTo: "reveal") isFalse;
         check that: s reveal = 7;
         t: Tag;
         check that: t class name = "Tag";
@@ -83,7 +83,7 @@ program reflection, 0.1.0
         heap := Holder kind: Rect class;
         keep: array of: Holder;
         keep add: heap;
-        check that: heap isOnStack not;
+        check that: heap isOnStack isFalse;
 
         # Introspection: public fields superclass first, with their types and offsets.
         names := "";

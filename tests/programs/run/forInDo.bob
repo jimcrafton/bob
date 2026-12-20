@@ -8,7 +8,7 @@ program forInDo, 0.1.0
         msg add: (v: int32) { items add: v; }
         msg do: (f: { int32 -> bool }) {
             for v in items {
-                if (f run: v) not {
+                if (f run: v) isFalse {
                     return;
                 }
             }
@@ -20,7 +20,7 @@ program forInDo, 0.1.0
         msg add: (s: string) { items add: s; }
         msg do: (f: { string -> bool }) {
             for s in items {
-                if (f run: s) not {
+                if (f run: s) isFalse {
                     return;
                 }
             }
@@ -34,7 +34,7 @@ program forInDo, 0.1.0
             next: Chain?;
         }
         msg do: (f: { int32 -> bool }) {
-            if (f run: value) not {
+            if (f run: value) isFalse {
                 return;
             }
             rest := next;

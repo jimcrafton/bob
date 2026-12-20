@@ -2386,6 +2386,7 @@ void Analyzer::checkStatement(const Node* statement)
         break;
     case NodeKind::expressionStmt: {
         const Node* expression = static_cast<const ExpressionStmt*>(statement)->expression;
+        statementExpression_ = expression;
         const Type* type = check(expression, nullptr);
         if (inPlainContract() && type == types_.boolType()) {
             error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
@@ -3702,7 +3703,11 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
             }
         }
     }
-    if (receiver == types_.boolType() && selector == "not") {
+    if (receiver == types_.boolType() && (selector == "isFalse" || selector == "not")) {
+        if (selector == "not" && !importing() && oldValueReported_.insert(send).second) {
+            diagnostics_.error(send->selectorRange, "sema.oldNot", "a bool is negated with 'isFalse' ('done isFalse'), not 'not'",
+                               {FixIt{send->selectorRange, "isFalse"}});
+        }
         addSend(send, SendKind::boolNot, selector, receiver, receiver);
         return receiver;
     }
@@ -4173,6 +4178,7 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
         return types_.voidType();
     }
     bool wantsValue = hasExpectation && expected != nullptr && expected != types_.voidType();
+    blockValueExpression_ = last->expression;
     const Type* type = check(last->expression, wantsValue || isValueType(expected) ? expected : nullptr);
     if (wantsValue) {
         requireAssignable(last->expression, type, expected, "produce");
@@ -4605,6 +4611,8 @@ const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selec
 
 const Type* Analyzer::checkInlinedIf(const KeywordSend* send, const Type* expected)
 {
+    bool statementForm = statementExpression_ == send;
+    bool blockValue = blockValueExpression_ == send;
     std::vector<const Type*> values;
     for (const Node* argument : send->arguments) {
         values.push_back(checkInlinedBranch(argument, send->selector.c_str(), expected));
@@ -4617,7 +4625,120 @@ const Type* Analyzer::checkInlinedIf(const KeywordSend* send, const Type* expect
         }
     }
     addSend(send, SendKind::inlineIf, send->selector, types_.boolType(), result);
+    reportOldIfTrue(send, statementForm || result == types_.voidType(), blockValue && result != types_.voidType());
     return result;
+}
+
+// `c ifTrue: { … }` and its family (before D17): a migration error, fixed to an `if`
+// statement, or to an `if` expression where the send's value is used.
+void Analyzer::reportOldIfTrue(const KeywordSend* send, bool statementForm, bool blockValue)
+{
+    if (importing() || !oldValueReported_.insert(send).second) {
+        return;
+    }
+    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    bool negated = send->selector.rfind("ifFalse:", 0) == 0;
+    std::string message = std::string("'") + send->selector + "' is gone; write " +
+                          (statementForm ? "an 'if' statement: 'if c { … }'" : "an 'if' expression: 'if c { a } else { b }'") +
+                          (negated ? ", with 'c isFalse' for 'ifFalse:'" : "");
+    auto blank = [&](uint32_t from, uint32_t to) {
+        for (uint32_t i = from; i < to; ++i) {
+            if (text[i] != ' ' && text[i] != '\t' && text[i] != '\r' && text[i] != '\n') {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<FixIt> fixes;
+    std::vector<std::pair<uint32_t, uint32_t>> arms;
+    // A block's value stands where `if` would start the statement, so it gets parentheses.
+    bool wrap = blockValue && !send->parenthesized;
+    if (blockValue) {
+        statementForm = false;
+    }
+    bool fixable = !text.empty() && (statementForm || send->arguments.size() == 2);
+    for (const Node* argument : send->arguments) {
+        auto literal = nodeCast<BlockLiteral>(argument);
+        if (literal == nullptr || !literal->params.empty() || literal->range.end == 0) {
+            fixable = false;
+            continue;
+        }
+        if (statementForm) {
+            continue;
+        }
+        // An expression arm holds one value: `{ a }`, the `;` after it dropped.
+        auto only = literal->statements.size() == 1 ? nodeCast<ExpressionStmt>(literal->statements[0]) : nullptr;
+        bool failing = literal->statements.size() == 1 && literal->statements[0]->kind == NodeKind::failStmt;
+        if (only == nullptr && !failing) {
+            fixable = false;
+            continue;
+        }
+        if (only != nullptr && !text.empty()) {
+            uint32_t end = only->expression->range.end;
+            if (only->expression->parenthesized) {
+                while (end < text.size() && text[end] != ')') {
+                    ++end;
+                }
+                ++end;
+            }
+            uint32_t close = literal->range.end - 1;
+            uint32_t semicolon = end;
+            while (semicolon < close && text[semicolon] != ';') {
+                ++semicolon;
+            }
+            if (semicolon < close) {
+                if (!blank(end, semicolon) || !blank(semicolon + 1, close)) {
+                    fixable = false;
+                    continue;
+                }
+                arms.push_back({semicolon, semicolon + 1});
+            }
+        }
+    }
+    if (!fixable) {
+        bool armWithStatements = !text.empty() && !statementForm && send->arguments.size() == 2;
+        diagnostics_.error(send->range, "sema.oldIfTrue", message + (armWithStatements ? "; an arm with statements needs the 'if' statement" : ""));
+        return;
+    }
+    const Node* receiver = send->receiver;
+    uint32_t open = receiver->range.begin;
+    uint32_t close = receiver->range.end;
+    if (receiver->parenthesized) {
+        while (open > 0 && text[open - 1] != '(') {
+            --open;
+        }
+        --open;
+        while (close < text.size() && text[close] != ')') {
+            ++close;
+        }
+        ++close;
+    }
+    bool hasBlock = text.substr(receiver->range.begin, receiver->range.end - receiver->range.begin).find('{') != std::string_view::npos;
+    bool compound = receiver->kind == NodeKind::binarySend || receiver->kind == NodeKind::keywordSend;
+    bool addParentheses = !receiver->parenthesized && (hasBlock || (negated && compound));
+    if (receiver->parenthesized && !hasBlock && !negated) {
+        fixes.push_back(FixIt{{open, receiver->range.begin}, "if "});
+        fixes.push_back(FixIt{{receiver->range.end, close}, ""});
+    }
+    else if (addParentheses) {
+        fixes.push_back(FixIt{{open, open}, "if ("});
+    }
+    else {
+        fixes.push_back(FixIt{{open, open}, "if "});
+    }
+    fixes.push_back(FixIt{{close, send->arguments[0]->range.begin}, std::string(addParentheses ? ")" : "") + (negated ? " isFalse " : " ")});
+    if (send->arguments.size() == 2) {
+        fixes.push_back(FixIt{{send->arguments[0]->range.end, send->arguments[1]->range.begin}, " else "});
+    }
+    for (const auto& [from, to] : arms) {
+        fixes.push_back(FixIt{{from, to}, ""});
+    }
+    if (wrap) {
+        fixes.front().replacement = "(" + fixes.front().replacement;
+        fixes.push_back(FixIt{{send->range.end, send->range.end}, ")"});
+    }
+    std::sort(fixes.begin(), fixes.end(), [](const FixIt& a, const FixIt& b) { return a.range.begin < b.range.begin; });
+    diagnostics_.error(send->range, "sema.oldIfTrue", message, fixes);
 }
 
 const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)

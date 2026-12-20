@@ -6,7 +6,7 @@ import shapes, 2.0;
     record Point { a: int8; }
 
     msg check: (ok: bool) id: (int32) -> int32 {
-        return ok ifTrue: { 0 } ifFalse: { id };
+        return if ok { 0 } else { id };
     }
 
     msg main: (args: array) -> int32 {

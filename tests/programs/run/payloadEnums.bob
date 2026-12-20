@@ -31,7 +31,7 @@ program payloadEnums, 0.1.0
         check that: (self weight: (Token real: 2.9)) = 2;
 
         t := Token number: 7;
-        check that: (t is: Token number) and (t is: Token open) not;
+        check that: (t is: Token number) and (t is: Token open) isFalse;
         check that: t flag = nil and t number <> nil;
         (t number) ifNotNil: { [n] check that: n = 7; } ifNil: { check that: false; };
         ((Token flag: true) flag) ifNotNil: { [b] check that: b; } ifNil: { check that: false; };

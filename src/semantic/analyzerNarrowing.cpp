@@ -132,7 +132,7 @@ NarrowFacts Analyzer::narrowFacts(const Node* condition) const
     condition = unwrapAttributes(condition);
     if (auto send = nodeCast<UnarySend>(condition)) {
         const SendInfo* info = model_.sendOf(send);
-        if (send->selector == "not" && model_.typeOf(send->receiver) == types_.boolType() && info != nullptr) {
+        if ((send->selector == "isFalse" || send->selector == "not") && model_.typeOf(send->receiver) == types_.boolType() && info != nullptr) {
             NarrowFacts inner = narrowFacts(send->receiver);
             facts.whenTrue = std::move(inner.whenFalse);
             facts.whenFalse = std::move(inner.whenTrue);

@@ -15,7 +15,7 @@ program noalloc, 0.1.0
 
         @[noalloc] msg add: (v: int32) {
             data at: head put: v;
-            head := head = 15 ifTrue: { 0 } ifFalse: { head + 1 };
+            head := if head = 15 { 0 } else { head + 1 };
             count := count + 1;
         }
 

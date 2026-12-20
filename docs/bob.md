@@ -161,7 +161,7 @@ module wordkit, 1.0.0
             msg add: (text: string) {
                 for line in text split: "\n" {
                     for word in line split: " " {
-                        if word isEmpty not {
+                        if word isEmpty isFalse {
                             words at: word put: (words at: word ifAbsent: { 0 }) + 1;
                         }
                     }
@@ -211,7 +211,7 @@ bobc tour.bob           # finds wordkit.bobi, links wordkit.lib
 tour.exe                # 6 words
 ```
 In about fifty lines, that shows most of what makes bob bob:
-- **Messages:** `text split: "\n"` and `words at: word put: …` are keyword messages, and `word isEmpty not` is two unary ones (Part 4).
+- **Messages:** `text split: "\n"` and `words at: word put: …` are keyword messages, and `word isEmpty isFalse` is two unary ones (Part 4).
 - **Inference:** only fields, parameters and results have written types.
 - **A module** with an `interface` section, compiled separately (Part 3).
 - **A class** whose `words` dictionary is a value; `counter: WordCount;` makes a default object, which lives on the stack here because it never escapes (Part 9).
@@ -357,7 +357,7 @@ In C++ those would be `items.count()`, `price * 3 + tax` and `items.atPut(2, "pe
 Some other differences from C-family languages:
 - `:=` assigns and `=` compares. Not-equal is `<>`.
 - `#` starts a comment to the end of the line; `#{ … }#` is a block comment.
-- Logical and bitwise operations are words: `and`, `or`, `xor`, `shl`, `shr`. There's no `&&`, `||`, `&`, `|`, `<<` or `>>`. `not` is a unary message: `done not`.
+- Logical and bitwise operations are words: `and`, `or`, `xor`, `shl`, `shr`. There's no `&&`, `||`, `&`, `|`, `<<` or `>>`. Negation is a unary message: `done isFalse`.
 - Strings use double quotes and characters single quotes: `"text"`, `'x'`.
 - Blocks, bob's closures, are written in braces: `{ [x] x * 2 }`.
 
@@ -465,9 +465,10 @@ total := 10 + (if bonus { 5 } else { 0 });      # parentheses when it's an opera
 ```
 An arm may be `fail …` instead, to leave. If an arm needs statements, use the `if` statement and assign or `return` in each branch. `case` works the same way (next question).
 
+Smalltalk's `ifTrue:`, `ifFalse:` and `ifTrue:ifFalse:` are gone, and so is `not`: a bool is negated with `isFalse` (`if done isFalse { … }`). Older code gets an error with a fix-it, and `bobc --fix` rewrites it (`c ifFalse: { … }` becomes `if c isFalse { … }`).
+
 A few Smalltalk-style messages remain where they're useful:
 ```
-label := (count > 5) ifTrue: { "big" } ifFalse: { "small" };     # going away (P19-04c): use 'if'
 5 timesRepeat: { v := v + 1; };
 1 to: 3 do: { [i] v := v + i; };
 ```
@@ -630,7 +631,7 @@ blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', capt
 
 ### What does `return` do inside a block?
 It depends on whether the block is inlined.
-- **In an inlined block** (`ifTrue:`, `to:do:`, `timesRepeat:` and the others listed below), `return` leaves the message, because the block is the message's own code.
+- **In an inlined block** (`to:do:`, `timesRepeat:` and the others listed below), `return` leaves the message, because the block is the message's own code.
 - **In any other block**, `return` leaves the block, the way it leaves a C++ lambda or a Swift closure. That's how you exit early from a loop inside a block:
 
 ```
@@ -652,7 +653,6 @@ Smalltalk's `^` is different. It returns from the method that *created* the bloc
 
 ### Which messages compile to plain loops and branches?
 With literal blocks, these never create a closure:
-- `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:`, `ifFalse:ifTrue:`
 - `ifNil:`, `ifNotNil:` and their two-block forms
 - `a to: b do: { [i] … }` and `n timesRepeat: { … }`
 - `do:` on arrays, sets and string views
@@ -741,7 +741,7 @@ class Stack {
 A **guard** turns a precondition into a failure instead of a trap, for checks that callers are expected to handle. Guards are always on:
 ```
 msg pop -> int32 {
-    pre { check that: items isEmpty not; error { fail StackError empty; } }
+    pre { check that: items isEmpty isFalse; error { fail StackError empty; } }
     return items removeLast;
 }
 ```
@@ -1158,7 +1158,7 @@ class Playlist {
     msg add: (song: string) { songs add: song; }
     msg do: (action: { string -> bool }) {
         for song in songs {
-            if (action run: song) not {
+            if (action run: song) isFalse {
                 return;
             }
         }
@@ -1190,7 +1190,7 @@ Every send is checked at compile time. Then the compiler picks one of these, per
 
 | Tier | When | Becomes |
 |---|---|---|
-| 0, intrinsic | a primitive (`x + 1`), a field accessor, a built-in with an inlined form (`ifTrue:`, `do:` with a literal block) | inline instructions |
+| 0, intrinsic | a primitive (`x + 1`), a field accessor, a built-in with an inlined form (`to:do:`, `do:` with a literal block) | inline instructions |
 | 1, static | a record, a class-side message, an extension, `super`, or a message nobody below the receiver's class overrides | a direct call |
 | 1v, vtable | a message overridden somewhere below the receiver's static class | one load from the class's vtable, an indirect call |
 | 2, protocol | the receiver's static type is a protocol | a load from the class's table for that protocol, an indirect call |
@@ -1434,7 +1434,7 @@ text := File readText: path ifFailed { [e] return 3; };
 msg lengthOf: (path: string) -> int64 {
     text := File readText: path;
     return text codepoints count;
-    error { [e] return (e = IoError notFound) ifTrue: { 0 } ifFalse: { -1 }; }
+    error { [e] return if e = IoError notFound { 0 } else { -1 }; }
 }
 ```
 
@@ -2058,7 +2058,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Primitives are machine values**, not objects. `3 + 4` is an `add` instruction.
 - **Precedence**: unary, binary, keyword, as in Smalltalk, but binary operators have arithmetic precedence: `2 + 3 * 4` is 14.
 - **Statements end with `;`**, not `.`; `.` is field access and qualification. There are no cascades.
-- **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`. `ifTrue:ifFalse:` and friends remain for values, inlined.
+- **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`; `if` and `case` are also expressions where a value is wanted. Smalltalk's `ifTrue:ifFalse:` and friends are gone.
 - **Blocks** write their parameters in brackets, `{ [a, b] … }`, not `[:a :b | … ]`, and use `{ }`, since `[ ]` makes arrays.
 - **`return`, not `^`.** In a message body or an inlined block it returns from the message. In any other block it returns from that block, like a lambda. There are no non-local returns.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
@@ -2067,7 +2067,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Not equal is `<>`** (as in Smalltalk), and `==` doesn't exist; `=` on objects compares identity.
 
 ### E. bob for C and C++ programmers
-- `:=` assigns and `=` compares; `<>` is `!=`. Logical and bitwise operators are words (`and`, `or`, `xor`, `shl`, `shr`), and `not` is a message.
+- `:=` assigns and `=` compares; `<>` is `!=`. Logical and bitwise operators are words (`and`, `or`, `xor`, `shl`, `shr`), and negation is a message, `done isFalse`.
 - `obj.method(a, b)` is `obj method: a with: b`: the arguments are named by the message's keywords.
 - Records are structs, with C layout. Classes are reference-counted objects, like `std::shared_ptr` without the syntax, and often on the stack when they don't escape.
 - No null: a reference is never nil unless its type is optional (`T?`), and you must test it before use.

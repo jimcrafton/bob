@@ -27,6 +27,6 @@ program crossThreadFrees, 0.1.0
             mine := crossThreadFrees build: round;
             total := total + mine count;
         }
-        return (total = 6 * (4 * 20001 + 10)) ifTrue: { 0 } ifFalse: { 1 };
+        return if total = 6 * (4 * 20001 + 10) { 0 } else { 1 };
     }
 }

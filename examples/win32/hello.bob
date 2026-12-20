@@ -45,12 +45,14 @@ import win32;
             windowClass.style := CS_HREDRAW or CS_VREDRAW;
             # The window procedure is a bob block that captures nothing (a C function pointer).
             windowClass.lpfnWndProc := { [window, message, wParam, lParam]
-                (message = WM_PAINT) ifTrue: { hello paint: window } ifFalse: {
-                    (message = WM_DESTROY) ifTrue: {
-                        User32 PostQuitMessage: 0;
-                        0i64
-                    } ifFalse: { User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam }
+                if message = WM_PAINT {
+                    return hello paint: window;
                 }
+                if message = WM_DESTROY {
+                    User32 PostQuitMessage: 0;
+                    return 0i64;
+                }
+                return User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
             windowClass.lpszClassName := className;
@@ -78,6 +80,6 @@ import win32;
                 return 4;
             }
         }
-        return painted ifTrue: { 0 } ifFalse: { 1 };
+        return if painted { 0 } else { 1 };
     }
 }
