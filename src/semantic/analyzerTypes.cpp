@@ -1191,7 +1191,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
             }
             beginBranch();
             pushScope(&body->statements);
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1220,7 +1220,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (!complete) {
         std::string list;
@@ -1310,7 +1310,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
             if (!body->params.empty()) {
                 bindCasePayload(body, labelFailed ? std::vector<const EnumMemberInfo*>() : labels, info);
             }
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1329,7 +1329,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (missingCount != 0) {
         error(statement, "sema.caseNotExhaustive",

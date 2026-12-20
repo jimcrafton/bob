@@ -67,6 +67,7 @@ enum class NodeKind : uint8_t {
     caseEntry,
     attributedExpr,
     ifExpr,
+    caseExpr,
     typeName,
     optionalType,
     tupleType,
@@ -454,10 +455,18 @@ struct CaseEntry : NodeOf<NodeKind::caseEntry> {
     Node* body = nullptr;
 };
 
+// As a statement the else is a StatementGroup. Inside a CaseExpr each entry's body holds
+// one statement, the arm's value (an expression, or a FailStmt), and the else is that value.
 struct CaseStmt : NodeOf<NodeKind::caseStmt> {
     Node* subject = nullptr;
     std::vector<Node*> entries;
     Node* elseBody = nullptr;
+};
+
+// `case s of { … } else { … }` where a value is expected (D17): the labels, bindings and
+// arms as a CaseStmt (above), so a case expression is checked and compiled as one.
+struct CaseExpr : NodeOf<NodeKind::caseExpr> {
+    CaseStmt* cases = nullptr;
 };
 
 // `@[overflow: wrap] (e)`, `unsafe (e)` or both: `@[overflow: wrap] unsafe (e)`.

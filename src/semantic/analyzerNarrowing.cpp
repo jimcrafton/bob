@@ -260,6 +260,49 @@ const Type* Analyzer::checkIfExpression(const IfExpr* expression, const Type* ex
     return armsType(expression, {{expression->thenValue, thenType}, {expression->elseValue, elseType}}, expected, "if");
 }
 
+// `case s of { … } else { … }` as a value (D17): checked by the case statement's rules, with
+// each entry's body (and the else) taken as one arm's value.
+const Type* Analyzer::checkCaseExpression(const CaseExpr* expression, const Type* expected)
+{
+    CaseValue value;
+    value.statement = expression->cases;
+    value.expected = expected;
+    CaseValue* saved = caseValue_;
+    caseValue_ = &value;
+    killAssignedIn(expression);
+    NarrowSet entry = context_.narrowed;
+    context_.branchStarts.push_back(entry);
+    checkCase(expression->cases);
+    context_.branchStarts.pop_back();
+    context_.narrowed = entry;
+    caseValue_ = saved;
+    return armsType(expression, value.arms, expected, "case");
+}
+
+void Analyzer::checkCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        checkStatements(statements);
+        return;
+    }
+    CaseValue* value = caseValue_;
+    caseValue_ = nullptr;
+    value->arms.push_back({statements.front(), checkValueArm(statements.front(), value->expected)});
+    caseValue_ = value;
+}
+
+void Analyzer::checkCaseElse(const CaseStmt* statement)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        checkGroup(statement->elseBody);
+        return;
+    }
+    CaseValue* value = caseValue_;
+    caseValue_ = nullptr;
+    value->arms.push_back({statement->elseBody, checkValueArm(statement->elseBody, value->expected)});
+    caseValue_ = value;
+}
+
 const Type* Analyzer::checkValueArm(const Node* arm, const Type* expected)
 {
     if (arm->kind == NodeKind::failStmt) {

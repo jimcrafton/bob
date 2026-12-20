@@ -156,6 +156,46 @@ TEST(Parser, IfExpressions)
     EXPECT_EQ(diagnostics.find("parse.expected"), std::string::npos) << diagnostics;
 }
 
+// D17 (P19-04b): `case` where a value is expected, its entries and else holding one value each.
+TEST(Parser, CaseExpressions)
+{
+    EXPECT_EQ(expectClean("x := case t of { Token number: { [n] n }  0: { fail e } } else { 2 };"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: CaseExpr\n"
+              "    cases: Case\n"
+              "      subject: Ident name=t\n"
+              "      entry: CaseEntry\n"
+              "        label: Unary selector=number\n"
+              "          receiver: Ident name=Token\n"
+              "        body: Block\n"
+              "          param: BlockParam name=n\n"
+              "          statement: Ident name=n\n"
+              "      entry: CaseEntry\n"
+              "        label: Int value=0\n"
+              "        body: Block\n"
+              "          statement: Fail\n"
+              "            value: Ident name=e\n"
+              "      else: Int value=2\n");
+    std::string statement = expectClean("case t of { 0: { a := 1; } }");
+    EXPECT_EQ(statement.rfind("Case\n", 0), 0u) << statement;
+
+    struct Case {
+        const char* source;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"x := 1 + case t of { 0: { 1 } } else { 2 };", "parse.conditionalOperand"},
+        {"x := case t of { 0: { y := 1; y } } else { 2 };", "parse.armStatements"},
+        {"x := case t of { 0: { } } else { 2 };", "parse.armValue"},
+    };
+    for (const Case& c : cases) {
+        std::string diagnostics;
+        bobTest::dumpFirstItem(c.source, &diagnostics);
+        EXPECT_NE(diagnostics.find(c.code), std::string::npos) << c.source << "\n" << diagnostics;
+    }
+}
+
 TEST(Parser, UnsafeIsAContextualKeyword)
 {
     std::string group = expectClean("unsafe { x := p contents; }");

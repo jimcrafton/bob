@@ -227,6 +227,16 @@ private:
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
     llvm::Value* emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info);
     llvm::Value* emitIfExpression(const IfExpr* expression);
+    llvm::Value* emitCaseExpression(const CaseExpr* expression);
+    // A case entry's body and its else: statements, or for a case expression one arm's value.
+    void emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements);
+    void emitCaseValue(const Node* arm);
+    struct CaseValueSlot {
+        const CaseStmt* statement = nullptr;
+        const Type* type = nullptr;
+        llvm::Value* slot = nullptr;
+    };
+    CaseValueSlot* caseValue_ = nullptr;
     llvm::Value* emitInlinedIfNil(const KeywordSend* send, const sema::SendInfo& info);
     void emitTimesRepeat(const KeywordSend* send, const Type* countType);
 

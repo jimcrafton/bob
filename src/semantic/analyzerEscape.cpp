@@ -363,6 +363,35 @@ private:
             addBlockSite(static_cast<const BlockLiteral*>(node), effect);
             walkBlockFunction(static_cast<const BlockLiteral*>(node));
             return;
+        case NodeKind::caseExpr: {
+            auto cases = static_cast<const CaseExpr*>(node)->cases;
+            auto arm = [&](const Node* value) {
+                if (value->kind == NodeKind::failStmt) {
+                    walkStatement(value);
+                }
+                else {
+                    walkExpression(value, effect);
+                }
+            };
+            walkExpression(cases->subject, noEffect());
+            for (const Node* entryNode : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(entryNode);
+                auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
+                if (body == nullptr || body->statements.empty()) {
+                    continue;
+                }
+                if (const BlockInfo* info = model_.blockOf(body)) {
+                    for (const LocalInfo* param : info->params) {
+                        declare(param);
+                    }
+                }
+                arm(body->statements.front());
+            }
+            if (cases->elseBody != nullptr) {
+                arm(cases->elseBody);
+            }
+            return;
+        }
         case NodeKind::ifExpr: {
             // Each arm's value goes where the expression's goes; a `fail` arm leaves.
             auto expression = static_cast<const IfExpr*>(node);

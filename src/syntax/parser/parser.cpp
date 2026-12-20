@@ -1445,7 +1445,7 @@ Node* Parser::parseIfExpression(uint32_t begin)
     return expression;
 }
 
-Node* Parser::parseValueArm(const char* what)
+Node* Parser::parseValueArm(const char* what, BlockLiteral* bindings)
 {
     if (!at(TokenKind::leftBrace)) {
         fail(current().range, "parse.expectedBraces",
@@ -1456,6 +1456,9 @@ Node* Parser::parseValueArm(const char* what)
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
     ValueRestorer<bool> condition(conditionMode_, false);
     ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    if (bindings != nullptr) {
+        parseBlockParams(bindings);
+    }
     if (at(TokenKind::rightBrace)) {
         fail(current().range, "parse.armValue", std::string("the '") + what + "' arm needs its value: one expression, as in '{ a }'");
     }
@@ -1482,9 +1485,10 @@ Node* Parser::parseValueArm(const char* what)
 
 void Parser::requireParenthesized(const Node* operand)
 {
-    if (operand != nullptr && operand->kind == NodeKind::ifExpr && !operand->parenthesized) {
+    if (operand != nullptr && (operand->kind == NodeKind::ifExpr || operand->kind == NodeKind::caseExpr) && !operand->parenthesized) {
         diagnostics_.error(operand->range, "parse.conditionalOperand",
-                           "an 'if' expression used as an operand needs parentheses: '(if c { a } else { b })'",
+                           operand->kind == NodeKind::ifExpr ? "an 'if' expression used as an operand needs parentheses: '(if c { a } else { b })'"
+                                                             : "a 'case' expression used as an operand needs parentheses: '(case s of { … })'",
                            {FixIt{{operand->range.begin, operand->range.begin}, "("}, FixIt{{operand->range.end, operand->range.end}, ")"}});
     }
 }
@@ -1617,6 +1621,15 @@ Node* Parser::parseCaseEntry()
 {
     uint32_t begin = current().range.begin;
     CaseEntry* entry = make<CaseEntry>(begin);
+    parseCaseLabels(entry);
+    entry->body = parseBlockLiteral();
+    accept(TokenKind::semicolon);
+    entry->range = rangeFrom(begin);
+    return entry;
+}
+
+void Parser::parseCaseLabels(CaseEntry* entry)
+{
     {
         ValueRestorer<bool> caseMode(caseLabelMode_, true);
         ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
@@ -1636,10 +1649,48 @@ Node* Parser::parseCaseEntry()
     if (!at(TokenKind::leftBrace)) {
         fail(current().range, "parse.expectedBraces", "expected '{' after the case labels; case bodies always need braces");
     }
-    entry->body = parseBlockLiteral();
-    accept(TokenKind::semicolon);
-    entry->range = rangeFrom(begin);
-    return entry;
+}
+
+// `case s of { label: { a } … } else { b }` where a value is expected (D17). The entries'
+// bodies are BlockLiterals (for a payload's `[n]`) holding the one value.
+Node* Parser::parseCaseExpression(uint32_t begin)
+{
+    if (conditionMode_) {
+        fail(current().range, "parse.blockInCondition",
+             "a 'case' expression can't appear unparenthesised in an if/while/for/case condition; wrap it in '( )'");
+    }
+    advance();
+    CaseExpr* expression = make<CaseExpr>(begin);
+    CaseStmt* cases = make<CaseStmt>(begin);
+    expression->cases = cases;
+    {
+        ValueRestorer<bool> caseSubject(caseSubjectMode_, true);
+        cases->subject = parseCondition();
+    }
+    if (!atWord("of")) {
+        failExpected("'of' after the case subject");
+    }
+    advance();
+    expect(TokenKind::leftBrace, "'{' to open the case entries");
+    parseList(cases->entries, [this]() {
+        uint32_t entryBegin = current().range.begin;
+        CaseEntry* entry = make<CaseEntry>(entryBegin);
+        parseCaseLabels(entry);
+        BlockLiteral* body = make<BlockLiteral>(current().range.begin);
+        body->statements.push_back(parseValueArm("case entry", body));
+        body->range = rangeFrom(body->range.begin);
+        entry->body = body;
+        accept(TokenKind::semicolon);
+        entry->range = rangeFrom(entryBegin);
+        return entry;
+    });
+    expect(TokenKind::rightBrace, "'}' to close the case entries");
+    if (accept(TokenKind::kwElse)) {
+        cases->elseBody = parseValueArm("else");
+    }
+    cases->range = rangeFrom(begin);
+    expression->range = cases->range;
+    return expression;
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1942,8 @@ Node* Parser::parsePrimary()
         return parseInterpolatedString(begin);
     case TokenKind::kwIf:
         return parseIfExpression(begin);
+    case TokenKind::kwCase:
+        return parseCaseExpression(begin);
     case TokenKind::charLiteral: {
         advance();
         CharLiteral* literal = make<CharLiteral>(begin);
@@ -2026,25 +2079,7 @@ Node* Parser::parseBlockLiteral(bool allowErrorSection)
     if (at(TokenKind::colon)) {
         fail(current().range, "parse.oldBlockParameters", "block parameters are written in brackets: '{ [a, b] a < b }', '{ [i: int32] i * i }'");
     }
-    if (!atDestructuring() && accept(TokenKind::leftBracket)) {
-        if (at(TokenKind::rightBracket)) {
-            fail(current().range, "parse.emptyBlockParameters", "a block without parameters has no brackets: '{ x := 1; }'");
-        }
-        do {
-            uint32_t paramBegin = current().range.begin;
-            BlockParam* param = make<BlockParam>(paramBegin);
-            if (atKeywordPart()) {
-                param->name = takeKeywordPart(nullptr);
-                param->type = parseType(true);
-            }
-            else {
-                param->name = std::string(expect(TokenKind::identifier, "a block parameter name").text);
-            }
-            param->range = rangeFrom(paramBegin);
-            block->params.push_back(param);
-        } while (accept(TokenKind::comma));
-        expect(TokenKind::rightBracket, "']' after the block parameters");
-    }
+    parseBlockParams(block);
     const Node* guard = nullptr;
     parseList(block->statements, [this, allowErrorSection, &guard]() {
         if (!allowErrorSection || !atErrorSection()) {
@@ -2060,6 +2095,30 @@ Node* Parser::parseBlockLiteral(bool allowErrorSection)
     expect(TokenKind::rightBrace, "'}' to close the block");
     block->range = rangeFrom(open.range.begin);
     return block;
+}
+
+void Parser::parseBlockParams(BlockLiteral* block)
+{
+    if (atDestructuring() || !accept(TokenKind::leftBracket)) {
+        return;
+    }
+    if (at(TokenKind::rightBracket)) {
+        fail(current().range, "parse.emptyBlockParameters", "a block without parameters has no brackets: '{ x := 1; }'");
+    }
+    do {
+        uint32_t paramBegin = current().range.begin;
+        BlockParam* param = make<BlockParam>(paramBegin);
+        if (atKeywordPart()) {
+            param->name = takeKeywordPart(nullptr);
+            param->type = parseType(true);
+        }
+        else {
+            param->name = std::string(expect(TokenKind::identifier, "a block parameter name").text);
+        }
+        param->range = rangeFrom(paramBegin);
+        block->params.push_back(param);
+    } while (accept(TokenKind::comma));
+    expect(TokenKind::rightBracket, "']' after the block parameters");
 }
 
 Node* Parser::parseArrayLiteral()

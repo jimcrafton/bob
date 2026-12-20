@@ -3010,7 +3010,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
             }
             beginBranch();
             pushScope(&body->statements);
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -3021,7 +3021,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
     }
     else {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
 }
 
@@ -3235,6 +3235,9 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         break;
     case NodeKind::ifExpr:
         type = checkIfExpression(static_cast<const IfExpr*>(node), expected);
+        break;
+    case NodeKind::caseExpr:
+        type = checkCaseExpression(static_cast<const CaseExpr*>(node), expected);
         break;
     case NodeKind::tupleLiteral: {
         auto literal = static_cast<const TupleLiteral*>(node);

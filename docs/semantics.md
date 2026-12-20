@@ -73,6 +73,12 @@ An untyped literal takes its type from context: the declared type, the parameter
 - **Narrowing.** The condition's facts reach the arms as for the `if` statement (`if o <> nil { o + 1 } else { 0 }`); nothing proved inside an arm survives the expression.
 - **Code.** The condition branches to each arm; each arm's value is made owned and converted to the result type, its temporaries released at the end of the arm, and a phi joins them. The expression's value is owned (+1), like a send's. Escape analysis passes the expression's effect to each arm.
 
+## `case` expressions (D17, P19-04b)
+`label := case t of { Token number: { [n] "\(n)" }  Token open: { "(" } } else { "?" };`
+- **The case statement's rules.** It is checked and compiled by the case statement's own code (integers, enums and subranges, payload enums): the same labels, ranges, overlaps, payload bindings (`[n]`, the payload enum's only) and coverage, so `else` is needed unless every member is covered (`sema.caseNotExhaustive`). Each entry's body (and the else) is one arm's value; the analyzer and code generator take it through a hook (`checkCaseBody`/`checkCaseElse`, `emitCaseBody`/`emitCaseValue`) that applies only to the `CaseStmt` the expression wraps, so a block inside an arm can still hold a `case` statement.
+- **Type** as for `if` expressions (above): every arm's value with the expected type, or their common type; `fail` arms don't count.
+- **Code.** The arms store their owned value in one slot, loaded after the case; the value is owned, like a send's.
+
 ## Statements
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).

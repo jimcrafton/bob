@@ -273,6 +273,10 @@ private:
     void noteAssignment(const LocalInfo* local, const Type* valueType);
     void checkIfStatement(const IfStmt* statement);
     const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
+    const Type* checkCaseExpression(const CaseExpr* expression, const Type* expected);
+    // A case entry's body and its else: statements, or for a case expression one arm's value.
+    void checkCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements);
+    void checkCaseElse(const CaseStmt* statement);
     // One arm of an if/case expression: its value's type, or null for a `fail` (it leaves).
     const Type* checkValueArm(const Node* arm, const Type* expected);
     // The type the arms give together; reports at `at` when they have none.
@@ -562,6 +566,13 @@ private:
     std::unordered_set<const Node*> asyncReported_;
     std::unordered_set<const Node*> oldValueReported_;
     std::unordered_map<const LocalInfo*, std::vector<const Node*>> blockValues_;
+    // The case expression being checked: its CaseStmt, the type expected, and each arm's value type.
+    struct CaseValue {
+        const CaseStmt* statement = nullptr;
+        const Type* expected = nullptr;
+        std::vector<std::pair<const Node*, const Type*>> arms;
+    };
+    CaseValue* caseValue_ = nullptr;
     struct BlockMetaQuery {
         const UnarySend* send = nullptr;
         const Node* value = nullptr;

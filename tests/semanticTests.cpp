@@ -3107,6 +3107,36 @@ TEST(Semantic, IfExpressions)
     }
 }
 
+// D17 (P19-04b): a `case` expression's type, coverage and payload bindings.
+TEST(Semantic, CaseExpressions)
+{
+    const char* items = "enum Color { red; green; blue; }\nenum Token { number: int64; open; }\n";
+    auto good = analyzeMain("c := Color red;\nt := Token number: 3;\nw := case c of { Color red: { \"r\" } } else { \"other\" };\n"
+                            "k := case t of { Token number: { [n] n }  Token open: { 0 } };\n"
+                            "s := case c of { Color red, Color green: { 1 }  Color blue: { 2 } };\nreturn 0;",
+                            "", items);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "w")->type->name, "string");
+    EXPECT_EQ(localNamed(*good, "k")->type->name, "int64");
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"c := Color red;\nx := case c of { Color red: { 1 } };\nreturn 0;", "sema.caseNotExhaustive", "missing: green, blue"},
+        {"n := 1;\nx := case n of { 0: { 1 } };\nreturn 0;", "sema.caseNotExhaustive", "needs an 'else'"},
+        {"c := Color red;\nx := case c of { Color red: { 1 } } else { \"a\" };\nreturn 0;", "sema.typeMismatch", "no common type"},
+        {"c := Color red;\nx := case c of { Color red: { [v] 1 } } else { 2 };\nreturn 0;", "sema.invalidCaseBinding", "doesn't bind"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, CFunctionsRunWithRun)
 {
     auto good = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\n"

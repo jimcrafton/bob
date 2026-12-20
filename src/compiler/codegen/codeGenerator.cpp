@@ -784,7 +784,7 @@ bool Generator::producesOwned(const Node* node) const
         return self != nullptr && self->captured;
     }
     if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString ||
-        node->kind == NodeKind::ifExpr) {
+        node->kind == NodeKind::ifExpr || node->kind == NodeKind::caseExpr) {
         return true;
     }
     if (node->kind == NodeKind::attributedExpr) {
@@ -1849,14 +1849,17 @@ void Generator::emitCase(const CaseStmt* statement)
             storeLocal(bound, payload);
         }
         size_t mark = temporaries_.size();
-        emitStatements(body->statements);
+        emitCaseBody(statement, body->statements);
         flushTemporaries(mark);
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
         builder_.SetInsertPoint(next);
     }
-    if (statement->elseBody != nullptr) {
+    if (statement->elseBody != nullptr && caseValue_ != nullptr && caseValue_->statement == statement) {
+        emitCaseValue(statement->elseBody);
+    }
+    else if (statement->elseBody != nullptr) {
         emitGroup(statement->elseBody);
     }
     else if (model_.exhaustiveCases.count(statement->id) != 0) {
@@ -2110,6 +2113,8 @@ llvm::Value* Generator::emit(const Node* expression)
         return emitBlockLiteral(static_cast<const BlockLiteral*>(expression));
     case NodeKind::ifExpr:
         return emitIfExpression(static_cast<const IfExpr*>(expression));
+    case NodeKind::caseExpr:
+        return emitCaseExpression(static_cast<const CaseExpr*>(expression));
     case NodeKind::fieldAccess: {
         auto access = static_cast<const FieldAccess*>(expression);
         if (auto constant = model_.constantRefs.find(access->id); constant != model_.constantRefs.end()) {
@@ -2718,6 +2723,43 @@ llvm::Value* Generator::emitInlinedIf(const KeywordSend* send, const sema::SendI
         phi->addIncoming(value, from);
     }
     return phi;
+}
+
+// The case statement's code, each arm storing its owned value in one slot.
+llvm::Value* Generator::emitCaseExpression(const CaseExpr* expression)
+{
+    const Type* type = model_.typeOf(expression);
+    CaseValueSlot value{expression->cases, type, entryAlloca(llvmType(type), "casex")};
+    CaseValueSlot* saved = caseValue_;
+    caseValue_ = &value;
+    emitCase(expression->cases);
+    caseValue_ = saved;
+    return builder_.CreateLoad(llvmType(type), value.slot, "casex.value");
+}
+
+void Generator::emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        emitStatements(statements);
+        return;
+    }
+    emitCaseValue(statements.front());
+}
+
+void Generator::emitCaseValue(const Node* arm)
+{
+    CaseValueSlot* value = caseValue_;
+    caseValue_ = nullptr;
+    if (arm->kind == NodeKind::failStmt) {
+        emitStatement(arm);
+    }
+    else {
+        size_t mark = temporaries_.size();
+        llvm::Value* result = emitOwnedAs(arm, value->type);
+        flushTemporaries(mark);
+        builder_.CreateStore(result, value->slot);
+    }
+    caseValue_ = value;
 }
 
 // Each arm's value is owned and converted to the expression's type, so the result is owned.

@@ -108,7 +108,11 @@ private:
     ast::Node* parseStatementGroupBody();
     ast::Node* parseIf(uint32_t begin);
     ast::Node* parseIfExpression(uint32_t begin);
-    ast::Node* parseValueArm(const char* what);
+    // One expression (or a `fail`) in braces; a case entry's `[n]` goes into `bindings`.
+    ast::Node* parseValueArm(const char* what, ast::BlockLiteral* bindings = nullptr);
+    ast::Node* parseCaseExpression(uint32_t begin);
+    void parseCaseLabels(ast::CaseEntry* entry);
+    void parseBlockParams(ast::BlockLiteral* block);
     // `a + if …` or `(if …) foo` unparenthesised: an if/case expression as an operand.
     void requireParenthesized(const ast::Node* operand);
     ast::Node* parseWhile(uint32_t begin);

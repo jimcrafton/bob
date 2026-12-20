@@ -463,7 +463,7 @@ label := if count > 5 { "big" } else { "small" };
 grade := if n >= 90 { "A" } else if n >= 80 { "B" } else { "C" };
 total := 10 + (if bonus { 5 } else { 0 });      # parentheses when it's an operand
 ```
-An arm may be `fail …` instead, to leave. If an arm needs statements, use the `if` statement and assign or `return` in each branch.
+An arm may be `fail …` instead, to leave. If an arm needs statements, use the `if` statement and assign or `return` in each branch. `case` works the same way (next question).
 
 A few Smalltalk-style messages remain where they're useful:
 ```
@@ -495,6 +495,15 @@ msg kindOf: (d: Day) -> string {
 }
 ```
 If you later add a member to `Day`, this `case` stops compiling (`sema.caseNotExhaustive`, naming what's missing), which is the point of leaving `else` out. A `case` that covers everything and returns from every entry counts as returning, so the message above needs no `return` after it.
+
+Where a value is expected, `case` is an expression, with one expression per entry, like an `if` expression:
+```
+msg kindOf: (d: Day) -> string {
+    return case d of { (Day mon to: Day fri): { "workday" }  Day sat, Day sun: { "weekend" } };
+}
+label := case t of { Token number: { [n] "\(n)" }  Token open: { "(" } } else { "?" };
+```
+The same labels and the same coverage rule apply, and an entry of a payload enum can still take its payload (`[n]`).
 
 ### Why can't I assign to a parameter or a loop variable?
 They're read-only, so a reader always knows a parameter holds what was passed, and a loop variable what the loop put there:
