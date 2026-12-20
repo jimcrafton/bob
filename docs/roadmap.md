@@ -102,7 +102,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P19-06 ✅ | Call-site mark for async sends (`async x foo`, missing or misplaced mark an error with a fix-it; repository converted); failure handler `ifFailed { }` without the colon (parser clause, `ifFailed:` a migration error with a fix-it, analyzer suffix splitting and `sema.ifFailedSelector` removed, repository converted); `import`/`use` rule in the docs plus "did you mean `import x`?" / "namespaces are opened with `use`" hints (D8) | SR §1.4, §1.5, §1.7 |
 | P19-07 | A send with no declared result answers its receiver, messages and blocks (D16) | design §3.6 |
 | P19-08 | Blocks as `ExecutableBlock` (D18, trial): `run`/`run:` replace `value…` (migration errors with fix-its, repository converted); labelled block types and shorthand sends; explicit context entries; `meta` block queries and the Python query API | design §5.5 |
-| P19-09 | `for … in` over a class with a `bool`-answering `do:` (D19): body lowered to a block, `break`/`continue`/`return` through it, trap on a misbehaving `do:` | design §5.5 |
+| P19-09 ✅ | `for … in` over a class with a `bool`-answering `do:` (D19): body lowered to a block, `break`/`continue`/`return` through it, trap on a misbehaving `do:`. **✅ Done 2026-12-20**: analyzer lowers the loop to a synthetic `do:` send (`ForStmt::lowered`), hidden subject/state/result locals, trap `loopBodyAfterStop`; `fail` and unhandled failures in the body not yet supported; 501 tests | design §5.5 |
 
 ### Phase 20 — errors
 | ID | Task |

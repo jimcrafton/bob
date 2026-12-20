@@ -68,7 +68,27 @@ An untyped literal takes its type from context: the declared type, the parameter
 
 ## Statements
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
-- `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views and containers (below).
+- `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
+- **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19, trial). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
+  ```
+  msg do: (f: { int32 -> bool }) {
+      for v in items {
+          if (f value: v) not {
+              return;
+          }
+      }
+  }
+  ```
+  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). If the `do:` takes plain `block`, the written type is the only source, and leaving it out is `sema.cannotInferBlock` ("write it: 'for x: T in …'"). Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
+  - **One name.** A destructuring pattern (`for (a, b) in obj`) is `sema.notIterable`; destructure inside the body.
+  - **The body keeps loop meaning,** even though it runs inside the block:
+    - reaching the end, or `continue`, makes the block answer `true`;
+    - `break` makes it answer `false`;
+    - `return` (with or without a value) leaves the **enclosing message or block**, not the `do:` block. The value is stored in a hidden result variable of the enclosing function, the block answers `false`, and when `do:` comes back the loop returns the stored value (moved out, so it isn't released twice). In a `for … in` over a `do:` nested inside another, the `return` hands the value on through each loop in turn. Inside an inferred block, the result variable takes the block's inferred result type.
+  - **Hidden state.** The loop keeps three hidden locals in the enclosing function: the subject (its own reference to `obj`, evaluated once), the result, and a state: 0 running, 1 after `break`, 2 after `return`, 3 once `do:` has come back. Whatever `do:` itself answers is discarded.
+  - **Running the body after it stopped traps.** If `do:` runs the block again after it answered false, or after the loop ended (for example a `do:` that stored the block and runs it later), the block traps: `bob: runtime trap: a 'do:' ran a for loop's body after the loop stopped`, exit 101 (`abi::TrapReason::loopBodyAfterStop`, 28).
+  - **Not yet in the body:** `fail` is `sema.failInBlock` ("set a variable and 'break', then fail after the loop"), and a failing send without a handler is `sema.unhandledFailure` ("handle it here with 'ifFailed { [e] … }'"). Carrying a failure out would need the same store-and-leave route as `return`.
+  - The block is an ordinary block function (not inlined), so `do:` is a real send; escape analysis decides as usual whether its environment stays on the stack. The loop variable is read-only, and narrowed variables that can be assigned stop being narrowed inside the body.
 - `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
 
 ## Blocks (phase 3, escaping in phase 8)
@@ -1532,7 +1552,7 @@ class Gauge implements Meter {
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
-- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, and `invalid pointer (null or misaligned)` (`asPointer`).
+- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), and `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements).
 
 ### Proven ranges (P12-24)
 A check that can't fail is left out. `sema::integerRange(node, model)` (`src/semantic/ranges.h`, no LLVM) gives the values an integer expression can have, and code generation consults it. What it knows:
