@@ -1,0 +1,161 @@
+# expect-exit: 0
+# `for x in obj` over a class's `do:` whose block answers bool (design §5.5, D19):
+# break, continue and return work as in any loop.
+program forInDo, 0.1.0
+{
+    class Bag {
+        private { items: array of: int32; }
+        msg add: (v: int32) { items add: v; }
+        msg do: (f: { int32 -> bool }) {
+            for v in items {
+                if (f value: v) not {
+                    return;
+                }
+            }
+        }
+    }
+
+    class Names {
+        private { items: array of: string; }
+        msg add: (s: string) { items add: s; }
+        msg do: (f: { string -> bool }) {
+            for s in items {
+                if (f value: s) not {
+                    return;
+                }
+            }
+        }
+    }
+
+    # A recursive structure: the walk stops as soon as the block says so.
+    class Chain {
+        public {
+            value: int32 := 0;
+            next: Chain?;
+        }
+        msg do: (f: { int32 -> bool }) {
+            if (f value: value) not {
+                return;
+            }
+            rest := next;
+            if rest <> nil {
+                rest do: f;
+            }
+        }
+    }
+
+    msg firstOver: (limit: int32) within: (bag: Bag) -> int32 {
+        for v in bag {
+            if v > limit {
+                return v;
+            }
+        }
+        return -1;
+    }
+
+    msg longest: (names: Names) -> string {
+        best := "";
+        for s in names {
+            if s bytes count > best bytes count {
+                best := s;
+            }
+        }
+        return best;
+    }
+
+    msg named: (wanted: string) within: (names: Names) -> string {
+        for s in names {
+            if s = wanted {
+                return "found \(s)";
+            }
+        }
+        return "none";
+    }
+
+    # A return from an inner for-do loop leaves through the outer one too.
+    msg pairOver: (limit: int32) within: (bag: Bag) -> int32 {
+        for a in bag {
+            for b in bag {
+                if a + b > limit {
+                    return a * 100 + b;
+                }
+            }
+        }
+        return 0;
+    }
+
+    msg countUntilBreak: (bag: Bag) {
+        n := 0;
+        for v in bag {
+            if v = 3 {
+                break;
+            }
+            n := n + 1;
+        }
+        check that: n = 2;
+    }
+
+    msg main -> int32 {
+        bag: Bag;
+        for v in [1, 2, 3, 4, 5] {
+            bag add: v;
+        }
+
+        sum := 0;
+        for v in bag {
+            sum := sum + v;
+        }
+        check that: sum = 15;
+
+        odd := 0;
+        for v in bag {
+            if v % 2 = 0 {
+                continue;
+            }
+            odd := odd + v;
+        }
+        check that: odd = 9;
+
+        self countUntilBreak: bag;
+        check that: (self firstOver: 3 within: bag) = 4;
+        check that: (self firstOver: 9 within: bag) = -1;
+        check that: (self pairOver: 8 within: bag) = 405;
+
+        names: Names;
+        names add: "ann";
+        names add: "beatrice";
+        names add: "cy";
+        check that: (self longest: names) = "beatrice";
+        check that: (self named: "cy" within: names) = "found cy";
+        check that: (self named: "zed" within: names) = "none";
+
+        c3: Chain;
+        c3 value := 3;
+        c2: Chain;
+        c2 value := 2;
+        c2 next := c3;
+        c1: Chain;
+        c1 value := 1;
+        c1 next := c2;
+        seen := 0;
+        for n: int32 in c1 {
+            seen := seen * 10 + n;
+            if n = 2 {
+                break;
+            }
+        }
+        check that: seen = 12;
+
+        # Inside a block, a return leaves the block.
+        find := { [limit: int32]
+            for v in bag {
+                if v > limit {
+                    return v;
+                }
+            }
+            return 0;
+        };
+        check that: (find value: 2) = 3;
+        return 0;
+    }
+}
