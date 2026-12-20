@@ -19,7 +19,22 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 | `x64-debug` | Debug | `D:/code/LLVM-23.1.2_debug` |
 | `x64-release` | RelWithDebInfo | `D:/code/LLVM-23.1.2` |
 
-To use a different LLVM location, override `BOB_LLVM_ROOT` in a `CMakeUserPresets.json` (git-ignored), or pass `-DBOB_LLVM_ROOT=...`.
+### LLVM in a different place on this machine
+Set an environment variable to the LLVM root (the folder that holds `lib/cmake/llvm`). It wins over the preset's path, so the presets can stay shared between machines:
+
+| Variable | Used by |
+|---|---|
+| `BOB_LLVM_DEBUG_ROOT` | Debug builds (`x64-debug`) |
+| `BOB_LLVM_ROOT` | every other build type (`x64-release`) |
+
+For example `setx BOB_LLVM_DEBUG_ROOT C:\code\LLVM-23.1.2_debug`, then open a new prompt and configure again. When no LLVM is found at the root, configuration stops and names the variable to set. `-DBOB_LLVM_ROOT=...` on the command line also works, but the environment variable overrides it.
+
+### LLVM and the MSVC version
+LLVM must be built by the same MSVC version that builds bob. Visual Studio updates the compiler on its own, and an update can change how C++ classes are laid out: after the update from MSVC 14.51 to 14.52, an LLVM built by 14.51 crashed `bobc` on every program, inside LLVM (`BasicBlock::getParent` while naming an instruction).
+
+To catch this, configuring bob builds and runs `cmake/llvmAbiCheck.cpp` against the LLVM libraries (`cmake/checkLlvmAbi.cmake`). It creates a function, adds a named instruction and reads its parent block back. If that fails, configuration stops; rebuild LLVM with the current Visual Studio and configure again. The check runs again only when the LLVM root, the compiler version or the build type changes. `-DBOB_CHECK_LLVM_ABI=OFF` skips it.
+
+To see which compiler built an LLVM, look at the `CMAKE_CXX_COMPILER` path (it names the MSVC version, e.g. `MSVC/14.51.36231`) in `CMakeFiles/<cmake version>/CMakeCXXCompiler.cmake` in the LLVM build folder, and compare it with `cl` in a developer prompt.
 
 ## Command line
 From a VS developer prompt (`vcvars64.bat`):
