@@ -172,6 +172,13 @@ private:
     void emitGroup(const Node* group);
     void emitIf(const IfStmt* statement);
     void emitFor(const ForStmt* statement);
+    // `for x in obj` through obj's `do:` (design §5.5, D19), and the body's block function.
+    void emitForDo(const sema::ForDoInfo* forDo);
+    void emitForDoBody(const sema::BlockInfo* info);
+    // Leaves the current function with `owned` (or nothing): a plain return, or, in a
+    // for-do body, through its result variable and a `false` answer.
+    void emitLeave(llvm::Value* owned);
+    const sema::ForDoInfo* forDoBlock_ = nullptr;
     void emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& body);
     void emitCase(const CaseStmt* statement);
     void store(const sema::LocalInfo* local, llvm::Value* value);

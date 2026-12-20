@@ -1,6 +1,8 @@
 # bob — proposals: classes, inheritance, fields, the core types, and future features
 
-Status: proposals from a design discussion on 2026-12-09. Written against `main` at `1ac0fe8`, with code references re-checked against `f02dcf8` ("bob phase 13 part 5-6 done"). Code was read, not built or run. Each phase should start by re-checking its references and the "likely bug" findings with a test.
+Status: proposals from a design discussion on 2026-12-09, reviewed against `main` at `5d86b46` (2026-12-19). Code was read, not built or run. Each phase should start by re-checking its references and the "likely bug" findings with a test.
+
+**Phase numbers live in `roadmap.md`.** This document no longer has its own phase plan; the status table names the roadmap task that builds each item. Built so far: 1.4 (first half) and 1.6 in phase 14, 2.6 in phase 15, 1.5 in phase 18. Code examples use the phase 19 syntax (`label: (name: Type)`, `unsafe`, `ifFailed { }`).
 
 Conventions:
 - **Decided (user)** marks the user's calls. Copy them into `design.md` as `[Decided]` when the phase that builds them starts.
@@ -13,41 +15,38 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 
 | § | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Keep closed by default; plan `@[open]` (recommended, for discussion) |
-| 1.2 | `@[override]` mandatory | Recommended |
-| 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight |
-| 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove |
-| 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** implement; named `destroy` (2026-12-11). **Built in phase 18** (2026-12-11) |
-| 1.6 | Two protocols with the same default | Likely bug, fix |
-| 1.7–1.11 | `super` to protocol defaults, overrides during `init`, abstract messages, covariant results, interface diffing | Open |
+| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
+| 1.2 | `@[override]` mandatory | Recommended. Spelling is D14 (attribute recommended). **P24-02** |
+| 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. Still not built (`analyzer.cpp:1201`). **P24-01** |
+| 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove. `sema.unknownAttribute` **built in P14-08**, so `@[final]` is rejected today; build-or-drop is D12, **P27-03** |
+| 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** named `destroy`. **Built in phase 18** (2026-12-11), with scope-exit release and `defer` |
+| 1.6 | Two protocols with the same default | **Fixed in P14-08** (`sema.conflictingDefaults`) |
+| 1.7, 1.8, 1.10 | `super` to protocol defaults, overrides during `init`, covariant results | Open; not scheduled |
+| 1.9 | Abstract messages in a concrete class | Recommended. **P27-03** |
+| 1.11 | Interface diffing for built importers | Recommended: build it **in P28-03**, which allows new DLL versions to add overrides |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
-| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user)** |
-| 2.3 | Private messages follow the same rule | Recommended |
-| 2.4 | Read-only public fields | Open |
-| 2.5 | Accessor shadowed by a subclass message | Likely bug, fix |
-| 2.6 | Keyword setter `p count: 5` | **Decided (user):** remove, as soon as possible. Use `p count := 5` |
+| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** Still not built (`canAccessField`, `analyzer.cpp:1195`). **P27-01** |
+| 2.3 | Private messages follow the same rule | Recommended. **P27-01** |
+| 2.4 | Read-only public fields | Open: D12. **P27-02** |
+| 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
+| 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
 | 2.7 | `+=` family | **Decided (user):** none |
-| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)** |
-| 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast |
-| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user)** |
-| 6.1–6.5 | Capabilities, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; backlog |
-| 6.6 | Signed, verifiable bob modules | **Wanted (user)**; backlog, reproducible builds first |
+| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **P25-01** |
+| 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast. **P25-02** |
+| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user).** `@[mutating]` and `incr`/`decr`: **P23**. The core: **P29** |
+| 6.1–6.5 | Capabilities, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; backlog. `--explain-effects` (part of 6.4) built in phase 16 |
+| 6.6 | Signed, verifiable bob modules | **Wanted (user)**; backlog, reproducible builds first (`/Brepro` still not passed) |
 | 6.7 | Live editing | **Not planned.** Only acceptable with no executable produced |
 
-## Phase plan (proposed; renumber to fit the tracker)
-
-| Phase | Contents | Sections | Size | Depends on |
-|---|---|---|---|---|
-| 14 | Setters: `p count := v`, setter declarations (`msg count := v:T`), `sema.setterSyntax` with a fix-it, pointer `contents :=`. **Fix:** two protocols with the same default | 2.6, 1.6 | medium | — |
-| 15 | `destroy`, with the copy rule (`sema.noCopy`); `File`'s close moves into its `destroy` | 1.5 | medium | — |
-| 16 | `@[mutating]` messages on value types, with write-back through accessor sends; prove it with `incr`/`decr` in an extension | Part 4 (mutating messages) | medium | 14 |
-| 17 | Class-side inheritance (rule 1.3a), mandatory `@[override]`, generated accessors and setters as overridable messages | 1.3, 1.2, 2.5 | medium-large | 14 |
-| 18 | `supports:` with narrowing, for protocols and classes; `case` over classes with binding and completeness checks, alongside `checkPayloadEnumCase`; rewrite `errorHandling.bob`'s `code` tags | 3, 3.1 | medium | — (Phase 13 is built) |
-| 19 | `core.scalar`: `@[intrinsic:]`, the compiler-loaded core with caching, integers first | Part 4 (the core) | large | 16 |
-| 20 | Privacy rules, read-only fields, `@[final]` or its removal plus `sema.unknownAttribute`, abstract messages | 2.2, 2.3, 2.4, 1.4, 1.9 | medium | 17 |
-| later | 1.7, 1.8, 1.10, 1.11, `@[open]`, composition sugar; Part 6 backlog, starting with 6.4 (explanations) and 6.6 item 1 (reproducible builds), then 6.1 with the rest of 6.6 | | | |
-
-Each phase follows the usual pattern: sema and codegen changes, `.bobi` round trip, run programs plus semantic tests for each new diagnostic, leak-free at `-O0` and `-O2`, and docs (`semantics.md`, `bob.md`) updated.
+## Interactions with decisions taken since (review of 2026-12-19)
+The roadmap's decisions D1–D16 were taken after this document was written. These affect it:
+1. **D8.2 (`ifFailed { }`):** a colon means a message part, and a bare word before `{` means a language form. So the explicit dynamic send in Part 3 is `a bark ifNotSupported { … }`, not `ifNotSupported:`.
+2. **D4 (every block is a function; a block answers a value only through `return`):** `ifSupports:do:` is dropped from Part 3. `if a supports: Barker { a bark; }` narrows already, so one form is enough. In a class `case` (3.1), `return` in an arm leaves the message, as in any statement body.
+3. **D16 (a send with no declared result answers its receiver):** P23 must say what a no-result `@[mutating]` message answers. Recommended: the receiver's updated value, so `x := i incr` gives the new value. Alternatively, add `@[mutating]` to D16's exceptions next to `init` and `destroy`. Decide before P23.
+4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. Build it in P28-03.
+5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03.
+6. **Phase 16 built `@[noalloc]`.** Core messages (Part 4) can carry it now, and `--explain-effects` (6.4) exists.
+7. **Phase 18 built more than 1.5 proposed:** every local is released and every stack object destroyed at scope exit, and `defer { }` / `defer ifFailed { }` exist.
 
 ## How Phase 13 settled the overlaps
 Phase 13 built tagged unions as **enums with payloads** (proposals.md §3, decided with the user 2026-12-09).
@@ -56,7 +55,7 @@ Phase 13 built tagged unions as **enums with payloads** (proposals.md §3, decid
 3. **`is:` is the member test:** `t is: Token open` and `t is: Token number` give `bool`; the argument must be a bare member. Keep `is:` for enum members only, and `supports:` (Part 3) for type and protocol questions. Don't extend `is:` to classes.
 4. **`case` binding:** built for payload enums only (`checkPayloadEnumCase` and `bindCasePayload` in `analyzerTypes.cpp`); `sema.invalidCaseBinding` stays for every other subject. A class `case` (3.1) is a sibling: a `checkClassCase` that resolves labels as classes, checks completeness over the closed hierarchy, and narrows the bound parameter to the label's class. It can reuse the multi-label rule (every label must give the same bound type).
 
-**Related to 3.1 (errors).** Payload enums aren't error types yet (semantics.md: "Not yet: payload enums aren't error types"). Once they are, many error families can be a payload enum (`enum NetError { timeout: Duration; refused; }`) matched with the `case` binding that already exists, with no class test needed. Class `case` (3.1) is still needed for errors that are objects, for equality, and for class hierarchies such as syntax trees. Decide which idiom the guide recommends for errors.
+**Related to 3.1 (errors).** Payload enums aren't error types yet; that's **P20-01** (D9). Once they are, many error families can be a payload enum (`enum NetError { timeout: Duration; refused; }`) matched with the `case` binding that already exists, with no class test needed. Class `case` (3.1) is still needed for errors that are objects, for equality, and for class hierarchies such as syntax trees. The guide's idiom for errors is **P20-04** (see interaction 5 above).
 
 ---
 
@@ -83,7 +82,7 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 3. run every `init`, superclass first.
 
 ## 1.1 Subclassing across modules
-**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:645`). There's no `@[open]`, and protocols are the extension point between modules.
+**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:690`). There's no `@[open]`, and protocols are the extension point between modules.
 
 **What the closed hierarchy buys:**
 - direct calls and module-private vtable layout;
@@ -108,6 +107,8 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 - class-side messages in protocols;
 - a `--test-of=module` build that gives tests same-module rights.
 
+**Roadmap:** P28 builds `@[open]` (shape in D15) and these composition helpers (P28-04). Protocol requirements satisfied by public fields were built in phase 15.
+
 ## 1.2 `@[override]`: mandatory (recommended)
 Require it whenever a selector already exists in a supertype: an instance message, a protocol message (required or default), an inherited class-side message, or a generated accessor or setter (2.5, 2.6). A marker with nothing to override is an error.
 
@@ -116,10 +117,12 @@ Why:
 - adding a base message silently overrides any matching subclass message;
 - an override inherits contracts, its failure family and its async-ness, so readers need to see it.
 
-Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `copy`. Spell it `override msg` if common attributes become keywords. A fix-it migrates existing code.
+Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `copy`. A fix-it migrates existing code.
+
+**Spelling (D14).** The roadmap recommends the attribute, `@[override] msg`. Phase 19 made `unsafe` a contextual keyword (`unsafe msg`, D5), which is precedent for `override msg`. Either works; decide in D14.
 
 ## 1.3 Class-side inheritance (decided: implement)
-**Today.** `checkClassSideSend` (`analyzer.cpp:1059`) looks only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
+**Today (still true at `5d86b46`).** `checkClassSideSend` (`analyzer.cpp:1201`) looks only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
 
 **Proposal:**
 - lookup walks the superclass chain;
@@ -133,52 +136,33 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 **Later:** class-side messages in protocols, and polymorphic class values (Delphi's `class of T`), which would need a class-side vtable.
 
 ## 1.4 `@[final]` (decided: implement sensibly or remove)
-design.md lists it, but no code reads it. Unknown attributes also seem to be accepted silently.
-- **Implement:** subclassing a final class is `sema.finalClass`, and overriding a final message is `sema.finalMessage`. About 20 lines, written into interfaces. It matters most if `@[open]` arrives.
-- **Or remove** it from design.md, since class-hierarchy analysis already knows which messages are overridden.
-- **Either way,** add `sema.unknownAttribute`.
+**Done (P14-08):** `sema.unknownAttribute` rejects attributes nothing reads, so `@[final]` is an error today. design.md says so.
+
+**Still to decide (D12, P27-03):**
+- **Implement:** subclassing a final class is `sema.finalClass`, and overriding a final message is `sema.finalMessage`. About 20 lines, written into interfaces. It matters most once `@[open]` (P28) exists: a final message in an open class can't be overridden from another module.
+- **Or drop** it from design.md, since class-hierarchy analysis already knows which messages are overridden.
 
 ## 1.5 `destroy` (decided; built in phase 18)
 **Named `destroy` (the user, 2026-12-11).** Proposed as Swift's `deinit`. `deinit` describes the pairing with `init`, not what happens. `release` was rejected because ARC and COM already use it for a count decrement that bob code sends (`target release`). `dispose`, `finalize` and `dealloc` were rejected for their .NET, garbage-collector and memory-freeing connotations. `destroy` says what happens (Delphi's destructor is `Destroy`). The cost is that the unary selector `destroy` is reserved: nothing can send it, so a wrapper around `DestroyWindow` names its message differently (`close`).
 
-**Today.** The generated destroy function (`codeGenerator.cpp`, from line 443) only releases fields, with `File` hard-coded to close its handle. `bobRelease` (`objects.cpp:197`) sets `bobObjectDestroyed`, then calls `isa->destroy`.
-
 ```
 class DmaBuffer {
     private { address: uint64; pages: uint64; }
-    msg destroy { @[unsafe] (Pages free: address count: pages); }
+    msg destroy { unsafe (Pages free: address count: pages); }
 }
 ```
-- **Shape:** no arguments, no result, at most one per class, can't be sent. It is the mirror of `init`.
+
+**As built in phase 18 (P18-01 to P18-05; semantics.md is the spec):**
+- **Shape:** no arguments, no result, at most one per class, can't be sent (`sema.destroyNotSendable`), can't fail out (`sema.entryCantFail`), can't keep `self` (`sema.destroyKeepsSelf`). Not in protocols or in extensions of other types (`sema.invalidDestroy`, `sema.cannotExtend`). Written to interfaces.
 - **Order:** subclass first, then each superclass, then the fields are released.
-- **Not allowed:** in protocols, `@[static]`, `@[async]`, private, or failing out. An `error { }` section must handle every failure.
-- **`self` can't escape** (`sema.destroyKeepsSelf`). This reuses the per-message summary of what a message keeps.
-- **When it runs:**
-  - on the thread that drops the last strong reference;
-  - for a `@[shareable]` object, without a turn;
-  - for stack objects, at scope exit, which gives deterministic scope guards.
-  
-  It doesn't run for cycles, objects alive at exit, or immortal objects, and never in interrupt handlers. Weak references read `nil` during it.
-- **Implementation:**
-  1. sema: `declareDestroy` next to `declareInit`;
-  2. codegen: a chain of user `destroy` messages mirroring `inits` (`codeGenerator.cpp:495`), called in the generated destroy function before the fields are released;
-  3. runtime: `bobRetain`/`bobRelease` do nothing once `bobObjectDestroyed` is set, so a temporary retain of `self` can't destroy it twice. The mask becomes `immortal | destroyed`, at no cost;
-  4. `File`'s special case becomes its own `destroy`.
-- **Copy rule (with `destroy`).** A class whose chain has a `destroy` gets no generated shallow `copy`. Otherwise two copies would free the same resource. It declares its own `copy`, or copying it is `sema.noCopy`.
-- **Tests:**
-  - order through three levels;
-  - stack objects on `return`/`break` paths;
-  - weak references read `nil`;
-  - a send to `self` doesn't double-destroy;
-  - `sema.destroyKeepsSelf`;
-  - a DLL class;
-  - a `@[shareable]` class;
-  - the copy rule.
+- **Runtime:** `bobRetain`/`bobRelease` ignore a destroyed object, so a `destroy` that touches `self` can't revive it or destroy it twice.
+- **Copy rule:** a class whose chain has a `destroy` gets no generated `copy` (`sema.noCopy`). Copying one through a base class traps (`bobDestroyCopyTrap`).
+- **Beyond the proposal:** every local is released, and every stack object destroyed, when its scope ends, by any exit. `defer { }` and `defer ifFailed { [e] }` run on scope exit (D3).
+- **Deviation:** `File`'s close stays its built-in destroy, because `File` is synthesized by the compiler rather than written in bob. It can move into a bob `destroy` once the core (Part 4) defines `File` in bob.
+- **Tests:** `run/destroy.bob`, `run/deferCleanup.bob`, `run/scopeExit.bob`, `run/trapDestroyCopy.bob`, `Semantic.Destroy`, `Semantic.Defer`, and `Modules.DestroyCrossModules` (a static module and a bob DLL).
 
-## 1.6 Two protocols with the same default (likely bug)
-`completeClass` adopts the first default it meets for a selector. The order is the reverse of the `implements` list, because the loop pops from the back. A second protocol's default with a *different signature* is never compared. `emitConformances` (`codeGenerator.cpp:276`) then fills its witness slot with `info->lookup(selector)`, which is the other protocol's function, with the wrong types.
-
-**Fix:** compare every protocol's declaration against what the class ends up with, and require the class to define a message whose adopted defaults clash (Java's rule).
+## 1.6 Two protocols with the same default (fixed in P14-08)
+`completeClass` used to adopt the first default it met, and never compared a second protocol's default with a different signature. The witness slot then pointed at a function with the wrong types. Now a class that gets one selector's default from two unrelated protocols is `sema.conflictingDefaults`, and must define the message itself to choose (Java's rule).
 
 ## 1.7 Extending a protocol default
 `super` reaches only the superclass, so an override can't call the protocol default it replaces. Proposal: `super(Shape) describe` (Java has `P.super.m()`).
@@ -193,15 +177,15 @@ A bodiless message (or `@[abstract]`) in a class makes it non-constructible. The
 Overrides must match exactly. Low priority; a `-> Self` result type covers the common case.
 
 ## 1.11 Hierarchy changes and built importers
-Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users.
+Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users. **Build it in P28-03**, where new DLL versions become allowed to add overrides (interaction 4).
 
 ---
 
 # Part 2: Fields, accessors and setters
 
 **Today:**
-- From outside a class, a public field is reached through generated accessors, which compile to plain loads and stores. `p.x` from outside is `sema.privateField` (`analyzer.cpp:3044`). A public field is writable from outside, except on `@[shareable]` objects.
-- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1053`). So `Dog` code can read `cat.name` when `name` is private in `Animal`.
+- From outside a class, a public field is reached through generated accessors, which compile to plain loads and stores. `p.x` from outside is `sema.privateField` (`analyzer.cpp:3311`). Outside code writes a public field with its setter, `p x := 5` (phase 15), except on `@[shareable]` objects.
+- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1195`). So `Dog` code can read `cat.name` when `name` is private in `Animal`. Still true at `5d86b46`; P27-01 changes it.
 - Private messages can be sent only to `self` or `super`.
 
 ## 2.1 Outside code goes through messages (recommended: keep)
@@ -220,31 +204,31 @@ A private message can be sent to any instance of the declaring class from that c
 Today "public" includes a public setter. Options: a `readable { }` section that generates only the getter, or `@[readonly]` in `public { }`.
 
 ## 2.5 An accessor shadowed by a message (likely bug)
-Sends look up messages before fields (`checkInstanceSend` in `analyzer.cpp`, around lines 1130–1160). With a public field `name` in `Animal` and `msg name` in `Dog`, a `Dog` held as an `Animal` answers from the field, but held as a `Dog` it answers from the message.
+Sends look up messages before fields (`checkInstanceSend`, `analyzer.cpp:1250`). A test added in P14-08 pins the current behaviour; P24-03 fixes it. With a public field `name` in `Animal` and `msg name` in `Dog`, a `Dog` held as an `Animal` answers from the field, but held as a `Dog` it answers from the message.
 
 **Fix:** generated accessors (and setters, 2.6) become real messages in the override model. They're overridable with `@[override]`, and still a plain load or store where nothing overrides them. A class replacing its *own* generated accessor stays allowed (a custom getter over a backing field).
 
-## 2.6 Setters: `p count := 5` (decided, immediately)
+## 2.6 Setters: `p count := 5` (built in phase 15)
 **The keyword setter `p count: 5` goes.** It looks like any keyword message and like a constructor keyword, and `p count: p count + 1` reads as two unrelated sends.
 ```
 p count := 5;
 p count := p count + 1;
 ```
-- **Grammar:** an assignment target may also be a unary send. `parseExpressionStatement` (`parser.cpp:1032`) accepts only identifiers and field accesses today (`parse.invalidAssignmentTarget`).
+- **Grammar:** an assignment target may also be a unary send (P15-01; grammar.md).
 - **Meaning:** `r sel := v` sends `r` its setter for `sel`, with `r` evaluated once. It's still a message, under the normal lookup, visibility, override and `@[shareable]` rules.
 - **Setters have their own selector,** `count:=`, so they never collide with an ordinary `count:` message. Reflection lists `count:=`.
 - **Generated** for public fields; none for read-only fields (2.4).
 - **Custom setters** are declared the way they're used:
   ```
-  msg count := n:int64 {
+  msg count := (n: int64) {
       check that: n >= 0;
       count := n;
   }
   ```
   One parameter, no result. It replaces the generated setter. A setter with no field behind it is a computed property.
-- **Protocols** can require setters (`msg frame := r:Rect;`), and a public field satisfies them.
-- **Pointers:** `p contents: v` becomes `p contents := v`. `@[atomic]` operations (`add:`, `compare:swap:`) stay messages.
-- **Migration:** `p count: 5` becomes `sema.setterSyntax` with a fix-it.
+- **Protocols** can require setters (`msg frame := (r: Rect);`), and a public field of exactly that type satisfies them (semantics.md lists the conditions).
+- **Pointers and ports:** `p contents := v`. `@[atomic]` operations (`add:`, `compare:swap:`) stay messages.
+- **Migration:** `p count: 5` is `sema.setterSyntax` with a fix-it; `bobc --fix` migrated the repository.
 - **Inside the class** nothing changes: `count := 5` and `other.count := 5` are field stores.
 
 ## 2.7 No `+=` family (decided)
@@ -254,7 +238,7 @@ p count := p count + 1;
 
 # Part 3: Sends the static type doesn't declare
 
-**Today.** `a bark` with `a: Animal` is `sema.unknownMessage` (`analyzer.cpp:3280`). The dynamic path (`bob_msgSend`, then the `doesNotUnderstand` trap, `objects.cpp:290`) is reachable only through `perform:`, which needs a `Reflector` and the `invoke` reflection level.
+**Today.** `a bark` with `a: Animal` is `sema.unknownMessage` (`analyzer.cpp:3525`). The dynamic path (`bob_msgSend`, then the `doesNotUnderstand` trap, `objects.cpp:290`) is reachable only through `perform:`, which needs a `Reflector` and the `invoke` reflection level.
 
 Much depends on knowing the implementations at compile time:
 - escape summaries, failure inference and inherited contracts;
@@ -265,10 +249,10 @@ Much depends on knowing the implementations at compile time:
 - **Polymorphism first.** Most type questions go away when the message is put on the base class or a protocol.
 - **`supports:` (recommended; name decided by the user).** A runtime protocol test with flow narrowing:
   ```
-  if a supports: Barker { a bark; }      # or: a ifSupports: Barker do: { [b] b bark }
+  if a supports: Barker { a bark; }
   ```
-  It asks about messages, not classes. After the test the send is checked statically and goes through the itable. It uses the conformance lookup the runtime already has, needs no reflection level, and can't fail at the send. The multi-way form is `case a of { Barker: … }`, which takes protocols and classes (3.1).
-- **Explicit dynamic send (only if needed).** `a bark ifNotSupported: { … }` compiled to `bob_msgSend`, for plugins or scripting. Its cost: method tables in the image, and less precise analysis where it's used.
+  There's no block form (`ifSupports:do:`): under D4 the `if` form is enough (interaction 2). It asks about messages, not classes. After the test the send is checked statically and goes through the itable. It uses the conformance lookup the runtime already has, needs no reflection level, and can't fail at the send. The multi-way form is `case a of { Barker: … }`, which takes protocols and classes (3.1).
+- **Explicit dynamic send (only if needed).** `a bark ifNotSupported { … }` (no colon: a language form, by the D8.2 rule) compiled to `bob_msgSend`, for plugins or scripting. Its cost: method tables in the image, and less precise analysis where it's used.
 - **Implicit Smalltalk-style fallback: rejected (user).** Typos would become runtime traps that collect in rarely run code, as the user has seen with Python at work.
 
 ## 3.1 Testing for a concrete class (recommended)
@@ -278,7 +262,7 @@ Much depends on knowing the implementations at compile time:
 
 **Why it's needed:**
 - **Errors.** Two error classes fail as their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`, semantics.md "Failures"). A handler receives `e: NetworkError` and can't ask which one it got. `tests/programs/run/errorHandling.bob` works around this with a `code` field on the base class that handlers read (`e code`), which is a hand-rolled class tag. A subclass's own data (say, `retryAfter` on `TimeoutError`) is unreachable from the handler.
-- **Equality and comparison.** `msg = other:Shape` must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
+- **Equality and comparison.** `msg = (other: Shape)` must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
 - **Data-shaped hierarchies.** Syntax trees, messages and commands are processed "for each kind, do this". Putting every operation on the classes scatters it across the hierarchy.
 
 Routing these through one protocol per class would only simulate a class test, with more ceremony.
@@ -299,7 +283,8 @@ Routing these through one protocol per class would only simulate a class test, w
 - **The single test is `supports:` with a class as well as a protocol:** `if other supports: Point { … }`, with flow narrowing as for protocols. It's one question, "does it support this type's messages?", whether the type named is a protocol or a class.
 - **No unchecked downcast** (C++ `static_cast`). Every class test narrows inside a branch where it's known to hold.
 - **Reflection-free.** Kind tests walk the `isa` chain, so they don't need a reflection level. This differs from today's `Class isKindOf:`, which needs `identity`.
-- **Error classes can drop their hand-made `code` tags** once this exists. Update `errorHandling.bob` to show the idiom.
+- **Error classes can drop their hand-made `code` tags** once this exists. Update `errorHandling.bob` to show the idiom (P25-03).
+- **Under D4,** `return` in an arm leaves the message, as in every statement body. If `case` becomes an expression (D17), its arms need the value rule that D17 settles.
 
 ---
 
@@ -324,7 +309,7 @@ Nim is the closest precedent: its `system` module declares `+` on `int` with the
 - **Literal typing** (`5`, `2.5`, `'c'`, `"s"`) and context typing.
 - **`bool` for conditions.**
 - **Statements:** `:=` on variables and fields, `return`, `fail`, blocks, control forms.
-- **The analyses:** ARC, escape, overflow modes, subrange checks, noalloc and interrupt checks, `@[shareable]`. Core messages describe themselves to the analyses through attributes (`@[intrinsic:]`, `@[inline]`, `@[mutating]`, later `@[pure]`/`@[noalloc]`).
+- **The analyses:** ARC, escape, overflow modes, subrange checks, noalloc and interrupt checks, `@[shareable]`. Core messages describe themselves to the analyses through attributes (`@[intrinsic:]`, `@[inline]`, `@[mutating]`, and `@[noalloc]`, built in phase 16; `@[pure]` later). The scalar core is allocation-free, so its messages are `@[noalloc]` and `--explain-effects` reports them.
 
 Every *message* a primitive understands comes from the core.
 
@@ -340,7 +325,7 @@ Mutating messages are written with it (`self := self + 1`), so making it a messa
 ```
 extends int64 {
     @[mutating] msg incr { self := self + 1; }
-    @[mutating] msg incr: n:int64 { self := self + n; }
+    @[mutating] msg incr: (n: int64) { self := self + n; }
 }
 
 i incr;
@@ -353,13 +338,14 @@ p count incr: 5;
   - on `@[atomic]` fields, `incr` maps to the atomic add;
   - from outside a `@[shareable]` object it's refused (two turns);
   - enums and subranges check their bounds, as `succ` does.
+- **What a no-result mutating message answers (D16).** D16 says a send with no declared result answers its receiver. Recommended for P23: a `@[mutating]` message answers the receiver's **updated value**, so `x := i incr` gives the new value. The alternative is to add `@[mutating]` to D16's exceptions (`init`, `destroy`, C and interrupt messages). Decide before P23.
 - **`incr`/`decr` are ordinary messages,** not keywords or contextual words, and users can declare their own. With an amount, the syntax is `x incr: 5`, because a unary message can't take an argument.
 
 ## The core
 ```
 extends int64 {
-    @[intrinsic: "add"]  msg + other:int64 -> int64;
-    @[intrinsic: "sub"]  msg - other:int64 -> int64;
+    @[intrinsic: "add"]  msg + (other: int64) -> int64;
+    @[intrinsic: "sub"]  msg - (other: int64) -> int64;
     @[inline] msg succ -> int64 { return self + 1; }
     @[mutating, inline] msg incr { self := self + 1; }
     …
@@ -480,7 +466,7 @@ A failing run can then be replayed exactly, as often as needed, under a debugger
 
 It's available on the command line and on hover in an editor.
 
-**Builds on:** `--explain-dispatch`, the planned `--explain-effects` (proposals.md), and the query API (`src/semantic/query.h`, with the `bob` Python module).
+**Builds on:** `--explain-dispatch`, `--explain-effects` (built in phase 16, with `allocationReason` chains `a → b what`), and the query API (`src/semantic/query.h`, with the `bob` Python module).
 
 **Prior art:** Rust's borrow-checker explanations, Swift's optimization remarks, Clang's `-Rpass`.
 
@@ -523,7 +509,7 @@ It uses no run-time representation: values are plain numbers.
 
 **Design:**
 1. **Reproducible builds.** The same sources and the same `bobc` must produce a byte-identical file, so anyone can rebuild a published binary and check it. That answers "what is this?", which is often worth more than "who signed it?".
-   - Today: `linker.cpp` doesn't pass `/Brepro`, so lld-link probably stamps the link time into the PE header. Debug information and diagnostics may also embed absolute paths.
+   - Today (still true at `5d86b46`): `linker.cpp` doesn't pass `/Brepro`, so lld-link probably stamps the link time into the PE header. Diagnostics may embed absolute paths. `bobc` emits no debug information yet (no PDB), so there's nothing there to normalise; when CodeView arrives (the debugging proposal), its paths and the PDB GUID must be deterministic too.
    - Needed: `/Brepro` (or a fixed timestamp), path normalisation, and a deterministic order for anything collected in hash tables (class registries, export lists).
    - Test: build twice, in different directories, and compare the bytes.
 2. **A provenance manifest in every image** (a `.bobprov` section, and in the `.bobi`):

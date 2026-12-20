@@ -2561,6 +2561,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
         }
         return;
     }
+    noteForDoReturn(!statement->values.empty());
     if (context_.returnsFromBlock) {
         checkBlockReturn(statement);
         return;
@@ -2684,6 +2685,11 @@ void Analyzer::checkFor(const ForStmt* statement)
     }
     else if (interval == nullptr || interval->selector != "to:") {
         elementType = checkCollectionIterable(statement);
+        if (elementType == nullptr) {
+            checkForDo(statement, forDoSubject_, declared);
+            popScope();
+            return;
+        }
         if (declared != nullptr && elementType != types_.error() && requireAssignable(statement->iterable, elementType, declared, "iterate")) {
             elementType = declared;
         }
@@ -2738,6 +2744,148 @@ void Analyzer::checkFor(const ForStmt* statement)
     checkGroup(statement->body);
     --context_.loopDepth;
     popScope();
+}
+
+// `for x in obj` where obj's class has a `do:` (design §5.5, D19): checked as the send
+// `subject do: { [x] body }`, whose block answers true to carry on. The body keeps the
+// meaning of a loop body (`return` leaves the enclosing function, `break`, `continue`);
+// codegen routes those through the hidden state and result variables.
+void Analyzer::checkForDo(const ForStmt* statement, const Type* subjectType, const Type* declared)
+{
+    if (!statement->pattern.empty()) {
+        error(statement->pattern.front(), "sema.notIterable", "a 'for' over a 'do:' binds one name; destructure the element inside the body");
+        return;
+    }
+    ast::AstArena& arena = model_.syntheticNodes;
+    SourceRange at = statement->iterable->range;
+    auto info = std::make_unique<ForDoInfo>();
+    ForDoInfo* forDo = info.get();
+    model_.forDoInfos.push_back(std::move(info));
+    forDo->loop = statement;
+    forDo->declared = declared;
+
+    auto send = arena.make<KeywordSend>(at);
+    std::string suffix = std::to_string(statement->id);
+    forDo->subject = declareLocal(" for.subject" + suffix, subjectType, send, at);
+    forDo->state = declareLocal(" for.state" + suffix, types_.integer(32, true), send, at);
+    // What a `return` in the body gives: the enclosing function's result, which an
+    // inferred block only knows once it's checked.
+    const Type* result = types_.voidType();
+    bool pendingResult = context_.returnsFromBlock && context_.blockResult == nullptr && context_.forDoResults != nullptr;
+    if (context_.returnsFromBlock && context_.blockResult != nullptr) {
+        result = context_.blockResult;
+    }
+    else if (!context_.returnsFromBlock && context_.message != nullptr && context_.message->returnType != nullptr) {
+        result = context_.message->returnType;
+    }
+    forDo->result = declareLocal(" for.result" + suffix, result, send, at);
+    if (pendingResult) {
+        context_.forDoResults->push_back(forDo->result);
+    }
+
+    auto receiver = arena.make<Identifier>(at);
+    receiver->name = forDo->subject->name;
+    receiver->parent = send;
+    auto param = arena.make<BlockParam>(statement->variableRange);
+    param->name = statement->variable;
+    auto literal = arena.make<BlockLiteral>(statement->body->range);
+    literal->params.push_back(param);
+    literal->statements = static_cast<const StatementGroup*>(statement->body)->statements;
+    param->parent = literal;
+    literal->parent = send;
+    send->receiver = receiver;
+    send->selector = "do:";
+    send->partRanges.push_back(at);
+    send->arguments.push_back(literal);
+    send->parent = const_cast<ForStmt*>(statement);
+    forDo->send = send;
+    forDo->body = literal;
+    const_cast<ForStmt*>(statement)->lowered = send;
+    model_.forDoLoops[statement->id] = forDo;
+
+    forDoLiterals_[literal] = forDo;
+    ++context_.loopDepth;
+    check(send, nullptr);
+    --context_.loopDepth;
+    forDoLiterals_.erase(literal);
+    if (forDo->block == nullptr) {
+        // The send didn't reach the block (an error was reported); keep codegen away from it.
+        model_.forDoLoops.erase(statement->id);
+        const_cast<ForStmt*>(statement)->lowered = nullptr;
+    }
+}
+
+// The block of a for-do loop: one parameter, the loop variable, and the body as statements.
+// It answers bool; the enclosing function's `return` context stays in force.
+const Type* Analyzer::checkForDoBody(const BlockLiteral* block, BlockInfo* info, const Type* expected, ForDoInfo* forDo)
+{
+    const Type* subject = forDo->subject->type;
+    if (expected != nullptr && (expected->params.size() != 1 || expected->result == nullptr ||
+                                canonical(expected->result)->kind != TypeKind::boolType)) {
+        error(forDo->loop->iterable, "sema.notIterable",
+              "'for' runs through the 'do:' of '" + typeName(subject) + "', so that 'do:' must take a block with one parameter that answers "
+                                                                      "'bool' (true carries on, false stops), not '" +
+                  typeName(expected) + "'");
+        info->type = types_.error();
+        return types_.error();
+    }
+    const Type* element = expected != nullptr ? expected->params[0] : nullptr;
+    const Type* declared = forDo->declared;
+    if (declared != nullptr && element != nullptr && declared != element && declared != types_.error()) {
+        error(forDo->loop->variableRange, "sema.typeMismatch",
+              "'" + forDo->loop->variable + "' is declared '" + typeName(declared) + "' but this 'do:' gives '" + typeName(element) + "'");
+    }
+    const Type* type = element != nullptr ? element : declared;
+    if (type == nullptr) {
+        error(forDo->loop->variableRange, "sema.cannotInferBlock",
+              "the type of '" + forDo->loop->variable + "' can't be inferred from this 'do:'; write it: 'for " + forDo->loop->variable + ": T in …'");
+        type = types_.error();
+    }
+    forDo->block = info;
+    model_.forDoBlocks[info] = forDo;
+
+    FunctionContext savedContext = context_;
+    auto savedScopes = scopes_.size();
+    context_.block = info;
+    context_.locals = &info->locals;
+    context_.inDefer = 0;
+    context_.branchStarts.clear();
+    for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
+        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+    }
+    pushScope(&block->statements);
+    auto param = static_cast<const BlockParam*>(block->params[0]);
+    LocalInfo* local = declareLocal(param->name, type, param, param->range);
+    local->isParameter = true;
+    local->readOnly = true;
+    info->params.push_back(local);
+    model_.localRefs[param->id] = local;
+    lookupLocal(forDo->state->name);
+    checkStatements(block->statements);
+    popScope();
+    scopes_.resize(savedScopes);
+    scopeOwners_.resize(savedScopes);
+    context_ = savedContext;
+    closeClosure(block);
+
+    info->type = type == types_.error() ? types_.error() : types_.block({type}, types_.boolType());
+    return info->type;
+}
+
+// A `return` inside for-do loop bodies leaves through each of them in turn; with a value,
+// each one hands it on through its result variable.
+void Analyzer::noteForDoReturn(bool hasValue)
+{
+    for (const BlockInfo* block = context_.block; block != nullptr; block = block->parent) {
+        auto found = model_.forDoBlocks.find(block);
+        if (found == model_.forDoBlocks.end()) {
+            return;
+        }
+        found->second->returns = true;
+        if (hasValue) {
+            lookupLocal(found->second->result->name);
+        }
+    }
 }
 
 void Analyzer::checkCase(const CaseStmt* statement)
@@ -3979,6 +4127,9 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
 {
     BlockInfo* info = newBlockInfo(block, false);
     info->symbolName = context_.message->symbolName + ".block" + std::to_string(++blockCounter_);
+    if (auto forDo = forDoLiterals_.find(block); forDo != forDoLiterals_.end()) {
+        return checkForDoBody(block, info, expected, forDo->second);
+    }
     if (expected != nullptr && expected->params.size() != block->params.size()) {
         error(block, "sema.blockArity",
               "this block takes " + std::to_string(block->params.size()) + " argument(s) but '" + typeName(expected) + "' takes " +
@@ -3991,9 +4142,11 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.block = info;
     context_.locals = &info->locals;
     std::vector<std::pair<const Node*, const Type*>> returns;
+    std::vector<LocalInfo*> forDoResults;
     context_.returnsFromBlock = true;
     context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
     context_.blockReturns = &returns;
+    context_.forDoResults = &forDoResults;
     context_.loopDepth = 0;
     context_.inDefer = 0;
     context_.branchStarts.clear();
@@ -4030,6 +4183,9 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     const Type* result = checkBlockValue(block->statements, expected != nullptr ? expected->result : nullptr, expected != nullptr);
     if (expected == nullptr && !returns.empty() && result != types_.error()) {
         result = inferBlockResult(block, result, returns);
+    }
+    for (LocalInfo* local : forDoResults) {
+        local->type = result == types_.error() ? types_.voidType() : result;
     }
 
     popScope();

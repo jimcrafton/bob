@@ -71,6 +71,8 @@ const char* reasonText(int32_t reason)
         return "a string passed to C contains a NUL";
     case bob::abi::TrapReason::destroyCopy:
         return "copied an object whose class has a 'destroy'";
+    case bob::abi::TrapReason::loopBodyAfterStop:
+        return "a 'do:' ran a for loop's body after the loop stopped";
     }
     return "unknown trap";
 }

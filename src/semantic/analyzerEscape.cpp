@@ -883,6 +883,16 @@ private:
             return;
         case NodeKind::forStmt: {
             auto loop = static_cast<const ForStmt*>(statement);
+            if (auto forDo = model_.forDoLoops.find(loop->id); forDo != model_.forDoLoops.end()) {
+                // Run as `subject do: { [x] body }` (D19): the subject holds the iterable.
+                declare(forDo->second->subject);
+                declare(forDo->second->state);
+                declare(forDo->second->result);
+                walkExpression(loop->iterable, valueEffect(forDo->second->subject));
+                define(forDo->second->subject, loop, loop->iterable, false);
+                walkExpression(forDo->second->send, noEffect());
+                return;
+            }
             walkExpression(loop->iterable, noEffect());
             scope_.loops.push_back(++nextLoop_);
             if (const LocalInfo* local = model_.localOf(loop)) {

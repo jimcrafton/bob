@@ -50,6 +50,8 @@ struct FunctionContext {
     bool returnsFromBlock = false;
     const Type* blockResult = nullptr;
     std::vector<std::pair<const Node*, const Type*>>* blockReturns = nullptr;
+    // While blockResult is inferred: for-do loops' result variables, typed once it's known.
+    std::vector<LocalInfo*>* forDoResults = nullptr;
     // Compile-time code: @[compiletime] messages, expressions and blocks, constants.
     bool compileTime = false;
     // Checking the message's `error { }` section (design §5.6 item 4).
@@ -215,6 +217,9 @@ private:
     const Type* inferBlockResult(const BlockLiteral* block, const Type* lastValue,
                                  const std::vector<std::pair<const Node*, const Type*>>& returns);
     void checkFor(const ForStmt* statement);
+    void checkForDo(const ForStmt* statement, const Type* subjectType, const Type* declared);
+    const Type* checkForDoBody(const BlockLiteral* block, BlockInfo* info, const Type* expected, ForDoInfo* forDo);
+    void noteForDoReturn(bool hasValue);
     void checkCase(const CaseStmt* statement);
     void checkCondition(const Node* condition, const char* statement);
 
@@ -676,6 +681,10 @@ private:
     const Node* firstInvokeUse_ = nullptr;
     std::unordered_map<const MessageInfo*, int> checkState_;
     int blockCounter_ = 0;
+    // The blocks of for-do loops being checked (design §5.5, D19).
+    std::unordered_map<const BlockLiteral*, ForDoInfo*> forDoLiterals_;
+    // Set by checkCollectionIterable when the subject has a `do:` the loop can run through.
+    const Type* forDoSubject_ = nullptr;
     AnalyzeOptions options_;
     // The unit whose declarations are being collected: the compiled one, or an
     // imported module (then `unitModule_` is set).

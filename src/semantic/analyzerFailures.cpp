@@ -84,6 +84,13 @@ bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumula
 void Analyzer::checkFail(const FailStmt* statement)
 {
     MessageInfo* message = context_.message;
+    if (context_.block != nullptr && model_.forDoBlocks.count(context_.block) != 0) {
+        check(statement->value, nullptr);
+        error(statement, "sema.failInBlock",
+              "this 'for' runs its body through the collection's 'do:', so 'fail' can't leave the message from it yet; set a variable and "
+              "'break', then fail after the loop");
+        return;
+    }
     if (context_.block != nullptr || message == nullptr) {
         check(statement->value, nullptr);
         error(statement, "sema.failInBlock",
@@ -283,6 +290,12 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
     std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
     if (context_.inDefer > 0) {
         error(send, "sema.unhandledFailure", sent + ", and a 'defer' body can't leave its scope, so handle it here with 'ifFailed { [e] … }'");
+        return;
+    }
+    if (context_.block != nullptr && model_.forDoBlocks.count(context_.block) != 0) {
+        error(send, "sema.unhandledFailure",
+              sent + ", and this 'for' runs its body through the collection's 'do:', so the failure can't reach the message's 'error' "
+                     "section yet; handle it here with 'ifFailed { [e] … }'");
         return;
     }
     if (context_.block != nullptr || message == nullptr) {

@@ -103,6 +103,8 @@ enum class TrapReason : int32_t {
     nulInCString = 26,     // a string passed to C holds a NUL, which would cut it short there
     // phase 18
     destroyCopy = 27,      // `copy` of a class with a `destroy`, reached through a base class without one
+    // phase 19 (D19)
+    loopBodyAfterStop = 28, // a `do:` behind `for x in obj` ran the body after it answered false, or after the loop ended
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

@@ -335,6 +335,12 @@ std::vector<ChildRef> childrenOf(const Node* node)
     case NodeKind::forStmt: {
         auto n = static_cast<const ForStmt*>(node);
         addAll(out, "pattern", n->pattern);
+        if (n->lowered != nullptr) {
+            // The lowered send holds the type and the body's statements in its block.
+            addOne(out, "iterable", n->iterable);
+            addOne(out, "lowered", n->lowered);
+            break;
+        }
         addOne(out, "type", n->variableType);
         addOne(out, "iterable", n->iterable);
         addOne(out, "body", n->body);

@@ -1547,6 +1547,10 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::returnStmt: {
         auto ret = static_cast<const ReturnStmt*>(statement);
+        if (forDoBlock_ != nullptr) {
+            emitLeave(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], forDoBlock_->result->type));
+            break;
+        }
         const Type* resultType = block_ != nullptr ? block_->type->result : message_->returnType;
         emitReturn(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], resultType));
         break;
@@ -1658,6 +1662,10 @@ void Generator::emitIf(const IfStmt* statement)
 
 void Generator::emitFor(const ForStmt* statement)
 {
+    if (auto forDo = model_.forDoLoops.find(statement->id); forDo != model_.forDoLoops.end()) {
+        emitForDo(forDo->second);
+        return;
+    }
     const sema::LocalInfo* local = model_.localOf(statement);
     const auto& statements = static_cast<const StatementGroup*>(statement->body)->statements;
     if (const sema::SendInfo* each = model_.sendOf(statement); each != nullptr && each->kind == SendKind::collectionRange) {
@@ -1684,6 +1692,75 @@ void Generator::emitFor(const ForStmt* statement)
     auto interval = static_cast<const KeywordSend*>(statement->iterable);
     auto body = static_cast<const StatementGroup*>(statement->body);
     emitCountingLoop(model_.localOf(statement), interval->receiver, interval->arguments[0], body->statements);
+}
+
+// `for x in obj` through obj's `do:` (D19): send `do:` with the body's block, then act on
+// how the loop stopped. The state is 0 while running; the body sets 1 on `break` and 2
+// on `return`; 3 marks the loop ended, so a `do:` that runs the block later traps.
+void Generator::emitForDo(const sema::ForDoInfo* forDo)
+{
+    storeLocal(forDo->subject, emitOwnedAs(forDo->loop->iterable, forDo->subject->type));
+    store(forDo->state, builder_.getInt32(0));
+    size_t mark = temporaries_.size();
+    emitAs(forDo->send, model_.typeOf(forDo->send));
+    flushTemporaries(mark);
+    if (blockTerminated()) {
+        return;
+    }
+    llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
+    store(forDo->state, builder_.getInt32(3));
+    if (!forDo->returns) {
+        return;
+    }
+    llvm::BasicBlock* leave = llvm::BasicBlock::Create(context_, "for.return", function_);
+    llvm::BasicBlock* after = llvm::BasicBlock::Create(context_, "for.after", function_);
+    builder_.CreateCondBr(builder_.CreateICmpEQ(state, builder_.getInt32(2)), leave, after);
+    builder_.SetInsertPoint(leave);
+    llvm::Value* owned = nullptr;
+    const Type* result = forDo->result->type;
+    if (sema::isValueType(result) && result->kind != TypeKind::voidType) {
+        // Moved out of the variable, so leaving its scope doesn't release it.
+        llvm::Value* address = addressOf(forDo->result);
+        owned = builder_.CreateLoad(llvmType(result), address, "for.result");
+        builder_.CreateStore(llvm::Constant::getNullValue(llvmType(result)), address);
+    }
+    emitLeave(owned);
+    builder_.SetInsertPoint(after);
+}
+
+void Generator::emitLeave(llvm::Value* owned)
+{
+    if (forDoBlock_ == nullptr) {
+        emitReturn(owned);
+        return;
+    }
+    if (owned != nullptr) {
+        builder_.CreateStore(owned, addressOf(forDoBlock_->result));
+    }
+    store(forDoBlock_->state, builder_.getInt32(2));
+    emitReturn(builder_.getFalse());
+}
+
+// The block of a for-do loop: trap if `do:` runs it after the loop stopped; `continue`
+// and the end answer true, `break` answers false.
+void Generator::emitForDoBody(const sema::BlockInfo* info)
+{
+    const sema::ForDoInfo* forDo = forDoBlock_;
+    llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
+    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop);
+    llvm::BasicBlock* broke = llvm::BasicBlock::Create(context_, "for.break", function_);
+    llvm::BasicBlock* next = llvm::BasicBlock::Create(context_, "for.next", function_);
+    pushLoop(broke, next);
+    emitStatements(info->node->statements);
+    loops_.pop_back();
+    if (!blockTerminated()) {
+        builder_.CreateBr(next);
+    }
+    builder_.SetInsertPoint(next);
+    emitReturn(builder_.getTrue());
+    builder_.SetInsertPoint(broke);
+    store(forDo->state, builder_.getInt32(1));
+    emitReturn(builder_.getFalse());
 }
 
 // Visits low..high inclusive (`for i in a to: b`, `a to: b do: { [i] }`). The
@@ -2499,7 +2576,17 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     }
     allocateStackObjects(message_, info);
 
-    llvm::Value* result = emitInlinedBody(info->node, blockType->result);
+    const sema::ForDoInfo* savedForDo = forDoBlock_;
+    auto forDo = model_.forDoBlocks.find(info);
+    forDoBlock_ = forDo != model_.forDoBlocks.end() ? forDo->second : nullptr;
+    llvm::Value* result = nullptr;
+    if (forDoBlock_ != nullptr) {
+        emitForDoBody(info);
+    }
+    else {
+        result = emitInlinedBody(info->node, blockType->result);
+    }
+    forDoBlock_ = savedForDo;
     if (!blockTerminated()) {
         if (blockType->result->kind == TypeKind::voidType) {
             emitReturn(nullptr);

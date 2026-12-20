@@ -345,9 +345,15 @@ const Type* Analyzer::checkCollectionIterable(const ForStmt* statement)
         error(iterable, "sema.notIterable", "iterate 'd keys' or 'd values', or use 'd keysAndValuesDo: { [k, v] ... }'");
         return types_.error();
     }
+    else if (type->kind == TypeKind::classType && type->classInfo != nullptr && type->classInfo->lookup("do:") != nullptr) {
+        // Run through the class's `do:` (design §5.5, D19); checkFor lowers the loop.
+        forDoSubject_ = type;
+        return nullptr;
+    }
     else {
         error(iterable, "sema.notIterable",
-              "'" + typeName(type) + "' can't be iterated; use an interval 'a to: b', an enum, a subrange or a collection");
+              "'" + typeName(type) + "' can't be iterated; use an interval 'a to: b', an enum, a subrange, a collection, or give its class a "
+                                     "'do:' whose block answers 'bool'");
         return types_.error();
     }
     addSend(statement, SendKind::collectionRange, "", type, element);

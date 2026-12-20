@@ -313,6 +313,9 @@ struct ForStmt : NodeOf<NodeKind::forStmt> {
     std::vector<Node*> pattern;
     Node* iterable = nullptr;
     Node* body = nullptr;
+    // Set by the analyzer for `for x in obj` over a class's `do:` (design §5.5, D19): the
+    // send `obj do: { [x] body }` the loop runs as. Its nodes live in the semantic model.
+    Node* lowered = nullptr;
 };
 
 struct LoopStmt : NodeOf<NodeKind::loopStmt> {

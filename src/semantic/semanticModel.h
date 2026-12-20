@@ -711,6 +711,24 @@ struct CaseRange {
     uint64_t high = 0;
 };
 
+// `for x in obj` over a class's `do:` (design §5.5, D19): run as `obj do: { [x] body }`,
+// where the block answers true to carry on. Hidden locals of the enclosing function: the
+// subject, the loop's state (0 running, 1 broke, 2 returning, 3 ended) and, for a
+// `return x` in the body, x until the loop has ended.
+struct ForDoInfo {
+    const ast::ForStmt* loop = nullptr;
+    const ast::KeywordSend* send = nullptr;
+    const ast::BlockLiteral* body = nullptr;
+    const BlockInfo* block = nullptr;
+    LocalInfo* subject = nullptr;
+    LocalInfo* state = nullptr;
+    LocalInfo* result = nullptr;
+    // The loop variable's written type (`for n: Node in tree`), or null.
+    const Type* declared = nullptr;
+    // A `return` in the body (directly, or in a for-do loop inside it) leaves through this loop.
+    bool returns = false;
+};
+
 // All results are keyed by AST node id so tools can query them for any node.
 // An imported module or lib, read from its interface file.
 struct ModuleInfo {
@@ -756,6 +774,11 @@ public:
     std::vector<std::unique_ptr<MessageInfo>> messages;
     std::vector<std::unique_ptr<LocalInfo>> locals;
     std::vector<std::unique_ptr<BlockInfo>> blockInfos;
+    // Nodes the analyzer makes (a for-do loop's send and block); ids above any unit's.
+    ast::AstArena syntheticNodes{0x40000000};
+    std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
+    std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
+    std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;
     std::vector<std::unique_ptr<ClassInfo>> classes;
     std::vector<std::unique_ptr<EnumInfo>> enums;
     std::vector<std::unique_ptr<NamedTypeInfo>> namedTypes;
