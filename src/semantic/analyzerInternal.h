@@ -272,6 +272,12 @@ private:
     void beginBranch();
     void noteAssignment(const LocalInfo* local, const Type* valueType);
     void checkIfStatement(const IfStmt* statement);
+    const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
+    // One arm of an if/case expression: its value's type, or null for a `fail` (it leaves).
+    const Type* checkValueArm(const Node* arm, const Type* expected);
+    // The type the arms give together; reports at `at` when they have none.
+    const Type* armsType(const Node* at, const std::vector<std::pair<const Node*, const Type*>>& arms, const Type* expected,
+                         const char* what);
     void checkLoopStatement(const Node* statement);
     const Type* checkLogical(const BinarySend* send, const std::string& op);
     void closeClosure(const BlockLiteral* block);

@@ -66,6 +66,13 @@ An untyped literal takes its type from context: the declared type, the parameter
 **Evaluation order** is left to right: a binary operator's left operand before its right, a send's receiver before its arguments, and keyword arguments in order. A failing left operand leaves the expression before the right one runs. (Before P14-06 arithmetic, comparisons and shifts ran their right operand first, because the code generator passed both operands to one C++ call. `run/evaluationOrder.bob` pins the order down.)
 
 
+## `if` expressions (D17, P19-04a)
+`x := if c { a } else { b };`, with `else if` chains ending in `else` (`IfExpr`, grammar.md).
+- **Type.** Each arm is checked with the expected type, if there is one. With one, the result is that type when every arm fits it (`x: Node? := if c { nil } else { n }`). Otherwise it's the arms' common type (`commonType`), where `nil` and a reference give its optional (`if c { nil } else { n }` is `Node?`). Errors: no common type (`sema.typeMismatch`), an arm with no value such as a send answering nothing (`sema.armValue`), every arm `nil` (`sema.cannotInfer`), every arm `fail` (`sema.armValue`). The condition is `sema.conditionNotBool` as for the statement.
+- **A `fail` arm** leaves (to the `error` section, or out of the message); it gives no value, so it doesn't take part in the type.
+- **Narrowing.** The condition's facts reach the arms as for the `if` statement (`if o <> nil { o + 1 } else { 0 }`); nothing proved inside an arm survives the expression.
+- **Code.** The condition branches to each arm; each arm's value is made owned and converted to the result type, its temporaries released at the end of the arm, and a phi joins them. The expression's value is owned (+1), like a send's. Escape analysis passes the expression's effect to each arm.
+
 ## Statements
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).

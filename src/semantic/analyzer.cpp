@@ -3233,6 +3233,9 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
     case NodeKind::arrayLiteral:
         type = checkArrayLiteral(static_cast<const ArrayLiteral*>(node), expected);
         break;
+    case NodeKind::ifExpr:
+        type = checkIfExpression(static_cast<const IfExpr*>(node), expected);
+        break;
     case NodeKind::tupleLiteral: {
         auto literal = static_cast<const TupleLiteral*>(node);
         type = checkTupleLiteral(literal, literal->elements, &literal->labels, expected);

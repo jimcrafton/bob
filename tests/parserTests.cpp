@@ -112,6 +112,50 @@ TEST(Parser, BlockTypeParametersMayBeLabelled)
     EXPECT_NE(diagnostics.find("parse.blockTypeLabels"), std::string::npos) << diagnostics;
 }
 
+// D17 (P19-04a): `if` where a value is expected; at the start of a statement it stays the statement.
+TEST(Parser, IfExpressions)
+{
+    EXPECT_EQ(expectClean("x := if c { a } else if d { b } else { fail e };"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: IfExpr\n"
+              "    condition: Ident name=c\n"
+              "    then: Ident name=a\n"
+              "    else: IfExpr\n"
+              "      condition: Ident name=d\n"
+              "      then: Ident name=b\n"
+              "      else: Fail\n"
+              "        value: Ident name=e\n");
+    std::string statement = expectClean("if c { a := 1; } else { a := 2; }");
+    EXPECT_EQ(statement.rfind("If\n", 0), 0u) << statement;
+    std::string operand = expectClean("x := (if c { 1 } else { 2 }) max: 3;");
+    EXPECT_NE(operand.find("receiver: IfExpr"), std::string::npos) << operand;
+    std::string argument = expectClean("x := y at: (if c { 1 } else { 2 }) put: if d { 3 } else { 4 };");
+    EXPECT_NE(argument.find("selector=at:put:"), std::string::npos) << argument;
+
+    struct Case {
+        const char* source;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"x := if c { 1 };", "parse.ifNeedsElse"},
+        {"x := 1 + if c { 1 } else { 2 };", "parse.conditionalOperand"},
+        {"x := if c { 1 } else { 2 } foo;", "parse.conditionalOperand"},
+        {"x := if c { y := 1; y } else { 2 };", "parse.armStatements"},
+        {"x := if c { } else { 2 };", "parse.armValue"},
+        {"if if c { 1 } else { 2 } { }", "parse.blockInCondition"},
+    };
+    for (const Case& c : cases) {
+        std::string diagnostics;
+        bobTest::dumpFirstItem(c.source, &diagnostics);
+        EXPECT_NE(diagnostics.find(c.code), std::string::npos) << c.source << "\n" << diagnostics;
+    }
+    // The arm is skipped to its own '}', so nothing else is reported.
+    std::string diagnostics;
+    bobTest::dumpFirstItem("x := if c { y := 1; y } else { 2 };\nz := 3;", &diagnostics);
+    EXPECT_EQ(diagnostics.find("parse.expected"), std::string::npos) << diagnostics;
+}
+
 TEST(Parser, UnsafeIsAContextualKeyword)
 {
     std::string group = expectClean("unsafe { x := p contents; }");

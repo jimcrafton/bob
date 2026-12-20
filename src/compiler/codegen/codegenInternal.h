@@ -226,6 +226,7 @@ private:
     llvm::Value* emitInlinedBody(const BlockLiteral* literal, const Type* resultType);
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
     llvm::Value* emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitIfExpression(const IfExpr* expression);
     llvm::Value* emitInlinedIfNil(const KeywordSend* send, const sema::SendInfo& info);
     void emitTimesRepeat(const KeywordSend* send, const Type* countType);
 

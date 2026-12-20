@@ -457,9 +457,17 @@ loop {                         # until a break
 - `break` and `continue` apply to the innermost loop.
 - `for` also walks arrays, sets, enums, subranges and string views (`for c in name codepoints { … }`).
 
-The Smalltalk-style messages still exist where they're useful, mainly to produce a value:
+To choose a value, use `if` as an expression. Each arm is one expression, with no `;`, and `else` is required so there's always a value:
 ```
-label := (count > 5) ifTrue: { "big" } ifFalse: { "small" };
+label := if count > 5 { "big" } else { "small" };
+grade := if n >= 90 { "A" } else if n >= 80 { "B" } else { "C" };
+total := 10 + (if bonus { 5 } else { 0 });      # parentheses when it's an operand
+```
+An arm may be `fail …` instead, to leave. If an arm needs statements, use the `if` statement and assign or `return` in each branch.
+
+A few Smalltalk-style messages remain where they're useful:
+```
+label := (count > 5) ifTrue: { "big" } ifFalse: { "small" };     # going away (P19-04c): use 'if'
 5 timesRepeat: { v := v + 1; };
 1 to: 3 do: { [i] v := v + i; };
 ```

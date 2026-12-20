@@ -107,6 +107,10 @@ private:
     ast::Node* parseExpressionStatement(uint32_t begin);
     ast::Node* parseStatementGroupBody();
     ast::Node* parseIf(uint32_t begin);
+    ast::Node* parseIfExpression(uint32_t begin);
+    ast::Node* parseValueArm(const char* what);
+    // `a + if …` or `(if …) foo` unparenthesised: an if/case expression as an operand.
+    void requireParenthesized(const ast::Node* operand);
     ast::Node* parseWhile(uint32_t begin);
     ast::Node* parseFor(uint32_t begin);
     // `[x, count: n, _]` followed by `:=`: a destructuring, not an array literal or block parameters.

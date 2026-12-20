@@ -1424,6 +1424,71 @@ Node* Parser::parseIf(uint32_t begin)
     return statement;
 }
 
+// `if c { a } else { b }` where a value is expected (D17): one expression per arm.
+Node* Parser::parseIfExpression(uint32_t begin)
+{
+    if (conditionMode_) {
+        fail(current().range, "parse.blockInCondition",
+             "an 'if' expression can't appear unparenthesised in an if/while/for/case condition; wrap it in '( )'");
+    }
+    advance();
+    IfExpr* expression = make<IfExpr>(begin);
+    expression->condition = parseCondition();
+    expression->thenValue = parseValueArm("if");
+    if (!at(TokenKind::kwElse)) {
+        fail({lastEnd_, lastEnd_}, "parse.ifNeedsElse",
+             "an 'if' that gives a value needs an 'else', so every path gives one: 'if c { a } else { b }'");
+    }
+    advance();
+    expression->elseValue = at(TokenKind::kwIf) ? parseIfExpression(current().range.begin) : parseValueArm("else");
+    expression->range = rangeFrom(begin);
+    return expression;
+}
+
+Node* Parser::parseValueArm(const char* what)
+{
+    if (!at(TokenKind::leftBrace)) {
+        fail(current().range, "parse.expectedBraces",
+             std::string("expected '{' to start the '") + what + "' arm; arms always need braces, as in 'if c { a } else { b }'");
+    }
+    advance();
+    ValueRestorer<bool> caseMode(caseLabelMode_, false);
+    ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    if (at(TokenKind::rightBrace)) {
+        fail(current().range, "parse.armValue", std::string("the '") + what + "' arm needs its value: one expression, as in '{ a }'");
+    }
+    Node* value = at(TokenKind::kwFail) ? parseFail(current().range.begin) : parseExpression();
+    if (!at(TokenKind::rightBrace)) {
+        diagnostics_.error(current().range, "parse.armStatements",
+                           "an arm that gives a value is one expression, with no ';'; for statements use the statement form: assign "
+                           "in each arm, or 'return'");
+        // Skip to the arm's own '}', so the rest of the expression still parses.
+        int depth = 0;
+        while (!at(TokenKind::endOfFile) && !(depth == 0 && at(TokenKind::rightBrace))) {
+            if (at(TokenKind::leftBrace) || at(TokenKind::leftParen) || at(TokenKind::leftBracket)) {
+                ++depth;
+            }
+            else if (at(TokenKind::rightBrace) || at(TokenKind::rightParen) || at(TokenKind::rightBracket)) {
+                --depth;
+            }
+            advance();
+        }
+    }
+    expect(TokenKind::rightBrace, "'}' to close the arm");
+    return value;
+}
+
+void Parser::requireParenthesized(const Node* operand)
+{
+    if (operand != nullptr && operand->kind == NodeKind::ifExpr && !operand->parenthesized) {
+        diagnostics_.error(operand->range, "parse.conditionalOperand",
+                           "an 'if' expression used as an operand needs parentheses: '(if c { a } else { b })'",
+                           {FixIt{{operand->range.begin, operand->range.begin}, "("}, FixIt{{operand->range.end, operand->range.end}, ")"}});
+    }
+}
+
 Node* Parser::parseWhile(uint32_t begin)
 {
     advance();
@@ -1592,6 +1657,7 @@ Node* Parser::parseExpression()
     }
     Node* expression = receiver;
     if (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
+        requireParenthesized(receiver);
         KeywordSend* send = make<KeywordSend>(begin);
         send->receiver = receiver;
         while (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
@@ -1723,6 +1789,8 @@ Node* Parser::parseBinaryExpression(int minPrecedence)
         }
         const Token& opToken = advance();
         Node* right = parseBinaryExpression(precedence + 1);
+        requireParenthesized(left);
+        requireParenthesized(right);
         BinarySend* send = make<BinarySend>(begin);
         send->receiver = left;
         send->selector = std::string(op);
@@ -1748,6 +1816,7 @@ Node* Parser::parseUnaryExpression()
         // `name :=` on a new line starts the next statement (a forgotten ';'); on
         // the same line it's a setter's selector (`p count := v`).
         if (at(TokenKind::identifier) && (!at(TokenKind::assign, 1) || !newlineBefore(current()))) {
+            requireParenthesized(receiver);
             const Token& selector = advance();
             UnarySend* send = make<UnarySend>(begin);
             send->receiver = receiver;
@@ -1779,6 +1848,7 @@ Node* Parser::parsePostfixExpression()
     uint32_t begin = expressionBegin();
     Node* expression = parsePrimary();
     while (at(TokenKind::dot) && at(TokenKind::identifier, 1) && !caseLabelEnded_) {
+        requireParenthesized(expression);
         advance();
         const Token& field = advance();
         FieldAccess* access = make<FieldAccess>(begin);
@@ -1819,6 +1889,8 @@ Node* Parser::parsePrimary()
     }
     case TokenKind::stringHead:
         return parseInterpolatedString(begin);
+    case TokenKind::kwIf:
+        return parseIfExpression(begin);
     case TokenKind::charLiteral: {
         advance();
         CharLiteral* literal = make<CharLiteral>(begin);

@@ -178,6 +178,8 @@ const char* nodeKindName(NodeKind kind)
         return "CaseEntry";
     case NodeKind::attributedExpr:
         return "AttributedExpr";
+    case NodeKind::ifExpr:
+        return "IfExpr";
     case NodeKind::typeName:
         return "Type";
     case NodeKind::optionalType:
@@ -405,6 +407,13 @@ std::vector<ChildRef> childrenOf(const Node* node)
     case NodeKind::attributedExpr:
         addOne(out, "expression", static_cast<const AttributedExpr*>(node)->expression);
         break;
+    case NodeKind::ifExpr: {
+        auto n = static_cast<const IfExpr*>(node);
+        addOne(out, "condition", n->condition);
+        addOne(out, "then", n->thenValue);
+        addOne(out, "else", n->elseValue);
+        break;
+    }
     case NodeKind::optionalType:
         addOne(out, "inner", static_cast<const OptionalType*>(node)->inner);
         break;
@@ -660,6 +669,7 @@ std::vector<Property> propertiesOf(const Node* node)
         }
         break;
     case NodeKind::ifStmt:
+    case NodeKind::ifExpr:
     case NodeKind::whileStmt:
     case NodeKind::loopStmt:
     case NodeKind::breakStmt:

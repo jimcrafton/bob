@@ -3080,6 +3080,33 @@ TEST(Semantic, BlockMetaQueries)
     }
 }
 
+// D17 (P19-04a): an `if` expression's type, narrowing into its arms, and its errors.
+TEST(Semantic, IfExpressions)
+{
+    auto good = analyzeMain("n := 3;\nw := if n > 2 { \"big\" } else { \"small\" };\nk: int64 := if n > 2 { 1 } else { n };\n"
+                            "o: int32? := nil;\nv := if o <> nil { o + 1 } else { 0 };\nreturn if w = \"big\" { v } else { 1 };");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "w")->type->name, "string");
+    EXPECT_EQ(localNamed(*good, "v")->type->name, "int32");
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"n := 1;\nx := if n > 0 { 1 } else { \"a\" };\nreturn 0;", "sema.typeMismatch", "no common type"},
+        {"n := 1;\nx := if n > 0 { Console printLine: \"a\" } else { 2 };\nreturn 0;", "sema.armValue", "gives no value"},
+        {"n := 1;\nx := if n > 0 { nil } else { nil };\nreturn 0;", "sema.cannotInfer", "'nil'"},
+        {"n := 1;\nx := if n { 1 } else { 2 };\nreturn 0;", "sema.conditionNotBool", "bool"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, CFunctionsRunWithRun)
 {
     auto good = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\n"

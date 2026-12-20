@@ -66,6 +66,7 @@ enum class NodeKind : uint8_t {
     keywordSend,
     caseEntry,
     attributedExpr,
+    ifExpr,
     typeName,
     optionalType,
     tupleType,
@@ -298,6 +299,14 @@ struct IfStmt : NodeOf<NodeKind::ifStmt> {
     Node* condition = nullptr;
     Node* thenBody = nullptr;
     Node* elseBody = nullptr;
+};
+
+// `if c { a } else { b }` where a value is expected (D17). Each arm is one expression, or a
+// FailStmt (it leaves); `elseValue` is the else arm's, or another IfExpr (`else if`).
+struct IfExpr : NodeOf<NodeKind::ifExpr> {
+    Node* condition = nullptr;
+    Node* thenValue = nullptr;
+    Node* elseValue = nullptr;
 };
 
 struct WhileStmt : NodeOf<NodeKind::whileStmt> {

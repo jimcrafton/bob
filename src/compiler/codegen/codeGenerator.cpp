@@ -783,7 +783,8 @@ bool Generator::producesOwned(const Node* node) const
         const sema::LocalInfo* self = model_.localOf(node);
         return self != nullptr && self->captured;
     }
-    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString) {
+    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString ||
+        node->kind == NodeKind::ifExpr) {
         return true;
     }
     if (node->kind == NodeKind::attributedExpr) {
@@ -2107,6 +2108,8 @@ llvm::Value* Generator::emit(const Node* expression)
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     case NodeKind::blockLiteral:
         return emitBlockLiteral(static_cast<const BlockLiteral*>(expression));
+    case NodeKind::ifExpr:
+        return emitIfExpression(static_cast<const IfExpr*>(expression));
     case NodeKind::fieldAccess: {
         auto access = static_cast<const FieldAccess*>(expression);
         if (auto constant = model_.constantRefs.find(access->id); constant != model_.constantRefs.end()) {
@@ -2711,6 +2714,50 @@ llvm::Value* Generator::emitInlinedIf(const KeywordSend* send, const sema::SendI
         return llvm::UndefValue::get(llvmType(resultType));
     }
     llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()));
+    for (const auto& [value, from] : incoming) {
+        phi->addIncoming(value, from);
+    }
+    return phi;
+}
+
+// Each arm's value is owned and converted to the expression's type, so the result is owned.
+llvm::Value* Generator::emitIfExpression(const IfExpr* expression)
+{
+    const Type* resultType = model_.typeOf(expression);
+    llvm::Value* condition = emitAs(expression->condition, model_.types.boolType());
+    llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(context_, "ifx.then", function_);
+    llvm::BasicBlock* elseBlock = llvm::BasicBlock::Create(context_, "ifx.else", function_);
+    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifx.end", function_);
+    builder_.CreateCondBr(condition, thenBlock, elseBlock);
+
+    std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
+    auto arm = [&](llvm::BasicBlock* start, const Node* value) {
+        builder_.SetInsertPoint(start);
+        size_t mark = temporaries_.size();
+        llvm::Value* result = nullptr;
+        if (value->kind == NodeKind::failStmt) {
+            emitStatement(value);
+        }
+        else {
+            result = emitOwnedAs(value, resultType);
+        }
+        flushTemporaries(mark);
+        if (!blockTerminated()) {
+            incoming.push_back({result, builder_.GetInsertBlock()});
+            builder_.CreateBr(merge);
+        }
+    };
+    arm(thenBlock, expression->thenValue);
+    arm(elseBlock, expression->elseValue);
+
+    builder_.SetInsertPoint(merge);
+    if (incoming.empty()) {
+        builder_.CreateUnreachable();
+        llvm::BasicBlock* dead = llvm::BasicBlock::Create(context_, "ifx.dead", function_);
+        builder_.SetInsertPoint(dead);
+        return llvm::UndefValue::get(llvmType(resultType));
+    }
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()), "ifx");
     for (const auto& [value, from] : incoming) {
         phi->addIncoming(value, from);
     }
