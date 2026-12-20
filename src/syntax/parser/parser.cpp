@@ -2226,9 +2226,24 @@ Node* Parser::parseBlockType()
     }
     else {
         if (!at(TokenKind::rightBrace) && !at(TokenKind::arrow)) {
+            bool unlabelled = false;
             do {
+                if (at(TokenKind::keywordSelector)) {
+                    SourceRange labelRange;
+                    block->labels.push_back(takeKeywordPart(&labelRange));
+                    block->labelRanges.push_back(labelRange);
+                }
+                else {
+                    unlabelled = true;
+                }
                 block->params.push_back(parseType(true));
             } while (accept(TokenKind::comma));
+            if (unlabelled && !block->labels.empty()) {
+                diagnostics_.error(block->labelRanges.front(), "parse.blockTypeLabels",
+                                   "label every parameter of a block type or none, as in '{ width: int32, height: int32 -> int32 }'");
+                block->labels.clear();
+                block->labelRanges.clear();
+            }
         }
         if (accept(TokenKind::arrow)) {
             block->result = parseType(true);

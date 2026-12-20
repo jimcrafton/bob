@@ -190,6 +190,16 @@ PYBIND11_MODULE(bob, m)
             }
             return elements;
         }, "A tuple's elements as (label, type); the label is '' when unnamed. Empty for other types")
+        .def_property_readonly("parameters", [](const Type& t) {
+            std::vector<std::pair<std::string, Type>> parameters;
+            const sema::Type* type = sema::canonical(t.type);
+            if (type != nullptr && (sema::isBlock(type) || sema::isCFunction(type))) {
+                for (size_t i = 0; i < type->params.size(); ++i) {
+                    parameters.emplace_back(i < type->labels.size() ? type->labels[i] : std::string(), Type{t.session, type->params[i]});
+                }
+            }
+            return parameters;
+        }, "A block or C function's parameters as (label, type); the label is '' when unlabelled. Empty for other types")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })

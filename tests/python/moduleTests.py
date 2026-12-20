@@ -90,6 +90,13 @@ check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32,
 check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
       "a tuple's elements")
 
+areas = bob.analyze_source('program p, 1.0.0 { class K { msg area: (f: { width: int32, height: int32 -> int32 }) -> int32 '
+                           '{ return f width: 2 height: 3; } } msg main: (args: array) -> int32 { return 0; } }')
+area = areas.classes[0].messages[0].parameters[0].type if areas.ok else None
+check(area is not None and area.name == "{ width: int32, height: int32 -> int32 }", "a labelled block type's name")
+check(area is not None and [(label, t.name) for label, t in area.parameters] == [("width", "int32"), ("height", "int32")],
+      "a labelled block's parameters")
+
 # init and destroy (phase 18): reached through the class, not in its messages.
 cleanup = bob.analyze_source('program p, 1.0.0 { class Log { public { text: string; } msg add: (s: string) { text := text + s; } } '
                              'class Base { public { log: Log; } msg init { log add: "i"; } msg destroy { log add: "d"; } } '

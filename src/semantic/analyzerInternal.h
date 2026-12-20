@@ -30,6 +30,8 @@ bool hasAttribute(const Node* node, std::string_view name);
 const Node* literalConstantValue(const ConstantInfo* constant);
 // Number of arguments for `value`, `value:`, `value:value:` ...; -1 otherwise.
 int valueSelectorArity(const std::string& selector);
+// `width:height:` for a block labelled width and height.
+std::string labelSelector(const std::vector<std::string>& labels);
 // `ifNil:ifNotNil:` -> {"ifNil:", "ifNotNil:"}.
 std::vector<std::string> selectorParts(const std::string& selector);
 // Setters (`p count := v`) have the selector `count:=`.

@@ -117,6 +117,8 @@ struct Type {
     const Type* result = nullptr;
     bool pending = false;
     bool arityKnown = false;
+    // block: the parameters' labels (`{ width: int32, height: int32 -> int32 }`, D18), or empty.
+    std::vector<std::string> labels;
     // block: `@[noalloc] { … }` (proposals §1.9): running it never allocates. Converts to
     // the plain shape, never the reverse.
     bool noalloc = false;
@@ -226,7 +228,9 @@ public:
     // A container whose element (and key) types are still to be inferred.
     Type* pendingContainer(TypeKind kind);
 
-    const Type* block(std::vector<const Type*> params, const Type* result, bool noalloc = false);
+    const Type* block(std::vector<const Type*> params, const Type* result, bool noalloc = false, std::vector<std::string> labels = {});
+    // The same shape with these labels (none: unlabelled).
+    const Type* labelledBlock(const Type* block, const std::vector<std::string>& labels);
     // The same shape, `@[noalloc]`.
     const Type* noallocBlock(const Type* block);
     // A fresh, mutable block type whose shape is filled in by inference.
@@ -261,7 +265,7 @@ private:
     const Type* semaphore_ = nullptr;
     const Type* duration_ = nullptr;
     std::unordered_map<const Type*, const Type*> metaInfos_;
-    std::map<std::vector<const Type*>, const Type*> blockShapes_;
+    std::map<std::pair<std::vector<const Type*>, std::vector<std::string>>, const Type*> blockShapes_;
     std::map<std::vector<const Type*>, const Type*> cFunctions_;
     std::map<std::vector<std::pair<std::string, const Type*>>, const Type*> tuples_;
     std::vector<std::unique_ptr<RecordInfo>> tupleRecords_;

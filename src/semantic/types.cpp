@@ -179,11 +179,12 @@ const Type* TypeTable::blockShape(const Type* type)
     if (type->noalloc) {
         parts.push_back(nullptr);
     }
-    auto it = blockShapes_.find(parts);
+    auto key = std::make_pair(std::move(parts), type->labels);
+    auto it = blockShapes_.find(key);
     if (it != blockShapes_.end()) {
         return it->second;
     }
-    blockShapes_[parts] = type;
+    blockShapes_[key] = type;
     return type;
 }
 
@@ -380,13 +381,14 @@ Type* TypeTable::pendingContainer(TypeKind kind)
     return own(std::move(type));
 }
 
-const Type* TypeTable::block(std::vector<const Type*> params, const Type* result, bool noalloc)
+const Type* TypeTable::block(std::vector<const Type*> params, const Type* result, bool noalloc, std::vector<std::string> labels)
 {
     Type type{TypeKind::block, ""};
     type.params = std::move(params);
     type.result = result;
     type.arityKnown = true;
     type.noalloc = noalloc;
+    type.labels = std::move(labels);
     type.name = blockTypeName(&type);
     return own(std::move(type));
 }
@@ -397,7 +399,16 @@ const Type* TypeTable::noallocBlock(const Type* type)
     if (type->noalloc) {
         return type;
     }
-    return block(type->params, type->result, true);
+    return block(type->params, type->result, true, type->labels);
+}
+
+const Type* TypeTable::labelledBlock(const Type* type, const std::vector<std::string>& labels)
+{
+    type = canonical(type);
+    if (type->labels == labels) {
+        return type;
+    }
+    return block(type->params, type->result, type->noalloc, labels);
 }
 
 Type* TypeTable::pendingBlock()
@@ -1000,7 +1011,8 @@ std::string blockTypeName(const Type* type)
     }
     std::string name = type->noalloc ? "@[noalloc] {" : "{";
     for (size_t i = 0; i < type->params.size(); ++i) {
-        name += (i == 0 ? " " : ", ") + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
+        std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
+        name += (i == 0 ? " " : ", ") + label + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
     }
     if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
         name += " -> " + type->result->name;
@@ -1019,7 +1031,9 @@ bool canWiden(const Type* from, const Type* to)
         return false;
     }
     if (isBlock(from) && isBlock(to)) {
-        return sameBlockShape(from, to) && (from->noalloc || !to->noalloc);
+        // Labels follow D1: a labelled block converts to the unlabelled shape, never back.
+        bool labelsFit = to->labels.empty() || from->labels == to->labels;
+        return sameBlockShape(from, to) && (from->noalloc || !to->noalloc) && labelsFit;
     }
     if (from->kind == TypeKind::nilType) {
         return isOptional(to);

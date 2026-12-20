@@ -490,6 +490,9 @@ struct TypeMessage : NodeOf<NodeKind::typeMessage> {
 // `cFunction { … }` is the same shape as a plain C function pointer.
 struct BlockType : NodeOf<NodeKind::blockType> {
     std::vector<Node*> params;
+    // `{ width: int32, height: int32 -> int32 }` (D18): one label per parameter, or none.
+    std::vector<std::string> labels;
+    std::vector<SourceRange> labelRanges;
     Node* result = nullptr;
     bool cFunction = false;
 };

@@ -60,6 +60,15 @@ int valueSelectorArity(const std::string& selector)
     return static_cast<int>(selector.size() / 6);
 }
 
+std::string labelSelector(const std::vector<std::string>& labels)
+{
+    std::string selector;
+    for (const std::string& label : labels) {
+        selector += label + ":";
+    }
+    return selector;
+}
+
 std::vector<std::string> selectorParts(const std::string& selector)
 {
     std::vector<std::string> parts;
@@ -1822,6 +1831,10 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
         if (!block->attributes.empty()) {
             error(block->attributes.front(), "sema.invalidAttribute", "a C function type takes no attributes");
         }
+        if (!block->labels.empty()) {
+            error(block->labelRanges.front(), "sema.blockLabel", "a C function's parameters have no labels; write just the types");
+            return types_.error();
+        }
         for (size_t i = 0; i < params.size(); ++i) {
             if (!isCType(params[i])) {
                 error(block->params[i], "sema.notCType", "a C function takes C types, not '" + typeName(params[i]) + "'" + cTypeHint(params[i]));
@@ -1843,7 +1856,20 @@ const Type* Analyzer::resolveBlockType(const BlockType* block)
             error(attribute, "sema.invalidAttribute", "a block type takes only '@[noalloc]'");
         }
     }
-    return types_.block(std::move(params), result, noalloc);
+    for (size_t i = 0; i < block->labels.size(); ++i) {
+        // `run` (and `run:` for one parameter) is how every block runs; a label can't take it.
+        if (block->labels[i] == "run") {
+            error(block->labelRanges[i], "sema.blockLabel", "'run' can't label a block parameter: it's the message every block runs with");
+            return types_.error();
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (block->labels[j] == block->labels[i]) {
+                error(block->labelRanges[i], "sema.blockLabel", "the block type already has a parameter labelled '" + block->labels[i] + "'");
+                return types_.error();
+            }
+        }
+    }
+    return types_.block(std::move(params), result, noalloc, block->labels);
 }
 
 std::string Analyzer::cTypeHint(const Type* type) const
@@ -3969,6 +3995,10 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (isInteger(receiver) && selector == "timesRepeat:") {
         return checkInlinedTimesRepeat(send, receiver);
     }
+    // `area width: 3 height: 4` on a `{ width: int32, height: int32 -> int32 }` (D18).
+    if (isBlock(receiver) && !receiver->labels.empty() && selector == labelSelector(receiver->labels)) {
+        return checkBlockInvoke(send, receiver, send->arguments, expected);
+    }
     if ((isBlock(receiver) || isCFunction(receiver)) && (selector == "run:" || valueSelectorArity(selector) > 0)) {
         std::vector<Node*> arguments = send->arguments;
         if (selector != "run:") {
@@ -4405,6 +4435,15 @@ bool Analyzer::runArguments(const KeywordSend* send, const Type* runnable, std::
         error(argument, "sema.blockArity",
               std::string("this ") + what + " takes " + count + " arguments, so 'run:' needs a list of " + count + ", such as 'run: [a, b]'" +
                   (listed == nullptr ? "" : ", not " + std::to_string(listed->size())));
+        return false;
+    }
+    // A labelled list must match a labelled block's labels in order (D1); an unlabelled
+    // list, or any list for an unlabelled block, is positional.
+    auto tuple = nodeCast<TupleLiteral>(argument);
+    if (tuple != nullptr && !runnable->labels.empty() && tuple->labels != runnable->labels) {
+        check(argument, nullptr);
+        error(argument, "sema.typeMismatch",
+              "this block's parameters are labelled '" + labelSelector(runnable->labels) + "', so the list's labels must be those, in order");
         return false;
     }
     arguments = *listed;

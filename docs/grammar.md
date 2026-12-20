@@ -178,19 +178,21 @@ A send's range starts at its receiver's first token, its parentheses included: i
 ```
 type        = typeTerm [ keywordSelector typeTerm { keywordSelector typeTerm } ]   # type message
 typeTerm    = '[' typeList ']' ['?']
-            | '{' [type {',' type}] ['->' type] '}' ['?']             # block type
-            | attributes '{' [type {',' type}] ['->' type] '}' ['?']  # attributed block type: @[noalloc] { uint8 }
-            | 'cFunction' '{' [type {',' type}] ['->' type] '}' ['?']   # C function pointer (contextual word)
+            | '{' [blockParams] ['->' type] '}' ['?']                 # block type
+            | attributes '{' [blockParams] ['->' type] '}' ['?']      # attributed block type: @[noalloc] { uint8 }
+            | 'cFunction' '{' [blockParams] ['->' type] '}' ['?']     # C function pointer (contextual word)
             | qualifiedName ['?']                                   # type name
             | qualifiedName identifier {identifier}                 # constant: Day mon
             | number | char | '-' number                            # constant: 0, 'a'
 typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]
+blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: all or none
 ```
 - One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
 - **Brackets in types (the one bracket rule, D7).** Grouping brackets are for a type message that is another type message's argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or that comes before `?` (`[array of: int32]?`), and nowhere else. Anywhere else, grouping a type name, an optional, a block type or a type message is `parse.typeBrackets`, with fix-its that remove both brackets and the spaces just inside them: `[Point]?` → `Point?`, `x: [array of: int32]` → `x: array of: int32`, `cFunction { [pointer to: uint64] }` → `cFunction { pointer to: uint64 }`. Tuples aren't grouping and are left alone. The old `{ [T] }` result form is reported as that, not as this. Inside an old-form parameter (`nums:[array of: int32]`) the brackets were needed, so only `parse.oldParameter` is reported; once it's converted, a redundant pair inside shows up on the next run.
 - A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
 - The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
 - Attributes may come before a block type in any type position: `(f: @[noalloc] { uint8 })`, `type H := @[noalloc] { uint8 };`, `@[noalloc] { }?`. They go in `BlockType::attributes`. Anything other than `{` after the attributes is `parse.expected` (`a block type after the attributes, as in '@[noalloc] { uint8 }'`). Which attributes are allowed is the analyzer's call (semantics.md § `@[noalloc]`).
+- **Labelled parameters (D18, phase 19).** Each parameter of a block type may carry a label: `{ width: int32, height: int32 -> int32 }`. The label is a keyword part directly before the type, as in a tuple type, but without brackets: brackets stay a tuple, so `{ [x: int32, y: int32] -> int32 }` is a block taking one tuple. Labels go in `BlockType::labels` (and `labelRanges`), and the node gets a `labels` property (comma-joined); `params` holds only the types. Either every parameter is labelled or none: a mix is `parse.blockTypeLabels`, and the labels are dropped. Whether a label is allowed (not `run`, not repeated, not on a `cFunction`) is the analyzer's call.
 - `cFunction { int32 -> int32 }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, `Task of: int64`, `Task of: Config fails: ConfigError` and `Task fails: E`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.

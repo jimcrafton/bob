@@ -2979,6 +2979,39 @@ TEST(Semantic, BlocksRunWithRun)
     EXPECT_NE(fixed.find("return add run: [(1 + 0), 2];"), std::string::npos) << fixed;
 }
 
+// D18 (P19-08b): labelled block types, the shorthand send and the D1 label rules.
+TEST(Semantic, LabelledBlocks)
+{
+    const std::string area = "type Area := { width: int32, height: int32 -> int32 };\n";
+    auto good = analyzeMain("a: Area := { [w, h] return w * h; };\n"
+                            "plain: { int32, int32 -> int32 } := a;\n"
+                            "one: { side: int32 -> int32 } := { [s] return s * s; };\n"
+                            "return (a width: 2 height: 5) + (a run: [width: 1, height: 1]) + (a run: [2, 2]) + (plain run: [1, 1]) + "
+                            "(one side: 3) + (self measure: { [x, y] return x + y; });",
+                            "msg measure: (f: Area) -> int32 { return f width: 3 height: 4; }\n", area);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "a")->type->name, "{ width: int32, height: int32 -> int32 }");
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"plain: { int32, int32 -> int32 } := { [x, y] return x; };\na: Area := plain;\nreturn 0;", "sema.typeMismatch", "as '{ width: int32, height: int32 -> int32 }'"},
+        {"a: Area := { [w, h] return w; };\nreturn a run: [height: 1, width: 2];", "sema.typeMismatch", "labels must be those, in order"},
+        {"b: { run: int32 } := { [x] };\nreturn 0;", "sema.blockLabel", "'run' can't label"},
+        {"b: { a: int32, a: int32 } := { [x, y] };\nreturn 0;", "sema.blockLabel", "already has a parameter labelled 'a'"},
+        {"c: cFunction { a: int32 } := { [x] };\nreturn 0;", "sema.blockLabel", "have no labels"},
+        {"a: Area := { [w, h] return w; };\nreturn a height: 1 width: 2;", "sema.unknownMessage", ""},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", area);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, CFunctionsRunWithRun)
 {
     auto good = analyzeMain("one: cFunction { int32 -> int32 } := { [x] return x * 2; };\n"

@@ -605,11 +605,20 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::typeMessage:
         out.push_back({"selector", static_cast<const TypeMessage*>(node)->selector});
         break;
-    case NodeKind::blockType:
-        if (static_cast<const BlockType*>(node)->cFunction) {
+    case NodeKind::blockType: {
+        auto n = static_cast<const BlockType*>(node);
+        if (n->cFunction) {
             out.push_back({"cFunction", "true"});
         }
+        if (!n->labels.empty()) {
+            std::string labels;
+            for (size_t i = 0; i < n->labels.size(); ++i) {
+                labels += (i == 0 ? "" : ",") + n->labels[i];
+            }
+            out.push_back({"labels", labels});
+        }
         break;
+    }
     case NodeKind::forStmt:
         if (!static_cast<const ForStmt*>(node)->variable.empty()) {
             out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});

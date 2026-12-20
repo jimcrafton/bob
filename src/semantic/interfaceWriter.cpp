@@ -186,7 +186,8 @@ private:
         case TypeKind::cFunction: {
             std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : type->noalloc ? "@[noalloc] {" : "{";
             for (size_t i = 0; i < type->params.size(); ++i) {
-                text += (i == 0 ? " " : ", ") + spell(type->params[i], false);
+                std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
+                text += (i == 0 ? " " : ", ") + label + spell(type->params[i], false);
             }
             if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
                 text += " -> " + spell(type->result, false);

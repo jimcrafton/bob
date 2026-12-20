@@ -556,6 +556,15 @@ msg apply: (f: block) to: (v: int32) -> int32 { return f run: v; }
 ```
 A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] x * 10 } to: 4` needs no annotation.
 
+### Can a block's parameters have names?
+Yes, in its type. Label every parameter, and the labels become a way to run it:
+```
+type Area := { width: int32, height: int32 -> int32 };
+area: Area := { [w, h] return w * h; };
+n := area width: 3 height: 4;          # 12, the same as 'area run: [3, 4]'
+```
+The labels belong to the type, so the literal's own names (`w`, `h`) are only names inside it. They work like a tuple's labels: a labelled block can go where an unlabelled one of the same shape is expected, but not the other way round, and `area run: [width: 3, height: 4]` must give the labels in order. Brackets in a block type still mean a tuple: `{ [x: int32, y: int32] -> int32 }` takes one tuple.
+
 ### How do blocks capture variables?
 By reference. A block sees and changes the variables around it, and the change is visible outside:
 ```

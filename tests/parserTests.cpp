@@ -96,6 +96,22 @@ TEST(Parser, BlockTypeParametersMayBeBracketed)
     EXPECT_NE(dump.find("result: BlockType\n      param: Type name=int32\n      result: Type name=int32"), std::string::npos) << dump;
 }
 
+// D18 (P19-08b): `label: Type` per parameter, all or none; brackets stay a tuple.
+TEST(Parser, BlockTypeParametersMayBeLabelled)
+{
+    EXPECT_EQ(expectClean("f: { width: int32, height: int32 -> int32 };"),
+              "VarDecl name=f\n"
+              "  type: BlockType labels=width,height\n"
+              "    param: Type name=int32\n"
+              "    param: Type name=int32\n"
+              "    result: Type name=int32\n");
+    std::string tuple = expectClean("g: { [x: int32, y: int32] -> int32 };");
+    EXPECT_NE(tuple.find("type: BlockType\n    param: Tuple"), std::string::npos) << tuple;
+    std::string diagnostics;
+    bobTest::dumpFirstItem("h: { width: int32, int32 };", &diagnostics);
+    EXPECT_NE(diagnostics.find("parse.blockTypeLabels"), std::string::npos) << diagnostics;
+}
+
 TEST(Parser, UnsafeIsAContextualKeyword)
 {
     std::string group = expectClean("unsafe { x := p contents; }");
