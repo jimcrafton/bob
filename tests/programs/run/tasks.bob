@@ -17,13 +17,13 @@ program tasks, 0.1.0
         counts: hashtable keys: int64 values: int64;
         for i in 1 to: 2000 {
             words add: "w" + (seed * 10000 + i) printString;
-            counts at: i % 97 put: (counts at: i % 97 ifAbsent: { 0 }) + 1;
+            counts at: i % 97 put: (counts at: i % 97 ifAbsent: { return 0; }) + 1;
         }
         text := "";
         for w in words {
             text := text + w;
         }
-        return (words count + (counts at: 5 ifAbsent: { 0 })) printString + ":" + (text bytes count) printString;
+        return (words count + (counts at: 5 ifAbsent: { return 0; })) printString + ":" + (text bytes count) printString;
     }
 
     # Each level waits for the next from a pool worker: deeper than the pool is
@@ -76,10 +76,10 @@ program tasks, 0.1.0
         } start;
         early := slow wait: 0 nanoseconds;
         check that: early = nil;
-        fallback := slow wait: 1 nanoseconds ifTimedOut: { -1 };
+        fallback := slow wait: 1 nanoseconds ifTimedOut: { return -1; };
         check that: fallback = -1;
         gate release;
-        late := slow wait: 60 seconds ifTimedOut: { -2 };
+        late := slow wait: 60 seconds ifTimedOut: { return -2; };
         check that: late >= 0 and (slow wait: 0 nanoseconds) <> nil;
 
         # A task with no result.

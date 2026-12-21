@@ -91,6 +91,13 @@ void Analyzer::checkFail(const FailStmt* statement)
               "'break', then fail after the loop");
         return;
     }
+    if (innermostInlined() != nullptr) {
+        check(statement->value, nullptr);
+        error(statement, "sema.failInBlock",
+              "a block runs as its own function, so 'fail' can't leave the message from it; set a variable and fail after the send, or "
+              "handle the failure inside the block");
+        return;
+    }
     if (context_.block != nullptr || message == nullptr) {
         check(statement->value, nullptr);
         error(statement, "sema.failInBlock",
@@ -108,9 +115,6 @@ void Analyzer::checkFail(const FailStmt* statement)
         error(statement, "sema.failInContract",
               "a plain 'pre' or 'post' only checks; to fail when a check is false, add an 'error { [e] … }' block to it (a guard)");
         return;
-    }
-    if (!context_.inlinedBlocks.empty()) {
-        reportLeavesInlined(statement);
     }
     // A guard's `fail` leaves the message directly, not through the body's error section.
     bool toSection = message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0;

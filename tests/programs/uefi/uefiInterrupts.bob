@@ -74,7 +74,7 @@ program uefiInterrupts, 0.1.0
             };
         }
 
-        msg pending -> uint64 { return keys use: { [k] k.count }; }
+        msg pending -> uint64 { return keys use: { [k] return k.count; }; }
         msg seen -> uint64 { return interrupts; }
     }
 

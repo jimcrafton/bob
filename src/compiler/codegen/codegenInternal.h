@@ -224,6 +224,23 @@ private:
     const sema::FieldInfo* assignedField(const Node* target) const;
     llvm::Function* emitBlockFunction(const sema::BlockInfo* info);
     llvm::Value* emitInlinedBody(const BlockLiteral* literal, const Type* resultType);
+    // D4: an inlined block is a function whose code stays in place; `return` stores its
+    // (owned) value, leaves the block's scopes and groups, and goes to the block's end.
+    struct InlinedExit {
+        llvm::BasicBlock* exit = nullptr;
+        llvm::AllocaInst* slot = nullptr;
+        const Type* result = nullptr;
+        size_t scopes = 0;
+        size_t groups = 0;
+        size_t temporaries = 0;
+    };
+    std::vector<InlinedExit> inlinedExits_;
+    llvm::Value* emitInlinedBlock(const BlockLiteral* literal, const Type* resultType);
+    llvm::Value* emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType);
+    void emitInlinedLeave(llvm::Value* owned);
+    // A loop send's block: the loop helpers run it as an inlined block (`return;` ends one run).
+    std::unordered_set<const std::vector<Node*>*> inlinedLoopBodies_;
+    void emitLoopBody(const std::vector<Node*>& body);
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
     llvm::Value* emitIfExpression(const IfExpr* expression);
     llvm::Value* emitCaseExpression(const CaseExpr* expression);

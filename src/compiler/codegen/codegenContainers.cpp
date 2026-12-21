@@ -535,7 +535,7 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         llvm::Value* fallback = nullptr;
         if (send.kind == SendKind::containerAtIfAbsent) {
             size_t mark = temporaries_.size();
-            fallback = emitInlinedBody(static_cast<const BlockLiteral*>(keyword->arguments[1]), value);
+            fallback = emitInlinedBlock(static_cast<const BlockLiteral*>(keyword->arguments[1]), value);
             flushTemporaries(mark);
         }
         else {
@@ -629,6 +629,7 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[0]);
         const sema::BlockInfo* info = model_.blockOf(literal);
         std::vector<const sema::LocalInfo*> locals(info->params.begin(), info->params.end());
+        inlinedLoopBodies_.insert(&literal->statements);
         emitCollectionLoop(receiver, model_.typeOf(receiver), locals, literal->statements, send.op);
         return nullptr;
     }
@@ -772,7 +773,7 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
     }
     pushLoop(exit, step);
     size_t mark = temporaries_.size();
-    emitStatements(body);
+    emitLoopBody(body);
     flushTemporaries(mark);
     loops_.pop_back();
     if (!blockTerminated()) {

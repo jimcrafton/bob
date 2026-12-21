@@ -94,7 +94,7 @@ program asyncMessages, 0.1.0
         sum := Tasks run: { [group]
             a := group start: { return (async self sumTo: 10) wait; };
             b := async self sumTo: 20;
-            a wait + b wait
+            return a wait + b wait;
         };
         check that: sum = 55 + 210;
         return 0;

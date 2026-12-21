@@ -210,6 +210,7 @@ const Type* Analyzer::checkAtomicSend(const KeywordSend* send, const FieldInfo* 
 
 const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* field, const Type* expected)
 {
+    bool used = statementExpression_ != send;
     const std::string& selector = send->selector;
     if (selector != "use:" && selector != "waitUntil:then:") {
         for (const Node* argument : send->arguments) {
@@ -255,23 +256,16 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         if (literal == nullptr) {
             return types_.error();
         }
-        {
-            InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-            result = checkBlockValue(literal->statements, expected, false);
-        }
+        result = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(literal, result);
     }
     else {
         const BlockLiteral* condition = bind(send->arguments[0], "waitUntil: { [v] v count > 0 } then: { [v] … }");
         if (condition != nullptr) {
-            InlinedGuard inlined(*this, {condition, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-            const Type* test = checkBlockValue(condition->statements, types_.boolType(), true);
+            const Type* test = checkInlinedBlock(condition, types_.boolType(), true, nullptr, {condition, send, InlinedKind::other, false, false, nullptr});
             popScope();
             remember(condition, test);
-            if (!alwaysReturns(condition->statements)) {
-                requireAssignable(condition, test, types_.boolType(), "produce");
-            }
         }
         const BlockLiteral* body = bind(send->arguments[1], "waitUntil: { [v] … } then: { [v] … }");
         if (condition == nullptr || body == nullptr) {
@@ -280,10 +274,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
             }
             return types_.error();
         }
-        {
-            InlinedGuard inlined(*this, {body, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-            result = checkBlockValue(body->statements, expected, false);
-        }
+        result = checkInlinedBlock(body, nullptr, used, expected, {body, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(body, result);
     }
@@ -298,6 +289,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
 const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* type = canonical(receiver);
+    bool used = statementExpression_ != send;
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     auto unknown = [&](const std::string& message) {
@@ -331,10 +323,7 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         newBlockInfo(literal, true);
         pushScope(&literal->statements);
         const Type* result = nullptr;
-        {
-            InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-            result = checkBlockValue(literal->statements, expected, false);
-        }
+        result = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
         popScope();
         remember(literal, result);
         addSend(send, SendKind::lockOperation, "semaphore use:", types_.semaphore(), result);

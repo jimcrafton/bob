@@ -578,10 +578,7 @@ llvm::Value* Generator::emitInlinedIfNil(const KeywordSend* send, const sema::Se
                 storeLocal(bound, inner);
             }
             size_t mark = temporaries_.size();
-            result = wantsValue ? emitInlinedBody(literal, resultType) : nullptr;
-            if (!wantsValue) {
-                emitStatements(literal->statements);
-            }
+            result = emitInlinedBlock(literal, wantsValue ? resultType : nullptr);
             flushTemporaries(mark);
         }
         if (!blockTerminated()) {
@@ -793,7 +790,7 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     builder_.SetInsertPoint(run);
     store(local, widen(element, elementType, local->type));
     pushLoop(exit, step);
-    emitStatements(body);
+    emitLoopBody(body);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(step);
@@ -893,6 +890,7 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
         bool whole = sema::isEnum(type);
         int64_t low = whole ? 0 : type->low;
         int64_t high = whole ? static_cast<int64_t>(type->enumInfo->members.size()) - 1 : type->high;
+        inlinedLoopBodies_.insert(&literal->statements);
         emitOrdinalLoop(model_.blockOf(literal)->params[0], type, builder_.getInt64(static_cast<uint64_t>(low)),
                         builder_.getInt64(static_cast<uint64_t>(high)), literal->statements, nullptr);
         return nullptr;

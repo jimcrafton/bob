@@ -162,7 +162,7 @@ module wordkit, 1.0.0
                 for line in text split: "\n" {
                     for word in line split: " " {
                         if word isEmpty isFalse {
-                            words at: word put: (words at: word ifAbsent: { 0 }) + 1;
+                            words at: word put: (words at: word ifAbsent: { return 0; }) + 1;
                         }
                     }
                 }
@@ -170,7 +170,7 @@ module wordkit, 1.0.0
             msg total -> int64 {
                 n: int64 := 0;
                 for word in words keys {
-                    n := n + (words at: word ifAbsent: { 0 });
+                    n := n + (words at: word ifAbsent: { return 0; });
                 }
                 return n;
             }
@@ -196,9 +196,9 @@ import wordkit;
     msg main: (args: array) -> int32 {
         File write: "the cat sat on the mat\n" to: "a.txt" ifFailed { [e] return 1; };
         total := Tasks run: { [group]
-            a := group start: { wordkit countFile: "a.txt" ifFailed { [e] 0 } };
-            b := group start: { wordkit countFile: "missing.txt" ifFailed { [e] 0 } };
-            a wait + b wait
+            a := group start: { return wordkit countFile: "a.txt" ifFailed { [e] 0 }; };
+            b := group start: { return wordkit countFile: "missing.txt" ifFailed { [e] 0 }; };
+            return a wait + b wait;
         };
         Console printLine: "\(total) words";
         return 0;
@@ -359,7 +359,7 @@ Some other differences from C-family languages:
 - `#` starts a comment to the end of the line; `#{ … }#` is a block comment.
 - Logical and bitwise operations are words: `and`, `or`, `xor`, `shl`, `shr`. There's no `&&`, `||`, `&`, `|`, `<<` or `>>`. Negation is a unary message: `done isFalse`.
 - Strings use double quotes and characters single quotes: `"text"`, `'x'`.
-- Blocks, bob's closures, are written in braces: `{ [x] x * 2 }`.
+- Blocks, bob's closures, are written in braces: `{ [x] return x * 2; }`.
 
 ### How do I read `a foo: 1 bar: 2`?
 Unary messages bind tightest, then binary, then keyword:
@@ -542,13 +542,13 @@ As in C, with the undefined cases made defined:
 ## Part 5: Blocks
 
 ### What is a block? Is it a lambda or a closure?
-A block is a piece of code in braces that you can pass around and run later: a closure. It can take parameters, written in brackets at the start, and its value is its last expression:
+A block is a piece of code in braces that you can pass around and run later: a closure. It can take parameters, written in brackets at the start, and it answers a value with `return`:
 ```
-square := { [i: int32] i * i };
+square := { [i: int32] return i * i; };
 n := square run: 5;                    # 25
 greet := { Console printLine: "hi"; };
 greet run;
-add := { [a: int32, b: int32] a + b };
+add := { [a: int32, b: int32] return a + b; };
 m := add run: [3, 4];                  # 7
 ```
 You run a block by sending it `run` when it takes nothing, `run: x` when it takes one argument, and `run: [x, y]` when it takes several. The list is shaped like the parameter list, and each element goes to one parameter; no list is built. (Before phase 19 this was `value`, `value:`, `value:value:`; that's an error now, and `bobc --fix` rewrites it.) C function pointers run the same way.
@@ -566,13 +566,13 @@ In braces, the parameter types, then `->` and the result:
 A shape can be named, and blocks match by shape, so any block of that shape is one:
 ```
 type Transform := { int32 -> int32 };
-msg adder: (n: int32) -> Transform { return { [x] x + n }; }
+msg adder: (n: int32) -> Transform { return { [x] return x + n; }; }
 ```
 A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
 ```
 msg apply: (f: block) to: (v: int32) -> int32 { return f run: v; }
 ```
-A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] x * 10 } to: 4` needs no annotation.
+A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] return x * 10; } to: 4` needs no annotation.
 
 ### Can a block's parameters have names?
 Yes, in its type. Label every parameter, and the labels become a way to run it:
@@ -614,11 +614,11 @@ class Button {
     msg press -> int32 { return onPress run; }
 }
 clicks := 0;
-b := Button onPress: { clicks := clicks + 1; clicks };
+b := Button onPress: { clicks := clicks + 1; return clicks; };
 
 ops: array of: Transform;
-ops add: { [x] x + 1 };
-ops add: { [x] x * 2 };
+ops add: { [x] return x + 1; };
+ops add: { [x] return x * 2; };
 ```
 A block **escapes** when it outlives the message that made it: returned, stored, captured by another escaping block. You don't mark this; the compiler works it out across the whole program:
 - A block that doesn't escape keeps its captured variables where they are, on the stack, and allocates nothing.
@@ -630,9 +630,7 @@ blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', capt
 ```
 
 ### What does `return` do inside a block?
-It depends on whether the block is inlined.
-- **In an inlined block** (`to:do:`, `timesRepeat:` and the others listed below), `return` leaves the message, because the block is the message's own code.
-- **In any other block**, `return` leaves the block, the way it leaves a C++ lambda or a Swift closure. That's how you exit early from a loop inside a block:
+It leaves the block, the way it leaves a C++ lambda or a Swift closure. Every block is a function, so this holds for every block, even one the compiler inlines. That's how you exit early from a loop inside a block:
 
 ```
 root := { [n: int32]
@@ -641,24 +639,28 @@ root := { [n: int32]
             return i;
         }
     }
-    n
+    return n;
 };
 ```
 
-`return x;` gives the block's result, so it has to match the block's type. When the type is inferred, as here, the returns and the last expression must agree. A block with no result can still use `return;` to stop early.
+`return x;` gives the block's result, so it has to match the block's type; when the type is inferred, as here, the returns must agree. A block answers a value only through `return`. One that ends in a bare expression, like `{ [x] x * 2 }`, is an error, and the fix-it adds the `return`. A block with no result can still use `return;` to stop early. In a loop's block, `return;` ends that one pass, like `continue`:
 
-Watch for one thing. If you write your own looping message, `tree each: { [n] if n = target { return n; } }` doesn't leave the message that wrote it. It only ends that one call of the block. The compiler catches this when the block has no result: the error says `return` leaves the block, not your message.
+```
+xs do: { [x] if x < 0 { return; } total := total + x; };
+```
 
-Smalltalk's `^` is different. It returns from the method that *created* the block, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so it has no equivalent. `break` and `continue` can't leave a block either, but they work in a loop inside one.
+Watch for one thing. If you write your own looping message, `tree each: { [n] if n = target { return n; } }` doesn't leave the message that wrote it. It only ends that one call of the block. The compiler catches this when the block has no result: the error says `return` leaves the block, not your message. To leave the message, use a statement: `for n in tree { … }` (when the class has a `do:`), or `if x <> nil { return … }` rather than `x ifNotNil: { [v] return … }`, which is an error for this reason.
+
+Smalltalk's `^` is different. It returns from the method that *created* the block, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so it has no equivalent. `break`, `continue` and `fail` can't leave a block either; `break` and `continue` work in a loop inside one. Write a loop that needs them as a `for` statement, and `bobc --fix` rewrites `xs do: { [x] … break; … }` for you.
 
 ### Which messages compile to plain loops and branches?
 With literal blocks, these never create a closure:
 - `ifNil:`, `ifNotNil:` and their two-block forms
 - `a to: b do: { [i] … }` and `n timesRepeat: { … }`
 - `do:` on arrays, sets and string views
-- `ifFailed { }`, `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
+- `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
 
-Inside them `return`, `break` and `continue` work as in the surrounding code.
+Their blocks still mean what any block means: `return` leaves the block, and a block that gives the send's value says so with `return`, as in `n := queue use: { [q] return q count; };`. The `ifFailed { }` clause isn't a block: it's the send's value, or statements that leave.
 
 ---
 
@@ -703,9 +705,10 @@ Because nothing unwinds, a failure never jumps over code, and kernels, drivers a
 ### What is an error-return trace?
 At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
 ```
-v := parser term: 0 ifFailed { [e]
+v := 0;
+parser term: 0 ifFailed { [e]
     Console writeTrace;
-    -1
+    v := -1;
 };
 ```
 ```
@@ -956,7 +959,7 @@ a := [1, 2, 3];
 a add: 4;
 d: dictionary;
 d at: "one" put: 1;
-n := d at: "two" ifAbsent: { 0 };     # at: alone answers an int32?
+n := d at: "two" ifAbsent: { return 0; };     # at: alone answers an int32?
 for x in a { … }
 ```
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
@@ -1474,7 +1477,7 @@ Yes, through **tasks**: a block started on a pool of threads, whose result you c
 
 ### What is a `Task`? What do `start` and `wait` do?
 ```
-t := { self sumTo: 1000 } start;            # Task of: int64, already running
+t := { return self sumTo: 1000; } start;    # Task of: int64, already running
 total := t wait;                             # blocks until it's done
 ```
 `start` runs the block on the default pool (one worker per processor) and answers a `Task of: R`, where `R` is the block's result. `wait` blocks until it's done and answers the result. A task is a value: keep it in a variable, a field or an array of tasks, and wait on it as often as you like. `startOnNewThread` gives a long or blocking task a thread of its own.
@@ -1487,7 +1490,7 @@ Because it splits a language in two: an `async` function can only be awaited fro
 ### How do timeouts work?
 ```
 maybe := t wait: 500 milliseconds;                    # int64?, nil if not done yet
-total := t wait: 2 seconds ifTimedOut: { 0 };         # or a stand-in value
+total := t wait: 2 seconds ifTimedOut: { return 0; };  # or a stand-in value
 done := t isDone;                                     # never blocks
 ```
 A timeout stops the waiting, not the task.
@@ -1496,12 +1499,12 @@ A timeout stops the waiting, not the task.
 `Tasks run:` starts a group of tasks and doesn't let the code continue until all of them have finished:
 ```
 total := Tasks run: { [group]
-    a := group start: { self sumTo: 100 };
-    b := group start: { self sumTo: 200 };
-    a wait + b wait
+    a := group start: { return self sumTo: 100; };
+    b := group start: { return self sumTo: 200; };
+    return a wait + b wait;
 };
 ```
-Every way out of the block waits first: its end, a `return` from the message, `break` or `continue`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
+Every way out of the block waits first: its end or a `return`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
 
 ### What does `@[async]` on a message do?
 Sending an `@[async]` message starts its body as a task and answers the `Task` at once. The send is marked `async`, so you can see where a task starts:
@@ -1509,7 +1512,7 @@ Sending an `@[async]` message starts its body as a task and answers the `Task` a
 @[async] msg slowSquare: (n: int64) -> int64 { return n * n; }
 
 sq := async self slowSquare: 12;                    # Task of: int64
-v := sq wait: 2 seconds ifTimedOut: { 0 };
+v := sq wait: 2 seconds ifTimedOut: { return 0; };
 w := (async self slowSquare: 3) wait;
 ```
 Leaving the mark off is a compile error, and so is putting it on a send that isn't `@[async]`; both come with a fix-it (`bobc --fix`). Nothing else changes: the message sending it needs no mark, and waiting is an ordinary send. To run some other work on another thread, start a block: `{ … } start`.
@@ -1568,13 +1571,13 @@ class Stats {
     private { @[mutex] words: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
     msg note: (w: string) {
-        words use: { [t] t at: w put: (t at: w ifAbsent: { 0 }) + 1; };
+        words use: { [t] t at: w put: (t at: w ifAbsent: { return 0; }) + 1; };
     }
 }
 ```
 - **`@[atomic]`** holds an integer, `bool`, enum or pointer. Every read and write is atomic. Updates go through `add:`, `subtract:`, `exchange:` and `compare:swap:`. Writing `hits := hits + 1` is an error, because it's two steps.
 - **`@[mutex]`** holds any shareable value, and can only be reached inside `use: { [v] … }`, which holds the lock while the block runs and unlocks on every way out. You can't forget to lock it, or keep a reference past the unlock.
-- **`waitUntil: { [v] condition } then: { [v] … }`** on a mutex field is the condition variable: it waits, without holding the lock, until the condition is true, then runs the second block with the lock held.
+- **`waitUntil: { [v] return condition; } then: { [v] … }`** on a mutex field is the condition variable: it waits, without holding the lock, until the condition is true, then runs the second block with the lock held.
 - **`Semaphore count: n`** limits how many tasks do something at once: `gate use: { … }`, or `acquire` and `release`.
 - **`@[spinLock]`** is for freestanding kernels: it turns interrupts off while held, so an interrupt handler can share data with ordinary code (Part 15).
 
@@ -1584,7 +1587,7 @@ A class whose every field is `@[atomic]` or `@[mutex]` is shareable without `@[s
 The default pool suits computation. For blocking work (disk, network) or to limit how many tasks run at once, make a pool:
 ```
 io := TaskPool threads: 4;
-t := io start: { self fetch: url };
+t := io start: { return self fetch: url; };
 ```
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 

@@ -258,13 +258,7 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         pushGroup({model_.blockOf(literal)->params[0], group, pool, loops_.size()});
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
-        llvm::Value* value = nullptr;
-        if (answer->kind == TypeKind::voidType) {
-            emitStatements(literal->statements);
-        }
-        else {
-            value = emitInlinedBody(literal, answer);
-        }
+        llvm::Value* value = emitInlinedBlock(literal, answer);
         flushTemporaries(mark);
         groups_.pop_back();
         if (!blockTerminated()) {
@@ -420,12 +414,7 @@ llvm::Value* Generator::emitTimedWait(const Node* node, const sema::SendInfo& se
     if (hasBlock) {
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
         size_t mark = temporaries_.size();
-        if (hasValue) {
-            fallback = emitInlinedBody(literal, answer);
-        }
-        else {
-            emitStatements(literal->statements);
-        }
+        fallback = emitInlinedBlock(literal, hasValue ? answer : nullptr);
         flushTemporaries(mark);
     }
     else {

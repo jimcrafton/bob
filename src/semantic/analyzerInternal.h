@@ -39,16 +39,16 @@ bool isSetterSelector(const std::string& selector);
 std::string setterField(const std::string& selector);
 std::string selectorSymbol(const std::string& selector);
 
-// An inlined block being checked, for the D4 migration diagnostic (sema.leavesInlinedBlock):
-// a `return`, `fail`, `break` or `continue` that leaves one.
-enum class InlinedKind { ifNil, loop, other };
+// An inlined block being checked (D4: a function whose code stays in place), or the body of
+// a for-do loop, whose `return` leaves through the loop to the function around it.
+enum class InlinedKind { ifNil, loop, other, forBody };
 struct InlinedBlock {
     const BlockLiteral* literal = nullptr;
     const KeywordSend* send = nullptr;
     InlinedKind kind = InlinedKind::other;
     bool statement = false;
     bool forFix = false;
-    int loopDepth = 0;
+    ForDoInfo* forDo = nullptr;
 };
 
 // Where the statements being checked run: the message body or a block function.
@@ -64,6 +64,8 @@ struct FunctionContext {
     bool returnsFromBlock = false;
     const Type* blockResult = nullptr;
     std::vector<std::pair<const Node*, const Type*>>* blockReturns = nullptr;
+    // While blockResult is inferred: the type the code around would like (literals adopt it).
+    const Type* blockHint = nullptr;
     // While blockResult is inferred: for-do loops' result variables, typed once it's known.
     std::vector<LocalInfo*>* forDoResults = nullptr;
     // Compile-time code: @[compiletime] messages, expressions and blocks, constants.
@@ -230,8 +232,10 @@ private:
     void checkAssignment(const Assignment* assignment);
     void checkReturn(const ReturnStmt* statement);
     void checkBlockReturn(const ReturnStmt* statement);
-    const Type* inferBlockResult(const BlockLiteral* block, const Type* lastValue,
-                                 const std::vector<std::pair<const Node*, const Type*>>& returns);
+    const Type* finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
+                                  const std::vector<std::pair<const Node*, const Type*>>& returns);
+    bool hasNoEffect(const Node* expression) const;
+    const InlinedBlock* innermostInlined() const;
     void checkFor(const ForStmt* statement);
     void checkForDo(const ForStmt* statement, const Type* subjectType, const Type* declared);
     const Type* checkForDoBody(const BlockLiteral* block, BlockInfo* info, const Type* expected, ForDoInfo* forDo);
@@ -271,7 +275,12 @@ private:
     void reportOldIfTrue(const KeywordSend* send, bool statementForm, bool blockValue);
     bool unify(const Type* pending, const Type* concrete, const Node* site);
     BlockInfo* newBlockInfo(const BlockLiteral* literal, bool inlined);
-    const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected);
+    const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected, bool asFunction = true);
+    // D4: the statements of an inlined block, as a function: `return` leaves it. `result` is
+    // its result type (void for none), or null to infer it from its returns; `hint` is the
+    // type the code around would like then.
+    const Type* checkInlinedBlock(const BlockLiteral* literal, const Type* result, bool wantsValue, const Type* hint,
+                                  const InlinedBlock& marker);
     const Type* checkInlinedIf(const KeywordSend* send, const Type* expected);
     const Type* checkInlinedToDo(const KeywordSend* send);
     const Type* checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver);
@@ -605,12 +614,12 @@ private:
         std::string message;
     };
     std::vector<PendingLeave> pendingLeaves_;
-    void reportLeavesInlined(const Node* statement);
+    void reportReturnInNilBlock(const ReturnStmt* statement, const InlinedBlock& block);
+    void reportJumpLeavesBlock(const Node* statement);
     void flushPendingLeaves(const KeywordSend* send);
     std::vector<FixIt> ifNilStatementFix(const KeywordSend* send);
     std::vector<FixIt> loopStatementFix(const KeywordSend* send);
-    void reportBlockLastValue(const BlockLiteral* block, const ExpressionStmt* last);
-    void reportIfNilDefault(const KeywordSend* send);
+    std::vector<FixIt> blockReturnFix(const BlockLiteral* block, const ExpressionStmt* last);
     const Type* checkOptionalOr(const KeywordSend* send, const Type* receiver);
     struct BlockMetaQuery {
         const UnarySend* send = nullptr;

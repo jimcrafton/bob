@@ -22,7 +22,7 @@ program cleanupOnFailure, 0.1.0
             }
             items use: { [a] a add: n; };
         }
-        msg count -> int64 { return items use: { [a] a count }; }
+        msg count -> int64 { return items use: { [a] return a count; }; }
     }
 
     class Counter {

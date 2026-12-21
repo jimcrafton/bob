@@ -760,12 +760,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 info->params.push_back(local);
                 model_.localRefs[param->id] = local;
             }
-            ++context_.loopDepth;
-            {
-                InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, false, false, context_.loopDepth});
-                checkStatements(literal->statements);
-            }
-            --context_.loopDepth;
+            checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, false, false, nullptr});
             popScope();
             remember(literal, types_.voidType());
             return record(SendKind::inlineDo, types_.voidType());

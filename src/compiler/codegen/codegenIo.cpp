@@ -86,7 +86,7 @@ llvm::Value* Generator::emitIoSend(const Node* node, const sema::SendInfo& send)
         llvm::Function* now = runtimeFunction("bobClockNanoseconds", i64, {});
         llvm::Value* start = builder_.CreateCall(now, {});
         size_t mark = temporaries_.size();
-        emitInlinedBody(static_cast<const BlockLiteral*>(keyword->arguments[0]), model_.types.voidType());
+        emitInlinedBlock(static_cast<const BlockLiteral*>(keyword->arguments[0]), nullptr);
         flushTemporaries(mark);
         if (blockTerminated()) {
             ensureLiveBlock();

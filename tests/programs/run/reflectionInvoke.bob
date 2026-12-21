@@ -67,8 +67,8 @@ program reflectionInvoke, 0.1.0
         check that: s area = 4 and s class = Square class;
 
         # Class named: by qualified name, or a bare name only one class has.
-        check that: ((Class named: "reflectionInvoke.Square") ifNil: { false } ifNotNil: { [f] f = Square class });
-        check that: ((Class named: "Rect") ifNil: { false } ifNotNil: { [f] f = Rect class });
+        check that: ((Class named: "reflectionInvoke.Square") ifNil: { return false; } ifNotNil: { [f] return f = Square class; });
+        check that: ((Class named: "Rect") ifNil: { return false; } ifNotNil: { [f] return f = Rect class; });
         check that: (Class named: "Nope") = nil;
         check that: (Class named: "Plain") = nil;
         check that: q class qualifiedName = "reflectionInvoke.Square";

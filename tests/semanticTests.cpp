@@ -463,7 +463,7 @@ TEST(Semantic, BlockReturnsMustMatchTheBlock)
     EXPECT_TRUE(b->hasCode("sema.missingBlockValue")) << b->text();
     auto c = analyzeMain("g := { [n: int32] if n > 0 { return 1; } return; };\nreturn 0;");
     EXPECT_TRUE(c->hasCode("sema.missingReturnValue")) << c->text();
-    auto d = analyzeMain("h := { [n: int32] if n > 0 { return 'x'; } 2 };\nreturn 0;");
+    auto d = analyzeMain("h := { [n: int32] if n > 0 { return 'x'; } return 2; };\nreturn 0;");
     EXPECT_TRUE(d->hasCode("sema.typeMismatch")) << d->text();
     auto e = analyzeMain("k: { int32 -> int32 } := { [n] if n > 0 { return 1; } };\nreturn 0;");
     EXPECT_TRUE(e->hasCode("sema.missingBlockValue")) << e->text();
@@ -472,7 +472,7 @@ TEST(Semantic, BlockReturnsMustMatchTheBlock)
 TEST(Semantic, BreakDoesNotCrossABlockFunction)
 {
     auto a = analyzeMain("loop {\n b := { break; };\n break;\n}\nreturn 0;");
-    EXPECT_TRUE(a->hasCode("sema.jumpOutsideLoop")) << a->text();
+    EXPECT_TRUE(a->hasCode("sema.jumpLeavesBlock")) << a->text();
     EXPECT_EQ(a->diagnostics.errorCount(), 1u) << a->text();
 }
 
@@ -1304,7 +1304,7 @@ TEST(Semantic, StackPlacementCanBeRequiredOrRefused)
 TEST(Semantic, LocalsHoldingOnlyStackObjectsAreKnown)
 {
     auto a = analyzeMain("pt := Node value: 1;\nq := pt;\nmaybe: Node? := nil;\nmaybe := q;\n"
-                         "maybe ifNotNil: { [m] m value; };\nheld: Node;\nother: Node? := held;\nholder: Node;\nholder next := held;\n"
+                         "maybe ifNotNil: { [m] seen := m value; };\nheld: Node;\nother: Node? := held;\nholder: Node;\nholder next := held;\n"
                          "mixed := Node value: 2;\nmixed := self make;\nreturn 0;",
                          "msg make -> Node { n := Node value: 3; return n; }", escapeClasses);
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
@@ -2029,7 +2029,7 @@ TEST(Semantic, TasksAndDurations)
                              "t := { return n * 2; } start;\n"
                              "r := t wait;\n"
                              "m := t wait: 500 milliseconds;\n"
-                             "k := t wait: 2 seconds ifTimedOut: { 0 };\n"
+                             "k := t wait: 2 seconds ifTimedOut: { return 0; };\n"
                              "q: Task of: int32 := t;\n"
                              "none := { x := 1; } start;\n"
                              "ok := none wait: 1 seconds;\n"
@@ -2052,7 +2052,7 @@ TEST(Semantic, TasksAndDurations)
         {"c: C; t := { c n } start; return 0;", "sema.notShareable", "a started block can't use 'c' (a 'C'): it's an object"},
         {"n := 1; t := { n := 2; } start; return 0;", "sema.startedBlockAssigns", "works on its own copy of 'n', so it can't change it"},
         {"xs := [1]; t := { xs add: 2; } start; return 0;", "sema.startedBlockAssigns", "own copy of 'xs'"},
-        {"t := { C n: 1 } start; return 0;", "sema.notShareable", "can't answer a 'C'"},
+        {"t := { return C n: 1; } start; return 0;", "sema.notShareable", "can't answer a 'C'"},
         {"b := { return 1; }; t := b start; return 0;", "sema.startNeedsBlock", "'start' needs a block literal without parameters"},
         {"t := { 1 } start; r := t wait: 5; return 0;", "sema.durationNeedsUnit", "write the unit: '5 milliseconds'"},
         {"t := { 1 } start; n: int64 := 5; r := t wait: n; return 0;", "sema.typeMismatch", "'Duration'"},
@@ -2070,7 +2070,7 @@ TEST(Semantic, TaskGroups)
     auto clean = analyzeMain("r := Tasks run: { [g]\n"
                              "    a := g start: { return 2; };\n"
                              "    for i in 1 to: 3 { g start: { return i * 2; }; }\n"
-                             "    a wait\n"
+                             "    return a wait;\n"
                              "};\n"
                              "Tasks run: { [g] };\n"
                              "return r;");
@@ -2109,9 +2109,9 @@ TEST(Semantic, TaskPools)
                              "r := Tasks run: { [g]\n"
                              "    a := g start: { return 3; };\n"
                              "    b := g start: { return 4; } on: io;\n"
-                             "    a wait + b wait\n"
+                             "    return a wait + b wait;\n"
                              "} on: io;\n"
-                             "s := Tasks run: { [g] (g start: { return 5; } on: (TaskPool threads: 1)) wait };\n"
+                             "s := Tasks run: { [g] return (g start: { return 5; } on: (TaskPool threads: 1)) wait; };\n"
                              "u := { return (io start: { return 1; }) wait; } start;\n"
                              "return t wait + r + s + u wait;");
     EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
@@ -2152,8 +2152,8 @@ TEST(Semantic, LockFields)
                         "    public { @[atomic] hits: int64; }\n"
                         "    private { @[mutex] totals: Totals; @[mutex] log: array of: int64; }\n"
                         "    msg hit -> int64 { return hits add: 1; }\n"
-                        "    msg total -> int64 { return totals use: { [t] t.n }; }\n"
-                        "    msg next -> int64 { return log waitUntil: { [l] l count > 0 } then: { [l] l removeLast }; }\n"
+                        "    msg total -> int64 { return totals use: { [t] return t.n; }; }\n"
+                        "    msg next -> int64 { return log waitUntil: { [l] return l count > 0; } then: { [l] return l removeLast; }; }\n"
                         "}\n"
                         "class Index { }\n"
                         "class Loose { private { @[atomic] hits: int64; name: string; } }\n";
@@ -2161,7 +2161,7 @@ TEST(Semantic, LockFields)
                              "t := { return s hit + s total; } start;\n"
                              "n := s hits add: 2;\n"
                              "slots := Semaphore count: 2;\n"
-                             "u := slots use: { 3 };\n"
+                             "u := slots use: { return 3; };\n"
                              "slots acquire;\n"
                              "slots release;\n"
                              "return (t wait + n + u) asInt32;",
@@ -2320,7 +2320,7 @@ TEST(Semantic, FailingAsyncMessages)
                              "v := async self check: -1;\n"
                              "a := t wait ifFailed { [e] 0 };\n"
                              "b := u wait: 5 milliseconds ifFailed { [e] nil };\n"
-                             "c := t wait: 5 milliseconds ifTimedOut: { 0 } ifFailed { [e] -1 };\n"
+                             "c := t wait: 5 milliseconds ifTimedOut: { return 0; } ifFailed { [e] -1 };\n"
                              "v wait ifFailed { [e] };\n"
                              "done := v isDone;\n"
                              "return a + c;",
@@ -3044,9 +3044,9 @@ TEST(Semantic, OldIfTrueMigration)
     EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
 }
 
-// D4 migration (P19-01a): a block's value from its last expression, and a `return`,
-// `break`, `continue` or `fail` leaving an inlined block, are errors with fix-its.
-TEST(Semantic, BlockFunctionMigration)
+// D4 (P19-01): every block is a function. Its `return` leaves it, it answers only
+// through `return`, and `break`, `continue` and `fail` can't leave it.
+TEST(Semantic, BlocksAreFunctions)
 {
     auto analyzeSource = [](const std::string& source) {
         auto result = std::make_unique<Analyzed>();
@@ -3061,63 +3061,70 @@ TEST(Semantic, BlockFunctionMigration)
     std::string source = "program p, 1.0.0\n{\n"
                          "msg first: (o: int32?) -> int32 {\no ifNotNil: { [v] return v + 1; };\nreturn 0;\n}\n"
                          "msg none: (o: int32?) -> int32 {\no ifNil: { return -1; };\nreturn 1;\n}\n"
-                         "msg over: (n: int32) -> int32 {\n1 to: n do: { [i] if i > 3 { return i; } };\nreturn 0;\n}\n"
-                         "msg find: (xs: array of: int32) -> int32 {\nxs do: { [x: int32] if x > 2 { return x; } };\nreturn 0;\n}\n"
-                         "msg times: (n: int32) -> int32 {\nn timesRepeat: { return 1; };\nreturn 0;\n}\n"
+                         "msg over: (n: int32) -> int32 {\nt := 0;\n1 to: n do: { [i] if i > 3 { break; } t := t + i; };\nreturn t;\n}\n"
+                         "msg find: (xs: array of: int32) -> int32 {\nt := 0;\nxs do: { [x: int32] if x > 2 { continue; } t := t + x; };\nreturn t;\n}\n"
                          "msg main: (args: array) -> int32 {\no: int32? := nil;\n"
                          "double := { [x: int32] x * 2 };\n"
                          "m := o ifNil: { 7 } ifNotNil: { [v] v };\n"
                          "return (double run: m) + (self first: o) + (self none: o);\n}\n}\n";
     auto old = analyzeSource(source);
     std::vector<bob::FixIt> fixes;
-    size_t migrations = 0;
+    size_t fixed = 0;
     for (const auto& diagnostic : old->diagnostics.diagnostics()) {
-        if (diagnostic.code == "sema.blockLastValue" || diagnostic.code == "sema.leavesInlinedBlock") {
-            ++migrations;
-            EXPECT_FALSE(diagnostic.fixIts.empty()) << diagnostic.message;
-            fixes.insert(fixes.end(), diagnostic.fixIts.begin(), diagnostic.fixIts.end());
-        }
+        EXPECT_FALSE(diagnostic.fixIts.empty()) << diagnostic.message;
+        ++fixed;
+        fixes.insert(fixes.end(), diagnostic.fixIts.begin(), diagnostic.fixIts.end());
     }
-    EXPECT_EQ(migrations, 7u) << old->text();
-    EXPECT_EQ(old->diagnostics.errorCount(), migrations) << old->text();
+    EXPECT_EQ(fixed, 7u) << old->text();
     std::sort(fixes.begin(), fixes.end(), [](const bob::FixIt& x, const bob::FixIt& y) { return x.range.begin > y.range.begin; });
-    std::string fixed = source;
+    std::string written = source;
     for (const bob::FixIt& fix : fixes) {
-        fixed.replace(fix.range.begin, fix.range.end - fix.range.begin, fix.replacement);
+        written.replace(fix.range.begin, fix.range.end - fix.range.begin, fix.replacement);
     }
     const char* expected[] = {
         "if o <> nil { return o + 1; };",
         "if o = nil { return -1; };",
-        "for i in 1 to: n { if i > 3 { return i; } };",
-        "for x: int32 in xs { if x > 2 { return x; } };",
-        "for _ in 1 to: n { return 1; };",
+        "for i in 1 to: n { if i > 3 { break; } t := t + i; };",
+        "for x: int32 in xs { if x > 2 { continue; } t := t + x; };",
         "double := { [x: int32] return x * 2; };",
-        "m := o ifNil: 7;",
+        "m := o ifNil: { return 7; } ifNotNil: { [v] return v; };",
     };
     for (const char* line : expected) {
-        EXPECT_NE(fixed.find(line), std::string::npos) << line << "\n" << fixed;
+        EXPECT_NE(written.find(line), std::string::npos) << line << "\n" << written;
     }
-    auto again = analyzeSource(fixed);
-    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << fixed << "\n" << again->text();
+    auto again = analyzeSource(written);
+    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << written << "\n" << again->text();
 
-    // No fix-it where the rewrite isn't mechanical: a `return` in `use:`, or in `ifNotNil:` on a field.
+    // `return` in an inlined block leaves the block: a loop send's goes on to the next element,
+    // a value block's gives the send's value, and the message needs its own `return`.
+    auto good = analyzeMain("xs := [1, 2, 3];\nt := 0;\nxs do: { [x] if x = 2 { return; } t := t + x; };\n"
+                            "o: int32? := 4;\nk := o ifNil: { return 0; } ifNotNil: { [v] if v > 3 { return 3; } return v; };\n"
+                            "xs do: { [x] while true { break; } };\nreturn t + k;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "k")->type->name, "int32");
+    auto missing = analyzeMain("xs := [1];\nxs do: { [x] return x; };\nreturn 0;");
+    EXPECT_TRUE(missing->hasCode("sema.unexpectedReturnValue")) << missing->text();
+    auto noReturn = analyzeMain("o: int32? := nil;\nxs := [1];\nk := o ifNil: { xs add: 1; } ifNotNil: { [v] return v; };\nreturn 0;");
+    EXPECT_TRUE(noReturn->hasCode("sema.missingBlockValue")) << noReturn->text();
+    auto ends = analyzeMain("xs := [1];\nxs do: { [x] return; };\n");
+    EXPECT_TRUE(ends->hasCode("sema.missingReturn")) << ends->text();
+    // E2: a block that only works out a value; inside a loop send there's nothing to fix it to.
+    auto dropped = analyzeMain("xs := [1];\nxs do: { [x] x + 1 };\nreturn 0;");
+    EXPECT_TRUE(dropped->hasCode("sema.blockWithoutEffect")) << dropped->text();
+    // `fail` can't leave a block, and `break` can't leave a block that isn't a loop send's.
+    auto fails = analyzeMain("xs := [1];\nxs do: { [x] fail 1; };\nreturn 0;");
+    EXPECT_TRUE(fails->hasCode("sema.failInBlock")) << fails->text();
+    auto jump = analyzeMain("while true {\nTasks run: { [g] break; };\n}\nreturn 0;");
+    EXPECT_TRUE(jump->hasCode("sema.jumpLeavesBlock")) << jump->text();
+    // No fix-it where the rewrite isn't mechanical: `ifNotNil:` on a field can't narrow.
     auto hand = analyzeSource("program p, 1.0.0\n{\n"
                               "class Box {\nprivate { slot: int32?; }\n"
                               "msg peek -> int32 { slot ifNotNil: { [v] return v; }; return 0; }\n}\n"
-                              "class Guarded {\nprivate { @[mutex] items: array of: int64; }\n"
-                              "msg count -> int64 { items use: { [a] return a count; }; return 0; }\n}\n"
                               "msg main: (args: array) -> int32 {\nreturn 0;\n}\n}\n");
-    size_t handCases = 0;
+    EXPECT_TRUE(hand->hasCode("sema.returnInNilBlock")) << hand->text();
     for (const auto& diagnostic : hand->diagnostics.diagnostics()) {
-        if (diagnostic.code == "sema.leavesInlinedBlock") {
-            ++handCases;
-            EXPECT_TRUE(diagnostic.fixIts.empty()) << diagnostic.message;
-        }
+        EXPECT_TRUE(diagnostic.fixIts.empty()) << diagnostic.message;
     }
-    EXPECT_EQ(handCases, 2u) << hand->text();
-    // `break` from a loop send's block reaches the loop around it.
-    auto jump = analyzeMain("xs := [1, 2];\nwhile true {\nxs do: { [x] break; };\n}\nreturn 0;");
-    EXPECT_TRUE(jump->hasCode("sema.leavesInlinedBlock")) << jump->text();
     // E1: an ifFailed clause whose value comes after statements.
     auto clause = analyzeMain("n := 0;\nv := self risky ifFailed { [e] n := 1; 2 };\nreturn v;",
                               "msg risky -> int32 { fail 1; }\n");

@@ -135,13 +135,13 @@ import pluginApi;
 
         # Runs from the main loop, with interrupts on: it may allocate and print.
         @[deferred] msg report {
-            seen := last use: { [t] t.count };
+            seen := last use: { [t] return t.count; };
             reported := reported + 1;
             Serial send: "kernel: tick " + seen printString + "\n";
         }
 
         msg count -> uint64 { return ticks; }
-        msg recorded -> uint64 { return last use: { [t] t.count }; }
+        msg recorded -> uint64 { return last use: { [t] return t.count; }; }
     }
 
     # Faults stop QEMU with the vector, so a crash shows up as a distinct exit status.

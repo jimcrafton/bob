@@ -99,13 +99,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     auto body = [&](const BlockLiteral* literal) -> llvm::Value* {
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
-        llvm::Value* value = nullptr;
-        if (answer->kind == TypeKind::voidType) {
-            emitStatements(literal->statements);
-        }
-        else {
-            value = emitInlinedBody(literal, answer);
-        }
+        llvm::Value* value = emitInlinedBlock(literal, answer);
         flushTemporaries(mark);
         return value;
     };
@@ -231,7 +225,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     builder_.SetInsertPoint(test);
     moveIn(open.local);
     size_t mark = temporaries_.size();
-    llvm::Value* ready = emitInlinedBody(condition, model_.types.boolType());
+    llvm::Value* ready = emitInlinedBlock(condition, model_.types.boolType());
     flushTemporaries(mark);
     if (blockTerminated()) {
         // The condition always leaves (return): nothing parks or runs.

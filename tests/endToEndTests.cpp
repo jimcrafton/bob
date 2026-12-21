@@ -1773,7 +1773,7 @@ TEST_F(Modules, LockFieldsAcrossModules)
                        "            private { @[mutex] names: array of: string; }\n"
                        "            msg tick { ticks add: 1; }\n"
                        "            msg note: (s: string) { names use: { [n] n add: s; }; }\n"
-                       "            msg noted -> int64 { return names use: { [n] n count }; }\n"
+                       "            msg noted -> int64 { return names use: { [n] return n count; }; }\n"
                        "        }\n"
                        "    }\n"
                        "}\n");

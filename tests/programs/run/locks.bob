@@ -18,26 +18,24 @@ program locks, 0.1.0
         }
         msg hit { hits add: 1; }
         msg addApples: (n: int64) { totals use: { [t] t.apples := t.apples + n; }; }
-        msg apples -> int64 { return totals use: { [t] t.apples }; }
-        msg see: (key: string) { seen use: { [d] d at: key put: (d at: key ifAbsent: { 0 }) + 1; }; }
-        msg seen: (key: string) -> int64 { return seen use: { [d] d at: key ifAbsent: { 0 } }; }
+        msg apples -> int64 { return totals use: { [t] return t.apples; }; }
+        msg see: (key: string) { seen use: { [d] d at: key put: (d at: key ifAbsent: { return 0; }) + 1; }; }
+        msg seen: (key: string) -> int64 { return seen use: { [d] return d at: key ifAbsent: { return 0; }; }; }
         msg push: (n: int64) { queue use: { [q] q add: n; }; }
         # Parks until a value is there; every release wakes it to look again.
-        msg take -> int64 { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
-        # Leaving the loop inside with `break` still unlocks.
+        msg take -> int64 { return queue waitUntil: { [q] return q count > 0; } then: { [q] return q removeLast; }; }
+        # Leaving the block with `return` still unlocks.
         msg firstOver: (limit: int64) -> int64 {
-            found: int64 := -1;
-            queue use: { [q]
+            return queue use: { [q]
                 for v in q {
                     if v > limit {
-                        found := v;
-                        break;
+                        return v;
                     }
                 }
+                return -1;
             };
-            return found;
         }
-        msg queued -> int64 { return queue use: { [q] q count }; }
+        msg queued -> int64 { return queue use: { [q] return q count; }; }
         msg claim -> bool { return flag compare: false swap: true; }
         msg flagged -> bool { return flag; }
         msg start -> Phase { return phase exchange: Phase busy; }

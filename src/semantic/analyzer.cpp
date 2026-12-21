@@ -1567,64 +1567,33 @@ const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* rec
             info->params.push_back(local);
             model_.localRefs[param->id] = local;
         }
-        const Type* value = types_.voidType();
-        {
-            InlinedGuard inlined(*this, {literal, send, InlinedKind::ifNil, statement, false, context_.loopDepth});
-            if (parts.size() == 2) {
-                value = checkBlockValue(literal->statements, expected, false);
-            }
-            else {
-                checkStatements(literal->statements);
-            }
-        }
+        // Both blocks of a two-block send whose value is used give it; otherwise neither has a result.
+        bool gives = parts.size() == 2 && !statement;
+        const Type* declared = gives ? (expected != nullptr && expected != types_.voidType() && isValueType(expected) ? expected : nullptr)
+                                   : types_.voidType();
+        const Type* value =
+            checkInlinedBlock(literal, declared, gives, expected, {literal, send, InlinedKind::ifNil, statement, false, nullptr});
         popScope();
         remember(literal, value);
         values.push_back(value);
     }
     const Type* result = types_.voidType();
-    if (values.size() == 2 && isValueType(values[0]) && isValueType(values[1])) {
-        if (const Type* common = commonType(values[0], values[1])) {
+    if (values.size() == 2 && !statement) {
+        if (values[0] == types_.error() || values[1] == types_.error()) {
+            result = types_.error();
+        }
+        else if (const Type* common = commonType(values[0], values[1])) {
             result = common;
         }
-    }
-    if (result != types_.voidType() && !statement) {
-        reportIfNilDefault(send);
+        else {
+            error(send, "sema.typeMismatch",
+                  "the blocks give '" + typeName(values[0]) + "' and '" + typeName(values[1]) + "', which have no common type");
+            result = types_.error();
+        }
     }
     flushPendingLeaves(send);
     addSend(send, SendKind::inlineIfNil, send->selector, receiver, result);
     return result;
-}
-
-// `x ifNil: { a } ifNotNil: { [v] v }` (D4 migration): fixed to `x ifNil: a`.
-void Analyzer::reportIfNilDefault(const KeywordSend* send)
-{
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
-    if (importing() || text.empty() || send->partRanges.size() != 2) {
-        return;
-    }
-    size_t nilIndex = send->selector == "ifNil:ifNotNil:" ? 0 : 1;
-    auto nilBlock = nodeCast<BlockLiteral>(send->arguments[nilIndex]);
-    auto valueBlock = nodeCast<BlockLiteral>(send->arguments[1 - nilIndex]);
-    const BlockInfo* info = valueBlock != nullptr ? model_.blockOf(valueBlock) : nullptr;
-    if (nilBlock == nullptr || info == nullptr || info->params.empty() || nilBlock->statements.size() != 1 ||
-        valueBlock->statements.size() != 1) {
-        return;
-    }
-    auto fallback = nodeCast<ExpressionStmt>(nilBlock->statements[0]);
-    auto value = nodeCast<ExpressionStmt>(valueBlock->statements[0]);
-    if (fallback == nullptr || value == nullptr || value->expression->kind != NodeKind::identifier ||
-        model_.localOf(value->expression) != info->params[0] || !oldValueReported_.insert(send).second) {
-        return;
-    }
-    SourceRange range = withParentheses(text, fallback->expression);
-    std::string written(text.substr(range.begin, range.end - range.begin));
-    if (fallback->expression->kind == NodeKind::keywordSend && !fallback->expression->parenthesized) {
-        written = "(" + written + ")";
-    }
-    std::vector<FixIt> fixes{FixIt{{send->partRanges[0].begin, send->arguments.back()->range.end}, "ifNil: " + written}};
-    diagnostics_.error(send->range, "sema.blockLastValue",
-                       "a block answers only through 'return' once every block is a function (D4); write 'x ifNil: " + written + "'",
-                       fixes);
 }
 
 bool Analyzer::checkInlinedEach(const KeywordSend* send, const Node* argument, const char* selector, const Type* elementType, bool forFix)
@@ -1649,13 +1618,8 @@ bool Analyzer::checkInlinedEach(const KeywordSend* send, const Node* argument, c
     local->readOnly = true;
     info->params.push_back(local);
     model_.localRefs[param->id] = local;
-    bool statement = statementExpression_ == send || blockValueExpression_ == send;
-    ++context_.loopDepth;
-    {
-        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, forFix, context_.loopDepth});
-        checkStatements(literal->statements);
-    }
-    --context_.loopDepth;
+    bool statement = statementExpression_ == send;
+    checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, statement, forFix, nullptr});
     popScope();
     remember(literal, types_.voidType());
     return true;
@@ -2551,12 +2515,12 @@ void Analyzer::checkStatement(const Node* statement)
         if (context_.loopDepth == 0 && context_.inDefer > 0) {
             error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't leave with 'break' or 'continue'");
         }
+        else if (context_.loopDepth == 0 && context_.returnsFromBlock) {
+            reportJumpLeavesBlock(statement);
+        }
         else if (context_.loopDepth == 0) {
             error(statement, "sema.jumpOutsideLoop",
                   std::string("'") + (statement->kind == NodeKind::breakStmt ? "break" : "continue") + "' is only valid inside a loop");
-        }
-        else if (context_.inDefer == 0 && !context_.inlinedBlocks.empty() && context_.loopDepth <= context_.inlinedBlocks.back().loopDepth) {
-            reportLeavesInlined(statement);
         }
         break;
     case NodeKind::caseStmt: {
@@ -2717,8 +2681,12 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
         return;
     }
     noteForDoReturn(!statement->values.empty());
-    if (!context_.inlinedBlocks.empty()) {
-        reportLeavesInlined(statement);
+    if (const InlinedBlock* block = innermostInlined(); block != nullptr && block->kind == InlinedKind::ifNil && block->statement) {
+        reportReturnInNilBlock(statement, *block);
+        for (const Node* value : statement->values) {
+            check(value, nullptr);
+        }
+        return;
     }
     if (context_.returnsFromBlock) {
         checkBlockReturn(statement);
@@ -2770,7 +2738,11 @@ void Analyzer::checkBlockReturn(const ReturnStmt* statement)
     }
     const Type* result = context_.blockResult;
     if (result == nullptr) {
-        const Type* type = statement->values.empty() ? types_.voidType() : check(statement->values[0], nullptr);
+        const Type* hint = context_.blockHint;
+        const Type* type = statement->values.empty() ? types_.voidType() : check(statement->values[0], hint);
+        if (type == types_.nilType() && hint != nullptr && canonical(hint)->kind == TypeKind::optional) {
+            type = hint;
+        }
         context_.blockReturns->push_back({statement, type});
         return;
     }
@@ -2791,42 +2763,172 @@ void Analyzer::checkBlockReturn(const ReturnStmt* statement)
     requireAssignable(statement->values[0], valueType, result, "return");
 }
 
-// An inferred block's result: the returns and the last expression (when the end is reachable) must agree.
-const Type* Analyzer::inferBlockResult(const BlockLiteral* block, const Type* lastValue,
-                                       const std::vector<std::pair<const Node*, const Type*>>& returns)
+// D4: a block answers only through `return`. `declared` is its result type, or null to infer
+// it from the returns; `wantsValue` says the code around uses its value even then.
+const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
+                                        const std::vector<std::pair<const Node*, const Type*>>& returns)
 {
-    const Node* bare = nullptr;
-    const Node* valued = nullptr;
-    for (const auto& [node, type] : returns) {
-        if (type == types_.error()) {
+    const std::vector<Node*>& statements = block->statements;
+    auto last = statements.empty() ? nullptr : nodeCast<ExpressionStmt>(statements.back());
+    const Type* result = declared;
+    if (result == nullptr) {
+        const Node* bare = nullptr;
+        const Node* valued = nullptr;
+        for (const auto& [node, type] : returns) {
+            if (type == types_.error()) {
+                return types_.error();
+            }
+            (type == types_.voidType() ? bare : valued) = node;
+        }
+        if (bare != nullptr && valued != nullptr) {
+            error(bare, "sema.missingReturnValue", "another 'return' in this block gives a value, so this one must too");
             return types_.error();
         }
-        (type == types_.voidType() ? bare : valued) = node;
+        result = types_.voidType();
+        const Type* common = nullptr;
+        for (const auto& [node, type] : returns) {
+            if (type == types_.voidType()) {
+                continue;
+            }
+            const Type* joined = common == nullptr ? decay(type) : commonType(common, decay(type));
+            if (joined == nullptr) {
+                error(node, "sema.typeMismatch",
+                      "this 'return' gives '" + typeName(type) + "' but the block's other results are '" + typeName(common) + "'");
+                return types_.error();
+            }
+            common = joined;
+        }
+        if (common != nullptr) {
+            result = common;
+        }
     }
-    if (bare != nullptr && valued != nullptr) {
-        error(bare, "sema.missingReturnValue", "another 'return' in this block gives a value, so this one must too");
-        return types_.error();
+    if (result == types_.error()) {
+        return result;
     }
-    if (valued == nullptr) {
-        return types_.voidType();
-    }
-    bool fallsThrough = !alwaysReturns(block->statements);
-    if (fallsThrough && lastValue == types_.voidType()) {
-        error(block->statements.empty() ? static_cast<const Node*>(block) : block->statements.back(), "sema.missingBlockValue",
-              "this block returns a value, so it must also end with one; end it with an expression or a 'return'");
-        return types_.error();
-    }
-    const Type* common = fallsThrough ? decay(lastValue) : nullptr;
-    for (const auto& [node, type] : returns) {
-        const Type* joined = common == nullptr ? decay(type) : commonType(common, decay(type));
-        if (joined == nullptr) {
-            error(node, "sema.typeMismatch",
-                  "this 'return' gives '" + typeName(type) + "' but the block's other results are '" + typeName(common) + "'");
+    bool needsValue = result != types_.voidType() || (declared == nullptr && wantsValue);
+    if (needsValue && !alwaysReturns(statements)) {
+        const Type* lastType = last != nullptr ? model_.typeOf(last->expression) : nullptr;
+        std::vector<FixIt> fixes;
+        if (lastType != nullptr && lastType != types_.voidType() && lastType != types_.error()) {
+            fixes = blockReturnFix(block, last);
+        }
+        if (!oldValueReported_.insert(block).second) {
             return types_.error();
         }
-        common = joined;
+        std::string wanted = result != types_.voidType() ? "must give a '" + typeName(result) + "'" : "gives the send's value";
+        diagnostics_.error(statements.empty() ? block->range : statements.back()->range, "sema.missingBlockValue",
+                           "this block " + wanted + ", and a block answers only through 'return': end it with 'return value;'", fixes);
+        return types_.error();
     }
-    return common;
+    if (last != nullptr && statements.size() == 1 && hasNoEffect(last->expression) && oldValueReported_.insert(last).second) {
+        std::vector<FixIt> fixes;
+        if (declared == nullptr) {
+            fixes = blockReturnFix(block, last);
+        }
+        diagnostics_.error(last->range, "sema.blockWithoutEffect",
+                           "this block works out a value and drops it; a block answers only through 'return': '{ return …; }'", fixes);
+        // With the fix-it, the value is the block's result: going on from that avoids follow-on errors.
+        const Type* lastType = model_.typeOf(last->expression);
+        if (declared == nullptr && lastType != nullptr && lastType != types_.error() && isValueType(lastType)) {
+            return decay(lastType);
+        }
+    }
+    return result;
+}
+
+// An expression that only works out a value (design §3.5a E2).
+bool Analyzer::hasNoEffect(const Node* expression) const
+{
+    switch (expression->kind) {
+    case NodeKind::integerLiteral:
+    case NodeKind::realLiteral:
+    case NodeKind::stringLiteral:
+    case NodeKind::charLiteral:
+    case NodeKind::boolLiteral:
+    case NodeKind::nilLiteral:
+    case NodeKind::identifier:
+    case NodeKind::selfExpr:
+        return true;
+    case NodeKind::fieldAccess:
+        return hasNoEffect(static_cast<const FieldAccess*>(expression)->receiver);
+    case NodeKind::unarySend:
+    case NodeKind::binarySend: {
+        const SendInfo* info = model_.sendOf(expression);
+        if (info == nullptr) {
+            return false;
+        }
+        switch (info->kind) {
+        case SendKind::arithmetic:
+        case SendKind::bitwise:
+        case SendKind::shift:
+        case SendKind::comparison:
+        case SendKind::logicalAnd:
+        case SendKind::logicalOr:
+        case SendKind::negate:
+        case SendKind::boolNot:
+        case SendKind::referenceCompare:
+        case SendKind::constant:
+        case SendKind::fieldGet:
+            break;
+        default:
+            return false;
+        }
+        if (auto unary = nodeCast<UnarySend>(expression)) {
+            return hasNoEffect(unary->receiver);
+        }
+        auto binary = static_cast<const BinarySend*>(expression);
+        return hasNoEffect(binary->receiver) && hasNoEffect(binary->argument);
+    }
+    default:
+        return false;
+    }
+}
+
+// The innermost inlined block around the statement being checked (a for-do body doesn't count).
+const InlinedBlock* Analyzer::innermostInlined() const
+{
+    for (auto it = context_.inlinedBlocks.rbegin(); it != context_.inlinedBlocks.rend(); ++it) {
+        if (it->kind != InlinedKind::forBody) {
+            return &*it;
+        }
+    }
+    return nullptr;
+}
+
+const Type* Analyzer::checkInlinedBlock(const BlockLiteral* literal, const Type* result, bool wantsValue, const Type* hint,
+                                        const InlinedBlock& marker)
+{
+    bool savedReturns = context_.returnsFromBlock;
+    const Type* savedResult = context_.blockResult;
+    auto savedReturnList = context_.blockReturns;
+    const Type* savedHint = context_.blockHint;
+    auto savedForDo = context_.forDoResults;
+    int savedLoopDepth = context_.loopDepth;
+    int savedDefer = context_.inDefer;
+    std::vector<std::pair<const Node*, const Type*>> returns;
+    std::vector<LocalInfo*> forDoResults;
+    context_.returnsFromBlock = true;
+    context_.blockResult = result;
+    context_.blockReturns = &returns;
+    context_.blockHint = hint != nullptr && hint != types_.voidType() && isValueType(hint) ? hint : nullptr;
+    context_.forDoResults = &forDoResults;
+    context_.loopDepth = 0;
+    context_.inDefer = 0;
+    context_.inlinedBlocks.push_back(marker);
+    checkStatements(literal->statements);
+    context_.inlinedBlocks.pop_back();
+    context_.returnsFromBlock = savedReturns;
+    context_.blockResult = savedResult;
+    context_.blockReturns = savedReturnList;
+    context_.blockHint = savedHint;
+    context_.forDoResults = savedForDo;
+    context_.loopDepth = savedLoopDepth;
+    context_.inDefer = savedDefer;
+    const Type* type = finishBlockResult(literal, result, wantsValue, returns);
+    for (LocalInfo* local : forDoResults) {
+        local->type = type == types_.error() ? types_.voidType() : type;
+    }
+    return type;
 }
 
 void Analyzer::checkFor(const ForStmt* statement)
@@ -3019,7 +3121,10 @@ const Type* Analyzer::checkForDoBody(const BlockLiteral* block, BlockInfo* info,
     info->params.push_back(local);
     model_.localRefs[param->id] = local;
     lookupLocal(forDo->state->name);
-    checkStatements(block->statements);
+    {
+        InlinedGuard body(*this, {block, nullptr, InlinedKind::forBody, false, false, forDo});
+        checkStatements(block->statements);
+    }
     popScope();
     scopes_.resize(savedScopes);
     scopeOwners_.resize(savedScopes);
@@ -3034,14 +3139,10 @@ const Type* Analyzer::checkForDoBody(const BlockLiteral* block, BlockInfo* info,
 // each one hands it on through its result variable.
 void Analyzer::noteForDoReturn(bool hasValue)
 {
-    for (const BlockInfo* block = context_.block; block != nullptr; block = block->parent) {
-        auto found = model_.forDoBlocks.find(block);
-        if (found == model_.forDoBlocks.end()) {
-            return;
-        }
-        found->second->returns = true;
+    for (auto it = context_.inlinedBlocks.rbegin(); it != context_.inlinedBlocks.rend() && it->kind == InlinedKind::forBody; ++it) {
+        it->forDo->returns = true;
         if (hasValue) {
-            lookupLocal(found->second->result->name);
+            lookupLocal(it->forDo->result->name);
         }
     }
 }
@@ -4343,6 +4444,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.returnsFromBlock = true;
     context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
     context_.blockReturns = &returns;
+    context_.blockHint = nullptr;
     context_.forDoResults = &forDoResults;
     context_.loopDepth = 0;
     context_.inDefer = 0;
@@ -4378,14 +4480,8 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
         model_.localRefs[param->id] = local;
     }
 
-    const Type* result = checkBlockValue(block->statements, expected != nullptr ? expected->result : nullptr, expected != nullptr);
-    auto last = block->statements.empty() ? nullptr : nodeCast<ExpressionStmt>(block->statements.back());
-    if (last != nullptr && result != types_.voidType() && result != types_.error()) {
-        reportBlockLastValue(block, last);
-    }
-    if (expected == nullptr && !returns.empty() && result != types_.error()) {
-        result = inferBlockResult(block, result, returns);
-    }
+    checkStatements(block->statements);
+    const Type* result = finishBlockResult(block, context_.blockResult, false, returns);
     for (LocalInfo* local : forDoResults) {
         local->type = result == types_.error() ? types_.voidType() : result;
     }
@@ -4724,7 +4820,7 @@ void Analyzer::reportOldValue(const Node* send, const Type* runnable)
                        fixes);
 }
 
-const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selector, const Type* expected)
+const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selector, const Type* expected, bool asFunction)
 {
     auto literal = nodeCast<BlockLiteral>(argument);
     if (literal == nullptr || !literal->params.empty()) {
@@ -4735,8 +4831,11 @@ const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selec
     newBlockInfo(literal, true);
     pushScope(&literal->statements);
     const Type* value = nullptr;
-    {
-        InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+    if (asFunction) {
+        bool wantsValue = expected != nullptr && expected != types_.voidType();
+        value = checkInlinedBlock(literal, nullptr, wantsValue, expected, {literal, nullptr, InlinedKind::other, false, false, nullptr});
+    }
+    else {
         value = checkBlockValue(literal->statements, expected, false);
     }
     popScope();
@@ -4750,7 +4849,7 @@ const Type* Analyzer::checkInlinedIf(const KeywordSend* send, const Type* expect
     bool blockValue = blockValueExpression_ == send;
     std::vector<const Type*> values;
     for (const Node* argument : send->arguments) {
-        values.push_back(checkInlinedBranch(argument, send->selector.c_str(), expected));
+        values.push_back(checkInlinedBranch(argument, send->selector.c_str(), expected, false));
     }
     const Type* result = types_.voidType();
     if (values.size() == 2 && isValueType(values[0]) && isValueType(values[1])) {
@@ -4893,36 +4992,56 @@ const Type* Analyzer::checkOptionalOr(const KeywordSend* send, const Type* recei
     return result;
 }
 
-// A `return`, `fail`, `break` or `continue` that leaves an inlined block (D4 migration).
-void Analyzer::reportLeavesInlined(const Node* statement)
+// D4 option B: a `return` in a block of a statement-level `ifNil:`/`ifNotNil:` would only
+// end the block, which reads as leaving the message; the fix-it writes an `if` statement.
+void Analyzer::reportReturnInNilBlock(const ReturnStmt* statement, const InlinedBlock& block)
 {
     if (importing() || !oldValueReported_.insert(statement).second) {
         return;
     }
-    const InlinedBlock& block = context_.inlinedBlocks.back();
-    const char* what = statement->kind == NodeKind::returnStmt ? "return"
-                       : statement->kind == NodeKind::failStmt ? "fail"
-                       : statement->kind == NodeKind::breakStmt ? "break"
-                                                                : "continue";
-    std::string rewrite = block.kind == InlinedKind::ifNil  ? "write the send as an 'if' statement: 'if x <> nil { … }'"
-                          : block.kind == InlinedKind::loop ? "write the loop as a 'for' statement: 'for x in xs { … }'"
-                                                            : "move it out of the block";
-    std::string reaches = statement->kind == NodeKind::returnStmt || statement->kind == NodeKind::failStmt
-                              ? "the message"
-                              : "the loop around the send";
-    std::string message = std::string("this '") + what + "' leaves " + reaches +
-                          " from inside a block; once every block is a function (D4) it couldn't, so " + rewrite;
+    std::string message = "'return' here would only end this block, not the message; write the send as an 'if' statement: "
+                          "'if x <> nil { … }'";
+    if (block.send != nullptr && leavesFixed_.insert(block.send).second) {
+        pendingLeaves_.push_back({statement, block.send, message});
+        return;
+    }
+    diagnostics_.error(statement->range, "sema.returnInNilBlock", message);
+}
+
+// `break` or `continue` can't leave a block (D4); a statement-level loop send gets a `for` fix-it.
+void Analyzer::reportJumpLeavesBlock(const Node* statement)
+{
+    if (importing() || !oldValueReported_.insert(statement).second) {
+        return;
+    }
+    const char* what = statement->kind == NodeKind::breakStmt ? "break" : "continue";
+    const InlinedBlock* block = innermostInlined();
     std::vector<FixIt> fixes;
-    if (block.statement && block.send != nullptr && leavesFixed_.insert(block.send).second) {
-        if (block.kind == InlinedKind::ifNil) {
-            pendingLeaves_.push_back({statement, block.send, message});
-            return;
+    std::string rewrite = "set a variable and act on it after the send";
+    if (block != nullptr && block->kind == InlinedKind::loop) {
+        rewrite = "write the loop as a 'for' statement: 'for x in xs { … }' ('return;' ends one run of the block, like 'continue')";
+        // In a `for` body `return` would leave the message, so a block that has one isn't rewritten.
+        std::function<bool(const Node*)> returns = [&](const Node* node) {
+            if (node->kind == NodeKind::returnStmt) {
+                return true;
+            }
+            for (const ChildRef& child : childrenOf(node)) {
+                if (child.node->kind != NodeKind::blockLiteral && returns(child.node)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool hasReturn = false;
+        for (const Node* inner : block->literal->statements) {
+            hasReturn = hasReturn || returns(inner);
         }
-        if (block.kind == InlinedKind::loop && block.forFix) {
-            fixes = loopStatementFix(block.send);
+        if (block->forFix && block->statement && !hasReturn && leavesFixed_.insert(block->send).second) {
+            fixes = loopStatementFix(block->send);
         }
     }
-    diagnostics_.error(statement->range, "sema.leavesInlinedBlock", message, fixes);
+    diagnostics_.error(statement->range, "sema.jumpLeavesBlock",
+                       std::string("'") + what + "' can't leave a block, which runs as its own function; " + rewrite, fixes);
 }
 
 void Analyzer::flushPendingLeaves(const KeywordSend* send)
@@ -4932,7 +5051,7 @@ void Analyzer::flushPendingLeaves(const KeywordSend* send)
             ++it;
             continue;
         }
-        diagnostics_.error(it->statement->range, "sema.leavesInlinedBlock", it->message, ifNilStatementFix(send));
+        diagnostics_.error(it->statement->range, "sema.returnInNilBlock", it->message, ifNilStatementFix(send));
         it = pendingLeaves_.erase(it);
     }
 }
@@ -5050,12 +5169,9 @@ std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
     return {FixIt{{receiver.begin, end}, "for " + variable + " in " + head + " {"}};
 }
 
-// A block's value taken from its last expression (D4 migration): it becomes `return …;`.
-void Analyzer::reportBlockLastValue(const BlockLiteral* block, const ExpressionStmt* last)
+// `return …;` around a block's last expression.
+std::vector<FixIt> Analyzer::blockReturnFix(const BlockLiteral* block, const ExpressionStmt* last)
 {
-    if (importing() || !oldValueReported_.insert(last).second) {
-        return;
-    }
     std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
     std::vector<FixIt> fixes;
     if (!text.empty() && block->range.end != 0) {
@@ -5066,13 +5182,12 @@ void Analyzer::reportBlockLastValue(const BlockLiteral* block, const ExpressionS
             fixes.push_back(FixIt{{value.end, value.end}, ";"});
         }
     }
-    diagnostics_.error(last->range, "sema.blockLastValue",
-                       "a block answers only through 'return' once every block is a function (D4); write 'return …;'", fixes);
+    return fixes;
 }
 
 const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
 {
-    bool statement = statementExpression_ == send || blockValueExpression_ == send;
+    bool statement = statementExpression_ == send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[1]);
     if (literal == nullptr || literal->params.size() != 1) {
         check(send->arguments[0], nullptr);
@@ -5097,12 +5212,7 @@ const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
     local->readOnly = true;
     info->params.push_back(local);
     model_.localRefs[param->id] = local;
-    ++context_.loopDepth;
-    {
-        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, true, context_.loopDepth});
-        checkStatements(literal->statements);
-    }
-    --context_.loopDepth;
+    checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, statement, true, nullptr});
     popScope();
     remember(literal, types_.voidType());
     addSend(send, SendKind::inlineToDo, "to:do:", elementType, types_.voidType());
@@ -5111,7 +5221,7 @@ const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
 
 const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver)
 {
-    bool statement = statementExpression_ == send || blockValueExpression_ == send;
+    bool statement = statementExpression_ == send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
     if (literal == nullptr || !literal->params.empty()) {
         check(send->arguments[0], nullptr);
@@ -5120,12 +5230,7 @@ const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Typ
     }
     newBlockInfo(literal, true);
     pushScope(&literal->statements);
-    ++context_.loopDepth;
-    {
-        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, true, context_.loopDepth});
-        checkStatements(literal->statements);
-    }
-    --context_.loopDepth;
+    checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, statement, true, nullptr});
     popScope();
     remember(literal, types_.voidType());
     addSend(send, SendKind::inlineTimesRepeat, "timesRepeat:", receiver, types_.voidType());
@@ -5276,16 +5381,6 @@ bool Analyzer::alwaysReturns(const Node* statement, bool orLeavesLoop) const
             }
         }
         return true;
-    }
-    case NodeKind::expressionStmt: {
-        auto send = nodeCast<KeywordSend>(static_cast<const ExpressionStmt*>(statement)->expression);
-        const SendInfo* info = send != nullptr ? model_.sendOf(send) : nullptr;
-        if (info == nullptr || info->kind != SendKind::inlineIf || send->arguments.size() != 2) {
-            return false;
-        }
-        auto first = nodeCast<BlockLiteral>(send->arguments[0]);
-        auto second = nodeCast<BlockLiteral>(send->arguments[1]);
-        return first != nullptr && second != nullptr && alwaysReturns(first->statements, orLeavesLoop) && alwaysReturns(second->statements, orLeavesLoop);
     }
     default:
         return false;

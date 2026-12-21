@@ -50,7 +50,7 @@ program reflection, 0.1.0
 
         # superclass is optional: Rect has none, Square's is Rect.
         check that: r class superclass = nil;
-        check that: (q class superclass ifNil: { "" } ifNotNil: { [c] c name }) = "Rect";
+        check that: (q class superclass ifNil: { return ""; } ifNotNil: { [c] return c name; }) = "Rect";
 
         # respondsTo: counts inherited messages; the name can be built at runtime.
         check that: (q class respondsTo: "area");
@@ -76,7 +76,7 @@ program reflection, 0.1.0
         c: Class? := nil;
         check that: c = nil;
         c := r class;
-        check that: (c ifNil: { "" } ifNotNil: { [k] k name }) = "Rect";
+        check that: (c ifNil: { return ""; } ifNotNil: { [k] return k name; }) = "Rect";
 
         # Escape analysis kept these objects on the stack; asking doesn't move them.
         check that: r isOnStack;

@@ -70,7 +70,7 @@ program collections, 0.1.0
         ages at: "ann" put: 32;
         check that: ages count = 2 and (ages includesKey: "bob");
         (ages at: "ann") ifNil: { check that: false because: "ann is in the dictionary"; } ifNotNil: { [v] check that: v = 32; };
-        check that: (ages at: "zed") = nil and (ages at: "zed" ifAbsent: { -1 }) = -1;
+        check that: (ages at: "zed") = nil and (ages at: "zed" ifAbsent: { return -1; }) = -1;
         older := 0;
         ages keysAndValuesDo: { [k, v] older := older + v; };
         check that: older = 74 and ages keys count = 2;
@@ -82,7 +82,7 @@ program collections, 0.1.0
         for i in 1 to: 100 {
             squares at: i put: i * i;
         }
-        check that: squares count = 100 and (squares at: 12 ifAbsent: { 0 }) = 144;
+        check that: squares count = 100 and (squares at: 12 ifAbsent: { return 0; }) = 144;
         seen: set of: string := ["a", "b"];
         seen add: "a";
         seen add: "c";

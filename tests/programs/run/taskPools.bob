@@ -86,7 +86,7 @@ program taskPools, 0.1.0
             a := group start: { return self sumTo: 10; };
             b := group start: { return self sumTo: 100; } on: serial;
             c := group start: { return 7; };
-            a wait + b wait + c wait
+            return a wait + b wait + c wait;
         } on: io;
         check that: total = 55 + 5050 + 7;
 
@@ -94,7 +94,7 @@ program taskPools, 0.1.0
         mixed := Tasks run: { [group]
             x := group start: { return 1; } on: two;
             y := group start: { return 2; };
-            x wait + y wait
+            return x wait + y wait;
         };
         check that: mixed = 3;
 

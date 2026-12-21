@@ -14,7 +14,7 @@ program taskGroups, 0.1.0
         return Tasks run: { [group]
             low := group start: { return self sumTo: n / 2; };
             high := group start: { return self sumTo: n; };
-            low wait + high wait
+            return low wait + high wait;
         };
     }
 
@@ -22,7 +22,7 @@ program taskGroups, 0.1.0
     msg startAndReturn -> Task of: int64 {
         return Tasks run: { [group]
             t := group start: { return self sumTo: 20000000; };
-            t
+            return t;
         };
     }
 
@@ -31,7 +31,7 @@ program taskGroups, 0.1.0
         total := Tasks run: { [group]
             a := group start: { return self sumTo: 1000; };
             b := group start: { return self sumTo: 2000; };
-            a wait + b wait
+            return a wait + b wait;
         };
         # 1 + … + n = n (n + 1) / 2
         check that: total = 1000 * 1001 / 2 + 2000 * 2001 / 2;
@@ -55,7 +55,7 @@ program taskGroups, 0.1.0
         nested := Tasks run: { [group]
             x := group start: { return self sumHalves: 100; };
             y := group start: { return self sumHalves: 10; };
-            x wait + y wait
+            return x wait + y wait;
         };
         check that: nested = 1275 + 5050 + 15 + 55;
 

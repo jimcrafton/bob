@@ -502,9 +502,10 @@ const Type* Analyzer::checkAsyncMark(const AttributedExpr* mark, const Type* exp
 
 // The block runs in place with a fresh group; `group start: { … }` starts a task
 // in it, and the group waits for all of them when the block is left, however
-// it's left (the end, `return`, `break`, `continue`).
+// it's left (the end or `return`).
 const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expected)
 {
+    bool used = statementExpression_ != send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
     if (literal == nullptr || literal->params.size() != 1) {
         check(send->arguments[0], nullptr);
@@ -524,11 +525,7 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
     model_.localRefs[param->id] = group;
     taskGroupHomes_[group] = context_.block;
     keyScope(&literal->statements);
-    const Type* value = nullptr;
-    {
-        InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-        value = checkBlockValue(literal->statements, expected, false);
-    }
+    const Type* value = checkInlinedBlock(literal, nullptr, used, expected, {literal, send, InlinedKind::other, false, false, nullptr});
     popScope();
     remember(literal, value);
     if (send->arguments.size() == 2) {
@@ -657,25 +654,14 @@ const Type* Analyzer::checkTaskWait(const KeywordSend* send, const Type* type, c
         auto literal = nodeCast<BlockLiteral>(arguments[1]);
         if (literal == nullptr || !literal->params.empty()) {
             check(arguments[1], nullptr);
-            error(arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ 0 }'");
+            error(arguments[1], "sema.inlinedNeedsBlock", "'wait:ifTimedOut:' needs a block literal without parameters, such as '{ return 0; }'");
             return types_.error();
         }
-        if (none) {
-            newBlockInfo(literal, true);
-            pushScope(&literal->statements);
-            {
-                InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
-                checkStatements(literal->statements);
-            }
-            popScope();
-            remember(literal, types_.voidType());
-        }
-        else {
-            const Type* value = checkInlinedBranch(literal, "wait:ifTimedOut:", result);
-            if (!alwaysReturns(literal->statements)) {
-                requireAssignable(literal, value, result, "produce");
-            }
-        }
+        newBlockInfo(literal, true);
+        pushScope(&literal->statements);
+        const Type* gives = none ? types_.voidType() : result;
+        remember(literal, checkInlinedBlock(literal, gives, !none, nullptr, {literal, send, InlinedKind::other, false, false, nullptr}));
+        popScope();
         addSend(send, SendKind::taskOperation, selector, type, result);
         return failing(result);
     }

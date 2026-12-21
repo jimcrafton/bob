@@ -20,7 +20,7 @@ program handleBases, 0.1.0
     }
 
     msg bitsOf: (o: HGDIOBJ?) -> uint64 {
-        return o ifNil: { 0 } ifNotNil: { [h] h bits };
+        return o ifNil: { return 0; } ifNotNil: { [h] return h bits; };
     }
 
     msg main: (args: array) -> int32 {

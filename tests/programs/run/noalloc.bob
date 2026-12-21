@@ -51,7 +51,7 @@ program noalloc, 0.1.0
         # Not declared, but proven: its reads are borrowed too.
         msg labelBytes -> int64 {
             here := label bytes count;
-            return next ifNil: { here } ifNotNil: { [n] here + n labelBytes };
+            return next ifNil: { return here; } ifNotNil: { [n] return here + n labelBytes; };
         }
     }
 

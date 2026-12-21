@@ -4,7 +4,7 @@ program trapWaitAlone, 0.1.0
 {
     class Inbox {
         private { @[mutex] queue: array of: int64; }
-        msg take -> int64 { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
+        msg take -> int64 { return queue waitUntil: { [q] return q count > 0; } then: { [q] return q removeLast; }; }
     }
 
     msg main: (args: array) -> int32 {

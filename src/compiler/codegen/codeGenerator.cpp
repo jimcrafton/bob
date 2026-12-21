@@ -1006,6 +1006,7 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     environment_ = nullptr;
     slots_.clear();
     loops_.clear();
+    inlinedExits_.clear();
     scopes_.clear();
     failingExit_ = nullptr;
     functionLocals_.assign(locals.begin(), locals.end());
@@ -1548,6 +1549,19 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::returnStmt: {
         auto ret = static_cast<const ReturnStmt*>(statement);
+        if (!inlinedExits_.empty()) {
+            const Type* result = inlinedExits_.back().result;
+            llvm::Value* owned = nullptr;
+            if (!ret->values.empty() && inlinedExits_.back().slot != nullptr) {
+                owned = emitOwnedAs(ret->values[0], result);
+            }
+            else if (!ret->values.empty()) {
+                // A value the send doesn't use (`Clock nanosecondsToRun:`) is still worked out.
+                emitAs(ret->values[0], model_.typeOf(ret->values[0]));
+            }
+            emitInlinedLeave(owned);
+            break;
+        }
         if (forDoBlock_ != nullptr) {
             emitLeave(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], forDoBlock_->result->type));
             break;
@@ -1725,7 +1739,12 @@ void Generator::emitForDo(const sema::ForDoInfo* forDo)
         owned = builder_.CreateLoad(llvmType(result), address, "for.result");
         builder_.CreateStore(llvm::Constant::getNullValue(llvmType(result)), address);
     }
-    emitLeave(owned);
+    if (!inlinedExits_.empty()) {
+        emitInlinedLeave(owned);
+    }
+    else {
+        emitLeave(owned);
+    }
     builder_.SetInsertPoint(after);
 }
 
@@ -1782,7 +1801,7 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
 
     builder_.SetInsertPoint(body);
     pushLoop(exit, step);
-    emitStatements(statements);
+    emitLoopBody(statements);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(step);
@@ -2372,6 +2391,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     case SendKind::inlineToDo: {
         auto keyword = static_cast<const KeywordSend*>(node);
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
+        inlinedLoopBodies_.insert(&literal->statements);
         emitCountingLoop(model_.blockOf(literal)->params[0], keyword->receiver, keyword->arguments[0], literal->statements);
         return nullptr;
     }
@@ -2559,6 +2579,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::Value* savedEnvironment = environment_;
     auto savedSlots = std::move(slots_);
     auto savedLoops = std::move(loops_);
+    auto savedExits = std::move(inlinedExits_);
+    inlinedExits_.clear();
     auto savedScopes = std::move(scopes_);
     scopes_.clear();
     auto savedFunctionLocals = std::move(functionLocals_);
@@ -2605,7 +2627,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
         emitForDoBody(info);
     }
     else {
-        result = emitInlinedBody(info->node, blockType->result);
+        emitStatements(info->node->statements);
     }
     forDoBlock_ = savedForDo;
     if (!blockTerminated()) {
@@ -2627,6 +2649,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_ = savedEnvironment;
     slots_ = std::move(savedSlots);
     loops_ = std::move(savedLoops);
+    inlinedExits_ = std::move(savedExits);
     scopes_ = std::move(savedScopes);
     functionLocals_ = std::move(savedFunctionLocals);
     failingExit_ = savedFailingExit;
@@ -2660,6 +2683,69 @@ llvm::Value* Generator::emitInlinedBody(const BlockLiteral* literal, const Type*
     llvm::Value* value = sema::needsCleanup(resultType) ? emitOwnedAs(last->expression, resultType) : emitAs(last->expression, resultType);
     closeScope();
     return value;
+}
+
+llvm::Value* Generator::emitInlinedBlock(const BlockLiteral* literal, const Type* resultType)
+{
+    return emitInlinedStatements(literal->statements, resultType);
+}
+
+llvm::Value* Generator::emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType)
+{
+    bool hasValue = resultType != nullptr && sema::canonical(resultType)->kind != TypeKind::voidType;
+    InlinedExit target;
+    target.exit = llvm::BasicBlock::Create(context_, "block.end", function_);
+    target.slot = hasValue ? entryAlloca(llvmType(resultType), "block.value") : nullptr;
+    target.result = resultType;
+    target.scopes = scopes_.size();
+    target.groups = groups_.size();
+    target.temporaries = temporaries_.size();
+    inlinedExits_.push_back(target);
+    emitStatements(statements);
+    inlinedExits_.pop_back();
+    if (!blockTerminated()) {
+        if (hasValue) {
+            // Every path returns (the analyzer checked), so this end can't be reached.
+            builder_.CreateUnreachable();
+        }
+        else {
+            builder_.CreateBr(target.exit);
+        }
+    }
+    builder_.SetInsertPoint(target.exit);
+    return hasValue ? builder_.CreateLoad(llvmType(resultType), target.slot, "block.result") : nullptr;
+}
+
+void Generator::emitInlinedLeave(llvm::Value* owned)
+{
+    const InlinedExit& target = inlinedExits_.back();
+    if (owned != nullptr && target.slot != nullptr) {
+        builder_.CreateStore(owned, target.slot);
+    }
+    // Only what the block opened is left; the groups and temporaries around it stay for its end.
+    size_t group = groups_.size();
+    for (size_t i = scopes_.size(); i-- > target.scopes;) {
+        cleanScope(i, nullptr);
+        while (group > target.groups && groups_[group - 1].scopes >= i) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+    while (group > target.groups) {
+        leaveGroup(groups_[--group]);
+    }
+    for (size_t i = temporaries_.size(); i-- > target.temporaries;) {
+        releaseValue(temporaries_[i].value, temporaries_[i].type);
+    }
+    builder_.CreateBr(target.exit);
+}
+
+void Generator::emitLoopBody(const std::vector<Node*>& body)
+{
+    if (inlinedLoopBodies_.erase(&body) == 0) {
+        emitStatements(body);
+        return;
+    }
+    emitInlinedStatements(body, nullptr);
 }
 
 llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType)
@@ -2775,7 +2861,7 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
 
     builder_.SetInsertPoint(body);
     pushLoop(exit, increment);
-    emitStatements(literal->statements);
+    emitInlinedStatements(literal->statements, nullptr);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(increment);

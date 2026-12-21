@@ -111,7 +111,7 @@ program asyncFailures, 0.1.0
         check that: ok <> nil;
 
         # wait:ifTimedOut: with a handler.
-        r := (async self digit: 50) wait: 10 seconds ifTimedOut: { 0 } ifFailed { [e] 9 };
+        r := (async self digit: 50) wait: 10 seconds ifTimedOut: { return 0; } ifFailed { [e] 9 };
         check that: r = 9;
 
         # String errors.

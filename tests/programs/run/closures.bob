@@ -13,7 +13,7 @@ program closures, 0.1.0
         }
         msg press: (n: int32) -> int32 { return onPress run: n; }
         msg hover -> int32 {
-            return onHover ifNil: { -1 } ifNotNil: { [f] f run };
+            return onHover ifNil: { return -1; } ifNotNil: { [f] return f run; };
         }
     }
 

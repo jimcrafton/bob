@@ -444,6 +444,8 @@ private:
     void walkBlockFunction(const BlockLiteral* literal)
     {
         Scope saved = scope_;
+        std::vector<Effect> savedReturns = std::move(inlinedReturns_);
+        inlinedReturns_.clear();
         const BlockInfo* info = model_.blockOf(literal);
         scope_ = Scope{info, {}};
         if (info != nullptr) {
@@ -453,6 +455,7 @@ private:
         }
         walkBody(literal->statements, escapeEffect("returned from a block"));
         scope_ = saved;
+        inlinedReturns_ = std::move(savedReturns);
     }
 
     // Statements of an inlined block; the last expression's value (if the send
@@ -470,7 +473,9 @@ private:
         }
     }
 
-    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop)
+    // `asBlock`: a block literal (D4, a function: its `return` gives the value); otherwise a
+    // statement body or the `ifFailed { }` clause, whose last expression is the value.
+    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop, bool asBlock = true)
     {
         auto literal = nodeCast<BlockLiteral>(argument);
         if (literal == nullptr) {
@@ -485,7 +490,16 @@ private:
                 declare(param);
             }
         }
-        walkBody(literal->statements, valueEffect);
+        if (asBlock) {
+            inlinedReturns_.push_back(valueEffect);
+            for (const Node* statement : literal->statements) {
+                walkStatement(statement);
+            }
+            inlinedReturns_.pop_back();
+        }
+        else {
+            walkBody(literal->statements, valueEffect);
+        }
         if (isLoop) {
             scope_.loops.pop_back();
         }
@@ -534,7 +548,7 @@ private:
         // `ifFailed { [e] … }` runs inlined where the send it handles is.
         const Failure* failure = model_.failureOf(node);
         if (failure != nullptr && failure->handler != nullptr) {
-            walkInlined(failure->handler, effect, false);
+            walkInlined(failure->handler, effect, false, false);
         }
         if (send != nullptr && send->kind == SendKind::failureHandler) {
             walkExpression(receiver, effect);
@@ -897,17 +911,17 @@ private:
             return;
         case NodeKind::returnStmt:
             for (const Node* value : static_cast<const ReturnStmt*>(statement)->values) {
-                walkExpression(value, escapeEffect("returned"));
+                walkExpression(value, inlinedReturns_.empty() ? escapeEffect("returned") : inlinedReturns_.back());
             }
             return;
         case NodeKind::failStmt:
             walkExpression(static_cast<const FailStmt*>(statement)->value, escapeEffect("failed with"));
             return;
         case NodeKind::errorSection:
-            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false);
+            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false, false);
             return;
         case NodeKind::deferStmt:
-            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false);
+            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false, false);
             return;
         case NodeKind::contractSection:
             // Its last expression is a statement, never a value; a guard's block is an errorSection inside.
@@ -970,7 +984,7 @@ private:
             walkExpression(caseStmt->subject, noEffect());
             for (const Node* node : caseStmt->entries) {
                 if (auto entry = nodeCast<CaseEntry>(node)) {
-                    walkInlined(entry->body, noEffect(), false);
+                    walkInlined(entry->body, noEffect(), false, false);
                 }
             }
             if (caseStmt->elseBody != nullptr) {
@@ -1260,6 +1274,8 @@ private:
     std::map<const LocalInfo*, std::vector<Definition>> definitions_;
     Scope scope_;
     int nextLoop_ = 0;
+    // D4: what each enclosing inlined block's value goes to, which its `return` gives.
+    std::vector<Effect> inlinedReturns_;
 };
 
 }

@@ -40,7 +40,7 @@ program blockContainers, 0.1.0
         byCode: hashtable keys: int32 values: { int32 -> int32 };
         byCode at: 7 put: { [x] return x - 7; };
         same: { int32 -> int32 } := { [x] return x; };
-        fallback := byCode at: 8 ifAbsent: { same };
+        fallback := byCode at: 8 ifAbsent: { return same; };
         check that: (fallback run: 3) = 3;
 
         # Literals, copies (copy on write), removeLast, first.
