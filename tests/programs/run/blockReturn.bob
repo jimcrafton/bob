@@ -13,7 +13,7 @@ program blockReturn, 0.1.0
                         return i;
                     }
                 }
-                -1
+                return -1;
             };
         }
     }
@@ -22,7 +22,7 @@ program blockReturn, 0.1.0
 
     # The inlined block's return leaves the message; the block function's doesn't.
     msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 {
-        check := { [v: int32] if v > limit { return true; } false };
+        check := { [v: int32] if v > limit { return true; } return false; };
         for v in values {
             if check run: v { return v; };
         }
@@ -37,7 +37,7 @@ program blockReturn, 0.1.0
                     return i;
                 }
             }
-            n
+            return n;
         };
         if (root run: 49) <> 7 or (root run: 50) <> 8 {
             return 1;

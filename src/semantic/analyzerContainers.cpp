@@ -477,7 +477,7 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             return types_.error();
         }
         if (selector == "do:") {
-            if (!checkInlinedEach(argument, "do:", receiver->inner, 1)) {
+            if (!checkInlinedEach(send, argument, "do:", receiver->inner, true)) {
                 return types_.error();
             }
             addSend(send, SendKind::inlineDo, selector, receiver, types_.voidType());
@@ -738,7 +738,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             return record(SendKind::containerRemove, types_.voidType());
         }
         if (selector == "keysDo:" || selector == "do:") {
-            if (!checkInlinedEach(args[0], selector.c_str(), selector == "do:" ? value : type->key, 1)) {
+            if (!checkInlinedEach(send, args[0], selector.c_str(), selector == "do:" ? value : type->key, false)) {
                 return types_.error();
             }
             return record(SendKind::inlineDo, types_.voidType());
@@ -761,7 +761,10 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 model_.localRefs[param->id] = local;
             }
             ++context_.loopDepth;
-            checkStatements(literal->statements);
+            {
+                InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, false, false, context_.loopDepth});
+                checkStatements(literal->statements);
+            }
             --context_.loopDepth;
             popScope();
             remember(literal, types_.voidType());
@@ -791,7 +794,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
     }
     if (selector == "do:" && (type->kind == TypeKind::array || type->kind == TypeKind::fixedArray || type->kind == TypeKind::set)) {
         const Type* element = elementOf(type, send, true);
-        if (element == nullptr || !checkInlinedEach(args[0], "do:", element, 1)) {
+        if (element == nullptr || !checkInlinedEach(send, args[0], "do:", element, true)) {
             return types_.error();
         }
         return record(SendKind::inlineDo, types_.voidType());

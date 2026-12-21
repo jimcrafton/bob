@@ -865,8 +865,8 @@ TEST_F(Modules, ManagedPayloadEnumsCrossModules)
                          "        check that: GREETING = (Key word: \"hello\");\n"
                          "        t := events table;\n"
                          "        t at: (Key number: 5) put: 2;\n"
-                         "        check that: ((t at: k) ifNil: { 0 } ifNotNil: { [v] v }) = 1;\n"
-                         "        check that: ((t at: (Key number: 5)) ifNil: { 0 } ifNotNil: { [v] v }) = 2;\n"
+                         "        check that: ((t at: k) ifNil: 0) = 1;\n"
+                         "        check that: ((t at: (Key number: 5)) ifNil: 0) = 2;\n"
                          "        check that: t count = 2;\n"
                          "        return 0;\n    }\n}\n");
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
@@ -1332,7 +1332,7 @@ TEST_F(Modules, ContainersOfBlocksInAnInterface)
     write("listen.bob", "program listen, 1.0.0\nimport events;\n{\n"
                         "    msg main: (args: array) -> int32 {\n"
                         "        bus: Bus;\n        k := 5;\n"
-                        "        bus on: \"a\" do: { [x] x + k };\n        bus on: \"b\" do: { [x] x * 2 };\n"
+                        "        bus on: \"a\" do: { [x] return x + k; };\n        bus on: \"b\" do: { [x] return x * 2; };\n"
                         "        sum := 0;\n        for h in bus all { sum := sum + (h run: 10); }\n"
                         "        return if sum = 35 { 0 } else { 1 };\n"
                         "    }\n}\n");
@@ -1360,7 +1360,7 @@ TEST_F(Modules, CFunctionsInAnInterface)
                       "    msg main: (args: array) -> int32 {\n"
                       "        b: array of: uint8 by: [0 to: 1];\n"
                       "        unsafe { C memset: b address asPointer value: 3 count: 2; }\n"
-                      "        n := clib clibTwice: { [x] x + 1 } x: (b at: 1);\n"
+                      "        n := clib clibTwice: { [x] return x + 1; } x: (b at: 1);\n"
                       "        return if n = 5 { 0 } else { 1 };\n"
                       "    }\n}\n");
     ASSERT_EQ(build("useC.bob", output), 0) << output;
@@ -2042,7 +2042,8 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                         "        t: Tank;\n"
                         "        a := t fill: 5 ifFailed { -1 };\n"
                         "        line: int32 := 0;\n"
-                        "        b := t fill: 500 ifFailed { [e] line := e.line; (if e.part = ContractPart pre { -2 } else { -3 }) };\n"
+                        "        b := 0;\n"
+                        "        t fill: 500 ifFailed { [e] line := e.line; b := if e.part = ContractPart pre { -2 } else { -3 }; };\n"
                         "        f := t fill: 200 ifFailed { [e: ContractFailure] (if (guardkit describe: e) = \"fits\" { -6 } else { -7 }) };\n"
                         "        p: Pump;\n"
                         "        c := p take: 4 ifFailed { -1 };\n"
@@ -2066,10 +2067,10 @@ TEST_F(EndToEnd, ErrorReturnTraces)
                                 "  traces.bob:9:24 in 'Lexer next:': fails\n"
                                 "  traces.bob:17:20 in 'Parser term:': caught\n"
                                 "  traces.bob:18:25 in 'Parser term:': passes it on\n"
-                                "  traces.bob:24:14 in 'traces main:': caught\n"
+                                "  traces.bob:25:9 in 'traces main:': caught\n"
                                 "bob: error trace, oldest first:\n"
-                                "  traces.bob:29:17 in 'File readText:': fails\n"
-                                "  traces.bob:29:17 in 'traces main:': caught\n";
+                                "  traces.bob:30:17 in 'File readText:': fails\n"
+                                "  traces.bob:30:17 in 'traces main:': caught\n";
     const std::string off = "bob: error traces are off in this build (compile with --error-traces=on)\n";
     struct Case {
         int optLevel;

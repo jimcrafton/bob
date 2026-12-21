@@ -54,11 +54,12 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
             releaseValue(error, errorType);
         }
         size_t mark = temporaries_.size();
-        if (hasValue) {
+        if (hasValue && !failure.discardsValue) {
             fallback = emitInlinedBody(failure.handler, result);
         }
         else {
             emitStatements(failure.handler->statements);
+            fallback = hasValue ? llvm::Constant::getNullValue(llvmType(result)) : nullptr;
         }
         flushTemporaries(mark);
     }
@@ -117,11 +118,12 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
             releaseValue(errorValue, errorType);
         }
         size_t mark = temporaries_.size();
-        if (hasValue) {
+        if (hasValue && !failure->discardsValue) {
             fallback = emitInlinedBody(failure->handler, result);
         }
         else {
             emitStatements(failure->handler->statements);
+            fallback = hasValue ? llvm::Constant::getNullValue(llvmType(result)) : nullptr;
         }
         flushTemporaries(mark);
     }

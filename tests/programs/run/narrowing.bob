@@ -62,7 +62,7 @@ program narrowing, 0.1.0
         if list = nil {
             return 0;
         }
-        b := { list value * 2 };
+        b := { return list value * 2; };
         return b run;
     }
 

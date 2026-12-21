@@ -237,6 +237,7 @@ private:
     };
     CaseValueSlot* caseValue_ = nullptr;
     llvm::Value* emitInlinedIfNil(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitOptionalOr(const KeywordSend* send, const sema::SendInfo& info);
     void emitTimesRepeat(const KeywordSend* send, const Type* countType);
 
     llvm::Value* emit(const Node* expression);

@@ -197,7 +197,7 @@ import core.collections, 2.0.0;
             mx := if a > b { a } else { b };
             1 to: 10 do: { [i] z := z + i; };
             items do: { [each] io out println: each; };
-            sq := { [i: int32] i * i };
+            sq := { [i: int32] return i * i; };
 
             # 4.1 overflow attributes
             hh := @[overflow: wrap] (a * 31 + b);

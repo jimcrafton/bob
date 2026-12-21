@@ -21,9 +21,10 @@ program traces, 0.1.0
 
     msg main: (args: array) -> int32 {
         p: Parser;
-        v := p term: 0 ifFailed { [e]
+        v := 0;
+        p term: 0 ifFailed { [e]
             Console writeTrace;
-            -1
+            v := -1;
         };
         steps := Console trace;
         text := File readText: "no/such/file.txt" ifFailed { "" };

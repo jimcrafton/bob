@@ -78,7 +78,7 @@ program payloadEnumsManaged, 0.1.0
         q := Conn queued: [1, 2, 3];
         check that: (self describe: q) = 3;
         k := 5;
-        f := Conn action: { [x] x + k };
+        f := Conn action: { [x] return x + k; };
         check that: (self describe: f) = 15;
         check that: (self describe: (self make: 0)) = 11;
         check that: (self describe: (self make: 7)) = 7;

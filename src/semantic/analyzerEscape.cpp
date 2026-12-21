@@ -656,6 +656,12 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::optionalOr: {
+            Effect valueEffect = carriesEscape(send->resultType) ? effect : noEffect();
+            walkExpression(receiver, valueEffect);
+            walkArguments(valueEffect);
+            return;
+        }
         case SendKind::constructObject:
             walkArguments(escapeEffect("stored into a field of a new object"));
             return;

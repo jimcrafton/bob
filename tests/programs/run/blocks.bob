@@ -23,7 +23,7 @@ program blocks, 0.1.0
     }
 
     msg firstAbove: (limit: int32) -> int32 {
-        1 to: 100 do: { [i]
+        for i in 1 to: 100 {
             if i * i > limit {
                 return i;
             };
@@ -32,16 +32,16 @@ program blocks, 0.1.0
     }
 
     msg main: (args: array) -> int32 {
-        check that: (self apply: { [n] n * 2 } to: 21) = 42;
+        check that: (self apply: { [n] return n * 2; } to: 21) = 42;
 
         total := 0;
         self upTo: 4 each: { [k] total := total + k; };
         check that: total = 10;
 
-        check that: (self twice: { [n] n + 3 } on: 1) = 7;
-        check that: (self combine: 6 with: 7 using: { [a, b] a * b }) = 42;
+        check that: (self twice: { [n] return n + 3; } on: 1) = 7;
+        check that: (self combine: 6 with: 7 using: { [a, b] return a * b; }) = 42;
 
-        sq := { [i: int32] i * i };
+        sq := { [i: int32] return i * i; };
         check that: (sq run: 9) = 81;
 
         counter := 0;
@@ -51,7 +51,7 @@ program blocks, 0.1.0
         check that: counter = 2;
 
         outer := 5;
-        nested := { [x: int32] ({ [y: int32] y + outer } run: x) * 2 };
+        nested := { [x: int32] return ({ [y: int32] return y + outer; } run: x) * 2; };
         check that: (nested run: 1) = 12;
 
         m := if outer > 3 { 100 } else { 200 };
@@ -64,7 +64,7 @@ program blocks, 0.1.0
         check that: reps = 6;
 
         hits := 0;
-        1 to: 10 do: { [i]
+        for i in 1 to: 10 {
             if i > 4 {
                 break;
             };

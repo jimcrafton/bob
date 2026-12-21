@@ -980,7 +980,8 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             text += "        comStatus := " + callWithResult + ";\n";
             text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
             if (answerIsHandle) {
-                text += "        (" + answered + " fromValue: comResult) ifNotNil: { [made] return made; };\n";
+                text += "        made := " + answered + " fromValue: comResult;\n";
+                text += "        if made <> nil {\n            return made;\n        }\n";
                 text += "        fail " + std::string(pointerError) + ";\n";
             }
             else {

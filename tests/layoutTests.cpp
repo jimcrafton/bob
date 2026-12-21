@@ -64,7 +64,7 @@ TEST(Layout, MatchesTheCodeGenerator)
     class Derived inherits Base { public { c: uint16; s: string; n: Nested; } }
 
         msg main: (args: array) -> int32 {
-            f := { [x: int32] x + 1 };
+            f := { [x: int32] return x + 1; };
             g: { int32 -> int32 }? := f;
             o: Mixed? := nil;
             c: char := 'a';

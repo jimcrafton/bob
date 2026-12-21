@@ -40,7 +40,7 @@ program externC, 0.1.0
             check that: swapped.a = 2 and swapped.b = 1;
             t := self cSpread: (Triple a: 1 b: 2 c: 3) by: 10;
             check that: t.a = 11 and t.b = 12 and t.c = 13;
-            check that: (self cApply: { [a, b] a * b } x: 6 y: 7) = 42;
+            check that: (self cApply: { [a, b] return a * b; } x: 6 y: 7) = 42;
             check that: (self cFlip: false) and (self cFlip: true) isFalse;
 
             buffer: array of: uint8 by: [0 to: 3];
@@ -69,7 +69,7 @@ program externC, 0.1.0
         # A C function held in an optional, compared with nil and unwrapped.
         f: cFunction { int32, int32 -> int32 }? := nil;
         check that: f = nil;
-        f := { [a, b] a - b };
+        f := { [a, b] return a - b; };
         f ifNotNil: { [g] check that: unsafe (g run: [9, 4]) = 5; };
         return 0;
     }

@@ -822,7 +822,7 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
         return types_.error();
     }
     if (selector == "do:" && (isEnum(instance) || isSubrange(instance))) {
-        if (!checkInlinedEach(send->arguments[0], "do:", instance, 1)) {
+        if (!checkInlinedEach(send, send->arguments[0], "do:", instance, true)) {
             return types_.error();
         }
         addSend(send, SendKind::inlineEnumDo, selector, instance, types_.voidType());

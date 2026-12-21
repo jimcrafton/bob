@@ -107,9 +107,10 @@ program deferCleanup, 0.1.0
             defer { log add: "T"; }
             log add: "t";
         };
-        v := self risky: log n: 5 ifFailed { [e]
+        v := -1;
+        self risky: log n: 5 ifFailed { [e]
             defer { log add: "h"; }
-            0
+            v := 0;
         };
         log add: "\(v)";
     }

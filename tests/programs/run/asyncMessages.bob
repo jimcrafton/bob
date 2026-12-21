@@ -92,7 +92,7 @@ program asyncMessages, 0.1.0
 
         # Async sends inside a group.
         sum := Tasks run: { [group]
-            a := group start: { (async self sumTo: 10) wait };
+            a := group start: { return (async self sumTo: 10) wait; };
             b := async self sumTo: 20;
             a wait + b wait
         };

@@ -39,6 +39,18 @@ bool isSetterSelector(const std::string& selector);
 std::string setterField(const std::string& selector);
 std::string selectorSymbol(const std::string& selector);
 
+// An inlined block being checked, for the D4 migration diagnostic (sema.leavesInlinedBlock):
+// a `return`, `fail`, `break` or `continue` that leaves one.
+enum class InlinedKind { ifNil, loop, other };
+struct InlinedBlock {
+    const BlockLiteral* literal = nullptr;
+    const KeywordSend* send = nullptr;
+    InlinedKind kind = InlinedKind::other;
+    bool statement = false;
+    bool forFix = false;
+    int loopDepth = 0;
+};
+
 // Where the statements being checked run: the message body or a block function.
 // Inlined blocks keep the context of the code around them.
 struct FunctionContext {
@@ -76,6 +88,8 @@ struct FunctionContext {
     std::unordered_set<const LocalInfo*> narrowed;
     std::unordered_set<std::string> neverNarrow;
     std::vector<std::unordered_set<const LocalInfo*>> branchStarts;
+    // The inlined blocks around the statement being checked, innermost last.
+    std::vector<InlinedBlock> inlinedBlocks;
 };
 
 // What a condition proves when it's true and when it's false.
@@ -262,7 +276,7 @@ private:
     const Type* checkInlinedToDo(const KeywordSend* send);
     const Type* checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver);
     // An inlined block literal with one parameter bound to `elementType` (do:, ifNotNil:, ...).
-    bool checkInlinedEach(const Node* argument, const char* selector, const Type* elementType, int loopDepthChange);
+    bool checkInlinedEach(const KeywordSend* send, const Node* argument, const char* selector, const Type* elementType, bool forFix);
 
     // flow narrowing of optional locals (analyzerNarrowing.cpp)
     bool narrowable(const LocalInfo* local) const;
@@ -578,6 +592,26 @@ private:
     // fix-it (sema.oldIfTrue) can tell an `if` statement from an `if` expression.
     const Node* statementExpression_ = nullptr;
     const Node* blockValueExpression_ = nullptr;
+    struct InlinedGuard {
+        Analyzer& analyzer;
+        InlinedGuard(Analyzer& owner, InlinedBlock block) : analyzer(owner) { analyzer.context_.inlinedBlocks.push_back(block); }
+        ~InlinedGuard() { analyzer.context_.inlinedBlocks.pop_back(); }
+    };
+    std::unordered_set<const Node*> leavesFixed_;
+    // An `ifNil:` fix-it renames the block's parameter, so it waits until the send is checked.
+    struct PendingLeave {
+        const Node* statement = nullptr;
+        const KeywordSend* send = nullptr;
+        std::string message;
+    };
+    std::vector<PendingLeave> pendingLeaves_;
+    void reportLeavesInlined(const Node* statement);
+    void flushPendingLeaves(const KeywordSend* send);
+    std::vector<FixIt> ifNilStatementFix(const KeywordSend* send);
+    std::vector<FixIt> loopStatementFix(const KeywordSend* send);
+    void reportBlockLastValue(const BlockLiteral* block, const ExpressionStmt* last);
+    void reportIfNilDefault(const KeywordSend* send);
+    const Type* checkOptionalOr(const KeywordSend* send, const Type* receiver);
     struct BlockMetaQuery {
         const UnarySend* send = nullptr;
         const Node* value = nullptr;

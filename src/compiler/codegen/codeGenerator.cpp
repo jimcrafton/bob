@@ -2508,6 +2508,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitOptionalCompare(static_cast<const BinarySend*>(node), send);
     case SendKind::inlineIfNil:
         return emitInlinedIfNil(static_cast<const KeywordSend*>(node), send);
+    case SendKind::optionalOr:
+        return emitOptionalOr(static_cast<const KeywordSend*>(node), send);
     case SendKind::cFunctionInvoke:
         return emitCFunctionInvoke(node, send);
     case SendKind::portFromInteger:

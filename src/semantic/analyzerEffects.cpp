@@ -814,6 +814,7 @@ private:
         case SendKind::tupleLiteral:
         case SendKind::inlineIf:
         case SendKind::inlineIfNil:
+        case SendKind::optionalOr:
         case SendKind::inlineToDo:
         case SendKind::inlineTimesRepeat:
         case SendKind::inlineDo:

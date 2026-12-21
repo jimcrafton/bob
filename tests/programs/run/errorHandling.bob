@@ -201,7 +201,7 @@ program errorHandling, 0.1.0
         code := p strict: 500 ifFailed { [e] e code + 1000 };
         check that: code = 1001;
         text := "";
-        p strict: -5 ifFailed { [e] text := e text; 0 };
+        p strict: -5 ifFailed { [e] text := e text; };
         check that: text = "bad digit";
 
         check that: (p fixedAt: 0) = 7;
@@ -231,7 +231,7 @@ program errorHandling, 0.1.0
         check that: h = -1 and even = 4;
 
         # Handled inside a block that runs as its own function.
-        digitOf := { [n: int32] p digit: n ifFailed { [e] -5 } };
+        digitOf := { [n: int32] return p digit: n ifFailed { [e] -5 }; };
         check that: (digitOf run: -1) = -5 and (digitOf run: 3) = 3;
 
         # An object error nobody looks at is released.

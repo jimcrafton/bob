@@ -1461,12 +1461,86 @@ const Type* Analyzer::checkReferenceComparison(const BinarySend* send, const Typ
     return types_.boolType();
 }
 
+namespace {
+
+// A node's source range with one pair of parentheses around it, when it has them.
+SourceRange withParentheses(std::string_view text, const Node* node)
+{
+    uint32_t open = node->range.begin;
+    uint32_t close = node->range.end;
+    if (node->parenthesized) {
+        while (open > 0 && text[open - 1] != '(') {
+            --open;
+        }
+        --open;
+        while (close < text.size() && text[close] != ')') {
+            ++close;
+        }
+        ++close;
+    }
+    return {open, close};
+}
+
+bool blankText(std::string_view text, uint32_t from, uint32_t to)
+{
+    for (uint32_t i = from; i < to; ++i) {
+        if (text[i] != ' ' && text[i] != '\t' && text[i] != '\r' && text[i] != '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A block literal's `[a, b]`: the range from just after `{` to just after `]`, and the
+// text inside the brackets. Empty when it has no parameters.
+struct ParamList {
+    SourceRange range{};
+    std::string inside;
+    bool found = false;
+};
+
+ParamList paramList(std::string_view text, const BlockLiteral* literal)
+{
+    ParamList list;
+    if (literal->params.empty()) {
+        return list;
+    }
+    uint32_t open = literal->range.begin;
+    while (open < text.size() && text[open] != '[') {
+        ++open;
+    }
+    uint32_t close = literal->params.back()->range.end;
+    while (close < text.size() && text[close] != ']') {
+        ++close;
+    }
+    if (open >= text.size() || close >= text.size() || text[literal->range.begin] != '{') {
+        return list;
+    }
+    list.range = {literal->range.begin + 1, close + 1};
+    std::string_view inside = text.substr(open + 1, close - open - 1);
+    while (!inside.empty() && inside.front() == ' ') {
+        inside.remove_prefix(1);
+    }
+    while (!inside.empty() && inside.back() == ' ') {
+        inside.remove_suffix(1);
+    }
+    list.inside = std::string(inside);
+    list.found = true;
+    return list;
+}
+
+} // namespace
+
 // `x ifNotNil: { [v] ... }`, `ifNil:`, and the two-branch forms, inlined. The
 // two-branch forms produce a value when both blocks end in expressions of a
 // common type: `n := (d at: "k") ifNil: { 0 } ifNotNil: { [v] v }`.
 const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     std::vector<std::string> parts = selectorParts(send->selector);
+    if (parts.size() == 1 && parts[0] == "ifNil:" && nodeCast<BlockLiteral>(send->arguments[0]) == nullptr) {
+        return checkOptionalOr(send, receiver);
+    }
+    bool statement = statementExpression_ == send;
     std::vector<const Type*> values;
     for (size_t i = 0; i < parts.size(); ++i) {
         auto literal = nodeCast<BlockLiteral>(send->arguments[i]);
@@ -1493,9 +1567,15 @@ const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* rec
             info->params.push_back(local);
             model_.localRefs[param->id] = local;
         }
-        const Type* value = parts.size() == 2 ? checkBlockValue(literal->statements, expected, false) : types_.voidType();
-        if (parts.size() != 2) {
-            checkStatements(literal->statements);
+        const Type* value = types_.voidType();
+        {
+            InlinedGuard inlined(*this, {literal, send, InlinedKind::ifNil, statement, false, context_.loopDepth});
+            if (parts.size() == 2) {
+                value = checkBlockValue(literal->statements, expected, false);
+            }
+            else {
+                checkStatements(literal->statements);
+            }
         }
         popScope();
         remember(literal, value);
@@ -1507,11 +1587,47 @@ const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* rec
             result = common;
         }
     }
+    if (result != types_.voidType() && !statement) {
+        reportIfNilDefault(send);
+    }
+    flushPendingLeaves(send);
     addSend(send, SendKind::inlineIfNil, send->selector, receiver, result);
     return result;
 }
 
-bool Analyzer::checkInlinedEach(const Node* argument, const char* selector, const Type* elementType, int loopDepthChange)
+// `x ifNil: { a } ifNotNil: { [v] v }` (D4 migration): fixed to `x ifNil: a`.
+void Analyzer::reportIfNilDefault(const KeywordSend* send)
+{
+    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    if (importing() || text.empty() || send->partRanges.size() != 2) {
+        return;
+    }
+    size_t nilIndex = send->selector == "ifNil:ifNotNil:" ? 0 : 1;
+    auto nilBlock = nodeCast<BlockLiteral>(send->arguments[nilIndex]);
+    auto valueBlock = nodeCast<BlockLiteral>(send->arguments[1 - nilIndex]);
+    const BlockInfo* info = valueBlock != nullptr ? model_.blockOf(valueBlock) : nullptr;
+    if (nilBlock == nullptr || info == nullptr || info->params.empty() || nilBlock->statements.size() != 1 ||
+        valueBlock->statements.size() != 1) {
+        return;
+    }
+    auto fallback = nodeCast<ExpressionStmt>(nilBlock->statements[0]);
+    auto value = nodeCast<ExpressionStmt>(valueBlock->statements[0]);
+    if (fallback == nullptr || value == nullptr || value->expression->kind != NodeKind::identifier ||
+        model_.localOf(value->expression) != info->params[0] || !oldValueReported_.insert(send).second) {
+        return;
+    }
+    SourceRange range = withParentheses(text, fallback->expression);
+    std::string written(text.substr(range.begin, range.end - range.begin));
+    if (fallback->expression->kind == NodeKind::keywordSend && !fallback->expression->parenthesized) {
+        written = "(" + written + ")";
+    }
+    std::vector<FixIt> fixes{FixIt{{send->partRanges[0].begin, send->arguments.back()->range.end}, "ifNil: " + written}};
+    diagnostics_.error(send->range, "sema.blockLastValue",
+                       "a block answers only through 'return' once every block is a function (D4); write 'x ifNil: " + written + "'",
+                       fixes);
+}
+
+bool Analyzer::checkInlinedEach(const KeywordSend* send, const Node* argument, const char* selector, const Type* elementType, bool forFix)
 {
     auto literal = nodeCast<BlockLiteral>(argument);
     if (literal == nullptr || literal->params.size() != 1) {
@@ -1533,9 +1649,13 @@ bool Analyzer::checkInlinedEach(const Node* argument, const char* selector, cons
     local->readOnly = true;
     info->params.push_back(local);
     model_.localRefs[param->id] = local;
-    context_.loopDepth += loopDepthChange;
-    checkStatements(literal->statements);
-    context_.loopDepth -= loopDepthChange;
+    bool statement = statementExpression_ == send || blockValueExpression_ == send;
+    ++context_.loopDepth;
+    {
+        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, forFix, context_.loopDepth});
+        checkStatements(literal->statements);
+    }
+    --context_.loopDepth;
     popScope();
     remember(literal, types_.voidType());
     return true;
@@ -2435,6 +2555,9 @@ void Analyzer::checkStatement(const Node* statement)
             error(statement, "sema.jumpOutsideLoop",
                   std::string("'") + (statement->kind == NodeKind::breakStmt ? "break" : "continue") + "' is only valid inside a loop");
         }
+        else if (context_.inDefer == 0 && !context_.inlinedBlocks.empty() && context_.loopDepth <= context_.inlinedBlocks.back().loopDepth) {
+            reportLeavesInlined(statement);
+        }
         break;
     case NodeKind::caseStmt: {
         killAssignedIn(statement);
@@ -2594,6 +2717,9 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
         return;
     }
     noteForDoReturn(!statement->values.empty());
+    if (!context_.inlinedBlocks.empty()) {
+        reportLeavesInlined(statement);
+    }
     if (context_.returnsFromBlock) {
         checkBlockReturn(statement);
         return;
@@ -4220,6 +4346,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.forDoResults = &forDoResults;
     context_.loopDepth = 0;
     context_.inDefer = 0;
+    context_.inlinedBlocks.clear();
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
         it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
@@ -4252,6 +4379,10 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     }
 
     const Type* result = checkBlockValue(block->statements, expected != nullptr ? expected->result : nullptr, expected != nullptr);
+    auto last = block->statements.empty() ? nullptr : nodeCast<ExpressionStmt>(block->statements.back());
+    if (last != nullptr && result != types_.voidType() && result != types_.error()) {
+        reportBlockLastValue(block, last);
+    }
     if (expected == nullptr && !returns.empty() && result != types_.error()) {
         result = inferBlockResult(block, result, returns);
     }
@@ -4603,7 +4734,11 @@ const Type* Analyzer::checkInlinedBranch(const Node* argument, const char* selec
     }
     newBlockInfo(literal, true);
     pushScope(&literal->statements);
-    const Type* value = checkBlockValue(literal->statements, expected, false);
+    const Type* value = nullptr;
+    {
+        InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+        value = checkBlockValue(literal->statements, expected, false);
+    }
     popScope();
     remember(literal, value);
     return value;
@@ -4741,8 +4876,203 @@ void Analyzer::reportOldIfTrue(const KeywordSend* send, bool statementForm, bool
     diagnostics_.error(send->range, "sema.oldIfTrue", message, fixes);
 }
 
+// `x ifNil: default` (E3): the unwrapped value, or the default when `x` is nil. An
+// optional default (or nil) keeps the answer optional.
+const Type* Analyzer::checkOptionalOr(const KeywordSend* send, const Type* receiver)
+{
+    const Node* fallback = send->arguments[0];
+    const Type* type = check(fallback, receiver->inner);
+    if (type == types_.error()) {
+        return types_.error();
+    }
+    const Type* result = type->kind == TypeKind::nilType || isOptional(type) ? receiver : receiver->inner;
+    if (!requireAssignable(fallback, type, result, "use")) {
+        return types_.error();
+    }
+    addSend(send, SendKind::optionalOr, send->selector, receiver, result);
+    return result;
+}
+
+// A `return`, `fail`, `break` or `continue` that leaves an inlined block (D4 migration).
+void Analyzer::reportLeavesInlined(const Node* statement)
+{
+    if (importing() || !oldValueReported_.insert(statement).second) {
+        return;
+    }
+    const InlinedBlock& block = context_.inlinedBlocks.back();
+    const char* what = statement->kind == NodeKind::returnStmt ? "return"
+                       : statement->kind == NodeKind::failStmt ? "fail"
+                       : statement->kind == NodeKind::breakStmt ? "break"
+                                                                : "continue";
+    std::string rewrite = block.kind == InlinedKind::ifNil  ? "write the send as an 'if' statement: 'if x <> nil { … }'"
+                          : block.kind == InlinedKind::loop ? "write the loop as a 'for' statement: 'for x in xs { … }'"
+                                                            : "move it out of the block";
+    std::string reaches = statement->kind == NodeKind::returnStmt || statement->kind == NodeKind::failStmt
+                              ? "the message"
+                              : "the loop around the send";
+    std::string message = std::string("this '") + what + "' leaves " + reaches +
+                          " from inside a block; once every block is a function (D4) it couldn't, so " + rewrite;
+    std::vector<FixIt> fixes;
+    if (block.statement && block.send != nullptr && leavesFixed_.insert(block.send).second) {
+        if (block.kind == InlinedKind::ifNil) {
+            pendingLeaves_.push_back({statement, block.send, message});
+            return;
+        }
+        if (block.kind == InlinedKind::loop && block.forFix) {
+            fixes = loopStatementFix(block.send);
+        }
+    }
+    diagnostics_.error(statement->range, "sema.leavesInlinedBlock", message, fixes);
+}
+
+void Analyzer::flushPendingLeaves(const KeywordSend* send)
+{
+    for (auto it = pendingLeaves_.begin(); it != pendingLeaves_.end();) {
+        if (it->send != send) {
+            ++it;
+            continue;
+        }
+        diagnostics_.error(it->statement->range, "sema.leavesInlinedBlock", it->message, ifNilStatementFix(send));
+        it = pendingLeaves_.erase(it);
+    }
+}
+
+// `x ifNil: { … }`, `x ifNotNil: { [v] … }` and the two-block forms, as a statement:
+// `if x = nil { … } else { … }`. An `ifNotNil:` block's parameter becomes `x`, which
+// narrows, so `x` must be a local that can.
+std::vector<FixIt> Analyzer::ifNilStatementFix(const KeywordSend* send)
+{
+    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    if (text.empty()) {
+        return {};
+    }
+    std::vector<std::string> parts = selectorParts(send->selector);
+    std::vector<const BlockLiteral*> literals;
+    for (const Node* argument : send->arguments) {
+        auto literal = nodeCast<BlockLiteral>(argument);
+        if (literal == nullptr || literal->range.end == 0) {
+            return {};
+        }
+        literals.push_back(literal);
+    }
+    const Node* receiver = send->receiver;
+    SourceRange whole = withParentheses(text, receiver);
+    std::string receiverText(text.substr(whole.begin, whole.end - whole.begin));
+    bool compound = receiver->kind == NodeKind::binarySend || receiver->kind == NodeKind::keywordSend;
+    if (!receiver->parenthesized && (compound || receiverText.find('{') != std::string::npos)) {
+        receiverText = "(" + receiverText + ")";
+    }
+    std::vector<FixIt> fixes;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i] != "ifNotNil:") {
+            continue;
+        }
+        auto name = nodeCast<Identifier>(receiver);
+        const BlockInfo* info = model_.blockOf(literals[i]);
+        const LocalInfo* local = name != nullptr ? model_.localOf(receiver) : nullptr;
+        if (local == nullptr || info == nullptr || info->params.empty() || !narrowable(local)) {
+            return {};
+        }
+        const LocalInfo* bound = info->params[0];
+        ParamList params = paramList(text, literals[i]);
+        if (!params.found) {
+            return {};
+        }
+        fixes.push_back(FixIt{params.range, ""});
+        if (bound->name == name->name) {
+            continue;
+        }
+        // Each use of the parameter becomes the receiver; in a block function only a parameter stays narrowed.
+        bool ok = true;
+        std::function<void(const Node*, bool)> rename = [&](const Node* node, bool inFunction) {
+            if (node == nullptr || !ok) {
+                return;
+            }
+            if (auto literal = nodeCast<BlockLiteral>(node)) {
+                const BlockInfo* nested = model_.blockOf(literal);
+                inFunction = inFunction || (nested != nullptr && !nested->inlined);
+            }
+            if (node->kind == NodeKind::identifier && model_.localOf(node) == bound) {
+                if (inFunction && !local->isParameter) {
+                    ok = false;
+                    return;
+                }
+                fixes.push_back(FixIt{node->range, name->name});
+            }
+            for (const ChildRef& child : childrenOf(node)) {
+                rename(child.node, inFunction);
+            }
+        };
+        for (const Node* statement : literals[i]->statements) {
+            rename(statement, false);
+        }
+        if (!ok) {
+            return {};
+        }
+    }
+    fixes.push_back(FixIt{{whole.begin, literals[0]->range.begin}, "if " + receiverText + (parts[0] == "ifNil:" ? " = nil " : " <> nil ")});
+    if (literals.size() == 2) {
+        fixes.push_back(FixIt{{literals[0]->range.end, literals[1]->range.begin}, " else "});
+    }
+    std::sort(fixes.begin(), fixes.end(), [](const FixIt& a, const FixIt& b) { return a.range.begin < b.range.begin; });
+    return fixes;
+}
+
+// `a to: b do: { [i] … }` → `for i in a to: b { … }`, `xs do: { [x] … }` → `for x in xs { … }`,
+// `n timesRepeat: { … }` → `for _ in 1 to: n { … }`.
+std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
+{
+    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    auto literal = nodeCast<BlockLiteral>(send->arguments.back());
+    if (text.empty() || literal == nullptr || literal->range.end == 0 || text[literal->range.begin] != '{') {
+        return {};
+    }
+    SourceRange receiver = withParentheses(text, send->receiver);
+    std::string head;
+    std::string variable = "_";
+    uint32_t end = literal->range.begin + 1;
+    if (send->selector == "timesRepeat:") {
+        head = "1 to: " + std::string(text.substr(receiver.begin, receiver.end - receiver.begin));
+    }
+    else {
+        ParamList params = paramList(text, literal);
+        if (!params.found) {
+            return {};
+        }
+        variable = params.inside;
+        end = params.range.end;
+        uint32_t headEnd = send->selector == "to:do:" ? withParentheses(text, send->arguments[0]).end : receiver.end;
+        head = std::string(text.substr(receiver.begin, headEnd - receiver.begin));
+    }
+    if (head.find('{') != std::string::npos) {
+        return {};
+    }
+    return {FixIt{{receiver.begin, end}, "for " + variable + " in " + head + " {"}};
+}
+
+// A block's value taken from its last expression (D4 migration): it becomes `return …;`.
+void Analyzer::reportBlockLastValue(const BlockLiteral* block, const ExpressionStmt* last)
+{
+    if (importing() || !oldValueReported_.insert(last).second) {
+        return;
+    }
+    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::vector<FixIt> fixes;
+    if (!text.empty() && block->range.end != 0) {
+        SourceRange value = withParentheses(text, last->expression);
+        fixes.push_back(FixIt{{value.begin, value.begin}, "return "});
+        uint32_t close = block->range.end - 1;
+        if (blankText(text, value.end, close)) {
+            fixes.push_back(FixIt{{value.end, value.end}, ";"});
+        }
+    }
+    diagnostics_.error(last->range, "sema.blockLastValue",
+                       "a block answers only through 'return' once every block is a function (D4); write 'return …;'", fixes);
+}
+
 const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
 {
+    bool statement = statementExpression_ == send || blockValueExpression_ == send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[1]);
     if (literal == nullptr || literal->params.size() != 1) {
         check(send->arguments[0], nullptr);
@@ -4768,7 +5098,10 @@ const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
     info->params.push_back(local);
     model_.localRefs[param->id] = local;
     ++context_.loopDepth;
-    checkStatements(literal->statements);
+    {
+        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, true, context_.loopDepth});
+        checkStatements(literal->statements);
+    }
     --context_.loopDepth;
     popScope();
     remember(literal, types_.voidType());
@@ -4778,6 +5111,7 @@ const Type* Analyzer::checkInlinedToDo(const KeywordSend* send)
 
 const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver)
 {
+    bool statement = statementExpression_ == send || blockValueExpression_ == send;
     auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
     if (literal == nullptr || !literal->params.empty()) {
         check(send->arguments[0], nullptr);
@@ -4787,7 +5121,10 @@ const Type* Analyzer::checkInlinedTimesRepeat(const KeywordSend* send, const Typ
     newBlockInfo(literal, true);
     pushScope(&literal->statements);
     ++context_.loopDepth;
-    checkStatements(literal->statements);
+    {
+        InlinedGuard inlined(*this, {literal, send, InlinedKind::loop, statement, true, context_.loopDepth});
+        checkStatements(literal->statements);
+    }
     --context_.loopDepth;
     popScope();
     remember(literal, types_.voidType());

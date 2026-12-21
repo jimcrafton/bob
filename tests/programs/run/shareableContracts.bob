@@ -53,13 +53,13 @@ program shareableContracts, 0.1.0
             for i in 1 to: 500 {
                 g bump;
             }
-            0
+            return 0;
         } start;
         b := {
             for i in 1 to: 500 {
                 g bump;
             }
-            0
+            return 0;
         } start;
         a wait;
         b wait;

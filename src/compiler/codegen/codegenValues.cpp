@@ -607,6 +607,40 @@ llvm::Value* Generator::emitInlinedIfNil(const KeywordSend* send, const sema::Se
     return phi;
 }
 
+// `x ifNil: d`: owned, like any send's result; `d` is evaluated only when `x` is nil.
+llvm::Value* Generator::emitOptionalOr(const KeywordSend* send, const sema::SendInfo& info)
+{
+    const Type* optional = sema::canonical(info.operandType);
+    const Type* resultType = info.resultType;
+    llvm::Value* value = emitAs(send->receiver, optional);
+    llvm::Value* present = optionalPresent(value, optional);
+    llvm::BasicBlock* valueBlock = llvm::BasicBlock::Create(context_, "or.value", function_);
+    llvm::BasicBlock* fallbackBlock = llvm::BasicBlock::Create(context_, "or.default", function_);
+    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "or.end", function_);
+    builder_.CreateCondBr(present, valueBlock, fallbackBlock);
+
+    builder_.SetInsertPoint(valueBlock);
+    bool keepsOptional = sema::isOptional(resultType);
+    llvm::Value* kept = keepsOptional ? value : optionalValue(value, optional);
+    retainValue(kept, keepsOptional ? optional : optional->inner);
+    kept = keepsOptional ? coerce(kept, optional, resultType) : coerce(kept, optional->inner, resultType);
+    llvm::BasicBlock* valueEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(merge);
+
+    builder_.SetInsertPoint(fallbackBlock);
+    size_t mark = temporaries_.size();
+    llvm::Value* fallback = emitOwnedAs(send->arguments[0], resultType);
+    flushTemporaries(mark);
+    llvm::BasicBlock* fallbackEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(merge);
+
+    builder_.SetInsertPoint(merge);
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), 2, "or");
+    phi->addIncoming(kept, valueEnd);
+    phi->addIncoming(fallback, fallbackEnd);
+    return phi;
+}
+
 // ---------------------------------------------------------------------------
 // conversions
 

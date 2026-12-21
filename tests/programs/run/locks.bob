@@ -24,16 +24,18 @@ program locks, 0.1.0
         msg push: (n: int64) { queue use: { [q] q add: n; }; }
         # Parks until a value is there; every release wakes it to look again.
         msg take -> int64 { return queue waitUntil: { [q] q count > 0 } then: { [q] q removeLast }; }
-        # Leaving with `return` still unlocks.
+        # Leaving the loop inside with `break` still unlocks.
         msg firstOver: (limit: int64) -> int64 {
+            found: int64 := -1;
             queue use: { [q]
                 for v in q {
                     if v > limit {
-                        return v;
+                        found := v;
+                        break;
                     }
                 }
             };
-            return -1;
+            return found;
         }
         msg queued -> int64 { return queue use: { [q] q count }; }
         msg claim -> bool { return flag compare: false swap: true; }
@@ -115,7 +117,7 @@ program locks, 0.1.0
             for k in 1 to: 100 {
                 sum := sum + stats take;
             }
-            sum
+            return sum;
         } start;
         for v in 1 to: 100 {
             stats push: v;
@@ -154,7 +156,7 @@ program locks, 0.1.0
 
         # acquire/release by hand, handing a unit to a waiting task.
         signal := Semaphore count: 0;
-        waiter := { signal acquire; 42 } start;
+        waiter := { signal acquire; return 42; } start;
         signal release;
         check that: waiter wait = 42;
 

@@ -819,10 +819,12 @@ next: Link?;                   # nil to start with
 ```
 A non-optional reference is never `nil`, and you can't send messages to an optional. To use the value, test it or unwrap it:
 ```
-n := maybe ifNil: { 7 } ifNotNil: { [v] v };
+n := maybe ifNil: 7;           # the value, or 7 when it's nil
 next ifNotNil: { [link] link visit; };
 if next <> nil { … }
 ```
+`maybe ifNil: 7` is like `??` in Swift or C#: the default is only worked out when `maybe` is nil, so `cache ifNil: self load` loads only on a miss.
+
 Any type can be optional. A class optional is a pointer that may be null; any other optional carries a flag next to the value.
 
 ### What is flow narrowing?

@@ -38,7 +38,7 @@ program stackObjects, 0.1.0
             @[stack] inner: Counter;
             inner bump;
             c bump;
-            inner count
+            return inner count;
         };
         total := 0i64;
         for i in 1 to: n {

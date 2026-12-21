@@ -627,6 +627,8 @@ enum class SendKind : uint8_t {
     // Vector messages (design §6.10): `op` is the selector, `operandType` the vector
     // (the receiver, or the type a class-side constructor makes).
     vectorOperation,
+    // `x ifNil: default`: the unwrapped value, or the default, evaluated only when `x` is nil.
+    optionalOr,
 };
 
 // One `check that:` (design §5.6 item 3): in a `pre`/`post`, or (inBody) an assertion in
@@ -666,6 +668,9 @@ struct Failure {
     // Goes to the message's `error { }` section; otherwise (no handler) it leaves the
     // message, which then fails with it.
     bool toSection = false;
+    // The send's value is thrown away (an expression statement), so the handler is
+    // statements that may carry on, and the send answers a zero value.
+    bool discardsValue = false;
 };
 
 // A step of an error-return trace, written into the program as a constant.

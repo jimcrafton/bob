@@ -97,6 +97,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, inlined control flow (no closure created)";
     case SendKind::inlineIfNil:
         return "tier 0, inlined nil test (no closure created)";
+    case SendKind::optionalOr:
+        return "tier 0, inlined nil test choosing the value or the default";
     case SendKind::referenceCompare:
         return "tier 0, intrinsic reference identity";
     case SendKind::newObject:

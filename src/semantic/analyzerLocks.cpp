@@ -255,13 +255,17 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         if (literal == nullptr) {
             return types_.error();
         }
-        result = checkBlockValue(literal->statements, expected, false);
+        {
+            InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+            result = checkBlockValue(literal->statements, expected, false);
+        }
         popScope();
         remember(literal, result);
     }
     else {
         const BlockLiteral* condition = bind(send->arguments[0], "waitUntil: { [v] v count > 0 } then: { [v] … }");
         if (condition != nullptr) {
+            InlinedGuard inlined(*this, {condition, nullptr, InlinedKind::other, false, false, context_.loopDepth});
             const Type* test = checkBlockValue(condition->statements, types_.boolType(), true);
             popScope();
             remember(condition, test);
@@ -276,7 +280,10 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
             }
             return types_.error();
         }
-        result = checkBlockValue(body->statements, expected, false);
+        {
+            InlinedGuard inlined(*this, {body, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+            result = checkBlockValue(body->statements, expected, false);
+        }
         popScope();
         remember(body, result);
     }
@@ -323,7 +330,11 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         }
         newBlockInfo(literal, true);
         pushScope(&literal->statements);
-        const Type* result = checkBlockValue(literal->statements, expected, false);
+        const Type* result = nullptr;
+        {
+            InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+            result = checkBlockValue(literal->statements, expected, false);
+        }
         popScope();
         remember(literal, result);
         addSend(send, SendKind::lockOperation, "semaphore use:", types_.semaphore(), result);

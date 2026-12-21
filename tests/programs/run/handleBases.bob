@@ -35,7 +35,7 @@ program handleBases, 0.1.0
         };
 
         # Calls through optional C function fields, and strings converted for C at the call.
-        table := Table twice: { [n] n * 2 } measure: { [wide, narrow]
+        table := Table twice: { [n] return n * 2; } measure: { [wide, narrow]
             count: int64 := 0;
             unsafe {
                 wide ifNotNil: { [p]

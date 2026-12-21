@@ -15,14 +15,12 @@ program cleanupOnFailure, 0.1.0
     class Guarded {
         private { @[mutex] items: array of: int64; }
         msg push: (n: int64) { items use: { [a] a add: n; }; }
-        # Fails from inside use:, which still unlocks.
+        # A block can't fail (D4), so the check comes before use:.
         msg pushPositive: (n: int64) {
-            items use: { [a]
-                if n < 0 {
-                    fail Bad empty;
-                }
-                a add: n;
-            };
+            if n < 0 {
+                fail Bad empty;
+            }
+            items use: { [a] a add: n; };
         }
         msg count -> int64 { return items use: { [a] a count }; }
     }

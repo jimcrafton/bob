@@ -328,6 +328,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, failureHandler)
         BOB_NAME(SendKind, contractCheck)
         BOB_NAME(SendKind, vectorOperation)
+        BOB_NAME(SendKind, optionalOr)
     }
     return "unknown";
 }

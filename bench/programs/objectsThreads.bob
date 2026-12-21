@@ -20,14 +20,14 @@ program objectsThreads, 1.0.0
     }
 
     msg main: (args: array) -> int32 {
-        t1 := { objectsThreads work: 1 } start;
-        t2 := { objectsThreads work: 2 } start;
-        t3 := { objectsThreads work: 3 } start;
-        t4 := { objectsThreads work: 4 } start;
-        t5 := { objectsThreads work: 5 } start;
-        t6 := { objectsThreads work: 6 } start;
-        t7 := { objectsThreads work: 7 } start;
-        t8 := { objectsThreads work: 8 } start;
+        t1 := { return objectsThreads work: 1; } start;
+        t2 := { return objectsThreads work: 2; } start;
+        t3 := { return objectsThreads work: 3; } start;
+        t4 := { return objectsThreads work: 4; } start;
+        t5 := { return objectsThreads work: 5; } start;
+        t6 := { return objectsThreads work: 6; } start;
+        t7 := { return objectsThreads work: 7; } start;
+        t8 := { return objectsThreads work: 8; } start;
         total := t1 wait + t2 wait + t3 wait + t4 wait + t5 wait + t6 wait + t7 wait + t8 wait;
         return (total % 1000003) asInt32;
     }

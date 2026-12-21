@@ -109,6 +109,9 @@ void Analyzer::checkFail(const FailStmt* statement)
               "a plain 'pre' or 'post' only checks; to fail when a check is false, add an 'error { [e] … }' block to it (a guard)");
         return;
     }
+    if (!context_.inlinedBlocks.empty()) {
+        reportLeavesInlined(statement);
+    }
     // A guard's `fail` leaves the message directly, not through the body's error section.
     bool toSection = message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0;
     // In a handler, `fail` carries on the trace of the failure being handled.
@@ -325,6 +328,7 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
 // failure going to the handler instead of the message (design §5.6 item 4).
 const Type* Analyzer::checkFailureClause(const KeywordSend* clause)
 {
+    bool discarded = statementExpression_ == clause;
     const Node* inner = clause->receiver;
     while (auto attributed = nodeCast<AttributedExpr>(inner)) {
         inner = attributed->expression;
@@ -352,7 +356,12 @@ const Type* Analyzer::checkFailureClause(const KeywordSend* clause)
         error(clause->partRanges[0], "sema.cannotFail", sent + " can't fail, so it takes no 'ifFailed { }'");
         return types_.error();
     }
-    checkFailureHandler(inner, handler, failure, result);
+    // A thrown-away value needs no stand-in: the handler is statements that may carry on.
+    bool discardsValue = discarded && result != types_.voidType();
+    checkFailureHandler(inner, handler, failure, discardsValue ? types_.voidType() : result);
+    if (auto found = model_.failures.find(inner->id); discardsValue && found != model_.failures.end()) {
+        found->second.discardsValue = true;
+    }
     addSend(clause, SendKind::failureHandler, clause->selector, nullptr, result);
     return result;
 }
@@ -389,6 +398,12 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
         remember(literal, types_.voidType());
     }
     else {
+        if (literal->statements.size() > 1 && nodeCast<ExpressionStmt>(literal->statements.back()) != nullptr &&
+            oldValueReported_.insert(literal->statements.back()).second) {
+            error(literal->statements.back(), "sema.clauseValueAfterStatements",
+                  "an 'ifFailed { }' clause is either a value, '{ [e] 0 }', or statements that leave with 'return' or 'fail'; "
+                  "compute the value before the send instead");
+        }
         const Type* value = checkBlockValue(literal->statements, result, false);
         remember(literal, value);
         if (!alwaysReturns(literal->statements, true)) {

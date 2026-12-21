@@ -30,7 +30,7 @@ program taskPools, 0.1.0
 
     class Service {
         public { workers: TaskPool := TaskPool threads: 2; }
-        msg square: (n: int64) -> Task of: int64 { return workers start: { n * n }; }
+        msg square: (n: int64) -> Task of: int64 { return workers start: { return n * n; }; }
     }
 
     msg sumTo: (n: int64) -> int64 {
@@ -50,13 +50,13 @@ program taskPools, 0.1.0
     # The pool is gone when this returns; its queued task still runs.
     msg detached -> Task of: int64 {
         pool := TaskPool threads: 1;
-        return pool start: { self sumTo: 1000 };
+        return pool start: { return self sumTo: 1000; };
     }
 
     msg main: (args: array) -> int32 {
         # A pool's tasks answer like any other.
         io := TaskPool threads: 3;
-        t := io start: { self sumTo: 100000 };
+        t := io start: { return self sumTo: 100000; };
         check that: t wait = 5000050000 % 1000000007;
 
         # One thread: tasks run one at a time, in the order they were started.
@@ -83,17 +83,17 @@ program taskPools, 0.1.0
 
         # A group on a pool, with one task overriding it.
         total := Tasks run: { [group]
-            a := group start: { self sumTo: 10 };
-            b := group start: { self sumTo: 100 } on: serial;
-            c := group start: { 7 };
+            a := group start: { return self sumTo: 10; };
+            b := group start: { return self sumTo: 100; } on: serial;
+            c := group start: { return 7; };
             a wait + b wait + c wait
         } on: io;
         check that: total = 55 + 5050 + 7;
 
         # Per-task pools in a group on the default pool.
         mixed := Tasks run: { [group]
-            x := group start: { 1 } on: two;
-            y := group start: { 2 };
+            x := group start: { return 1; } on: two;
+            y := group start: { return 2; };
             x wait + y wait
         };
         check that: mixed = 3;
@@ -102,7 +102,7 @@ program taskPools, 0.1.0
         check that: self detached wait = 500500;
 
         # A pool is shareable: a started block can use one, and a class can hold one.
-        nested := { (io start: { 40 }) wait + 2 } start;
+        nested := { return (io start: { return 40; }) wait + 2; } start;
         check that: nested wait = 42;
         s: Service;
         check that: (s square: 9) wait = 81;
@@ -110,7 +110,7 @@ program taskPools, 0.1.0
         # Many small tasks on a small pool.
         small: array of: [Task of: int32];
         for i in 1 to: 500 {
-            small add: (two start: { i * 2 });
+            small add: (two start: { return i * 2; });
         }
         sum: int64 := 0;
         for task in small {

@@ -35,27 +35,27 @@ program closures, 0.1.0
     # `count` is captured and changed by the returned block: it lives in a box.
     msg makeCounter -> { -> int32 } {
         count := 0;
-        return { count := count + 1; count };
+        return { count := count + 1; return count; };
     }
 
     # Parameters are read-only, so the closure copies them.
     msg adder: (n: int32) -> Transform {
-        return { [x: int32] x + n };
+        return { [x: int32] return x + n; };
     }
 
     msg twice: (f: Transform) -> Transform {
-        return { [x: int32] f run: (f run: x) };
+        return { [x: int32] return f run: (f run: x); };
     }
 
     msg curried: (a: int32) -> { int32 -> Transform } {
-        return { [b: int32] ({ [c: int32] a + b + c }) };
+        return { [b: int32] return ({ [c: int32] return a + b + c; }); };
     }
 
     msg handlers -> Handler? {
         list: Handler?;
         for i in 1 to: 3 {
             x := i * 10;
-            list := Handler run: { x } next: list;
+            list := Handler run: { return x; } next: list;
         }
         return list;
     }
@@ -84,12 +84,12 @@ program closures, 0.1.0
         check that: (((self curried: 1) run: 2) run: 3) = 6;
 
         scale := 3;
-        button := Button onPress: { [n: int32] n * scale };
+        button := Button onPress: { [n: int32] return n * scale; };
         check that: (button press: 7) = 21;
         scale := 4;
         check that: (button press: 7) = 28;
         check that: button hover = -1;
-        button onHover := { scale + 100 };
+        button onHover := { return scale + 100; };
         check that: button hover = 104;
 
         # each pass of the loop declares a new `x`

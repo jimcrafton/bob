@@ -524,7 +524,11 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
     model_.localRefs[param->id] = group;
     taskGroupHomes_[group] = context_.block;
     keyScope(&literal->statements);
-    const Type* value = checkBlockValue(literal->statements, expected, false);
+    const Type* value = nullptr;
+    {
+        InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+        value = checkBlockValue(literal->statements, expected, false);
+    }
     popScope();
     remember(literal, value);
     if (send->arguments.size() == 2) {
@@ -659,7 +663,10 @@ const Type* Analyzer::checkTaskWait(const KeywordSend* send, const Type* type, c
         if (none) {
             newBlockInfo(literal, true);
             pushScope(&literal->statements);
-            checkStatements(literal->statements);
+            {
+                InlinedGuard inlined(*this, {literal, nullptr, InlinedKind::other, false, false, context_.loopDepth});
+                checkStatements(literal->statements);
+            }
             popScope();
             remember(literal, types_.voidType());
         }

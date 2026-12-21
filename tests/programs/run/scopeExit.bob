@@ -35,11 +35,13 @@ program scopeExit, 0.1.0
             items use: { [a]
                 defer { log add: "u"; }
                 r := Res name: "m" log: log;
-                if n < 0 {
-                    return;
+                if n >= 0 {
+                    a add: n;
                 }
-                a add: n;
             };
+            if n < 0 {
+                return;
+            }
             log add: "p";
         }
     }
@@ -69,7 +71,7 @@ program scopeExit, 0.1.0
         total := Tasks run: { [group]
             defer { log add: "g"; }
             t := Res name: "t" log: log;
-            group start: { 1 };
+            group start: { return 1; };
             5
         };
         check that: total = 5;
@@ -101,7 +103,7 @@ program scopeExit, 0.1.0
         {
             shared := Res name: "s1" log: log;
             shared := Res name: "s2" log: log;
-            keeper saved := { shared name };
+            keeper saved := { return shared name; };
         }
         check that: log text = "~s1";
         check that: (keeper saved ifNil: { "" } ifNotNil: { [f] f run }) = "s2";

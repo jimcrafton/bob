@@ -30,9 +30,9 @@ program payloadEnumsKeys, 0.1.0
         h at: (Token maybe: nil) put: 50;
         h at: (Token word: "h" + "i") put: 21;
         check that: h count = 5;
-        check that: ((h at: (Token word: "hi")) ifNil: { 0 } ifNotNil: { [v] v }) = 21;
-        check that: ((h at: (Token ratio: -0.0)) ifNil: { 0 } ifNotNil: { [v] v }) = 40;
-        check that: ((h at: (Token open)) ifNil: { 0 } ifNotNil: { [v] v }) = 30;
+        check that: ((h at: (Token word: "hi")) ifNil: 0) = 21;
+        check that: ((h at: (Token ratio: -0.0)) ifNil: 0) = 40;
+        check that: ((h at: (Token open)) ifNil: 0) = 30;
         check that: (h at: (Token maybe: 3)) = nil;
         s: set of: Token;
         s add: (Token word: "a");
@@ -57,8 +57,8 @@ program payloadEnumsKeys, 0.1.0
         t := @[compiletime] (Word word: "a" + "b");
         check that: t = (Word word: "ab");
         check that: PRICES count = 2;
-        check that: ((PRICES at: (Word word: "te" + "a")) ifNil: { 0 } ifNotNil: { [v] v }) = 3;
-        check that: ((PRICES at: (Word number: 7)) ifNil: { 0 } ifNotNil: { [v] v }) = 9;
+        check that: ((PRICES at: (Word word: "te" + "a")) ifNil: 0) = 3;
+        check that: ((PRICES at: (Word number: 7)) ifNil: 0) = 9;
         return 0;
     }
 }
