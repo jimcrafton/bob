@@ -696,7 +696,25 @@ msg parse: (s: string) -> int32 {
     error { [bad] Console error: "not a digit: \(bad)\n"; return -1; }
 }
 ```
-The section returns a result, or passes the failure on with `fail e`. A message fails with one type: an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
+The section returns a result, or passes the failure on with `fail e`. A message fails with one type: an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. When the reason needs details, give its members payloads:
+```
+enum LoadError { missing; status: int32; text: string; }
+
+msg load: (n: int32) -> int32 {
+    if n = 0 { fail LoadError missing; }
+    if n < 0 { fail LoadError status: n; }
+    return n;
+}
+msg tryLoad: (n: int32) -> int32 {
+    return self load: n;
+    error { [e] case e of {
+        LoadError missing: { return 0; }
+        LoadError status: { [s] return s; }     # the detail it carried
+        LoadError text: { return -1; }
+    } }
+}
+```
+`load:` fails with a `LoadError`, whichever member it is, and the `case` must cover them all or have an `else`. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
 
 `File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
 

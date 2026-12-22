@@ -168,6 +168,7 @@ bool Analyzer::isErrorType(const Type* type) const
     switch (canonical(type)->kind) {
     case TypeKind::integer:
     case TypeKind::enumType:
+    case TypeKind::payloadEnum:
     case TypeKind::subrange:
     case TypeKind::character:
     case TypeKind::boolType:

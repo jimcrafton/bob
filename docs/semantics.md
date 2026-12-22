@@ -438,7 +438,7 @@ There's no `new` (design §4.3a).
 - **Extensions** can't redeclare what a payload enum answers: `name`, `printString`, `is:`, its payload queries, and class-side `count` and its members.
 - **Keys and `includes:`:** a payload enum that `=` can compare is a hashtable key, a set element and an `includes:` argument; otherwise `sema.invalidKeyType` (naming the member, for a hashtable key) or `sema.unknownMessage` for `includes:`. Its element descriptor has kind 2 and points at `bob.equals.N` and a generated `bob.hash.N(ptr) -> i64`, which hashes the tag and only the live payload (strings by contents through `bobStringHash`, reals with `-0.0` as `0.0`, optionals as 0 when nil), so equal values hash alike whatever the unused payload bytes hold.
 - **Compile-time constants:** a payload enum is embeddable when every payload is (`sema.notEmbeddable` names the first member that isn't, such as an object). The evaluator reads the tag and the live payload back; codegen rebuilds it as `Token number: 42` would (it's never an LLVM constant, since the payload area's type is an array of integers). A record holding one is embedded field by field. Interfaces write the value as `(tokens.Token number: 42)`.
-- **Not yet:** payload enums aren't error types.
+- **As errors (D9, P20-01a):** a payload enum is an error type, see "Error handling".
 
 ## Tuples (phase 17, design §3.6 D1)
 `[count: int32, name: string]` and `[int32, string]`: a fixed group of values, written like the literal that makes it. A tuple is an anonymous record (`RecordInfo::isTuple`, `labelled`, kind `record`) interned by `TypeTable::tupleOf` from its (label, canonical type) elements, so the same elements anywhere are the same type. It is never in `model.records`, its fields are named by the labels (`"0"`, `"1"`, … when unnamed, which `.0` can't reach) and its `typeName` is its spelling. Container and optional names don't bracket it again (`array of: [int32, string]`, `[int32, string]?`).
@@ -1428,12 +1428,13 @@ x := p digit: n ifFailed { [e] 0 };            # one send, handled where it is
 y := self risky ifFailed { return 1; };       # any failing send, unary and binary too
 ```
 **`fail value;`** leaves the message with an error. A message fails if it has a `fail` that leaves it. What it fails with is the type of what it fails with. Nothing declares it.
-- **Error values** are integers, enums, subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
+- **Error values** are integers, enums (with or without payloads), subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
 - **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed { }` to convert it, with these exceptions:
   - an untyped literal takes the type already in use;
   - a narrower number widens to it (`int32` into `int64`);
   - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
 - **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed { }` clauses outside the body, it leaves the message. In any block, inlined or not, it's `sema.failInBlock` (D4); a failing send inside an inlined block is part of its message.
+- **Payload enums (D9, P20-01a).** `fail LoadError status: n;` needs no parentheses. The message fails with the enum, never with one member, so every member is the same failure type, across overrides and protocols too. The payload is reference counted with the error: released when no handler binds it, moved to `[e]` when one does, and each `wait` of a failed task gets its own reference. An `@[async]` message's payloads must all be shareable (`sema.notShareable`). An enum that can hold a reference makes its message allocate for `@[noalloc]`, whichever member it fails with; one with plain payloads doesn't. Traces keep only source positions, never the error.
 - `fail` ends a path like `return` does (for "returns a value on every path").
 
 **A send that can fail must be handled** (`sema.unhandledFailure`, reported once per send even where the analyzer checks an operand twice, as in `(self f: 1) > 0`). There are two ways:

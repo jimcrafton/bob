@@ -12,6 +12,7 @@ Nothing here is built.
 | 4 | Interface search order | A stale `.bobi` beside the sources hides the one the build just wrote. | Medium (a trap) |
 | 5 | Stale importers and fingerprints | bobc names stale importers but has no query, so the IDE rebuilds by timestamps. | Medium |
 | 6 | Codes on driver errors | `bobc: error: ...` lines have no `[code]`. | Low |
+| 7 | `bobc --serve` (**built 2026-12-21**, docs/serve.md) | The front end for the IDE while typing: diagnostics (fix-its with ranges, which also covers most of #2 for editors), outline, definition, hover. | Done |
 
 ## 1. Debug info
 - `-g` (implied by a debug profile): CodeView line tables, functions, locals and types from LLVM's debug metadata,

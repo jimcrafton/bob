@@ -54,6 +54,7 @@ bobc --dump-ast=json file.bob         # JSON tree, schema below
 bobc --lint --syntax-only file.bob    # style findings as warnings (lint.* codes, below)
 bobc --lint=fix file.bob              # rewrite the file with the fixes, then stop
 bobc --fix file.bob                   # analyze, rewrite the file with the diagnostics' fix-its, report the rest, then stop
+bobc --serve [--module-path=...]      # an editor's front end: JSON lines on stdin/stdout (docs/serve.md)
 ```
 JSON node:
 ```json

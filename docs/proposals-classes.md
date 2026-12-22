@@ -55,7 +55,7 @@ Phase 13 built tagged unions as **enums with payloads** (proposals.md §3, decid
 3. **`is:` is the member test:** `t is: Token open` and `t is: Token number` give `bool`; the argument must be a bare member. Keep `is:` for enum members only, and `supports:` (Part 3) for type and protocol questions. Don't extend `is:` to classes.
 4. **`case` binding:** built for payload enums only (`checkPayloadEnumCase` and `bindCasePayload` in `analyzerTypes.cpp`); `sema.invalidCaseBinding` stays for every other subject. A class `case` (3.1) is a sibling: a `checkClassCase` that resolves labels as classes, checks completeness over the closed hierarchy, and narrows the bound parameter to the label's class. It can reuse the multi-label rule (every label must give the same bound type).
 
-**Related to 3.1 (errors).** Payload enums aren't error types yet; that's **P20-01** (D9). Once they are, many error families can be a payload enum (`enum NetError { timeout: Duration; refused; }`) matched with the `case` binding that already exists, with no class test needed. Class `case` (3.1) is still needed for errors that are objects, for equality, and for class hierarchies such as syntax trees. The guide's idiom for errors is **P20-04** (see interaction 5 above).
+**Related to 3.1 (errors).** Payload enums are error types since **P20-01a** (D9, 2026-12-21), so many error families can be a payload enum (`enum NetError { timeout: Duration; refused; }`) matched with the `case` binding that already exists, with no class test needed. Class `case` (3.1) is still needed for errors that are objects, for equality, and for class hierarchies such as syntax trees. The guide's idiom for errors is **P20-04** (see interaction 5 above).
 
 ---
 

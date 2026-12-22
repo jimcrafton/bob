@@ -3275,6 +3275,44 @@ TEST(Semantic, IfExpressions)
     }
 }
 
+// D9 (P20-01): a payload enum is an error type, whichever member the message fails with.
+TEST(Semantic, PayloadEnumErrors)
+{
+    const char* items = "class Node { public { n: int32; } }\n"
+                        "enum LoadError { missing; status: int32; text: string; node: Node; }\n"
+                        "enum Other { bad: int32; }\n"
+                        "@[protocol] class Source { @[fails: LoadError] msg next -> int32; }\n"
+                        "class Disk implements Source { msg next -> int32 { fail LoadError status: 5; } }\n";
+    const char* messages = "msg f: (n: int32) -> int32 { if n = 0 { fail LoadError missing; } if n = 1 { fail LoadError text: \"a\"; } return n; }\n";
+    auto good = analyzeMain("x := self f: 1 ifFailed { [e] y := e; return 1; };\nd: Disk;\ns: Source := d;\nz := s next ifFailed { 0 };\n"
+                            "t: [Task of: int32 fails: Other]? := nil;\nreturn 0;",
+                            messages, items);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    ASSERT_NE(localNamed(*good, "y"), nullptr);
+    EXPECT_EQ(localNamed(*good, "y")->type->name, "LoadError");
+
+    struct Case {
+        const char* body;
+        std::string messages;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"return self f: 1;", messages, "sema.unhandledFailure", "'f:' can fail with 'LoadError'"},
+        {"return 0;", "msg h: (n: int32) { if n = 0 { fail LoadError missing; } fail Other bad: 1; }", "sema.mixedFailure",
+         "already fails with 'LoadError'"},
+        {"return 0;", "msg h { fail LoadError status; }", "sema.missingPayload", "status"},
+        {"return 0;", "@[async] msg h { fail LoadError missing; }", "sema.notShareable", "'node'"},
+        {"x := self f: 1 ifFailed { [e] case e of { LoadError missing: { return 1; } } return 2; };\nreturn 0;", messages,
+         "sema.caseNotExhaustive", "status"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, c.messages, items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
 // D16 (P19-07): a send whose message has no result answers the instance it operates on.
 TEST(Semantic, NoResultAnswersTheInstance)
 {

@@ -1902,6 +1902,48 @@ TEST_F(Modules, FailuresAcrossModules)
     EXPECT_NE(output.find("'next' can fail with 'Bad'"), std::string::npos) << output;
 }
 
+// A payload enum error (D9, P20-01) made in one module, read and released in another.
+TEST_F(Modules, PayloadErrorsAcrossModules)
+{
+    std::string output;
+    write("loadkit.bob", "module loadkit, 1.0.0\n{\n    interface {\n"
+                         "        enum LoadError { missing; status: int32; text: string; }\n"
+                         "        class Loader {\n"
+                         "            msg load: (n: int32) -> int32 {\n"
+                         "                if n = 0 { fail LoadError missing; }\n"
+                         "                if n < 0 { fail LoadError text: \"negative \\(n)\"; }\n"
+                         "                return n;\n"
+                         "            }\n"
+                         "        }\n"
+                         "    }\n"
+                         "}\n");
+    ASSERT_EQ(build("loadkit.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("loadkit.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[fails: loadkit.LoadError] msg load: (n: int32) -> int32;"), std::string::npos) << bobi;
+
+    write("reader.bob", "program reader, 1.0.0\nimport loadkit;\n{\n"
+                        "    msg tell: (n: int32) -> string {\n"
+                        "        l: Loader;\n"
+                        "        return \"\\(l load: n)\";\n"
+                        "        error { [e] case e of {\n"
+                        "            LoadError missing: { return \"missing\"; }\n"
+                        "            LoadError status: { [s] return \"\\(s)\"; }\n"
+                        "            LoadError text: { [t] return t; }\n"
+                        "        } }\n"
+                        "    }\n"
+                        "    msg main: (args: array) -> int32 {\n"
+                        "        Console printLine: (self tell: 0) + \",\" + (self tell: -3) + \",\" + (self tell: 4);\n"
+                        "        return 0;\n"
+                        "    }\n}\n");
+    ASSERT_EQ(build("reader.bob", output), 0) << output;
+    RunResult run = runExe(workPath("reader.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+    EXPECT_NE(run.stdOut.find("missing,negative -3,4"), std::string::npos) << run.stdOut;
+    EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+}
+
 // Contracts across modules (design §5.6 item 3, decision 6): the protocol's or base class's
 // module compiles its pre and post into functions, which implementations and overrides in
 // other modules run; pre's locals travel to post in a frame the caller provides.
