@@ -100,6 +100,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--fix") {
             options.fix = true;
         }
+        else if (arg == "--serve") {
+            options.serve = true;
+        }
         else if (arg == "-o") {
             if (i + 1 >= args.size()) {
                 return std::string("-o requires a path");
@@ -187,6 +190,15 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
     if (options.showHelp || options.showVersion) {
         return std::nullopt;
     }
+    if (options.serve) {
+        if (!options.inputPath.empty() || !options.linkInputs.empty() || !options.defInputs.empty()) {
+            return std::string("--serve takes no input files: the editor opens documents over stdin (docs/serve.md)");
+        }
+        if (options.profile == Profile::uefi && options.entrySymbol.empty()) {
+            options.entrySymbol = "efi_main";
+        }
+        return std::nullopt;
+    }
     if (options.inputPath.empty()) {
         return std::string(options.linkInputs.empty() && options.defInputs.empty() ? "no input file"
                                                                                  : "no .bob or .ll input file to go with the .obj/.lib/.def inputs");
@@ -266,6 +278,8 @@ const char* driverUsage()
            "  --lint                  also warn about style: attribute groups and order, parentheses around conditions\n"
            "  --lint=fix              rewrite the .bob file with those fixes, then stop\n"
            "  --fix                   rewrite the .bob file with the fixes errors suggest (such as 'p count := v'), then stop\n"
+           "  --serve                 answer an editor's requests on stdin, JSON lines (docs/serve.md); takes\n"
+           "                          --module-path, --profile, --entry, --reflect-max and --contracts as defaults\n"
            "  --dump-tokens           print the token stream of a .bob file\n"
            "  --dump-ast[=text|json]  print the syntax tree of a .bob file\n"
            "  --dump-llvm             print the generated LLVM IR of a .bob file instead of compiling it\n"

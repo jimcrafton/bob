@@ -2471,6 +2471,7 @@ void Analyzer::checkStatement(const Node* statement)
     case NodeKind::expressionStmt: {
         const Node* expression = static_cast<const ExpressionStmt*>(statement)->expression;
         statementExpression_ = expression;
+        noteUnused(expression);
         const Type* type = check(expression, nullptr);
         if (inPlainContract() && type == types_.boolType()) {
             error(statement, "sema.bareCondition", "a condition on its own does nothing in a 'pre' or 'post'; write 'check that: …'");
@@ -2722,6 +2723,7 @@ void Analyzer::checkReturn(const ReturnStmt* statement)
     if (returnType == types_.voidType()) {
         error(statement->values[0], "sema.unexpectedReturnValue",
               "'" + context_.message->selector + "' has no return type; add one such as '-> int32' or remove the value");
+        noteUnused(statement->values[0]);
         check(statement->values[0], nullptr);
         return;
     }
@@ -2756,6 +2758,7 @@ void Analyzer::checkBlockReturn(const ReturnStmt* statement)
         error(statement->values[0], "sema.unexpectedReturnValue",
               "this block has no result, so its 'return' can't carry a value; 'return' in a block leaves the block, not '" +
                   context_.message->selector + "'");
+        noteUnused(statement->values[0]);
         check(statement->values[0], nullptr);
         return;
     }
@@ -3065,6 +3068,7 @@ void Analyzer::checkForDo(const ForStmt* statement, const Type* subjectType, con
 
     forDoLiterals_[literal] = forDo;
     ++context_.loopDepth;
+    noteUnused(send);
     check(send, nullptr);
     --context_.loopDepth;
     forDoLiterals_.erase(literal);
@@ -3271,6 +3275,73 @@ void Analyzer::addSend(const Node* node, SendKind kind, std::string op, const Ty
     info.resultType = resultType;
     info.overflow = overflow();
     model_.sends[node->id] = info;
+}
+
+void Analyzer::noteUnused(const Node* expression)
+{
+    while (expression != nullptr) {
+        unusedValues_.insert(expression);
+        auto keyword = nodeCast<KeywordSend>(expression);
+        if (auto attributed = nodeCast<AttributedExpr>(expression)) {
+            expression = attributed->expression;
+        }
+        else if (keyword != nullptr && keyword->failureHandler) {
+            expression = keyword->receiver;
+        }
+        else {
+            return;
+        }
+    }
+}
+
+// D16: a message that gives no result answers the instance it operates on: the receiver,
+// or the class for a class-side message. `type` is what the send's own check found.
+const Type* Analyzer::answerInstance(const Node* node, const Type* type)
+{
+    if (type != types_.voidType() || unusedValues_.count(node) != 0) {
+        return type;
+    }
+    auto found = model_.sends.find(node->id);
+    const Node* receiver = sendReceiver(node);
+    if (found == model_.sends.end() || receiver == nullptr) {
+        return type;
+    }
+    SendInfo& send = found->second;
+    switch (send.kind) {
+    case SendKind::inlineIf:
+    case SendKind::inlineIfNil:
+    case SendKind::contractCheck:
+    case SendKind::compilerDiagnostic:
+    case SendKind::failureHandler:
+    case SendKind::classPerform:
+        return type;
+    default:
+        break;
+    }
+    const std::string selector = send.target != nullptr ? send.target->selector : send.op;
+    if (send.kind == SendKind::deferredSend) {
+        error(node, "sema.noInstance", "'" + selector + "' is @[deferred]: it runs later, so this send has no value to use");
+        return types_.error();
+    }
+    if (send.target != nullptr && send.target->externC) {
+        error(node, "sema.noInstance", "'" + selector + "' is a C function with no result, so there's no value to use");
+        return types_.error();
+    }
+    const Type* instance = receiver->kind == NodeKind::superExpr ? context_.message->owner->type : model_.typeOf(receiver);
+    if (isValueType(instance)) {
+        send.answers = instance;
+        return instance;
+    }
+    if (instance != nullptr && instance->kind == TypeKind::meta && isClass(instance->instance) && !instance->instance->classInfo->isProtocol) {
+        send.answers = types_.classObject();
+        return send.answers;
+    }
+    if (blockValueExpression_ == node) {
+        return type;
+    }
+    error(node, "sema.noInstance",
+          "'" + selector + "' has no result, and it isn't sent to an object or a class, so there's no instance to answer; use it as a statement");
+    return types_.error();
 }
 
 // `@[constant] WM_PAINT := 15;`: a constant with no written type whose value is a bare
@@ -3508,7 +3579,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         error(node, "sema.notAnExpression", std::string("expected an expression, found ") + nodeKindName(node->kind));
         break;
     }
-    return remember(node, type);
+    return remember(node, answerInstance(node, type));
 }
 
 const Type* Analyzer::checkIntegerLiteral(const IntegerLiteral* literal, const Type* expected)

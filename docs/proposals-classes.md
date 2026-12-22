@@ -133,7 +133,9 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 
 **Rule needed (1.3a).** Today a user `@[static]` message beats the generated constructor with the same selector. Once inherited, `Animal`'s `@[static] msg name:` would shadow `Dog`'s generated `name:`. Recommend that the inherited message wins and, with `self` = the receiver, builds a `Dog`. Either way, state the rule.
 
-**Later:** class-side messages in protocols, and polymorphic class values (Delphi's `class of T`), which would need a class-side vtable.
+**Polymorphic class values** (Delphi's `class of T`), which need a class-side vtable, are **P24-04** (added 2026-12-21): `cls := Counter; cls hello;`.
+
+**Later:** class-side messages in protocols.
 
 ## 1.4 `@[final]` (decided: implement sensibly or remove)
 **Done (P14-08):** `sema.unknownAttribute` rejects attributes nothing reads, so `@[final]` is an error today. design.md says so.

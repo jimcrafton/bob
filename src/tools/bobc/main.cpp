@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "server.h"
 
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/Path.h>
@@ -22,6 +23,18 @@ int main(int argc, char** argv)
     if (std::optional<std::string> error = bob::driver::parseDriverArguments(args, options)) {
         llvm::errs() << "bobc: error: " << *error << "\n\n" << bob::driver::driverUsage();
         return 1;
+    }
+
+    if (options.serve) {
+        bob::serve::Options defaults;
+        defaults.modulePaths = options.modulePaths;
+        defaults.profile = options.profile == bob::driver::Profile::uefi           ? "uefi"
+                           : options.profile == bob::driver::Profile::freestanding ? "freestanding"
+                                                                                    : "hosted";
+        defaults.entry = options.entrySymbol;
+        defaults.reflectMax = options.reflectMax;
+        defaults.contractsOff = options.contractsOff;
+        return bob::serve::runStdio(std::move(defaults));
     }
 
     if (options.runtimeDir.empty()) {

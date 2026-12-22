@@ -59,6 +59,8 @@ struct DriverOptions {
     LintMode lint = LintMode::off;
     // `--fix`: analyze, rewrite the source with the diagnostics' fix-its, and stop.
     bool fix = false;
+    // `--serve`: no input; answer an editor's requests on stdin (docs/serve.md).
+    bool serve = false;
     int optLevel = 0;
     // `--cpu=`: the processor whose instructions the code may use (objectEmitter.h).
     std::string cpu = "baseline";

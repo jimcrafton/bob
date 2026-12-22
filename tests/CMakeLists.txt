@@ -25,12 +25,13 @@ add_executable(bobTests
     reflectionTests.cpp
     runProgramTests.cpp
     semanticTests.cpp
+    serveTests.cpp
     syntaxCorpusTests.cpp
     unicodeTests.cpp
     "${PROJECT_SOURCE_DIR}/src/runtime/core/unicode.cpp"
 )
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
-target_link_libraries(bobTests PRIVATE bobCompiler bobImport GTest::gtest_main)
+target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe GTest::gtest_main)
 # As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
 target_compile_options(bobTests PRIVATE /wd4702)
 # An assembled object for bobc to link (design §6.7: code that needs real assembly).

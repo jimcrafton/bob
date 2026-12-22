@@ -97,6 +97,12 @@ check(area is not None and area.name == "{ width: int32, height: int32 -> int32 
 check(area is not None and [(label, t.name) for label, t in area.parameters] == [("width", "int32"), ("height", "int32")],
       "a labelled block's parameters")
 
+# A used send of a message with no result answers its receiver (D16).
+answers = bob.analyze_source('program p, 1.0.0 { class C { msg go { } } '
+                             'msg main: (args: array) -> int32 { c: C; d := c go; c go; return 0; } }')
+goes = [(s.answers_receiver, s.result.name if s.result else None) for s in answers.sends if s.selector == "go"]
+check(goes == [(True, "C"), (False, None)], "sends that answer their receiver: " + repr(goes))
+
 # init and destroy (phase 18): reached through the class, not in its messages.
 cleanup = bob.analyze_source('program p, 1.0.0 { class Log { public { text: string; } msg add: (s: string) { text := text + s; } } '
                              'class Base { public { log: Log; } msg init { log add: "i"; } msg destroy { log add: "d"; } } '

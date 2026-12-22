@@ -100,7 +100,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P19-04 | `if` and `case` as expressions with one-expression arms (D17); `ifTrue:`/`ifFalse:`/`ifTrue:ifFalse:`/`ifFalse:ifTrue:` removed (migration errors with fix-its, repository converted) | SR §3, §6 |
 | P19-05 ✅ | Parenthesised parameter bindings `label: (name: Type)` / `label: (Type)` and one bracket rule for types (D7); old forms migration errors with fix-its; repository, interface writer and bobimport converted | SR §1.2, §1.3 |
 | P19-06 ✅ | Call-site mark for async sends (`async x foo`, missing or misplaced mark an error with a fix-it; repository converted); failure handler `ifFailed { }` without the colon (parser clause, `ifFailed:` a migration error with a fix-it, analyzer suffix splitting and `sema.ifFailedSelector` removed, repository converted); `import`/`use` rule in the docs plus "did you mean `import x`?" / "namespaces are opened with `use`" hints (D8) | SR §1.4, §1.5, §1.7 |
-| P19-07 | A send with no declared result answers its receiver, messages and blocks (D16) | design §3.6 |
+| P19-07 ✅ | **Done 2026-12-21.** A send with no declared result answers the instance the message operates on: the receiver, a block, or the class for a class-side message (D16); built-in sends too; `sema.noInstance` where there's none (unit messages, `Console`, C functions, `@[deferred]`) | design §3.6 |
 | P19-08 | Blocks as `ExecutableBlock` (D18, trial): `run`/`run:` replace `value…` (migration errors with fix-its, repository converted); labelled block types and shorthand sends; explicit context entries; `meta` block queries and the Python query API | design §5.5 |
 | P19-09 ✅ | `for … in` over a class with a `bool`-answering `do:` (D19): body lowered to a block, `break`/`continue`/`return` through it, trap on a misbehaving `do:`. **✅ Done 2026-12-20**: analyzer lowers the loop to a synthetic `do:` send (`ForStmt::lowered`), hidden subject/state/result locals, trap `loopBodyAfterStop`; `fail` and unhandled failures in the body not yet supported; 501 tests | design §5.5 |
 
@@ -141,6 +141,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P24-01 | Class-side lookup walks the superclass chain; `self` is the receiving class (specialised per class); rule 1.3a |
 | P24-02 | Mandatory `@[override]` (D14), with a fix-it |
 | P24-03 | Generated accessors and setters as overridable messages (fixes PC 2.5) |
+| P24-04 | Class values (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
 
 ### Phase 25 — `supports:` and class `case`
 | ID | Task |

@@ -1047,6 +1047,27 @@ class Temperature {
 - A protocol can require one (`msg frame := (r: Rect);`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
 - `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.
 
+### What does a message with no result answer?
+The instance it operates on. If a message doesn't declare a result, the value of the send is the object you sent it to:
+```
+class Counter {
+    public { n: int32; }
+    msg bump { n := n + 1; }
+    @[static] msg hello { Console printLine: "hello"; }
+}
+
+c: Counter;
+d := c bump;              # d is c
+((c bump) bump) bump;     # so sends can be chained
+cls := Counter hello;     # class-side: the instance is the class, as in `Counter class`
+ys := xs add: 3;          # built-in messages too: the array after the change
+```
+- The value has the receiver's type where you wrote the send, so a `Circle` stays a `Circle` even when the message comes from `Shape`.
+- Used as a statement, `c bump;` costs nothing extra.
+- Containers are values, so `ys` is independent of `xs` from then on. That's also why `(xs add: 1) add: 2` is an error: the second `add:` would change a copy.
+- Running a block that has no result answers the block.
+- Some sends have no instance, so using their value is an error: the program's own messages (`self report`), `Console printLine:`, and C functions with no result.
+
 ### How do I create an object?
 There's no `new`. There are two ways:
 ```

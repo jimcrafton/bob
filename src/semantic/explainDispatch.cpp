@@ -214,7 +214,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
 
 std::string describeDispatch(const SendInfo& send, const SemanticModel& model)
 {
-    return describe(send, model);
+    std::string text = describe(send, model);
+    return !text.empty() && send.answers != nullptr ? text + ", answers its receiver" : text;
 }
 
 std::string explainDispatch(const SemanticModel& model, const ast::AstArena& arena, const SourceFile& file)
@@ -231,7 +232,7 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
 
     for (const auto& [id, send] : model.sends) {
         const Node* node = arena.byId(id);
-        std::string description = describe(send, model);
+        std::string description = describeDispatch(send, model);
         if (node == nullptr || description.empty()) {
             continue;
         }

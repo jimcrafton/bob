@@ -121,6 +121,19 @@ private:
     // they run can drop a reference, so they hold every reference at +0, with no retain or release.
     std::unordered_set<llvm::Function*> borrowedFunctions_;
     bool borrowing() const { return borrowedFunctions_.count(function_) != 0; }
+    // The receiver of a send that answers it (D16), evaluated once and kept for the answer:
+    // its value, or where it is when the send changes it in place.
+    struct HeldReceiver {
+        llvm::Value* value = nullptr;
+        llvm::Value* address = nullptr;
+        const Type* type = nullptr;
+        bool answered = false;
+    };
+    std::unordered_map<const Node*, HeldReceiver> heldReceivers_;
+    llvm::Value* emitAnsweringSend(const Node* node, const sema::SendInfo& send);
+    // The held receiver as the send's (owned) value, where the send has succeeded.
+    llvm::Value* answerReceiver(const Node* node);
+    llvm::Value* emitSendOrFail(const Node* node, const sema::SendInfo& send);
     bool producesOwned(const Node* node) const;
     llvm::Value* emitOwnedAs(const Node* expression, const Type* target);
     void storeReference(llvm::Value* address, llvm::Value* owned, const Type* type);

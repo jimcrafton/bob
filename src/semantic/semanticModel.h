@@ -711,7 +711,13 @@ struct SendInfo {
     // A send or field read from outside a @[shareable] object: it takes the object's turn
     // (an @[async] target is queued on the object instead).
     bool takesTurn = false;
+    // The message has no result (`resultType` is void) and the send's value is used: it
+    // answers the instance it operates on (D16), of this type.
+    const Type* answers = nullptr;
 };
+
+// The node a send is sent to; null when `send` isn't one.
+const ast::Node* sendReceiver(const ast::Node* send);
 
 // One case label as an inclusive range of the subject's values, stored as
 // two's-complement bit patterns and compared with the subject's signedness.

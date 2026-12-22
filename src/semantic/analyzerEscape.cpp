@@ -203,6 +203,7 @@ private:
         definitions_.clear();
         scope_ = Scope{};
         nextLoop_ = 0;
+        answered_.clear();
         if (message->self != nullptr) {
             declare(message->self);
         }
@@ -311,11 +312,14 @@ private:
         }
     }
 
-    void walkExpression(const Node* node, const Effect& effect)
+    void walkExpression(const Node* node, const Effect& used)
     {
         if (node == nullptr) {
             return;
         }
+        // The receiver of a send that answers it (D16) also goes where the send's value goes.
+        auto answered = answered_.find(node);
+        const Effect effect = answered != answered_.end() && used.kind != Effect::escape ? answered->second : used;
         if (const LocalInfo* local = trackedLocal(node)) {
             apply(local, node, effect);
             return;
@@ -545,6 +549,14 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         const SendInfo* send = model_.sendOf(node);
+        if (send != nullptr && send->answers != nullptr && effect.kind != Effect::none && carriesEscape(send->answers)) {
+            if (receiver->kind == NodeKind::superExpr && message_->self != nullptr) {
+                apply(message_->self, receiver, effect);
+            }
+            else {
+                answered_[receiver] = effect;
+            }
+        }
         // `ifFailed { [e] … }` runs inlined where the send it handles is.
         const Failure* failure = model_.failureOf(node);
         if (failure != nullptr && failure->handler != nullptr) {
@@ -1274,6 +1286,8 @@ private:
     std::map<const LocalInfo*, std::vector<Definition>> definitions_;
     Scope scope_;
     int nextLoop_ = 0;
+    // Receivers whose send answers them, and what happens to that value.
+    std::map<const Node*, Effect> answered_;
     // D4: what each enclosing inlined block's value goes to, which its `return` gives.
     std::vector<Effect> inlinedReturns_;
 };

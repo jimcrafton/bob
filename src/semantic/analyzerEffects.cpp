@@ -597,20 +597,6 @@ private:
         return arguments;
     }
 
-    static const Node* receiverOf(const Node* node)
-    {
-        if (auto unary = nodeCast<UnarySend>(node)) {
-            return unary->receiver;
-        }
-        if (auto binary = nodeCast<BinarySend>(node)) {
-            return binary->receiver;
-        }
-        if (auto keyword = nodeCast<KeywordSend>(node)) {
-            return keyword->receiver;
-        }
-        return nullptr;
-    }
-
     void messageSend(const Node* node, const SendInfo& send)
     {
         const MessageInfo* target = send.target;
@@ -695,7 +681,7 @@ private:
             return;
         case SendKind::blockInvoke: {
             std::vector<size_t> params;
-            if (!knownBlock(receiverOf(node), params)) {
+            if (!knownBlock(sendReceiver(node), params)) {
                 note({node, "runs a block whose code isn't known here; take it as a parameter, or give it a @[noalloc] block type",
                       unknownTargetCode});
             }
@@ -735,7 +721,7 @@ private:
             return;
         case SendKind::containerAtPut:
         case SendKind::sliceAtPut: {
-            const Type* container = canonical(model_.typeOf(receiverOf(node)));
+            const Type* container = canonical(model_.typeOf(sendReceiver(node)));
             if (send.kind == SendKind::containerAtPut && isDynamicContainer(container)) {
                 note({node, "stores into a container, which may copy or grow it"});
             }
@@ -746,7 +732,7 @@ private:
         }
         case SendKind::collectionRange:
         case SendKind::inlineDo: {
-            const Type* container = canonical(model_.typeOf(receiverOf(node)));
+            const Type* container = canonical(model_.typeOf(sendReceiver(node)));
             if (container != nullptr && (container->kind == TypeKind::dictionary || container->kind == TypeKind::hashtable ||
                                          (container->kind == TypeKind::set && !isBitSet(container)))) {
                 note({node, "walks a dictionary, hashtable or set, which isn't known to be allocation-free"});

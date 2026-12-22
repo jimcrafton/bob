@@ -30,7 +30,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     // A vtable send may fail with a subclass of the family's slot type; both are a pointer.
     const Type* errorType = failure.errorType;
     llvm::StructType* slotType = failureSlotType(send.target->slotFailureType);
-    const Type* result = sema::canonical(send.resultType);
+    const Type* result = sema::canonical(send.answers != nullptr ? send.answers : send.resultType);
     bool hasValue = value != nullptr && result->kind != TypeKind::voidType;
 
     llvm::Value* failed = builder_.CreateLoad(builder_.getInt1Ty(), builder_.CreateStructGEP(slotType, slot, 0), "failed");
@@ -40,6 +40,10 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     builder_.CreateCondBr(failed, failedBlock, ok);
 
     builder_.SetInsertPoint(ok);
+    if (send.answers != nullptr) {
+        value = answerReceiver(node);
+    }
+    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     builder_.CreateBr(done);
 
     builder_.SetInsertPoint(failedBlock);
@@ -77,7 +81,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
         return nullptr;
     }
     llvm::PHINode* phi = builder_.CreatePHI(value->getType(), 2);
-    phi->addIncoming(value, ok);
+    phi->addIncoming(value, okEnd);
     if (!failLeaves) {
         phi->addIncoming(fallback, failEnd);
     }
@@ -87,7 +91,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
 llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* failed, const std::function<llvm::Value*()>& error,
                                     const std::function<llvm::Value*()>& success, const std::string& failsIn)
 {
-    const Type* result = sema::canonical(send.resultType);
+    const Type* result = sema::canonical(send.answers != nullptr ? send.answers : send.resultType);
     bool hasValue = result->kind != TypeKind::voidType;
     const sema::Failure* failure = model_.failureOf(node);
     llvm::BasicBlock* ok = llvm::BasicBlock::Create(context_, "outcome.ok", function_);
@@ -97,8 +101,11 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
 
     builder_.SetInsertPoint(ok);
     llvm::Value* value = success();
-    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     bool okLeaves = blockTerminated();
+    if (!okLeaves && send.answers != nullptr) {
+        value = answerReceiver(node);
+    }
+    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     if (!okLeaves) {
         builder_.CreateBr(done);
     }

@@ -765,7 +765,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 
 bool Generator::producesOwned(const Node* node) const
 {
-    if (!sema::needsCleanup(model_.typeOf(node))) {
+    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0) {
         return false;
     }
     // Embedded compile-time values are immortal constants or built fresh (+1).
@@ -1974,6 +1974,9 @@ llvm::Value* Generator::insertBits(llvm::Value* unit, const sema::FieldInfo* fie
 
 llvm::Value* Generator::emitAddress(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.address != nullptr) {
+        return held->second.address;
+    }
     if (expression->kind == NodeKind::identifier) {
         auto field = model_.selfFieldRefs.find(expression->id);
         if (field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
@@ -2073,6 +2076,9 @@ llvm::Value* Generator::constantValue(const Node* use, const sema::ConstantInfo*
 
 llvm::Value* Generator::emit(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.value != nullptr) {
+        return held->second.value;
+    }
     switch (expression->kind) {
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
@@ -2188,15 +2194,75 @@ llvm::Value* Generator::emit(const Node* expression)
         if (send == nullptr) {
             return nullptr;
         }
-        const sema::Failure* failure = model_.failureOf(expression);
-        if (failure != nullptr && send->target != nullptr && send->target->slotFailureType != nullptr) {
-            return emitFailingSend(expression, *send, *failure);
-        }
-        return emitSend(expression, *send);
+        return send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
     }
     default:
         return nullptr;
     }
+}
+
+llvm::Value* Generator::emitSendOrFail(const Node* node, const sema::SendInfo& send)
+{
+    const sema::Failure* failure = model_.failureOf(node);
+    if (failure != nullptr && send.target != nullptr && send.target->slotFailureType != nullptr) {
+        return emitFailingSend(node, send, *failure);
+    }
+    return emitSend(node, send);
+}
+
+llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo& send)
+{
+    const Node* receiver = sema::sendReceiver(node);
+    HeldReceiver held;
+    held.type = model_.typeOf(receiver);
+    switch (send.kind) {
+    case SendKind::containerAdd:
+    case SendKind::containerAtPut:
+    case SendKind::containerRemove:
+    case SendKind::bitSetMutate:
+        held.address = emitAddress(receiver);
+        break;
+    default:
+        if (held.type->kind == TypeKind::meta) {
+            held.value = classGlobals_.at(held.type->instance->classInfo);
+            held.type = send.answers;
+            break;
+        }
+        if (send.kind == SendKind::superCall) {
+            held.value = selfValue();
+            held.type = send.answers;
+            break;
+        }
+        held.value = emit(receiver);
+        // An inlined loop's body may assign the variable, so the loop's receiver is kept too.
+        bool loops = send.kind == SendKind::inlineDo || send.kind == SendKind::inlineEnumDo;
+        if (producesOwned(receiver)) {
+            addTemporary(held.value, held.type);
+        }
+        else if (loops && sema::needsCleanup(held.type)) {
+            retainValue(held.value, held.type);
+            addTemporary(held.value, held.type);
+        }
+        break;
+    }
+    heldReceivers_[receiver] = held;
+    llvm::Value* value = emitSendOrFail(node, send);
+    // A send that can fail has answered already, on the path where it succeeded.
+    if (!heldReceivers_.at(receiver).answered) {
+        ensureLiveBlock();
+        value = answerReceiver(node);
+    }
+    heldReceivers_.erase(receiver);
+    return value;
+}
+
+llvm::Value* Generator::answerReceiver(const Node* node)
+{
+    HeldReceiver& held = heldReceivers_.at(sema::sendReceiver(node));
+    held.answered = true;
+    llvm::Value* value = held.address != nullptr ? builder_.CreateLoad(llvmType(held.type), held.address, "answer") : held.value;
+    retainValue(value, held.type);
+    return value;
 }
 
 llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)

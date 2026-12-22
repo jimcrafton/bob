@@ -3264,12 +3264,60 @@ TEST(Semantic, IfExpressions)
     };
     const Case cases[] = {
         {"n := 1;\nx := if n > 0 { 1 } else { \"a\" };\nreturn 0;", "sema.typeMismatch", "no common type"},
-        {"n := 1;\nx := if n > 0 { Console printLine: \"a\" } else { 2 };\nreturn 0;", "sema.armValue", "gives no value"},
+        {"n := 1;\nx := if n > 0 { Console printLine: \"a\" } else { 2 };\nreturn 0;", "sema.noInstance", "no instance to answer"},
         {"n := 1;\nx := if n > 0 { nil } else { nil };\nreturn 0;", "sema.cannotInfer", "'nil'"},
         {"n := 1;\nx := if n { 1 } else { 2 };\nreturn 0;", "sema.conditionNotBool", "bool"},
     };
     for (const Case& c : cases) {
         auto a = analyzeMain(c.body);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
+    }
+}
+
+// D16 (P19-07): a send whose message has no result answers the instance it operates on.
+TEST(Semantic, NoResultAnswersTheInstance)
+{
+    const char* items = "class C { public { n: int32; } @[static] msg hello { } msg go { }\n"
+                        "@[async, static] msg later { } }\n"
+                        "class D inherits C { msg up -> C { return super go; } }\n"
+                        "enum Bad { oops; }\n"
+                        "@[extern: \"C\"] msg abort;\n";
+    const char* messages = "msg quiet { }\nmsg risky: (c: C) { fail Bad oops; }\n";
+    auto good = analyzeMain("c: C;\nd: D;\na := c go;\nb := d go;\ncls := C hello;\nadd := { [x: int32] c go; };\nsame := add run: 1;\n"
+                            "xs := [1];\nys := xs add: 2;\ninner := { return c go; };\nt := async C later;\nt wait;\nself quiet;\nreturn 0;",
+                            messages, items);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "a")->type->name, "C");
+    EXPECT_EQ(localNamed(*good, "b")->type->name, "D");
+    EXPECT_EQ(localNamed(*good, "cls")->type->name, "Class");
+    EXPECT_EQ(localNamed(*good, "same")->type, localNamed(*good, "add")->type);
+    EXPECT_EQ(localNamed(*good, "ys")->type->name, "array of: int32");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*good, "inner")->type), "{ -> C }");
+    EXPECT_EQ(localNamed(*good, "t")->type->name, "Task");
+
+    // Only a send whose value is used answers; a statement stays as it was.
+    size_t answering = 0;
+    for (const auto& [id, send] : good->model.sends) {
+        answering += send.answers != nullptr ? 1 : 0;
+    }
+    EXPECT_EQ(answering, 7u);
+
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"a := self quiet;\nreturn 0;", "sema.noInstance", "'quiet' has no result"},
+        {"a := Console printLine: \"x\";\nreturn 0;", "sema.noInstance", "no instance to answer"},
+        {"a := unsafe (self abort);\nreturn 0;", "sema.noInstance", "C function with no result"},
+        {"c: C;\na: int32 := c go;\nreturn 0;", "sema.typeMismatch", "'C'"},
+        {"xs := [1];\n(xs add: 2) add: 3;\nreturn 0;", "sema.notAssignable", "changes the container"},
+        {"c: C;\no: C? := c;\na := o ifNil: { c go; } ifNotNil: { [v] return v; };\nreturn 0;", "sema.missingBlockValue", "return value"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, messages, items);
         EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << "\n" << a->text();
     }

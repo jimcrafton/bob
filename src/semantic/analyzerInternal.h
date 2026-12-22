@@ -601,6 +601,10 @@ private:
     // fix-it (sema.oldIfTrue) can tell an `if` statement from an `if` expression.
     const Node* statementExpression_ = nullptr;
     const Node* blockValueExpression_ = nullptr;
+    // Sends whose value nothing uses, so one with no result has nothing to answer (D16).
+    std::unordered_set<const Node*> unusedValues_;
+    void noteUnused(const Node* expression);
+    const Type* answerInstance(const Node* node, const Type* type);
     struct InlinedGuard {
         Analyzer& analyzer;
         InlinedGuard(Analyzer& owner, InlinedBlock block) : analyzer(owner) { analyzer.context_.inlinedBlocks.push_back(block); }

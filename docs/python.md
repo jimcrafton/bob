@@ -58,6 +58,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 - `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call of 'hit'`.
 - `target`: the `Message` it calls, when it calls one.
 - `result`, `operand`: types, or `None`.
+- `answers_receiver`: true when the message has no result and the send's value is used, so the value is the receiver (or the class, for a class-side message); `result` is then its type.
 
 **`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). `str(t)` is the name, and two types compare equal when they're the same type.
 

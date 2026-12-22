@@ -413,6 +413,20 @@ const char* captureHoldingName(CaptureHolding holding)
     return "";
 }
 
+const ast::Node* sendReceiver(const ast::Node* send)
+{
+    if (auto unary = ast::nodeCast<ast::UnarySend>(send)) {
+        return unary->receiver;
+    }
+    if (auto binary = ast::nodeCast<ast::BinarySend>(send)) {
+        return binary->receiver;
+    }
+    if (auto keyword = ast::nodeCast<ast::KeywordSend>(send)) {
+        return keyword->receiver;
+    }
+    return nullptr;
+}
+
 std::string capturedName(const LocalInfo* local)
 {
     // `" context<send id>.<entry>"`, so it never clashes with a name that can be written.

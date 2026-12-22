@@ -254,7 +254,11 @@ PYBIND11_MODULE(bob, m)
             }
             return Message{s.session, s.site.info->target};
         }, "The message it calls, when it calls one")
-        .def_property_readonly("result", [](const Send& s) { return typeOf(s.session, s.site.info->resultType); }, "Its type, or None")
+        .def_property_readonly("result", [](const Send& s) {
+            return typeOf(s.session, s.site.info->answers != nullptr ? s.site.info->answers : s.site.info->resultType);
+        }, "Its type, or None")
+        .def_property_readonly("answers_receiver", [](const Send& s) { return s.site.info->answers != nullptr; },
+                               "True when the message has no result and the send's value is used, so it's the receiver")
         .def_property_readonly("operand", [](const Send& s) { return typeOf(s.session, s.site.info->operandType); },
                                "The type its operands are converted to (often the receiver's), or None")
         .def_property_readonly("line", [](const Send& s) { return locate(s.session, s.site.offset).line; })
