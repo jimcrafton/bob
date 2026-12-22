@@ -1,0 +1,122 @@
+# expect-exit: 0
+program declaredFailures, 0.1.0
+{
+    enum LoadError { missing; text: string; }
+    enum ParseError { empty; }
+
+    class NetworkError {
+        public { code: int32; }
+    }
+    class TimeoutError inherits NetworkError { }
+
+    class Reader {
+        public { calls: int32 := 0; }
+
+        # A promise to callers, checked against the body.
+        @[fails: LoadError] msg read: (n: int32) -> int32 {
+            if n = 0 { fail LoadError missing; }
+            if n < 0 { fail LoadError text: "negative \(n)"; }
+            return n;
+        }
+
+        # It may fail later on; callers already handle it.
+        @[fails: LoadError] msg size -> int32 { return 7; }
+
+        @[fails: NetworkError] msg fetch: (n: int32) -> int32 { return n; }
+
+        # The failure is known before the bodies are checked, so messages can call each other.
+        @[fails: ParseError] msg even: (n: int32) -> int32 {
+            if n = 0 { return 1; }
+            return self odd: n - 1;
+            error { fail; }
+        }
+        @[fails: ParseError] msg odd: (n: int32) -> int32 {
+            if n = 0 { fail ParseError empty; }
+            return self even: n - 1;
+            error { fail; }
+        }
+
+        # Passing on: the failure itself, payload and all.
+        msg passOn: (n: int32) -> int32 {
+            defer { calls := calls + 1; }
+            return (self read: n) * 2;
+            error { fail; }
+        }
+
+        # In an entry that names a type, `fail;` passes on that type.
+        msg some: (n: int32) -> int32 {
+            return (self read: n) + (self odd: n);
+            error { [e]
+                case e of {
+                    LoadError: { fail; }
+                    ParseError: { return -5; }
+                }
+            }
+        }
+
+        # As the arm of a value.
+        msg arm: (n: int32) -> string {
+            x := self read: n;
+            return "ok \(x)";
+            error { [e] return case e of { LoadError text: { [t] t } LoadError missing: { fail } }; }
+        }
+
+        # A guard's failed check goes to the caller as it is.
+        msg half: (n: int32) -> int32 {
+            pre { check that: n % 2 = 0 because: "odd"; error { fail; } }
+            return n / 2;
+        }
+        msg third: (n: int32) -> int32 {
+            pre { check that: n % 3 = 0; error { [e] fail; } }
+            return n / 3;
+        }
+    }
+
+    class SlowReader inherits Reader {
+        msg read: (n: int32) -> int32 {
+            if n = 1 { fail LoadError text: "slow \(n)"; }
+            return n;
+        }
+        msg size -> int32 { fail LoadError missing; }
+        msg fetch: (n: int32) -> int32 {
+            if n = 0 { fail TimeoutError code: 30; }
+            return n;
+        }
+    }
+
+    # Task-crossing and unit messages declare it too.
+    @[async, fails: ParseError] msg later: (n: int32) -> int32 {
+        if n = 0 { fail ParseError empty; }
+        return n;
+    }
+    @[fails: LoadError] msg unit: (n: int32) {
+        fail LoadError text: "unit \(n)";
+    }
+
+    msg main -> int32 {
+        r: Reader;
+        if (r passOn: 4 ifFailed { 0 }) <> 8 or r calls <> 1 { return 1; }
+        text := "";
+        r passOn: -3 ifFailed { [e] text := e printString; };
+        if text <> "LoadError text: \"negative -3\"" or r calls <> 2 { return 2; }
+        if (r size ifFailed { 0 }) <> 7 { return 3; }
+        if (r even: 10 ifFailed { 0 }) <> 1 or (r even: 9 ifFailed { 55 }) <> 55 { return 4; }
+        if (r some: 0 ifFailed { [e] (if e = (LoadError missing) { 66 } else { 0 }) }) <> 66 { return 5; }
+        if (r some: 2 ifFailed { 0 }) <> -5 { return 6; }
+        if (r arm: -1 ifFailed { "?" }) <> "negative -1" or (r arm: 0 ifFailed { "gone" }) <> "gone" { return 7; }
+        if (r half: 8 ifFailed { 0 }) <> 4 { return 8; }
+        r half: 7 ifFailed { [e] text := e.text; };
+        if text <> "odd" or (r third: 7 ifFailed { 33 }) <> 33 { return 9; }
+
+        slow: SlowReader;
+        base: Reader := slow;
+        if (base passOn: 1 ifFailed { 11 }) <> 11 or (base size ifFailed { 12 }) <> 12 { return 10; }
+        if (base fetch: 0 ifFailed { [e] e code }) <> 30 { return 11; }
+
+        t := async self later: 0;
+        if (t wait ifFailed { 77 }) <> 77 { return 12; }
+        self unit: 5 ifFailed { [e] text := e printString; };
+        if text <> "LoadError text: \"unit 5\"" { return 13; }
+        return 0;
+    }
+}
