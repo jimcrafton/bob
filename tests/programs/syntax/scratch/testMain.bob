@@ -5,8 +5,7 @@ module test_main
 {
 
 #test main here
-extends test_main  {
-	@[static] msg main: args:array  -> int32 {
+	msg main: (args: array)  -> int32 {
 
 		a: real32;
 		b: real64;
@@ -19,7 +18,6 @@ extends test_main  {
 
 		return 0x56;
 	}
-}
 
 
 }

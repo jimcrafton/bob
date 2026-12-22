@@ -8,7 +8,7 @@ program taskPools, 0.1.0
             running: int64 := 0;
             most: int64 := 0;
         }
-        msg add: n:int64 { order add: n; }
+        msg add: (n: int64) { order add: n; }
         msg enter {
             running := running + 1;
             if running > most {
@@ -30,95 +30,93 @@ program taskPools, 0.1.0
 
     class Service {
         public { workers: TaskPool := TaskPool threads: 2; }
-        msg square: n:int64 -> Task of: int64 { return workers start: { n * n }; }
+        msg square: (n: int64) -> Task of: int64 { return workers start: { return n * n; }; }
     }
 
-    extends taskPools {
-        @[static] msg sumTo: n:int64 -> int64 {
-            total: int64 := 0;
-            for i in 1 to: n {
-                total := (total + i) % 1000000007;
-            }
-            return total;
+    msg sumTo: (n: int64) -> int64 {
+        total: int64 := 0;
+        for i in 1 to: n {
+            total := (total + i) % 1000000007;
         }
+        return total;
+    }
 
-        @[static] msg busy: log:Log {
-            log enter;
-            unused := self sumTo: 200000;
-            log leave;
+    msg busy: (log: Log) {
+        log enter;
+        unused := self sumTo: 200000;
+        log leave;
+    }
+
+    # The pool is gone when this returns; its queued task still runs.
+    msg detached -> Task of: int64 {
+        pool := TaskPool threads: 1;
+        return pool start: { return self sumTo: 1000; };
+    }
+
+    msg main: (args: array) -> int32 {
+        # A pool's tasks answer like any other.
+        io := TaskPool threads: 3;
+        t := io start: { return self sumTo: 100000; };
+        check that: t wait = 5000050000 % 1000000007;
+
+        # One thread: tasks run one at a time, in the order they were started.
+        serial := TaskPool threads: 1;
+        log: Log;
+        last: Task;
+        for i in 1 to: 200 {
+            last := serial start: { log add: i; };
         }
+        last wait;
+        check that: log count = 200 and log inOrder;
 
-        # The pool is gone when this returns; its queued task still runs.
-        @[static] msg detached -> Task of: int64 {
-            pool := TaskPool threads: 1;
-            return pool start: { self sumTo: 1000 };
+        # The pool caps how many run at once.
+        capped: Log;
+        two := TaskPool threads: 2;
+        jobs: array of: Task;
+        for i in 1 to: 12 {
+            jobs add: (two start: { self busy: capped; });
         }
-
-        @[static] msg main: args:array -> int32 {
-            # A pool's tasks answer like any other.
-            io := TaskPool threads: 3;
-            t := io start: { self sumTo: 100000 };
-            check that: t wait = 5000050000 % 1000000007;
-
-            # One thread: tasks run one at a time, in the order they were started.
-            serial := TaskPool threads: 1;
-            log: Log;
-            last: Task;
-            for i in 1 to: 200 {
-                last := serial start: { log add: i; };
-            }
-            last wait;
-            check that: log count = 200 and log inOrder;
-
-            # The pool caps how many run at once.
-            capped: Log;
-            two := TaskPool threads: 2;
-            jobs: array of: Task;
-            for i in 1 to: 12 {
-                jobs add: (two start: { self busy: capped; });
-            }
-            for job in jobs {
-                job wait;
-            }
-            check that: capped mostAtOnce >= 1 and capped mostAtOnce <= 2;
-
-            # A group on a pool, with one task overriding it.
-            total := Tasks run: { [group]
-                a := group start: { self sumTo: 10 };
-                b := group start: { self sumTo: 100 } on: serial;
-                c := group start: { 7 };
-                a wait + b wait + c wait
-            } on: io;
-            check that: total = 55 + 5050 + 7;
-
-            # Per-task pools in a group on the default pool.
-            mixed := Tasks run: { [group]
-                x := group start: { 1 } on: two;
-                y := group start: { 2 };
-                x wait + y wait
-            };
-            check that: mixed = 3;
-
-            # Released before its task ran.
-            check that: self detached wait = 500500;
-
-            # A pool is shareable: a started block can use one, and a class can hold one.
-            nested := { (io start: { 40 }) wait + 2 } start;
-            check that: nested wait = 42;
-            s: Service;
-            check that: (s square: 9) wait = 81;
-
-            # Many small tasks on a small pool.
-            small: array of: [Task of: int32];
-            for i in 1 to: 500 {
-                small add: (two start: { i * 2 });
-            }
-            sum: int64 := 0;
-            for task in small {
-                sum := sum + task wait;
-            }
-            check that: sum = 250500;
-            return 0;
+        for job in jobs {
+            job wait;
         }
+        check that: capped mostAtOnce >= 1 and capped mostAtOnce <= 2;
+
+        # A group on a pool, with one task overriding it.
+        total := Tasks run: { [group]
+            a := group start: { return self sumTo: 10; };
+            b := group start: { return self sumTo: 100; } on: serial;
+            c := group start: { return 7; };
+            return a wait + b wait + c wait;
+        } on: io;
+        check that: total = 55 + 5050 + 7;
+
+        # Per-task pools in a group on the default pool.
+        mixed := Tasks run: { [group]
+            x := group start: { return 1; } on: two;
+            y := group start: { return 2; };
+            return x wait + y wait;
+        };
+        check that: mixed = 3;
+
+        # Released before its task ran.
+        check that: self detached wait = 500500;
+
+        # A pool is shareable: a started block can use one, and a class can hold one.
+        nested := { return (io start: { return 40; }) wait + 2; } start;
+        check that: nested wait = 42;
+        s: Service;
+        check that: (s square: 9) wait = 81;
+
+        # Many small tasks on a small pool.
+        small: array of: [Task of: int32];
+        for i in 1 to: 500 {
+            small add: (two start: { return i * 2; });
+        }
+        sum: int64 := 0;
+        for task in small {
+            sum := sum + task wait;
+        }
+        check that: sum = 250500;
+        return 0;
     }
 }

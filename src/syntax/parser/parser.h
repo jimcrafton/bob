@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace bob::parser {
@@ -61,6 +62,13 @@ private:
     void parseList(std::vector<ast::Node*>& out, ParseOne parseOne);
 
     std::vector<ast::Attribute*> parseAttributes();
+    bool takeOldUnsafe(std::vector<ast::Attribute*>& attributes);
+    void takeOldStatic(std::vector<ast::Attribute*>& attributes);
+    SourceRange lineRemoval(SourceRange range) const;
+    void reportUnitExtends(const ast::ExtendsDecl* decl, uint32_t headerEnd, uint32_t closeBegin);
+    bool atUnsafeMessage(size_t ahead = 0) const;
+    ast::Node* parseUnsafeGroup(uint32_t begin);
+    ast::Node* parseAttributedExpr(uint32_t begin, std::vector<ast::Attribute*> attributes, bool unsafe);
     ast::Node* parseAttributeValue();
     std::string parseQualifiedName(SourceRange* range);
     std::string parseVersion();
@@ -80,7 +88,7 @@ private:
     ast::Node* parseField();
     ast::Node* parseGroupMember(ast::Visibility visibility);
     bool attributedMessageAhead() const;
-    ast::Node* parseMessage();
+    ast::Node* parseMessage(bool unsafe = false);
     ast::Node* parseTypeNameNode();
     void parseTypeNameList(std::vector<ast::Node*>& out);
     void parseDeclNameAndStorage(std::string& name, SourceRange& nameRange, ast::Node*& storage, const char* what);
@@ -88,6 +96,7 @@ private:
     ast::Node* parseStatement(std::vector<ast::Attribute*> attributes);
     ast::Node* parseReturn(uint32_t begin);
     ast::Node* parseFail(uint32_t begin);
+    ast::Node* parseDefer(uint32_t begin);
     bool atErrorSection() const;
     ast::Node* parseErrorSection(uint32_t begin);
     bool atContractSection() const;
@@ -98,8 +107,20 @@ private:
     ast::Node* parseExpressionStatement(uint32_t begin);
     ast::Node* parseStatementGroupBody();
     ast::Node* parseIf(uint32_t begin);
+    ast::Node* parseIfExpression(uint32_t begin);
+    // One expression (or a `fail`) in braces; a case entry's `[n]` goes into `bindings`.
+    ast::Node* parseValueArm(const char* what, ast::BlockLiteral* bindings = nullptr);
+    ast::Node* parseCaseExpression(uint32_t begin);
+    void parseCaseLabels(ast::CaseEntry* entry);
+    void parseBlockParams(ast::BlockLiteral* block);
+    // `a + if …` or `(if …) foo` unparenthesised: an if/case expression as an operand.
+    void requireParenthesized(const ast::Node* operand);
     ast::Node* parseWhile(uint32_t begin);
     ast::Node* parseFor(uint32_t begin);
+    // `[x, count: n, _]` followed by `:=`: a destructuring, not an array literal or block parameters.
+    bool atDestructuring() const;
+    std::vector<ast::Node*> parsePattern();
+    ast::Node* parseDestructuring(uint32_t begin);
     ast::Node* parseLoop(uint32_t begin);
     ast::Node* parseJump(uint32_t begin);
     ast::Node* parseCase(uint32_t begin);
@@ -110,6 +131,11 @@ private:
     bool newlineBefore(const lexer::Token& token) const;
 
     ast::Node* parseExpression();
+    bool atAsyncMark() const;
+    ast::Node* parseAsyncMark(bool wholeExpression);
+    bool atOldFailureHandler() const;
+    ast::Node* parseFailureHandler(ast::Node* failing, uint32_t begin);
+    uint32_t expressionBegin() const;
     ast::Node* parseBinaryExpression(int minPrecedence);
     ast::Node* parseUnaryExpression();
     ast::Node* parsePostfixExpression();
@@ -123,6 +149,7 @@ private:
     ast::Node* parseType(bool allowTypeMessage);
     ast::Node* parseTypeTerm();
     ast::Node* parseBracketType();
+    void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
     ast::Node* parseBlockType();
     ast::Node* parseOldResultType(const char* example);
     ast::Node* parseOptionalSuffix(ast::Node* inner, uint32_t begin);
@@ -136,6 +163,16 @@ private:
     size_t pos_ = 0;
     uint32_t lastEnd_ = 0;
     ast::Node* pendingPrimary_ = nullptr;
+    // What removing an attribute deletes: its whole `@[…]` group, or it and one comma.
+    struct AttributeRemoval {
+        SourceRange removal;
+        bool wholeGroup = false;
+    };
+    std::unordered_map<const ast::Attribute*, AttributeRemoval> attributeRemovals_;
+    std::string unitName_;
+    // Inside an old `name:Type` parameter, whose fix-it handles the brackets itself.
+    bool oldParameter_ = false;
+    bool typeArgument_ = false;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

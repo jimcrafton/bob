@@ -99,6 +99,7 @@ private:
     void declareClass(const sema::ClassInfo* info);
     void emitClass(const sema::ClassInfo* info);
     void emitCopy(const sema::MessageInfo* message);
+    void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
     llvm::Value* emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place = nullptr);
     // Stack objects (design §4.3a): slots are made when a function starts, the
@@ -116,6 +117,23 @@ private:
     // reference counting
     void retainValue(llvm::Value* value, const Type* type);
     void releaseValue(llvm::Value* value, const Type* type);
+    // Functions of borrowed messages and blocks (SemanticModel::borrowedMessages): nothing
+    // they run can drop a reference, so they hold every reference at +0, with no retain or release.
+    std::unordered_set<llvm::Function*> borrowedFunctions_;
+    bool borrowing() const { return borrowedFunctions_.count(function_) != 0; }
+    // The receiver of a send that answers it (D16), evaluated once and kept for the answer:
+    // its value, or where it is when the send changes it in place.
+    struct HeldReceiver {
+        llvm::Value* value = nullptr;
+        llvm::Value* address = nullptr;
+        const Type* type = nullptr;
+        bool answered = false;
+    };
+    std::unordered_map<const Node*, HeldReceiver> heldReceivers_;
+    llvm::Value* emitAnsweringSend(const Node* node, const sema::SendInfo& send);
+    // The held receiver as the send's (owned) value, where the send has succeeded.
+    llvm::Value* answerReceiver(const Node* node);
+    llvm::Value* emitSendOrFail(const Node* node, const sema::SendInfo& send);
     bool producesOwned(const Node* node) const;
     llvm::Value* emitOwnedAs(const Node* expression, const Type* target);
     void storeReference(llvm::Value* address, llvm::Value* owned, const Type* type);
@@ -128,6 +146,31 @@ private:
     void releaseLocals();
     // `runPost`: a normal return runs the message's compiled `post` first; a failure doesn't.
     void emitReturn(llvm::Value* value, bool runPost = true);
+
+    // Variable scopes (docs/semantics.md, "Scope exit"): each open statement list or for
+    // loop, innermost last, with the `defer`s reached in it so far. Leaving a scope runs
+    // its defers in reverse, then releases its variables and destroys its stack objects.
+    struct CodeScope {
+        const void* key;
+        std::vector<const ast::DeferStmt*> defers;
+    };
+    // The error a failure exit leaves with, for `defer ifFailed { [e] … }` (owned by the exit).
+    struct FailingExit {
+        llvm::Value* value;
+        const Type* type;
+    };
+    std::vector<CodeScope> scopes_;
+    // The current function's variables in declaration order (scopes release them in reverse).
+    std::vector<const sema::LocalInfo*> functionLocals_;
+    const FailingExit* failingExit_ = nullptr;
+    void openScope(const void* key);
+    void closeScope();
+    void cleanScope(size_t index, const FailingExit* failing);
+    // Every exit: clean the scopes from the innermost down to `depth`, leaving the task
+    // groups and locks opened in them on the way, innermost first.
+    void leaveScopes(size_t depth, const FailingExit* failing);
+    void emitDefer(const ast::DeferStmt* defer, const FailingExit* failing);
+    void pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget);
 
     // LLVM 23's getTerminator() asserts a well-formed block instead of
     // returning null, so this works on both 22 and 23.
@@ -142,6 +185,13 @@ private:
     void emitGroup(const Node* group);
     void emitIf(const IfStmt* statement);
     void emitFor(const ForStmt* statement);
+    // `for x in obj` through obj's `do:` (design §5.5, D19), and the body's block function.
+    void emitForDo(const sema::ForDoInfo* forDo);
+    void emitForDoBody(const sema::BlockInfo* info);
+    // Leaves the current function with `owned` (or nothing): a plain return, or, in a
+    // for-do body, through its result variable and a `false` answer.
+    void emitLeave(llvm::Value* owned);
+    const sema::ForDoInfo* forDoBlock_ = nullptr;
     void emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& body);
     void emitCase(const CaseStmt* statement);
     void store(const sema::LocalInfo* local, llvm::Value* value);
@@ -187,9 +237,37 @@ private:
     const sema::FieldInfo* assignedField(const Node* target) const;
     llvm::Function* emitBlockFunction(const sema::BlockInfo* info);
     llvm::Value* emitInlinedBody(const BlockLiteral* literal, const Type* resultType);
+    // D4: an inlined block is a function whose code stays in place; `return` stores its
+    // (owned) value, leaves the block's scopes and groups, and goes to the block's end.
+    struct InlinedExit {
+        llvm::BasicBlock* exit = nullptr;
+        llvm::AllocaInst* slot = nullptr;
+        const Type* result = nullptr;
+        size_t scopes = 0;
+        size_t groups = 0;
+        size_t temporaries = 0;
+    };
+    std::vector<InlinedExit> inlinedExits_;
+    llvm::Value* emitInlinedBlock(const BlockLiteral* literal, const Type* resultType);
+    llvm::Value* emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType);
+    void emitInlinedLeave(llvm::Value* owned);
+    // A loop send's block: the loop helpers run it as an inlined block (`return;` ends one run).
+    std::unordered_set<const std::vector<Node*>*> inlinedLoopBodies_;
+    void emitLoopBody(const std::vector<Node*>& body);
     llvm::Value* emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType);
-    llvm::Value* emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitIfExpression(const IfExpr* expression);
+    llvm::Value* emitCaseExpression(const CaseExpr* expression);
+    // A case entry's body and its else: statements, or for a case expression one arm's value.
+    void emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements);
+    void emitCaseValue(const Node* arm);
+    struct CaseValueSlot {
+        const CaseStmt* statement = nullptr;
+        const Type* type = nullptr;
+        llvm::Value* slot = nullptr;
+    };
+    CaseValueSlot* caseValue_ = nullptr;
     llvm::Value* emitInlinedIfNil(const KeywordSend* send, const sema::SendInfo& info);
+    llvm::Value* emitOptionalOr(const KeywordSend* send, const sema::SendInfo& info);
     void emitTimesRepeat(const KeywordSend* send, const Type* countType);
 
     llvm::Value* emit(const Node* expression);
@@ -229,6 +307,25 @@ private:
     // A function `void (ptr element)` that retains or releases a value of `type` in memory.
     llvm::Function* elementCallback(const Type* type, bool retain);
     llvm::Constant* elementDescriptor(const Type* type);
+    // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
+    llvm::Function* payloadEnumEquals(const Type* type);
+    // Tuples (design §3.6): the same three, element by element.
+    llvm::Function* tupleEquals(const Type* type);
+    llvm::Function* tupleHash(const Type* type);
+    llvm::Function* tuplePrint(const Type* type);
+    llvm::Value* emitTupleLiteral(const Node* node, const sema::SendInfo& send);
+    void emitDestructuring(const Destructuring* statement);
+    // Stores the elements of `tuple` (borrowed) into the pattern's locals.
+    void bindPattern(const std::vector<Node*>& pattern, llvm::Value* tuple, const Type* type, bool declares);
+    // `for [k, v] in …`: bound by emitCollectionLoop once the loop variable holds the element.
+    const ForStmt* loopPattern_ = nullptr;
+    // `string (ptr)`: a payload enum's printString, in source form.
+    llvm::Function* payloadEnumPrint(const Type* type);
+    llvm::Value* valuesEqual(llvm::Value* left, llvm::Value* right, const Type* type);
+    // `i64 (ptr)`: a payload enum's hash, equal for values `=` finds equal.
+    llvm::Function* payloadEnumHash(const Type* type);
+    llvm::Value* valueHash(llvm::Value* value, const Type* type);
+    llvm::Value* payloadEnumTag(llvm::Value* value);
 
     llvm::GlobalVariable* enumValues(const sema::EnumInfo* info);
     llvm::Function* enumFindFunction(const sema::EnumInfo* info);
@@ -251,6 +348,7 @@ private:
     // A reference to a constant, in the type its use has (a bare-literal constant adapts).
     llvm::Value* constantValue(const Node* use, const sema::ConstantInfo* constant);
     llvm::Constant* constantOf(const sema::ConstValue& value, const Type* type);
+    llvm::Constant* recordConstant(const sema::ConstValue& value, const Type* type, std::vector<std::pair<unsigned, size_t>>* deferred);
     llvm::Value* emitCompileTimeSend(const Node* node, const sema::SendInfo& send);
     bool isCompileTimeContext(const sema::MessageInfo* message) const;
 
@@ -368,9 +466,12 @@ private:
         const Type* valueType = nullptr;
         // spinLock: the slot holding the flags to restore (whether interrupts were on).
         llvm::Value* flags = nullptr;
+        // How many scopes were open when it began: its body is scope `scopes`.
+        size_t scopes = 0;
     };
     std::vector<OpenGroup> groups_;
-    void waitForGroups(size_t loopsKept, bool all);
+    void pushGroup(OpenGroup open);
+    void leaveGroup(const OpenGroup& open);
     // ---- @[atomic], @[mutex] and Semaphore (codegenLocks.cpp) ----
     llvm::Value* emitLockSend(const Node* node, const sema::SendInfo& send);
     llvm::GlobalVariable* interruptSlot(const sema::MessageInfo* handler);
@@ -403,7 +504,9 @@ private:
     // Its own post or an inherited one (a protocol's, an overridden message's) is compiled.
     bool runsPost(const sema::MessageInfo* message);
     // Leaves the body for the error section with `owned` (the error): what `return` releases, then a branch.
-    void enterErrorSection(llvm::Value* owned);
+    void enterErrorSection(llvm::Value* owned, const Type* type);
+    // What an error of `type` is held as when it reaches the section (one of its types).
+    const Type* sectionTypeFor(const Type* type) const;
     void emitErrorSection(const sema::MessageInfo* message);
     // ---- contracts (codegenFailures.cpp, design §5.6 item 3) ----
     // pre runs at entry; returns store the result and branch to the post block, which
@@ -507,6 +610,7 @@ private:
     struct StackSlot {
         llvm::AllocaInst* object;
         llvm::AllocaInst* built;
+        const sema::LocalInfo* local;
         const sema::ClassInfo* classInfo;
     };
     std::unordered_map<ast::NodeId, StackSlot> stackSlots_;
@@ -516,6 +620,9 @@ private:
 
     std::unordered_map<const Type*, llvm::Function*> retainCallbacks_;
     std::unordered_map<const Type*, llvm::Function*> releaseCallbacks_;
+    std::unordered_map<const Type*, llvm::Function*> equalsFunctions_;
+    std::unordered_map<const Type*, llvm::Function*> printFunctions_;
+    std::unordered_map<const Type*, llvm::Function*> hashFunctions_;
     std::unordered_map<const Type*, llvm::Constant*> descriptors_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumValueTables_;
     std::unordered_map<const sema::EnumInfo*, llvm::GlobalVariable*> enumNameTables_;
@@ -533,6 +640,7 @@ private:
     struct LoopTargets {
         llvm::BasicBlock* breakTarget;
         llvm::BasicBlock* continueTarget;
+        size_t scopes;
     };
     std::vector<LoopTargets> loops_;
 };

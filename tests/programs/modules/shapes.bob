@@ -12,14 +12,12 @@ import geometry, 1.4;
             msg area -> int32 { return width * height; }
         }
 
-        extends shapes {
-            @[static] msg unitSquare -> Square {
-                s := Square side: 1;
-                return s;
-            }
-            @[static] msg corner: r:Rectangle -> Quadrant {
-                return geometry quadrantOf: r corner;
-            }
+        msg unitSquare -> Square {
+            s := Square side: 1;
+            return s;
+        }
+        msg corner: (r: Rectangle) -> Quadrant {
+            return geometry quadrantOf: r corner;
         }
     }
 }

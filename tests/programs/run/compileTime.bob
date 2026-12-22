@@ -25,79 +25,77 @@ program compileTime, 0.1.0
         }
     }
 
-    extends compileTime {
-        # The standard CRC-32 table (polynomial 0xEDB88320), built at compile time.
-        @[static, compiletime] msg crc32Table -> array of: uint32 {
-            table: array of: uint32;
-            for n in 0 to: 255 {
-                c := n asUInt32;
-                for k in 1 to: 8 {
-                    if (c and 1u32) <> 0u32 {
-                        c := 0xEDB88320 xor (c shr 1);
-                    } else {
-                        c := c shr 1;
-                    }
+    # The standard CRC-32 table (polynomial 0xEDB88320), built at compile time.
+    @[compiletime] msg crc32Table -> array of: uint32 {
+        table: array of: uint32;
+        for n in 0 to: 255 {
+            c := n asUInt32;
+            for k in 1 to: 8 {
+                if (c and 1u32) <> 0u32 {
+                    c := 0xEDB88320 xor (c shr 1);
+                } else {
+                    c := c shr 1;
                 }
-                table add: c;
             }
-            return table;
+            table add: c;
         }
+        return table;
+    }
 
-        # Ordinary messages can run at compile time too.
-        @[static] msg squaresUpTo: n:int32 -> array of: int32 {
-            result: array of: int32;
-            for i in 1 to: n {
-                result add: i * i;
-            }
-            return result;
+    # Ordinary messages can run at compile time too.
+    msg squaresUpTo: (n: int32) -> array of: int32 {
+        result: array of: int32;
+        for i in 1 to: n {
+            result add: i * i;
         }
+        return result;
+    }
 
-        @[static] msg fib: n:int32 -> int64 {
-            if n < 2 {
-                return n asInt64;
-            }
-            return (self fib: n - 1) + (self fib: n - 2);
+    msg fib: (n: int32) -> int64 {
+        if n < 2 {
+            return n asInt64;
         }
+        return (self fib: n - 1) + (self fib: n - 2);
+    }
 
-        @[static] msg crc32: s:string -> uint32 {
-            crc := 0xFFFFFFFFu32;
-            for b in s bytes {
-                crc := (CRC_TABLE at: ((crc xor b) and 255)) xor (crc shr 8);
-            }
-            return crc xor 0xFFFFFFFF;
+    msg crc32: (s: string) -> uint32 {
+        crc := 0xFFFFFFFFu32;
+        for b in s bytes {
+            crc := (CRC_TABLE at: ((crc xor b) and 255)) xor (crc shr 8);
         }
+        return crc xor 0xFFFFFFFF;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            check that: CRC_TABLE count = 256 and (CRC_TABLE at: 1) = 0x77073096u32;
-            check that: (self crc32: "123456789") = 0xCBF43926u32;
-            check that: SQUARES count = 10 and SQUARES last = 100;
-            check that: GREETING = "hello, world" and ORIGIN.y = -4;
-            check that: (NAMES at: 1) = "blue" and mask = 255u64 and mask meta typeName = "uint64";
+    msg main: (args: array) -> int32 {
+        check that: CRC_TABLE count = 256 and (CRC_TABLE at: 1) = 0x77073096u32;
+        check that: (self crc32: "123456789") = 0xCBF43926u32;
+        check that: SQUARES count = 10 and SQUARES last = 100;
+        check that: GREETING = "hello, world" and ORIGIN.y = -4;
+        check that: (NAMES at: 1) = "blue" and mask = 255u64 and mask meta typeName = "uint64";
 
-            # A compile-time expression inside a message: computed once, while compiling.
-            big := @[compiletime] (self fib: 30);
-            check that: big = 832040;
+        # A compile-time expression inside a message: computed once, while compiling.
+        big := @[compiletime] (self fib: 30);
+        check that: big = 832040;
 
-            # Constants have value semantics: changing a copy leaves the constant alone.
-            mine := SQUARES;
-            mine add: 121;
-            check that: mine count = 11 and SQUARES count = 10;
+        # Constants have value semantics: changing a copy leaves the constant alone.
+        mine := SQUARES;
+        mine add: 121;
+        check that: mine count = 11 and SQUARES count = 10;
 
-            # meta is always compile-time information.
-            p: Point;
-            check that: p meta name = "p" and p meta typeName = "Point" and p meta size = 8;
-            check that: Color meta count = 3 and (Color meta members at: 2) = Color blue;
-            fields := @[compiletime] (self fieldSummary);
-            check that: fields = "kind@0:1 length@4:4 flags@8:2";
-            return 0;
+        # meta is always compile-time information.
+        p: Point;
+        check that: p meta name = "p" and p meta typeName = "Point" and p meta size = 8;
+        check that: Color meta count = 3 and (Color meta members at: 2) = Color blue;
+        fields := @[compiletime] (self fieldSummary);
+        check that: fields = "kind@0:1 length@4:4 flags@8:2";
+        return 0;
+    }
+
+    @[compiletime] msg fieldSummary -> string {
+        parts: array of: string;
+        for f in Packet meta fields {
+            parts add: f name + "@" + f offset printString + ":" + f size printString;
         }
-
-        @[static, compiletime] msg fieldSummary -> string {
-            parts: array of: string;
-            for f in Packet meta fields {
-                parts add: f name + "@" + f offset printString + ":" + f size printString;
-            }
-            return " " join: parts;
-        }
+        return " " join: parts;
     }
 }

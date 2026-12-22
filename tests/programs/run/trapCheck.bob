@@ -13,11 +13,9 @@ program trapCheck, 0.1.0
         }
     }
 
-    extends trapCheck {
-        @[static] msg main: args:array -> int32 {
-            s := Stack items: [1, 2];
-            check that: s pop = 2;
-            return s pop;
-        }
+    msg main: (args: array) -> int32 {
+        s := Stack items: [1, 2];
+        check that: s pop = 2;
+        return s pop;
     }
 }

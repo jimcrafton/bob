@@ -318,7 +318,7 @@ llvm::Value* Generator::emitCFunctionInvoke(const Node* node, const sema::SendIn
     else {
         auto keyword = static_cast<const KeywordSend*>(node);
         receiver = keyword->receiver;
-        arguments = keyword->arguments;
+        arguments = send.arguments;
     }
     const Type* type = sema::canonical(send.operandType);
     llvm::Value* callee = emitAs(receiver, nullptr);

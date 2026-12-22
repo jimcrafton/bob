@@ -27,6 +27,26 @@ std::vector<int> versionParts(const std::string& version)
     return parts;
 }
 
+// Whether `items` (at namespace path `space`) declare the namespace `name`, sections included.
+bool declaresNamespace(const std::vector<Node*>& items, const std::string& space, const std::string& name)
+{
+    for (const Node* item : items) {
+        if (auto section = nodeCast<UnitSection>(item)) {
+            if (declaresNamespace(section->items, space, name)) {
+                return true;
+            }
+        }
+        else if (auto declared = nodeCast<NamespaceDecl>(item)) {
+            std::string path = space.empty() ? declared->name : space + "." + declared->name;
+            if (path == name || path.rfind(name + ".", 0) == 0 ||
+                declaresNamespace(declared->items, path, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // `import x, 1.4;` accepts 1.4.0 and later with the same major version.
 bool versionSatisfies(const std::string& available, const std::string& requested)
 {
@@ -143,8 +163,11 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         directories.push_back(directory);
     }
     directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
-    std::filesystem::path found;
-    if (auto pinned = options_.interfaces.find(import->name); pinned != options_.interfaces.end() && std::filesystem::exists(pinned->second)) {
+    // An interface given as text (bobc --serve) first, then one pinned to a path (--make), then the search.
+    const auto given = options_.interfaces.find(import->name);
+    std::filesystem::path found = given != options_.interfaces.end() ? std::filesystem::path(given->second.path) : std::filesystem::path();
+    if (auto pinned = options_.interfacePaths.find(import->name);
+        found.empty() && pinned != options_.interfacePaths.end() && std::filesystem::exists(pinned->second)) {
         found = pinned->second;
     }
     for (const std::string& dir : directories) {
@@ -162,16 +185,24 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         for (const std::string& dir : directories) {
             searched += (searched.empty() ? "" : ", ") + dir;
         }
+        std::string hint = " (compile it with 'bobc', or add its directory with --module-path=)";
+        if (importer == nullptr && unit_ != nullptr && declaresNamespace(unit_->items, "", import->name)) {
+            hint = "; '" + import->name + "' is one of this unit's namespaces, and namespaces are opened with 'use': 'use " + import->name +
+                   ";' ('import' brings a module in; 'use' only shortens names)";
+        }
         error(import->nameRange, "sema.importNotFound",
-              "can't find module '" + import->name + "': no " + import->name + ".bobi in " + (searched.empty() ? "the module paths" : searched) +
-                  " (compile it with 'bobc', or add its directory with --module-path=)");
+              "can't find module '" + import->name + "': no " + import->name + ".bobi in " + (searched.empty() ? "the module paths" : searched) + hint);
         return nullptr;
     }
 
     auto module = std::make_unique<ModuleInfo>();
     module->name = import->name;
     module->interfacePath = found.string();
-    {
+    if (given != options_.interfaces.end()) {
+        module->text = given->second.text;
+        module->sourcePath = given->second.source;
+    }
+    else {
         std::ifstream in(found, std::ios::binary);
         std::ostringstream text;
         text << in.rdbuf();
@@ -195,6 +226,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     module->needsReflector = attributeNamed(unit, "reflector") != nullptr;
     module->links = splitLinks(stringAttribute(unit, "links"));
     module->dll = stringAttribute(unit, "dll");
+    if (module->sourcePath.empty()) {
+        module->sourcePath = stringAttribute(unit, "source");
+    }
     std::stringstream depends(stringAttribute(unit, "depends"));
     std::string entry;
     while (std::getline(depends, entry, ';')) {
@@ -546,8 +580,14 @@ void Analyzer::resolveUses(const Unit* unit)
             }
         }
         if (!target) {
+            bool fromModule = false;
+            for (size_t count = parts.size(); !fromModule && count > 0; --count) {
+                fromModule = model_.moduleNamed(joinParts(parts, 0, count)) != nullptr;
+            }
             error(use->pathRange, "sema.unknownNamespace",
-                  "no namespace '" + use->path + "': a 'use' path starts with an imported module or one of this unit's namespaces");
+                  "no namespace '" + use->path + "': a 'use' path starts with an imported module or one of this unit's namespaces" +
+                      (fromModule ? std::string()
+                                  : "; did you mean 'import " + use->path + "'? ('import' brings a module in; 'use' only shortens names)"));
             continue;
         }
         if (!use->alias.empty()) {
@@ -657,6 +697,14 @@ void Analyzer::checkExports(const Unit* unit)
         if (type == nullptr || type->kind == TypeKind::error) {
             return true;
         }
+        if (isTuple(type)) {
+            for (const FieldInfo& field : type->record->fields) {
+                if (!visible(field.type)) {
+                    return false;
+                }
+            }
+            return true;
+        }
         switch (type->kind) {
         case TypeKind::record:
             return type->record->origin.module != nullptr || type->record->origin.exported ||
@@ -748,7 +796,7 @@ void Analyzer::checkExports(const Unit* unit)
             }
         }
         for (const auto& message : model_.messages) {
-            if (message->owner == info.get() && !message->isCopy && message.get() != info->initializer) {
+            if (message->owner == info.get() && !message->isGenerated() && message.get() != info->initializer) {
                 checkMessage(message.get(), "'" + info->name + " ");
             }
         }

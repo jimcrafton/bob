@@ -1,5 +1,7 @@
 #include "syntaxTestSupport.h"
 
+#include "lint/lint.h"
+
 #include <gtest/gtest.h>
 
 using bobTest::dumpFirstItem;
@@ -92,6 +94,366 @@ TEST(Parser, BlockTypeParametersMayBeBracketed)
     std::string dump = expectClean("f: { [pointer to: uint8]?, int32 -> { int32 -> int32 } };");
     EXPECT_NE(dump.find("param: Optional\n      inner: TypeMessage selector=to:"), std::string::npos) << dump;
     EXPECT_NE(dump.find("result: BlockType\n      param: Type name=int32\n      result: Type name=int32"), std::string::npos) << dump;
+}
+
+// D18 (P19-08b): `label: Type` per parameter, all or none; brackets stay a tuple.
+TEST(Parser, BlockTypeParametersMayBeLabelled)
+{
+    EXPECT_EQ(expectClean("f: { width: int32, height: int32 -> int32 };"),
+              "VarDecl name=f\n"
+              "  type: BlockType labels=width,height\n"
+              "    param: Type name=int32\n"
+              "    param: Type name=int32\n"
+              "    result: Type name=int32\n");
+    std::string tuple = expectClean("g: { [x: int32, y: int32] -> int32 };");
+    EXPECT_NE(tuple.find("type: BlockType\n    param: Tuple"), std::string::npos) << tuple;
+    std::string diagnostics;
+    bobTest::dumpFirstItem("h: { width: int32, int32 };", &diagnostics);
+    EXPECT_NE(diagnostics.find("parse.blockTypeLabels"), std::string::npos) << diagnostics;
+}
+
+// D17 (P19-04a): `if` where a value is expected; at the start of a statement it stays the statement.
+TEST(Parser, IfExpressions)
+{
+    EXPECT_EQ(expectClean("x := if c { a } else if d { b } else { fail e };"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: IfExpr\n"
+              "    condition: Ident name=c\n"
+              "    then: Ident name=a\n"
+              "    else: IfExpr\n"
+              "      condition: Ident name=d\n"
+              "      then: Ident name=b\n"
+              "      else: Fail\n"
+              "        value: Ident name=e\n");
+    std::string statement = expectClean("if c { a := 1; } else { a := 2; }");
+    EXPECT_EQ(statement.rfind("If\n", 0), 0u) << statement;
+    std::string operand = expectClean("x := (if c { 1 } else { 2 }) max: 3;");
+    EXPECT_NE(operand.find("receiver: IfExpr"), std::string::npos) << operand;
+    std::string argument = expectClean("x := y at: (if c { 1 } else { 2 }) put: if d { 3 } else { 4 };");
+    EXPECT_NE(argument.find("selector=at:put:"), std::string::npos) << argument;
+
+    struct Case {
+        const char* source;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"x := if c { 1 };", "parse.ifNeedsElse"},
+        {"x := 1 + if c { 1 } else { 2 };", "parse.conditionalOperand"},
+        {"x := if c { 1 } else { 2 } foo;", "parse.conditionalOperand"},
+        {"x := if c { y := 1; y } else { 2 };", "parse.armStatements"},
+        {"x := if c { } else { 2 };", "parse.armValue"},
+        {"if if c { 1 } else { 2 } { }", "parse.blockInCondition"},
+    };
+    for (const Case& c : cases) {
+        std::string diagnostics;
+        bobTest::dumpFirstItem(c.source, &diagnostics);
+        EXPECT_NE(diagnostics.find(c.code), std::string::npos) << c.source << "\n" << diagnostics;
+    }
+    // The arm is skipped to its own '}', so nothing else is reported.
+    std::string diagnostics;
+    bobTest::dumpFirstItem("x := if c { y := 1; y } else { 2 };\nz := 3;", &diagnostics);
+    EXPECT_EQ(diagnostics.find("parse.expected"), std::string::npos) << diagnostics;
+}
+
+// D17 (P19-04b): `case` where a value is expected, its entries and else holding one value each.
+TEST(Parser, CaseExpressions)
+{
+    EXPECT_EQ(expectClean("x := case t of { Token number: { [n] n }  0: { fail e } } else { 2 };"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: CaseExpr\n"
+              "    cases: Case\n"
+              "      subject: Ident name=t\n"
+              "      entry: CaseEntry\n"
+              "        label: Unary selector=number\n"
+              "          receiver: Ident name=Token\n"
+              "        body: Block\n"
+              "          param: BlockParam name=n\n"
+              "          statement: Ident name=n\n"
+              "      entry: CaseEntry\n"
+              "        label: Int value=0\n"
+              "        body: Block\n"
+              "          statement: Fail\n"
+              "            value: Ident name=e\n"
+              "      else: Int value=2\n");
+    std::string statement = expectClean("case t of { 0: { a := 1; } }");
+    EXPECT_EQ(statement.rfind("Case\n", 0), 0u) << statement;
+
+    struct Case {
+        const char* source;
+        const char* code;
+    };
+    const Case cases[] = {
+        {"x := 1 + case t of { 0: { 1 } } else { 2 };", "parse.conditionalOperand"},
+        {"x := case t of { 0: { y := 1; y } } else { 2 };", "parse.armStatements"},
+        {"x := case t of { 0: { } } else { 2 };", "parse.armValue"},
+    };
+    for (const Case& c : cases) {
+        std::string diagnostics;
+        bobTest::dumpFirstItem(c.source, &diagnostics);
+        EXPECT_NE(diagnostics.find(c.code), std::string::npos) << c.source << "\n" << diagnostics;
+    }
+}
+
+TEST(Parser, UnsafeIsAContextualKeyword)
+{
+    std::string group = expectClean("unsafe { x := p contents; }");
+    EXPECT_NE(group.find("Group unsafe=true"), std::string::npos) << group;
+    std::string value = expectClean("x := unsafe (p contents);");
+    EXPECT_NE(value.find("AttributedExpr unsafe=true"), std::string::npos) << value;
+    std::string both = expectClean("x := @[overflow: wrap] unsafe (a + b);");
+    EXPECT_NE(both.find("AttributedExpr unsafe=true"), std::string::npos) << both;
+    EXPECT_NE(both.find("overflow"), std::string::npos) << both;
+    std::string wrapped = expectClean("@[overflow: wrap] unsafe { x := a + b; }");
+    EXPECT_NE(wrapped.find("Group unsafe=true"), std::string::npos) << wrapped;
+
+    // Anywhere else it's an ordinary name.
+    std::string name = expectClean("unsafe := w unsafe + 1;");
+    EXPECT_EQ(name.find("unsafe=true"), std::string::npos) << name;
+
+    auto parsed = parse("{ class C {\n@[static] unsafe msg go { }\nunsafe msg unsafe { }\nmsg plain { }\nprivate { unsafe msg hidden { } }\n} }\n");
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
+    EXPECT_NE(dump.find("selector=go kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("selector=unsafe kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("selector=hidden kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_EQ(dump.find("selector=plain kind=unary unsafe=true"), std::string::npos) << dump;
+}
+
+TEST(Parser, OldUnsafeAttributeIsAMigrationErrorWithAFix)
+{
+    const std::string source = "{ class C {\n@[static, unsafe] msg go { @[unsafe] { }\nx := @[unsafe] (y); }\n@[unsafe] @[static] msg two { }\n"
+                               "@[unsafe, static] msg three { }\n} }\n";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t reported = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.unsafeAttribute");
+        ++reported;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(reported, 5u);
+    EXPECT_EQ(bob::lint::applyEdits(source, edits),
+              "{ class C {\n@[static] unsafe msg go { unsafe { }\nx := unsafe (y); }\n@[static] unsafe msg two { }\n"
+              "@[static] unsafe msg three { }\n} }\n");
+    // The construct is still treated as unsafe, so the old spelling causes no other errors.
+    std::string dump = bob::ast::dumpAstText(parsed->unit.unit);
+    EXPECT_NE(dump.find("selector=two kind=unary unsafe=true"), std::string::npos) << dump;
+    EXPECT_NE(dump.find("Group unsafe=true"), std::string::npos) << dump;
+}
+
+TEST(Parser, UnitLevelMessages)
+{
+    auto parsed = parse("program p, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n    @[noalloc] unsafe msg go { }\n"
+                        "    msg main -> int32 { return 0; }\n}\n");
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 3u);
+    EXPECT_EQ(items[1]->kind, bob::ast::NodeKind::messageDecl);
+    EXPECT_EQ(items[2]->kind, bob::ast::NodeKind::messageDecl);
+}
+
+// D6: the `extends <unit>` wrapper and `@[static]` on the unit's messages are migration errors;
+// the fix-its remove them and move the wrapper's lines out.
+TEST(Parser, OldUnitWrapperIsAMigrationErrorWithAFix)
+{
+    const std::string source = "program tool, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n"
+                               "    extends tool {\n"
+                               "        # helpers\n"
+                               "        @[static, noalloc] msg twice: (n: int32) -> int32 { return n * 2; }\n"
+                               "        @[static]\n"
+                               "        msg main: (args: array) -> int32 {\n"
+                               "            return self twice: 0;\n"
+                               "        }\n"
+                               "    }\n"
+                               "    @[static] msg extra { }\n"
+                               "    extends string { @[static] msg dashes -> string { return \"--\"; } }\n"
+                               "}\n";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t wrappers = 0;
+    size_t statics = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        wrappers += diagnostic.code == "parse.unitExtends" ? 1 : 0;
+        statics += diagnostic.code == "parse.unitMessageStatic" ? 1 : 0;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(wrappers, 1u) << parsed->diagnosticsText();
+    EXPECT_EQ(statics, 3u) << parsed->diagnosticsText();
+    const std::string fixed = bob::lint::applyEdits(source, edits);
+    EXPECT_EQ(fixed, "program tool, 1.0.0\n{\n    class C { @[static] msg make -> C { c: C; return c; } }\n"
+                     "    # helpers\n"
+                     "    @[noalloc] msg twice: (n: int32) -> int32 { return n * 2; }\n"
+                     "    msg main: (args: array) -> int32 {\n"
+                     "        return self twice: 0;\n"
+                     "    }\n"
+                     "    msg extra { }\n"
+                     "    extends string { @[static] msg dashes -> string { return \"--\"; } }\n"
+                     "}\n");
+    auto again = parse(fixed);
+    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << again->diagnosticsText();
+}
+
+// D7: `label: (name: Type)`, or `label: (Type)` when the name is the label.
+TEST(Parser, ParameterBindings)
+{
+    auto parsed = parse("{ class C {\n"
+                        "msg firstOver: (limit: int32) among: (values: array of: int32) -> int32 { return 0; }\n"
+                        "msg toString: (t: int32) isFat: (bool) -> string { return \"\"; }\n"
+                        "msg + (other: C) -> C { return self; }\n"
+                        "msg count := (n: int64) { }\n"
+                        "msg peek: (p: [pointer to: uint8]?) { }\n"
+                        "} }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto param = [&](size_t message, size_t index) {
+        auto decl = static_cast<bob::ast::MessageDecl*>(classDecl->members[message]);
+        return static_cast<bob::ast::MessageParam*>(decl->params[index]);
+    };
+    EXPECT_EQ(static_cast<bob::ast::MessageDecl*>(classDecl->members[0])->selector, "firstOver:among:");
+    EXPECT_EQ(param(0, 1)->label, "among");
+    EXPECT_EQ(param(0, 1)->name, "values");
+    EXPECT_EQ(param(0, 1)->type->kind, bob::ast::NodeKind::typeMessage);
+    EXPECT_EQ(param(1, 1)->label, "isFat");
+    EXPECT_EQ(param(1, 1)->name, "isFat");
+    EXPECT_EQ(param(2, 0)->name, "other");
+    EXPECT_EQ(param(3, 0)->name, "n");
+    EXPECT_EQ(param(4, 0)->type->kind, bob::ast::NodeKind::optionalType);
+
+    auto unnamed = parse("{ class C { msg + (C) -> C { return self; } } }");
+    EXPECT_NE(unnamed->diagnosticsText().find("a parameter name, as in '(other: Point)'"), std::string::npos) << unnamed->diagnosticsText();
+}
+
+TEST(Parser, OldParametersAreAMigrationErrorWithAFix)
+{
+    const std::string source = "{ class C {\n"
+                               "msg at: i:int64 put: value:int32 -> int32 { return value; }\n"
+                               "msg toString: t:int32 isFat:bool -> string { return \"\"; }\n"
+                               "msg sum: nums:[array of: int32] each: f:{ int32 } { }\n"
+                               "msg + other:C -> C { return self; }\n"
+                               "msg count := n:int64 { }\n"
+                               "msg peek: p:[pointer to: uint8]? same: same:int32 { }\n"
+                               "msg mixed: (a: int32) with: b:int32 { }\n"
+                               "} }";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t reported = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.oldParameter");
+        ++reported;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(reported, 7u);
+    const std::string fixed = bob::lint::applyEdits(source, edits);
+    EXPECT_EQ(fixed, "{ class C {\n"
+                     "msg at: (i: int64) put: (value: int32) -> int32 { return value; }\n"
+                     "msg toString: (t: int32) isFat: (bool) -> string { return \"\"; }\n"
+                     "msg sum: (nums: array of: int32) each: (f: { int32 }) { }\n"
+                     "msg + (other: C) -> C { return self; }\n"
+                     "msg count := (n: int64) { }\n"
+                     "msg peek: (p: [pointer to: uint8]?) same: (int32) { }\n"
+                     "msg mixed: (a: int32) with: (b: int32) { }\n"
+                     "} }");
+    auto again = parse(fixed);
+    EXPECT_EQ(again->diagnostics.errorCount(), 0u) << again->diagnosticsText();
+}
+
+// D8.1: `async` in front of a send; a contextual word, so it still works as a name.
+TEST(Parser, AsyncMarksASend)
+{
+    EXPECT_EQ(expectClean("t := async account withdraw: 20;"),
+              "Assign\n"
+              "  target: Ident name=t\n"
+              "  value: AttributedExpr async=true\n"
+              "    expression: Keyword selector=withdraw:\n"
+              "      receiver: Ident name=account\n"
+              "      argument: Int value=20\n");
+    EXPECT_EQ(expectClean("jobs add: async self step;"),
+              "ExprStmt\n"
+              "  expression: Keyword selector=add:\n"
+              "    receiver: Ident name=jobs\n"
+              "    argument: AttributedExpr async=true\n"
+              "      expression: Unary selector=step\n"
+              "        receiver: Self\n");
+    EXPECT_EQ(expectClean("async := 1;"),
+              "Assign\n"
+              "  target: Ident name=async\n"
+              "  value: Int value=1\n");
+    EXPECT_EQ(expectClean("x := async foo: 2;"),
+              "Assign\n"
+              "  target: Ident name=x\n"
+              "  value: Keyword selector=foo:\n"
+              "    receiver: Ident name=async\n"
+              "    argument: Int value=2\n");
+}
+
+// D8.2: `send ifFailed { [e] … }` is a clause on the whole send in front of it.
+TEST(Parser, FailureHandlerIsAClause)
+{
+    EXPECT_EQ(expectClean("n := self parse: s ifFailed { [e] 0 };"),
+              "Assign\n"
+              "  target: Ident name=n\n"
+              "  value: Keyword selector=ifFailed failureHandler=true\n"
+              "    receiver: Keyword selector=parse:\n"
+              "      receiver: Self\n"
+              "      argument: Ident name=s\n"
+              "    argument: Block\n"
+              "      param: BlockParam name=e\n"
+              "      statement: ExprStmt\n"
+              "        expression: Int value=0\n");
+    EXPECT_EQ(expectClean("t wait ifFailed { };"),
+              "ExprStmt\n"
+              "  expression: Keyword selector=ifFailed failureHandler=true\n"
+              "    receiver: Unary selector=wait\n"
+              "      receiver: Ident name=t\n"
+              "    argument: Block\n");
+
+    const std::string source = "{ n := self parse: s ifFailed: { [e] 0 }; m := t wait ifFailed:{ 1 }; }";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.oldFailureHandler");
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 2u);
+    EXPECT_EQ(bob::lint::applyEdits(source, edits), "{ n := self parse: s ifFailed { [e] 0 }; m := t wait ifFailed{ 1 }; }");
+
+    auto inCondition = parse("{ if self parse: s ifFailed { false } { } }");
+    EXPECT_NE(inCondition->diagnosticsText().find("parse.blockInCondition"), std::string::npos) << inCondition->diagnosticsText();
+}
+
+// Brackets group a type message that is another type's argument or comes before `?`, and nothing else.
+TEST(Parser, TypeBracketsOnlyGroupTypeMessages)
+{
+    auto kept = parse("{ record R { a: array of: [Task of: int32]; b: [array of: int32]?; c: array of: uint8 by: [0 to: 3]; "
+                      "d: [count: int32]; e: [int32, string]; }\nclass C { msg f -> [pointer to: uint8]? { return nil; } } }");
+    EXPECT_EQ(kept->diagnostics.errorCount(), 0u) << kept->diagnosticsText();
+
+    const std::string source = "{ record R { a: [array of: int32]; b: [Point]?; c: array of: [int32]; d: [ cFunction { int32 } ]?; }\n"
+                               "type T := [set of: uint8];\nclass C { msg f -> [array of: int32] { x: [Point] := p; return x; } } }";
+    auto parsed = parse(source);
+    std::vector<bob::lint::Edit> edits;
+    size_t reported = 0;
+    for (const bob::Diagnostic& diagnostic : parsed->diagnostics.diagnostics()) {
+        EXPECT_EQ(diagnostic.code, "parse.typeBrackets");
+        ++reported;
+        for (const bob::FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+    }
+    EXPECT_EQ(reported, 7u) << parsed->diagnosticsText();
+    EXPECT_EQ(bob::lint::applyEdits(source, edits),
+              "{ record R { a: array of: int32; b: Point?; c: array of: int32; d: cFunction { int32 }?; }\n"
+              "type T := set of: uint8;\nclass C { msg f -> array of: int32 { x: Point := p; return x; } } }");
 }
 
 TEST(Parser, OldResultSpellingIsReportedWithTheNewOne)
@@ -496,10 +858,10 @@ TEST(Parser, MessageDeclarationForms)
 {
     auto parsed = parse("{ class C {\n"
                         "  msg increment { }\n"
-                        "  msg + other:Point -> Point { }\n"
-                        "  msg toString : t:int32 isFat:bool -> string { }\n"
-                        "  msg at: i:int64 put: value:int32 -> int32 { }\n"
-                        "  msg sum: nums:[array of: int32] -> int64 { }\n"
+                        "  msg + (other: Point) -> Point { }\n"
+                        "  msg toString : (t: int32) isFat: (bool) -> string { }\n"
+                        "  msg at: (i: int64) put: (value: int32) -> int32 { }\n"
+                        "  msg sum: (nums: array of: int32) -> int64 { }\n"
                         "  msg area -> real64;\n"
                         "  msg names -> array of: string { }\n"
                         "  msg buf -> [pointer to: uint8]?;\n"
@@ -520,7 +882,7 @@ TEST(Parser, MessageDeclarationForms)
 
 TEST(Parser, DuplicateParameterName)
 {
-    auto parsed = parse("{ class C { msg a: x:int32 b: x:int32 { } } }");
+    auto parsed = parse("{ class C { msg a: (x: int32) b: (x: int32) { } } }");
     EXPECT_NE(parsed->diagnosticsText().find("parse.duplicateParameter"), std::string::npos);
 }
 
@@ -606,6 +968,63 @@ TEST(Parser, InvalidAssignmentTarget)
     EXPECT_NE(parsed->diagnosticsText().find("parse.invalidAssignmentTarget"), std::string::npos);
 }
 
+// `r sel := v` is the setter send `sel:=` with `r` as its receiver (phase 15); a setter is
+// declared the way it's sent. `name :=` on a new line is still the next statement.
+TEST(Parser, SettersAreSendsOfAssignSelectors)
+{
+    auto parsed = parse("{ a b count := a count + 1;\nclass C { msg count := (n: int64) { } }\nx := 1\ny := 2; }");
+    const auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 4u);
+    auto statement = bob::ast::nodeCast<bob::ast::ExpressionStmt>(items[0]);
+    ASSERT_NE(statement, nullptr);
+    auto setter = bob::ast::nodeCast<bob::ast::KeywordSend>(statement->expression);
+    ASSERT_NE(setter, nullptr);
+    EXPECT_EQ(setter->selector, "count:=");
+    ASSERT_EQ(setter->partRanges.size(), 1u);
+    EXPECT_EQ(parsed->source.substr(setter->partRanges[0].begin, setter->partRanges[0].end - setter->partRanges[0].begin), "count :=");
+    EXPECT_EQ(setter->receiver->kind, bob::ast::NodeKind::unarySend);
+    ASSERT_EQ(setter->arguments.size(), 1u);
+    EXPECT_EQ(setter->arguments[0]->kind, bob::ast::NodeKind::binarySend);
+
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(items[1]);
+    auto decl = bob::ast::nodeCast<bob::ast::MessageDecl>(classDecl->members[0]);
+    ASSERT_NE(decl, nullptr);
+    EXPECT_EQ(decl->messageKind, bob::ast::MessageKind::setter);
+    EXPECT_EQ(decl->selector, "count:=");
+    ASSERT_EQ(decl->params.size(), 1u);
+    EXPECT_EQ(static_cast<bob::ast::MessageParam*>(decl->params[0])->name, "n");
+
+    EXPECT_EQ(items[2]->kind, bob::ast::NodeKind::assignment);
+    EXPECT_EQ(items[3]->kind, bob::ast::NodeKind::assignment);
+    EXPECT_NE(parsed->diagnosticsText().find("parse.expectedSemicolon"), std::string::npos);
+
+    EXPECT_NE(parse("{ p at: 1 := 3; }")->diagnosticsText().find("parse.invalidAssignmentTarget"), std::string::npos);
+    EXPECT_NE(parse("{ class C { msg count := { } } }")->diagnosticsText().find("the setter's parameter"), std::string::npos);
+}
+
+TEST(Parser, BlockTypesTakeAttributes)
+{
+    auto parsed = parse("{ type H := @[noalloc] { uint8 };\nclass C { msg run: (f: @[noalloc] { int32 -> bool }) g: (@[noalloc] { }) { } } }");
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    const auto& items = parsed->unit.unit->items;
+    ASSERT_EQ(items.size(), 2u);
+    auto alias = bob::ast::nodeCast<bob::ast::TypeAliasDecl>(items[0]);
+    ASSERT_NE(alias, nullptr);
+    auto block = bob::ast::nodeCast<bob::ast::BlockType>(alias->type);
+    ASSERT_NE(block, nullptr);
+    ASSERT_EQ(block->attributes.size(), 1u);
+    EXPECT_EQ(block->attributes[0]->name, "noalloc");
+    auto decl = bob::ast::nodeCast<bob::ast::MessageDecl>(static_cast<bob::ast::ClassDecl*>(items[1])->members[0]);
+    ASSERT_NE(decl, nullptr);
+    ASSERT_EQ(decl->params.size(), 2u);
+    for (const bob::ast::Node* param : decl->params) {
+        auto type = bob::ast::nodeCast<bob::ast::BlockType>(static_cast<const bob::ast::MessageParam*>(param)->type);
+        ASSERT_NE(type, nullptr);
+        EXPECT_EQ(type->attributes.size(), 1u);
+    }
+    EXPECT_NE(parse("{ type H := @[noalloc] uint8; }")->diagnosticsText().find("a block type after the attributes"), std::string::npos);
+}
+
 TEST(Parser, TrailingTokensAfterUnit)
 {
     auto parsed = parse("{ } x");
@@ -636,9 +1055,89 @@ TEST(Parser, PrivateSectionTakesMessages)
     EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
 }
 
+TEST(Parser, Defer)
+{
+    auto parsed = parse("{ class C { msg go {\n"
+                        "  defer { self close; }\n"
+                        "  defer ifFailed { [e] self undo; }\n"
+                        "  defer ifFailed { self undo; } } } }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto body = static_cast<bob::ast::StatementGroup*>(static_cast<bob::ast::MessageDecl*>(classDecl->members[0])->body);
+    ASSERT_EQ(body->statements.size(), 3u);
+    auto plain = bob::ast::nodeCast<bob::ast::DeferStmt>(body->statements[0]);
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(plain->onFailure);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(plain->block)->statements.size(), 1u);
+    auto failing = static_cast<bob::ast::DeferStmt*>(body->statements[1]);
+    EXPECT_TRUE(failing->onFailure);
+    EXPECT_EQ(static_cast<bob::ast::BlockLiteral*>(failing->block)->params.size(), 1u);
+    EXPECT_TRUE(static_cast<bob::ast::DeferStmt*>(body->statements[2])->onFailure);
+
+    // `defer` is reserved; `ifFailed` stays an ordinary name elsewhere.
+    EXPECT_GT(parse("{ class C { msg go { defer := 1; } } }")->diagnostics.errorCount(), 0u);
+    EXPECT_EQ(parse("{ class C { msg go { ifFailed := 1; } } }")->diagnostics.errorCount(), 0u);
+    auto noBody = parse("{ class C { msg go { defer self close; } } }");
+    EXPECT_NE(noBody->diagnosticsText().find("parse.deferBody"), std::string::npos) << noBody->diagnosticsText();
+    auto params = parse("{ class C { msg go { defer { [e] self close; } } } }");
+    EXPECT_NE(params->diagnosticsText().find("parse.deferParameters"), std::string::npos) << params->diagnosticsText();
+}
+
+TEST(Parser, Tuples)
+{
+    auto parsed = parse("{ class C { msg go -> [count: int32, name: string] {\n"
+                        "  [x, count: y, _] := self triple;\n"
+                        "  for [k, v] in pairs { }\n"
+                        "  each := { [a, b] := a; };\n"
+                        "  return [count: x, name: \"n\"]; } } }");
+    ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
+    auto message = static_cast<bob::ast::MessageDecl*>(classDecl->members[0]);
+    EXPECT_EQ(message->returnType->kind, bob::ast::NodeKind::tupleType);
+    auto body = static_cast<bob::ast::StatementGroup*>(message->body);
+    ASSERT_EQ(body->statements.size(), 4u);
+
+    auto destructuring = bob::ast::nodeCast<bob::ast::Destructuring>(body->statements[0]);
+    ASSERT_NE(destructuring, nullptr);
+    ASSERT_EQ(destructuring->elements.size(), 3u);
+    auto second = static_cast<bob::ast::PatternElement*>(destructuring->elements[1]);
+    EXPECT_EQ(second->label, "count");
+    EXPECT_EQ(second->name, "y");
+    EXPECT_EQ(static_cast<bob::ast::PatternElement*>(destructuring->elements[2])->name, "_");
+
+    auto loop = static_cast<bob::ast::ForStmt*>(body->statements[1]);
+    EXPECT_TRUE(loop->variable.empty());
+    EXPECT_EQ(loop->pattern.size(), 2u);
+
+    // A block whose body starts with a destructuring has no parameters.
+    auto assignment = static_cast<bob::ast::Assignment*>(body->statements[2]);
+    auto block = static_cast<bob::ast::BlockLiteral*>(assignment->value);
+    EXPECT_TRUE(block->params.empty());
+    ASSERT_EQ(block->statements.size(), 1u);
+    EXPECT_EQ(block->statements[0]->kind, bob::ast::NodeKind::destructuring);
+
+    auto result = static_cast<bob::ast::ReturnStmt*>(body->statements[3]);
+    auto literal = bob::ast::nodeCast<bob::ast::TupleLiteral>(result->values[0]);
+    ASSERT_NE(literal, nullptr);
+    EXPECT_EQ(literal->labels, (std::vector<std::string>{"count", "name"}));
+
+    struct Case {
+        const char* body;
+        const char* code;
+    };
+    const Case rejected[] = {
+        {"[a, 1] := t;", "parse.invalidPattern"},
+        {"[count: 1, 2];", "parse.unnamedTupleElement"},
+    };
+    for (const Case& c : rejected) {
+        auto bad = parse(std::string("{ class C { msg go { ") + c.body + " } } }");
+        EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
+    }
+}
+
 TEST(Parser, ErrorSectionAndFail)
 {
-    auto parsed = parse("{ class C { msg go: n:int32 -> int32 { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");
+    auto parsed = parse("{ class C { msg go: (n: int32) -> int32 { if n < 0 { fail n; } return n; error { [e] return 0; } } } }");
     ASSERT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
     auto classDecl = static_cast<bob::ast::ClassDecl*>(parsed->unit.unit->items[0]);
     auto message = static_cast<bob::ast::MessageDecl*>(classDecl->members[0]);
@@ -660,7 +1159,6 @@ TEST(Parser, ErrorSectionAndFail)
         const char* code;
     };
     const Case rejected[] = {
-        {"fail;", "parse.failValue"},
         {"fail: 1;", "parse.failColon"},
         {"fail := 3; return 0;", "parse."},
     };
@@ -668,10 +1166,13 @@ TEST(Parser, ErrorSectionAndFail)
         auto bad = parse(std::string("{ class C { msg go -> int32 { ") + c.body + " } } }");
         EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
     }
-    auto selector = parse("{ class C { msg fail: n:int32 -> int32 { return n; } } }");
+    // A bare `fail;` parses anywhere; the analyzer says where it means something.
+    auto bare = parse("{ class C { msg go { x; error { fail; } } } }");
+    EXPECT_EQ(bare->diagnostics.errorCount(), 0u) << bare->diagnosticsText();
+    auto selector = parse("{ class C { msg fail: (n: int32) -> int32 { return n; } } }");
     EXPECT_GT(selector->diagnostics.errorCount(), 0u);
 
-    auto contracts = parse("{ class C { msg go: n:int32 -> int32 { pre { check that: n > 0; error { [e] return 0; } } return n; "
+    auto contracts = parse("{ class C { msg go: (n: int32) -> int32 { pre { check that: n > 0; error { [e] return 0; } } return n; "
                            "post { [r] check that: r = n; } } } }");
     ASSERT_EQ(contracts->diagnostics.errorCount(), 0u) << contracts->diagnosticsText();
     auto contractClass = static_cast<bob::ast::ClassDecl*>(contracts->unit.unit->items[0]);

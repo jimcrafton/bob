@@ -1,0 +1,172 @@
+# expect-exit: 0
+# D16: a send whose message has no result answers the instance it operates on: the
+# receiver, or the class for a class-side message.
+program answersReceiver, 0.1.0
+{
+    enum Problem { tooBig; }
+
+    @[protocol] class Bumper {
+        msg bump;
+    }
+
+    class Log {
+        public { text: string := ""; }
+        msg add: (s: string) { text := text + s; }
+    }
+
+    class Counter implements Bumper {
+        public { n: int32; log: Log?; }
+        @[static] msg hello { }
+        msg bump { n := n + 1; }
+        msg add: (x: int32) { n := n + x; }
+        msg check: (limit: int32) {
+            if n > limit {
+                fail Problem tooBig;
+            }
+        }
+        # `self bump` answers self, so this gives the object itself.
+        msg bumped -> Counter { return self bump; }
+        msg destroy {
+            log ifNotNil: { [l] l add: "d"; };
+        }
+    }
+
+    class Double inherits Counter {
+        msg bump { n := n + 2; }
+        msg plain -> Counter { return super bump; }
+    }
+
+    class Holder {
+        public { items: array of: int32; made: int32; }
+        private { counter: Counter? := nil; }
+        msg keep: (c: Counter) { counter := c bump; }
+        msg fresh -> Counter {
+            made := made + 1;
+            return Counter n: 10;
+        }
+        msg grow -> array of: int32 { return items add: 7; }
+        msg kept -> int32 { return counter ifNil: { return -1; } ifNotNil: { [c] return c n; }; }
+    }
+
+    record Point { x: int32; y: int32; }
+
+    extends Point {
+        msg poke { }
+    }
+
+    msg make: (log: Log) -> Counter {
+        c := Counter n: 1 log: log;
+        return c bump;
+    }
+
+    msg main -> int32 {
+        # The same object, through every kind of dispatch.
+        c: Counter;
+        d := c bump;
+        d bump;
+        if c n <> 2 or d <> c {
+            return 1;
+        }
+        ((c bump) add: 5) bump;
+        if c n <> 9 or (c bump) n <> 10 {
+            return 2;
+        }
+        b: Bumper := Double n: 0;
+        again: Bumper := b bump;
+        if again <> b {
+            return 3;
+        }
+        two := Double n: 0;
+        if (two bump) n <> 2 or two plain <> two or two n <> 3 or two bumped <> two or two n <> 5 {
+            return 4;
+        }
+
+        # The receiver is evaluated once, and a fresh one lives on in the variable.
+        h: Holder;
+        f := h fresh bump;
+        if f n <> 11 or h made <> 1 {
+            return 5;
+        }
+
+        # An object that would have lived on the stack outlives its frame when it's answered.
+        log: Log;
+        {
+            made := self make: log;
+            if made n <> 2 or log text <> "" {
+                return 6;
+            }
+        }
+        if log text <> "d" {
+            return 7;
+        }
+        {
+            inner := Counter n: 4;
+            h keep: inner;
+        }
+        if h kept <> 5 {
+            return 8;
+        }
+
+        # Class-side: the class.
+        cls := Counter hello;
+        if cls <> Counter class or cls name <> "Counter" {
+            return 9;
+        }
+
+        # Blocks answer themselves.
+        total := 0;
+        sum := { [x: int32] total := total + x; };
+        same := (sum run: 1);
+        same run: 2;
+        (sum run: 3) run: 4;
+        if total <> 10 {
+            return 10;
+        }
+
+        # Built-in sends: a container's value after the change, independent from then on.
+        xs := [1, 2];
+        ys := xs add: 3;
+        ys add: 4;
+        if xs count <> 3 or ys count <> 4 or (h grow) count <> 1 or h items count <> 1 {
+            return 11;
+        }
+        ages: dictionary of: int32;
+        size := (ages at: "ann" put: 3) count;
+        visited := 0;
+        same3 := xs do: { [x] visited := visited + x; };
+        five := 5 timesRepeat: { visited := visited + 1; };
+        if size <> 1 or visited <> 11 or same3 count <> 3 or five <> 5 {
+            return 12;
+        }
+        # The body may replace the collection; the loop's own is what it answers.
+        before := xs do: { [x] xs := [9]; };
+        if before count <> 3 or xs count <> 1 {
+            return 13;
+        }
+
+        # A value type answers the copy that was `self`.
+        p := (Point x: 3 y: 4) poke;
+        if p.x + p.y <> 7 {
+            return 14;
+        }
+
+        # Failing sends: the instance, or the clause's value.
+        ok := c check: 100 ifFailed { [e] two };
+        bad := c check: 1 ifFailed { [e] two };
+        if ok <> c or bad <> two {
+            return 15;
+        }
+        c check: 1 ifFailed { [e] total := 0; };
+        if total <> 0 {
+            return 16;
+        }
+
+        # As the arms of an expression, and as an argument.
+        chosen := if total = 0 { c bump } else { two bump };
+        h keep: (chosen bump);
+        if chosen <> c or h kept <> c n {
+            return 17;
+        }
+        return 0;
+    }
+}

@@ -30,8 +30,26 @@ bool hasAttribute(const Node* node, std::string_view name);
 const Node* literalConstantValue(const ConstantInfo* constant);
 // Number of arguments for `value`, `value:`, `value:value:` ...; -1 otherwise.
 int valueSelectorArity(const std::string& selector);
+// `width:height:` for a block labelled width and height.
+std::string labelSelector(const std::vector<std::string>& labels);
 // `ifNil:ifNotNil:` -> {"ifNil:", "ifNotNil:"}.
 std::vector<std::string> selectorParts(const std::string& selector);
+// Setters (`p count := v`) have the selector `count:=`.
+bool isSetterSelector(const std::string& selector);
+std::string setterField(const std::string& selector);
+std::string selectorSymbol(const std::string& selector);
+
+// An inlined block being checked (D4: a function whose code stays in place), or the body of
+// a for-do loop, whose `return` leaves through the loop to the function around it.
+enum class InlinedKind { ifNil, loop, other, forBody };
+struct InlinedBlock {
+    const BlockLiteral* literal = nullptr;
+    const KeywordSend* send = nullptr;
+    InlinedKind kind = InlinedKind::other;
+    bool statement = false;
+    bool forFix = false;
+    ForDoInfo* forDo = nullptr;
+};
 
 // Where the statements being checked run: the message body or a block function.
 // Inlined blocks keep the context of the code around them.
@@ -46,15 +64,24 @@ struct FunctionContext {
     bool returnsFromBlock = false;
     const Type* blockResult = nullptr;
     std::vector<std::pair<const Node*, const Type*>>* blockReturns = nullptr;
+    // While blockResult is inferred: the type the code around would like (literals adopt it).
+    const Type* blockHint = nullptr;
+    // While blockResult is inferred: for-do loops' result variables, typed once it's known.
+    std::vector<LocalInfo*>* forDoResults = nullptr;
     // Compile-time code: @[compiletime] messages, expressions and blocks, constants.
     bool compileTime = false;
     // Checking the message's `error { }` section (design §5.6 item 4).
     bool inErrorSection = false;
+    // The error an `error { }` section (or a guard's) is handling, as the code here sees it:
+    // in a `case` entry that names a type, the entry's own. A bare `fail;` passes it on.
+    const LocalInfo* caught = nullptr;
     // Checking a `pre` (1) or `post` (2) section (design §5.6 item 3), its guard's
     // `error { }` block (inGuard), whether its checks are compiled, and the guard.
     int contractPart = 0;
     bool inGuard = false;
-    // Inside an `ifFailed:` block: a `fail` there passes a failure on (error-return traces).
+    // Inside a `defer` body (design §5.6 item 4.6): nothing in it may leave the scope.
+    int inDefer = 0;
+    // Inside an `ifFailed { }` block: a `fail` there passes a failure on (error-return traces).
     int inFailureHandler = 0;
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
@@ -66,6 +93,8 @@ struct FunctionContext {
     std::unordered_set<const LocalInfo*> narrowed;
     std::unordered_set<std::string> neverNarrow;
     std::vector<std::unordered_set<const LocalInfo*>> branchStarts;
+    // The inlined blocks around the statement being checked, innermost last.
+    std::vector<InlinedBlock> inlinedBlocks;
 };
 
 // What a condition proves when it's true and when it's false.
@@ -76,6 +105,10 @@ struct NarrowFacts {
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
 void analyzeEscapes(SemanticModel& model, DiagnosticEngine& diagnostics);
+// `@[noalloc]` (analyzerEffects.cpp, proposals §1): every message's allocation effect, the
+// errors for those that promise none, and the borrowed functions. Runs after analyzeEscapes;
+// `reported` are handlers that already have an interrupt error.
+void analyzeEffects(SemanticModel& model, DiagnosticEngine& diagnostics, const std::unordered_set<const MessageInfo*>& reported);
 
 class Analyzer {
 public:
@@ -93,6 +126,8 @@ private:
     {
         error(node, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
     }
+    // A known attribute where it isn't taken; an unknown name is sema.unknownAttribute instead.
+    void misplacedAttribute(const Attribute* attribute, const std::string& what);
 
     void collect(const Unit* unit);
     void declareRecord(const RecordDecl* decl);
@@ -134,11 +169,18 @@ private:
     void declareClassMembers(ClassInfo* info, const std::vector<Node*>& members);
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
+    bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
+    const FieldInfo* accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const;
+    void addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field);
+    void reportSetterSyntax(SourceRange selectorRange, const std::string& name);
     void declareParams(MessageInfo* message, const MessageDecl* decl);
     void completeClasses();
     void completeClass(ClassInfo* info);
+    bool protocolExtends(const ClassInfo* protocol, const ClassInfo* base) const;
+    void checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen);
     // Construction (analyzerConstruction.cpp).
     MessageInfo* declareInit(ClassInfo* info, const MessageDecl* decl, bool isStatic);
+    MessageInfo* declareDestroy(ClassInfo* info, const MessageDecl* decl, bool isStatic);
     void addCopyMessage(ClassInfo* info);
     // Whether `x: C;` can build one with every field defaulted; marks required fields.
     bool resolveDefaultable(ClassInfo* info);
@@ -161,6 +203,15 @@ private:
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
     const Type* resolveType(const Node* node);
     const Type* resolveBlockType(const BlockType* block);
+    const Type* resolveTupleType(const TupleType* tuple);
+    bool checkTupleElementType(const Node* at, const Type* type);
+    const Type* checkTupleLiteral(const Node* literal, const std::vector<Node*>& elements, const std::vector<std::string>* labels,
+                                  const Type* expected);
+    std::string labelOrder(const Type* tuple) const;
+    const Type* checkTupleBinary(const BinarySend* send, const Type* left);
+    bool matchPattern(const Node* site, const std::vector<Node*>& pattern, const Type* value);
+    void checkDestructuring(const Destructuring* statement);
+    void bindLoopPattern(const ForStmt* statement, const Type* element);
     // Why a type can't cross to C, as a "; …" suffix for sema.notCType (or empty).
     std::string cTypeHint(const Type* type) const;
     bool applyExtern(MessageInfo* message, const MessageDecl* decl);
@@ -184,9 +235,14 @@ private:
     void checkAssignment(const Assignment* assignment);
     void checkReturn(const ReturnStmt* statement);
     void checkBlockReturn(const ReturnStmt* statement);
-    const Type* inferBlockResult(const BlockLiteral* block, const Type* lastValue,
-                                 const std::vector<std::pair<const Node*, const Type*>>& returns);
+    const Type* finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
+                                  const std::vector<std::pair<const Node*, const Type*>>& returns);
+    bool hasNoEffect(const Node* expression) const;
+    const InlinedBlock* innermostInlined() const;
     void checkFor(const ForStmt* statement);
+    void checkForDo(const ForStmt* statement, const Type* subjectType, const Type* declared);
+    const Type* checkForDoBody(const BlockLiteral* block, BlockInfo* info, const Type* expected, ForDoInfo* forDo);
+    void noteForDoReturn(bool hasValue);
     void checkCase(const CaseStmt* statement);
     void checkCondition(const Node* condition, const char* statement);
 
@@ -216,14 +272,23 @@ private:
     const Type* checkBlockLiteral(const BlockLiteral* block, const Type* expected);
     const Type* checkBlockValue(const std::vector<Node*>& statements, const Type* expected, bool hasExpectation);
     const Type* checkBlockInvoke(const Node* send, const Type* blockType, const std::vector<Node*>& arguments, const Type* expected);
+    bool runArguments(const KeywordSend* send, const Type* runnable, std::vector<Node*>& arguments);
+    const Type* checkBlockContext(const KeywordSend* send, const Type* expected);
+    void reportOldValue(const Node* send, const Type* runnable);
+    void reportOldIfTrue(const KeywordSend* send, bool statementForm, bool blockValue);
     bool unify(const Type* pending, const Type* concrete, const Node* site);
     BlockInfo* newBlockInfo(const BlockLiteral* literal, bool inlined);
-    const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected);
+    const Type* checkInlinedBranch(const Node* argument, const char* selector, const Type* expected, bool asFunction = true);
+    // D4: the statements of an inlined block, as a function: `return` leaves it. `result` is
+    // its result type (void for none), or null to infer it from its returns; `hint` is the
+    // type the code around would like then.
+    const Type* checkInlinedBlock(const BlockLiteral* literal, const Type* result, bool wantsValue, const Type* hint,
+                                  const InlinedBlock& marker);
     const Type* checkInlinedIf(const KeywordSend* send, const Type* expected);
     const Type* checkInlinedToDo(const KeywordSend* send);
     const Type* checkInlinedTimesRepeat(const KeywordSend* send, const Type* receiver);
     // An inlined block literal with one parameter bound to `elementType` (do:, ifNotNil:, ...).
-    bool checkInlinedEach(const Node* argument, const char* selector, const Type* elementType, int loopDepthChange);
+    bool checkInlinedEach(const KeywordSend* send, const Node* argument, const char* selector, const Type* elementType, bool forFix);
 
     // flow narrowing of optional locals (analyzerNarrowing.cpp)
     bool narrowable(const LocalInfo* local) const;
@@ -234,6 +299,16 @@ private:
     void beginBranch();
     void noteAssignment(const LocalInfo* local, const Type* valueType);
     void checkIfStatement(const IfStmt* statement);
+    const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
+    const Type* checkCaseExpression(const CaseExpr* expression, const Type* expected);
+    // A case entry's body and its else: statements, or for a case expression one arm's value.
+    void checkCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements);
+    void checkCaseElse(const CaseStmt* statement);
+    // One arm of an if/case expression: its value's type, or null for a `fail` (it leaves).
+    const Type* checkValueArm(const Node* arm, const Type* expected);
+    // The type the arms give together; reports at `at` when they have none.
+    const Type* armsType(const Node* at, const std::vector<std::pair<const Node*, const Type*>>& arms, const Type* expected,
+                         const char* what);
     void checkLoopStatement(const Node* statement);
     const Type* checkLogical(const BinarySend* send, const std::string& op);
     void closeClosure(const BlockLiteral* block);
@@ -260,6 +335,7 @@ private:
     const Type* checkValueUnary(const UnarySend* send, const Type* receiver);
     const Type* checkValueKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     const Type* checkBitSetBinary(const BinarySend* send, const Type* left);
+    const Type* checkPayloadEnumBinary(const BinarySend* send, const Type* left);
     const Type* checkOptionalComparison(const BinarySend* send, const Type* left);
     const Type* checkArrayLiteral(const ArrayLiteral* literal, const Type* expected);
     // The element type a `for` loop or `do:` visits for an ordinal iterable, or null.
@@ -268,6 +344,12 @@ private:
     bool isCheckedConversion(const Type* from, const Type* to) const;
     void checkEnumCase(const CaseStmt* statement, const Type* subject);
     void checkPayloadEnumCase(const CaseStmt* statement, const Type* subject);
+    // `case e of { IoError: { … } }` on a caught error: each arm names a type (analyzerFailures.cpp).
+    const LocalInfo* caughtErrorCase(const CaseStmt* statement);
+    void checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught);
+    // Fixes `sectionErrorType` once the body has been checked.
+    void settleSectionErrors(MessageInfo* message);
+    static std::string errorTypeList(const Type* errorUnion);
     void bindCasePayload(const BlockLiteral* body, const std::vector<const EnumMemberInfo*>& labels, const EnumInfo* info);
     const EnumMemberInfo* payloadEnumMember(const Node* node, const Type* enumType, bool caseLabel);
     bool isAssignableTarget(const Node* node) const;
@@ -379,6 +461,16 @@ private:
     bool requireEmbeddable(const Node* node, const Type* type, const char* what);
     const Type* checkMeta(const UnarySend* send, const Type* receiver);
     const Type* checkMetaQuery(const UnarySend* send, const Type* metaType);
+    // `b meta parameters`, `resultType`, `context`, `escapes`, `escapeReason`, `representation` (D18).
+    const Type* checkBlockMeta(const UnarySend* send, const Type* subject);
+    // The block literal a value surely is: a literal, `{ … } context: […]`, or a variable given
+    // one of those once and never assigned again. Null when that isn't known.
+    const BlockInfo* metaBlock(const Node* value, int depth = 0) const;
+    // A block variable's values, for metaBlock; null for a value that isn't an expression.
+    void noteBlockValue(const LocalInfo* local, const Node* value);
+    // After checking: which block each per-block query asks about; after escape analysis, the answers.
+    void resolveBlockMeta();
+    void answerBlockMeta();
     const Type* checkCompilerSend(const KeywordSend* send);
     const ConstValue* makeConst(ConstValue value);
     ClassInfo* fieldMetaClass();
@@ -410,8 +502,17 @@ private:
     // The element type of a literal's elements: one type they all convert to, or a shared class or protocol.
     const Type* mergeElementTypes(const std::vector<const Type*>& types, const Node* site);
 
-    void pushScope() { scopes_.emplace_back(); }
-    void popScope() { scopes_.pop_back(); }
+    // `owner` keys the variables declared in it (LocalInfo::scope): the statement list,
+    // or the for loop, whose end releases them. Null keeps the enclosing scope's key.
+    void pushScope(const void* owner = nullptr);
+    // Variables declared from here on in the innermost scope get `owner` (a binding declared
+    // before keeps its own key, such as a lock's value, which the scope mustn't release).
+    void keyScope(const void* owner);
+    void popScope()
+    {
+        scopes_.pop_back();
+        scopeOwners_.pop_back();
+    }
     LocalInfo* declareLocal(const std::string& name, const Type* type, const Node* decl, SourceRange nameRange);
     LocalInfo* lookupLocal(const std::string& name);
     const LocalInfo* rootLocal(const Node* node) const;
@@ -421,8 +522,10 @@ private:
     bool rootsAtObjectField(const Node* node) const;
     bool isTypeName(const std::string& name) const;
 
-    bool alwaysReturns(const std::vector<Node*>& statements) const;
-    bool alwaysReturns(const Node* statement) const;
+    // With orLeavesLoop, `break` and `continue` count too: an inlined `ifFailed { }` handler
+    // ending in one never produces a value.
+    bool alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop = false) const;
+    bool alwaysReturns(const Node* statement, bool orLeavesLoop = false) const;
     bool breaksOut(const Node* node, int depth) const;
 
     OverflowMode overflow() const { return overflow_.empty() ? OverflowMode::trap : overflow_.back(); }
@@ -433,16 +536,22 @@ private:
     const Unit* unit_ = nullptr;
     FunctionContext context_;
     std::vector<std::unordered_map<std::string, LocalInfo*>> scopes_;
+    std::vector<const void*> scopeOwners_;
     std::vector<OverflowMode> overflow_;
     OverflowMode unitOverflow_ = OverflowMode::trap;
     // The unit header's `@[reflect: level]`, the default for its classes.
     ReflectLevel unitReflect_ = ReflectLevel::introspect;
-    // Inside `@[unsafe]` (a message, a `{ }` group or a parenthesised expression) when > 0.
+    // The unit header's `@[noalloc]`, the default for its messages.
+    bool unitNoalloc_ = false;
+    // `@[noalloc]` / `@[allocates]` on a message, else `byDefault`; @[interrupt] implies it.
+    void applyNoalloc(MessageInfo* message, const MessageDecl* decl, bool byDefault);
+    // Overrides and protocol implementations of a @[noalloc] message are @[noalloc] too.
+    void inheritNoalloc(ClassInfo* info);
+    // Inside `unsafe` (a message, a `{ }` group or a parenthesised expression) when > 0.
     int unsafeDepth_ = 0;
     // The field access an assignment writes (and, in `u.a.b := v`, each one under it): a
     // @[union]'s field may be written there without unsafe, since nothing is read.
     const Node* unionWriteTarget_ = nullptr;
-    const Node* unsafeStatement_ = nullptr;
     // Raw pointer operations need an unsafe region (design §6.5); false (with an error) outside one.
     bool requireUnsafe(const Node* site, const std::string& what, const char* why = "works with raw memory");
     // I/O port and `Cpu` messages (analyzerHardware.cpp); null when the send isn't one.
@@ -459,8 +568,9 @@ private:
     const Type* interruptFrameType();
     void applyInterrupt(MessageInfo* message, const MessageDecl* decl);
     const Type* checkInterruptEntry(const Node* send, const ClassInfo* info, const std::vector<Node*>& arguments, bool onObject);
-    // Each handler, and what it calls statically, must not allocate or touch reference counting.
-    void checkInterruptHandlers();
+    // Each handler, and what it calls, touches only its own object's @[atomic] and
+    // @[spinLock] fields and never waits (allocation is analyzeEffects'); answers those reported.
+    std::unordered_set<const MessageInfo*> checkInterruptHandlers();
     // Tasks and durations (design §10.4, analyzerTasks.cpp); null when the send isn't one.
     const Type* checkTaskUnary(const UnarySend* send, const Type* receiver);
     const Type* checkTaskKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
@@ -481,6 +591,59 @@ private:
     void applyAsync(MessageInfo* message, const MessageDecl* decl);
     // What a send of `target` answers: its result, or a Task of it when async.
     const Type* sentType(const Node* site, const MessageInfo* target);
+    const Type* checkAsyncMark(const ast::AttributedExpr* mark, const Type* expected);
+    // Sends written `async x foo`, while they're checked, and those found to be @[async].
+    std::unordered_set<const Node*> asyncMarks_;
+    std::unordered_set<const Node*> asyncMarksUsed_;
+    // A send or mark may be checked more than once; each error about the mark is reported once.
+    std::unordered_set<const Node*> asyncReported_;
+    std::unordered_set<const Node*> oldValueReported_;
+    std::unordered_map<const LocalInfo*, std::vector<const Node*>> blockValues_;
+    // The case expression being checked: its CaseStmt, the type expected, and each arm's value type.
+    struct CaseValue {
+        const CaseStmt* statement = nullptr;
+        const Type* expected = nullptr;
+        std::vector<std::pair<const Node*, const Type*>> arms;
+    };
+    CaseValue* caseValue_ = nullptr;
+    // The expression last checked as a statement, and as a block's value, so a migration
+    // fix-it (sema.oldIfTrue) can tell an `if` statement from an `if` expression.
+    const Node* statementExpression_ = nullptr;
+    const Node* blockValueExpression_ = nullptr;
+    // Sends whose value nothing uses, so one with no result has nothing to answer (D16).
+    std::unordered_set<const Node*> unusedValues_;
+    void noteUnused(const Node* expression);
+    const Type* answerInstance(const Node* node, const Type* type);
+    struct InlinedGuard {
+        Analyzer& analyzer;
+        InlinedGuard(Analyzer& owner, InlinedBlock block) : analyzer(owner) { analyzer.context_.inlinedBlocks.push_back(block); }
+        ~InlinedGuard() { analyzer.context_.inlinedBlocks.pop_back(); }
+    };
+    std::unordered_set<const Node*> leavesFixed_;
+    // An `ifNil:` fix-it renames the block's parameter, so it waits until the send is checked.
+    struct PendingLeave {
+        const Node* statement = nullptr;
+        const KeywordSend* send = nullptr;
+        std::string message;
+    };
+    std::vector<PendingLeave> pendingLeaves_;
+    void reportReturnInNilBlock(const ReturnStmt* statement, const InlinedBlock& block);
+    void reportJumpLeavesBlock(const Node* statement);
+    void flushPendingLeaves(const KeywordSend* send);
+    std::vector<FixIt> ifNilStatementFix(const KeywordSend* send);
+    std::vector<FixIt> loopStatementFix(const KeywordSend* send);
+    std::vector<FixIt> blockReturnFix(const BlockLiteral* block, const ExpressionStmt* last);
+    const Type* checkOptionalOr(const KeywordSend* send, const Type* receiver);
+    struct BlockMetaQuery {
+        const UnarySend* send = nullptr;
+        const Node* value = nullptr;
+        ConstValue* answer = nullptr;
+        const BlockInfo* block = nullptr;
+    };
+    std::vector<BlockMetaQuery> blockMetaQueries_;
+    // Every expression that is a send's receiver: `async` in front of one would cover
+    // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
+    std::unordered_set<const Node*> receivers_;
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
@@ -550,26 +713,32 @@ private:
     // Override families and protocol implementations share a calling convention (slotFailureType).
     void resolveFailureSlots();
     void checkFail(const FailStmt* statement);
+    // Gives a bare `fail;` its value, the caught error; false when it has none to pass on.
+    bool passOnCaught(const FailStmt* statement);
+    void checkDefer(const DeferStmt* statement);
+    void checkDeferBody(const DeferStmt* statement, const Type* errorType);
+    // `defer ifFailed { [e] … }` is checked once its message's failure types are known
+    // (after the body, or the section for one there), in the scopes it was written in.
+    struct PendingDefer {
+        const DeferStmt* defer;
+        std::vector<std::unordered_map<std::string, LocalInfo*>> scopes;
+        std::vector<const void*> owners;
+        FunctionContext context;
+        std::vector<OverflowMode> overflow;
+        int unsafeDepth;
+    };
+    std::vector<PendingDefer> pendingDefers_;
+    void resolvePendingDefers(const MessageInfo* message, bool inSection);
     // After a send of `target` is recorded: its failure goes to the enclosing
-    // `ifFailed:` (when `send` is the one being handled), the error section, or is an error.
+    // `ifFailed { }` (when `send` is the one being handled), the error section, or is an error.
     // An @[async] send doesn't fail: its Task carries the failure, to `wait`. Answers the send's type.
     const Type* noteFailingSend(const Node* send, const MessageInfo* target, const Type* result);
     // The same for a send that fails with `failure` without a target message (File's).
     void noteFailure(const Node* send, const std::string& selector, const Type* failure);
-    // Checks `send` with `checkSend` as the failing send that `handler` (an `ifFailed:`
-    // argument) handles; answers the send's result type.
-    const Type* checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
-                                 const std::function<const Type*()>& checkSend);
-    // `x load: p ifFailed: { … }` when the receiver has no `load:ifFailed:`: the send of
-    // `load:` (found by `understands`), handled. Null when it isn't that shape.
-    const Type* checkCombinedIfFailed(const Node* send, const std::string& selector, const std::vector<Node*>& arguments,
-                                      const std::function<bool(const std::string&)>& understands,
-                                      const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend);
+    const Type* checkFailureClause(const ast::KeywordSend* clause);
     void checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result);
     // `LargeInteger quad: 5`: a @[union] is created from one of its fields, the rest zero.
     const Type* checkUnionConstructor(const ast::KeywordSend* send, const RecordInfo* record, SourceRange selectorRange);
-    // A declared selector ending in `ifFailed:` takes over sends that handle the shorter one's failure.
-    void warnIfFailedSelector(const ast::MessageDecl* decl);
     // Adds `type` to what something fails with; false (with an error at `site`) on a second type.
     bool mergeFailure(const Type*& accumulated, const ast::Node*& accumulatedSite, const Type* type, const Node* site, const std::string& what);
     // Where a failing message can't be used yet, overrides that fail differently, and
@@ -579,6 +748,8 @@ private:
     // The operand of `x = nil` / `x <> nil` or the receiver of `x ifNil:` …: read with its
     // declared type even where it's narrowed.
     const Node* unnarrowedRead_ = nullptr;
+    // The subject of a `case` over error types, the only use of an error of several types.
+    const Node* errorCaseSubject_ = nullptr;
     const Type* handledFailure_ = nullptr;
     struct RecursiveSend {
         const Node* send;
@@ -599,10 +770,9 @@ private:
     bool checkIoBytes(const Node* argument, const char* selector, bool writable);
     const Type* checkFileKeyword(const KeywordSend* send, const Type* operand, const std::string& selector, const std::vector<Node*>& args);
     // Freestanding programs (design §6.4, analyzerHardware.cpp): `extends Platform`
-    // hooks, their fixed signatures and allocation-free bodies, and the entry export.
+    // hooks (implicitly @[noalloc]), their fixed signatures, and the entry export.
     void declarePlatformHooks(const ExtendsDecl* decl);
     void checkPlatformHookSignature(const MessageInfo* message);
-    void checkPlatformHooks();
     void checkFreestandingEntry(const Unit* unit);
     // Pointer and slice messages (analyzerPointers.cpp); null when the send isn't one.
     const Type* checkPointerUnary(const UnarySend* send, const Type* receiver, const Type* expected);
@@ -617,6 +787,10 @@ private:
     const Node* firstInvokeUse_ = nullptr;
     std::unordered_map<const MessageInfo*, int> checkState_;
     int blockCounter_ = 0;
+    // The blocks of for-do loops being checked (design §5.5, D19).
+    std::unordered_map<const BlockLiteral*, ForDoInfo*> forDoLiterals_;
+    // Set by checkCollectionIterable when the subject has a `do:` the loop can run through.
+    const Type* forDoSubject_ = nullptr;
     AnalyzeOptions options_;
     // The unit whose declarations are being collected: the compiled one, or an
     // imported module (then `unitModule_` is set).

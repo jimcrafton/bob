@@ -154,8 +154,9 @@ public:
     {
         for (const auto& message : model_.messages) {
             // Imported messages keep the summary their interface recorded.
-            if (!message->imported) {
-                message->paramEscapes.assign(message->params.size(), false);
+            if (!message->imported || message->accessorField != nullptr) {
+                // A generated setter stores its argument into the field.
+                message->paramEscapes.assign(message->params.size(), message->accessorField != nullptr);
             }
         }
         bool changed = true;
@@ -202,6 +203,7 @@ private:
         definitions_.clear();
         scope_ = Scope{};
         nextLoop_ = 0;
+        answered_.clear();
         if (message->self != nullptr) {
             declare(message->self);
         }
@@ -310,11 +312,14 @@ private:
         }
     }
 
-    void walkExpression(const Node* node, const Effect& effect)
+    void walkExpression(const Node* node, const Effect& used)
     {
         if (node == nullptr) {
             return;
         }
+        // The receiver of a send that answers it (D16) also goes where the send's value goes.
+        auto answered = answered_.find(node);
+        const Effect effect = answered != answered_.end() && used.kind != Effect::escape ? answered->second : used;
         if (const LocalInfo* local = trackedLocal(node)) {
             apply(local, node, effect);
             return;
@@ -345,15 +350,66 @@ private:
                 walkExpression(part, noEffect());
             }
             return;
-        case NodeKind::arrayLiteral:
+        case NodeKind::arrayLiteral: {
+            const SendInfo* send = model_.sendOf(node);
+            bool tuple = send != nullptr && send->kind == SendKind::tupleLiteral;
             for (const Node* element : static_cast<const ArrayLiteral*>(node)->elements) {
-                walkExpression(element, escapeEffect("stored in a container"));
+                walkExpression(element, escapeEffect(tuple ? "stored in a tuple" : "stored in a container"));
+            }
+            return;
+        }
+        case NodeKind::tupleLiteral:
+            for (const Node* element : static_cast<const TupleLiteral*>(node)->elements) {
+                walkExpression(element, escapeEffect("stored in a tuple"));
             }
             return;
         case NodeKind::blockLiteral:
             addBlockSite(static_cast<const BlockLiteral*>(node), effect);
             walkBlockFunction(static_cast<const BlockLiteral*>(node));
             return;
+        case NodeKind::caseExpr: {
+            auto cases = static_cast<const CaseExpr*>(node)->cases;
+            auto arm = [&](const Node* value) {
+                if (value->kind == NodeKind::failStmt) {
+                    walkStatement(value);
+                }
+                else {
+                    walkExpression(value, effect);
+                }
+            };
+            walkExpression(cases->subject, noEffect());
+            for (const Node* entryNode : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(entryNode);
+                auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
+                if (body == nullptr || body->statements.empty()) {
+                    continue;
+                }
+                if (const BlockInfo* info = model_.blockOf(body)) {
+                    for (const LocalInfo* param : info->params) {
+                        declare(param);
+                    }
+                }
+                arm(body->statements.front());
+            }
+            if (cases->elseBody != nullptr) {
+                arm(cases->elseBody);
+            }
+            return;
+        }
+        case NodeKind::ifExpr: {
+            // Each arm's value goes where the expression's goes; a `fail` arm leaves.
+            auto expression = static_cast<const IfExpr*>(node);
+            walkExpression(expression->condition, noEffect());
+            for (const Node* arm : {expression->thenValue, expression->elseValue}) {
+                if (arm->kind == NodeKind::failStmt) {
+                    walkStatement(arm);
+                }
+                else {
+                    walkExpression(arm, effect);
+                }
+            }
+            return;
+        }
         case NodeKind::unarySend:
         case NodeKind::binarySend:
         case NodeKind::keywordSend:
@@ -392,6 +448,8 @@ private:
     void walkBlockFunction(const BlockLiteral* literal)
     {
         Scope saved = scope_;
+        std::vector<Effect> savedReturns = std::move(inlinedReturns_);
+        inlinedReturns_.clear();
         const BlockInfo* info = model_.blockOf(literal);
         scope_ = Scope{info, {}};
         if (info != nullptr) {
@@ -401,6 +459,7 @@ private:
         }
         walkBody(literal->statements, escapeEffect("returned from a block"));
         scope_ = saved;
+        inlinedReturns_ = std::move(savedReturns);
     }
 
     // Statements of an inlined block; the last expression's value (if the send
@@ -418,7 +477,9 @@ private:
         }
     }
 
-    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop)
+    // `asBlock`: a block literal (D4, a function: its `return` gives the value); otherwise a
+    // statement body or the `ifFailed { }` clause, whose last expression is the value.
+    void walkInlined(const Node* argument, const Effect& valueEffect, bool isLoop, bool asBlock = true)
     {
         auto literal = nodeCast<BlockLiteral>(argument);
         if (literal == nullptr) {
@@ -433,7 +494,16 @@ private:
                 declare(param);
             }
         }
-        walkBody(literal->statements, valueEffect);
+        if (asBlock) {
+            inlinedReturns_.push_back(valueEffect);
+            for (const Node* statement : literal->statements) {
+                walkStatement(statement);
+            }
+            inlinedReturns_.pop_back();
+        }
+        else {
+            walkBody(literal->statements, valueEffect);
+        }
         if (isLoop) {
             scope_.loops.pop_back();
         }
@@ -479,14 +549,18 @@ private:
             arguments.assign(keyword->arguments.begin(), keyword->arguments.end());
         }
         const SendInfo* send = model_.sendOf(node);
-        // `ifFailed: { [e] … }` runs inlined where the send is; in `load: p ifFailed: { … }`
-        // the block isn't an argument of `load:`.
+        if (send != nullptr && send->answers != nullptr && effect.kind != Effect::none && carriesEscape(send->answers)) {
+            if (receiver->kind == NodeKind::superExpr && message_->self != nullptr) {
+                apply(message_->self, receiver, effect);
+            }
+            else {
+                answered_[receiver] = effect;
+            }
+        }
+        // `ifFailed { [e] … }` runs inlined where the send it handles is.
         const Failure* failure = model_.failureOf(node);
         if (failure != nullptr && failure->handler != nullptr) {
-            if (!arguments.empty() && arguments.back() == failure->handler) {
-                arguments.pop_back();
-            }
-            walkInlined(failure->handler, effect, false);
+            walkInlined(failure->handler, effect, false, false);
         }
         if (send != nullptr && send->kind == SendKind::failureHandler) {
             walkExpression(receiver, effect);
@@ -499,12 +573,26 @@ private:
             }
             return;
         }
+        if (send->kind == SendKind::blockInvoke || send->kind == SendKind::cFunctionInvoke) {
+            arguments.assign(send->arguments.begin(), send->arguments.end());
+        }
         auto walkArguments = [&](const Effect& each) {
             for (const Node* argument : arguments) {
                 walkExpression(argument, each);
             }
         };
         switch (send->kind) {
+        case SendKind::blockContext: {
+            // Each entry is set like a declaration; the block itself goes where the send's value goes.
+            const BlockContextInfo& context = model_.blockContexts.at(node->id);
+            for (size_t i = 0; i < context.locals.size(); ++i) {
+                declare(context.locals[i]);
+                walkExpression(context.initializers[i], valueEffect(context.locals[i]));
+                define(context.locals[i], node, context.initializers[i], false);
+            }
+            walkExpression(receiver, effect);
+            return;
+        }
         case SendKind::constantValue:
         case SendKind::metaInfo:
         case SendKind::metaFields:
@@ -594,6 +682,12 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::optionalOr: {
+            Effect valueEffect = carriesEscape(send->resultType) ? effect : noEffect();
+            walkExpression(receiver, valueEffect);
+            walkArguments(valueEffect);
+            return;
+        }
         case SendKind::constructObject:
             walkArguments(escapeEffect("stored into a field of a new object"));
             return;
@@ -823,16 +917,23 @@ private:
         case NodeKind::expressionStmt:
             walkExpression(static_cast<const ExpressionStmt*>(statement)->expression, noEffect());
             return;
+        case NodeKind::destructuring:
+            // The pattern's names are untracked aliases, so what goes into the tuple lives on the heap.
+            walkExpression(static_cast<const Destructuring*>(statement)->value, escapeEffect("taken apart by a pattern"));
+            return;
         case NodeKind::returnStmt:
             for (const Node* value : static_cast<const ReturnStmt*>(statement)->values) {
-                walkExpression(value, escapeEffect("returned"));
+                walkExpression(value, inlinedReturns_.empty() ? escapeEffect("returned") : inlinedReturns_.back());
             }
             return;
         case NodeKind::failStmt:
-            walkExpression(static_cast<const FailStmt*>(statement)->value, escapeEffect("failed with"));
+            walkExpression(static_cast<const FailStmt*>(statement)->error(), escapeEffect("failed with"));
             return;
         case NodeKind::errorSection:
-            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false);
+            walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false, false);
+            return;
+        case NodeKind::deferStmt:
+            walkInlined(static_cast<const DeferStmt*>(statement)->block, noEffect(), false, false);
             return;
         case NodeKind::contractSection:
             // Its last expression is a statement, never a value; a guard's block is an errorSection inside.
@@ -871,6 +972,16 @@ private:
             return;
         case NodeKind::forStmt: {
             auto loop = static_cast<const ForStmt*>(statement);
+            if (auto forDo = model_.forDoLoops.find(loop->id); forDo != model_.forDoLoops.end()) {
+                // Run as `subject do: { [x] body }` (D19): the subject holds the iterable.
+                declare(forDo->second->subject);
+                declare(forDo->second->state);
+                declare(forDo->second->result);
+                walkExpression(loop->iterable, valueEffect(forDo->second->subject));
+                define(forDo->second->subject, loop, loop->iterable, false);
+                walkExpression(forDo->second->send, noEffect());
+                return;
+            }
             walkExpression(loop->iterable, noEffect());
             scope_.loops.push_back(++nextLoop_);
             if (const LocalInfo* local = model_.localOf(loop)) {
@@ -885,7 +996,7 @@ private:
             walkExpression(caseStmt->subject, noEffect());
             for (const Node* node : caseStmt->entries) {
                 if (auto entry = nodeCast<CaseEntry>(node)) {
-                    walkInlined(entry->body, noEffect(), false);
+                    walkInlined(entry->body, noEffect(), false, false);
                 }
             }
             if (caseStmt->elseBody != nullptr) {
@@ -1013,6 +1124,11 @@ private:
                     where = site.statement;
                     why = "it's assigned to '" + other->name + "', which outlives " +
                           (site.scope.loops.empty() ? std::string("the frame") : std::string("one pass of the loop"));
+                }
+                else if (!model_.scopeWithin(other->scope, site.local->scope)) {
+                    // A stack object is destroyed at the end of its variable's scope.
+                    where = site.statement;
+                    why = "it's assigned to '" + other->name + "', which outlives the statements that declare '" + site.local->name + "'";
                 }
             }
             uint64_t size = 16;
@@ -1142,6 +1258,9 @@ private:
     void findBoxedLocals()
     {
         for (const auto& block : model_.blockInfos) {
+            if (!block->inlined && model_.stackBlocks.count(block.get()) != 0) {
+                model_.stackCapturedLocals.insert(block->captures.begin(), block->captures.end());
+            }
             // A started block copies its captures, so they need no shared box.
             if (block->inlined || model_.stackBlocks.count(block.get()) != 0 || model_.startedBlocks.count(block.get()) != 0) {
                 continue;
@@ -1167,6 +1286,10 @@ private:
     std::map<const LocalInfo*, std::vector<Definition>> definitions_;
     Scope scope_;
     int nextLoop_ = 0;
+    // Receivers whose send answers them, and what happens to that value.
+    std::map<const Node*, Effect> answered_;
+    // D4: what each enclosing inlined block's value goes to, which its `return` gives.
+    std::vector<Effect> inlinedReturns_;
 };
 
 }

@@ -5,7 +5,7 @@ lib pluginApi, 0.1.0
     interface {
         @[protocol] class Plugin {
             msg name -> string;
-            msg run: n:int64 -> int64;
+            msg run: (n: int64) -> int64;
         }
     }
 }

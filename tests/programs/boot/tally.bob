@@ -5,7 +5,7 @@ lib tally, 0.1.0
     interface {
         class Tally {
             public { total: int64 := 0; }
-            msg add: n:int64 -> int64 {
+            msg add: (n: int64) -> int64 {
                 total := total + n;
                 return total;
             }

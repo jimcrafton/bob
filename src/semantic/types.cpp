@@ -96,7 +96,7 @@ const Type* TypeTable::optionalOf(const Type* inner)
     if (it != optionals_.end()) {
         return it->second;
     }
-    std::string name = inner->name.find(' ') != std::string::npos ? "[" + inner->name + "]?" : inner->name + "?";
+    std::string name = inner->name.find(' ') != std::string::npos && !isTuple(inner) ? "[" + inner->name + "]?" : inner->name + "?";
     Type* type = own({TypeKind::optional, name});
     type->inner = inner;
     type->classInfo = inner->classInfo;
@@ -158,7 +158,7 @@ namespace {
 
 std::string elementName(const Type* type)
 {
-    return type->name.find(' ') != std::string::npos ? "[" + type->name + "]" : type->name;
+    return type->name.find(' ') != std::string::npos && !isTuple(type) ? "[" + type->name + "]" : type->name;
 }
 
 }
@@ -176,11 +176,15 @@ const Type* TypeTable::blockShape(const Type* type)
         parts.push_back(blockShape(param));
     }
     parts.push_back(blockShape(type->result));
-    auto it = blockShapes_.find(parts);
+    if (type->noalloc) {
+        parts.push_back(nullptr);
+    }
+    auto key = std::make_pair(std::move(parts), type->labels);
+    auto it = blockShapes_.find(key);
     if (it != blockShapes_.end()) {
         return it->second;
     }
-    blockShapes_[parts] = type;
+    blockShapes_[key] = type;
     return type;
 }
 
@@ -377,14 +381,34 @@ Type* TypeTable::pendingContainer(TypeKind kind)
     return own(std::move(type));
 }
 
-const Type* TypeTable::block(std::vector<const Type*> params, const Type* result)
+const Type* TypeTable::block(std::vector<const Type*> params, const Type* result, bool noalloc, std::vector<std::string> labels)
 {
     Type type{TypeKind::block, ""};
     type.params = std::move(params);
     type.result = result;
     type.arityKnown = true;
+    type.noalloc = noalloc;
+    type.labels = std::move(labels);
     type.name = blockTypeName(&type);
     return own(std::move(type));
+}
+
+const Type* TypeTable::noallocBlock(const Type* type)
+{
+    type = canonical(type);
+    if (type->noalloc) {
+        return type;
+    }
+    return block(type->params, type->result, true, type->labels);
+}
+
+const Type* TypeTable::labelledBlock(const Type* type, const std::vector<std::string>& labels)
+{
+    type = canonical(type);
+    if (type->labels == labels) {
+        return type;
+    }
+    return block(type->params, type->result, type->noalloc, labels);
 }
 
 Type* TypeTable::pendingBlock()
@@ -421,6 +445,64 @@ Type* TypeTable::addRecord(RecordInfo* record)
     Type* type = own({TypeKind::record, record->name});
     type->record = record;
     return type;
+}
+
+TypeTable::~TypeTable() = default;
+
+const Type* TypeTable::tupleOf(const std::vector<TupleElement>& elements)
+{
+    std::vector<std::pair<std::string, const Type*>> key;
+    for (const TupleElement& element : elements) {
+        key.emplace_back(element.label, canonical(element.type));
+    }
+    auto it = tuples_.find(key);
+    if (it != tuples_.end()) {
+        return it->second;
+    }
+    auto record = std::make_unique<RecordInfo>();
+    record->isTuple = true;
+    record->labelled = !elements.empty() && !elements.front().label.empty();
+    record->resolved = true;
+    std::string name = "[";
+    for (size_t i = 0; i < key.size(); ++i) {
+        FieldInfo field;
+        field.name = key[i].first.empty() ? std::to_string(i) : key[i].first;
+        field.type = key[i].second;
+        field.index = static_cast<uint32_t>(i);
+        record->fields.push_back(field);
+        name += (i == 0 ? "" : ", ") + (key[i].first.empty() ? "" : key[i].first + ": ") + key[i].second->name;
+    }
+    record->name = name + "]";
+    Type* type = addRecord(record.get());
+    record->type = type;
+    tupleRecords_.push_back(std::move(record));
+    tuples_[key] = type;
+    return type;
+}
+
+const Type* TypeTable::unlabelled(const Type* tuple)
+{
+    std::vector<TupleElement> elements = tupleElements(tuple);
+    for (TupleElement& element : elements) {
+        element.label.clear();
+    }
+    return tupleOf(elements);
+}
+
+bool isTuple(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::record && type->record->isTuple;
+}
+
+std::vector<TupleElement> tupleElements(const Type* tuple)
+{
+    std::vector<TupleElement> elements;
+    const RecordInfo* record = canonical(tuple)->record;
+    for (const FieldInfo& field : record->fields) {
+        elements.push_back({record->labelled ? field.name : std::string(), field.type});
+    }
+    return elements;
 }
 
 const Type* TypeTable::metaOf(const Type* instance)
@@ -577,6 +659,14 @@ bool needsCleanup(const Type* type)
     if (type != nullptr && type->kind == TypeKind::fixedArray) {
         return needsCleanup(type->inner);
     }
+    if (isTuple(type)) {
+        for (const FieldInfo& field : type->record->fields) {
+            if (needsCleanup(field.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
     return managedPayload(type) != nullptr;
 }
 
@@ -589,6 +679,74 @@ const EnumMemberInfo* managedPayload(const Type* type)
     for (const EnumMemberInfo& member : type->enumInfo->members) {
         if (member.payload != nullptr && needsCleanup(member.payload)) {
             return &member;
+        }
+    }
+    return nullptr;
+}
+
+bool payloadComparable(const Type* type)
+{
+    type = decay(canonical(type));
+    if (isOptional(type)) {
+        return payloadComparable(type->inner);
+    }
+    if (isPayloadEnum(type)) {
+        return uncomparablePayload(type) == nullptr;
+    }
+    if (isTuple(type)) {
+        return uncomparableElement(type) == nullptr;
+    }
+    return isNumeric(type) || isEnum(type) || isBitSet(type) || isString(type) || type->kind == TypeKind::boolType ||
+           type->kind == TypeKind::character || isReference(type) || isNonNullWord(type) || isOpaque(type);
+}
+
+const EnumMemberInfo* uncomparablePayload(const Type* type)
+{
+    for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+        if (member.payload != nullptr && !payloadComparable(member.payload)) {
+            return &member;
+        }
+    }
+    return nullptr;
+}
+
+bool isPrintable(const Type* type)
+{
+    type = decay(canonical(type));
+    if (isPayloadEnum(type)) {
+        return unprintablePayload(type) == nullptr;
+    }
+    if (isTuple(type)) {
+        return unprintableElement(type) == nullptr;
+    }
+    return isNumeric(type) || isEnum(type) || isString(type) || type->kind == TypeKind::boolType || type->kind == TypeKind::character;
+}
+
+const EnumMemberInfo* unprintablePayload(const Type* type)
+{
+    for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+        if (member.payload != nullptr && !isPrintable(member.payload)) {
+            return &member;
+        }
+    }
+    return nullptr;
+}
+
+const FieldInfo* uncomparableElement(const Type* tuple)
+{
+    for (const FieldInfo& field : canonical(tuple)->record->fields) {
+        if (!payloadComparable(field.type)) {
+            return &field;
+        }
+    }
+    return nullptr;
+}
+
+const FieldInfo* unprintableElement(const Type* tuple)
+{
+    for (const FieldInfo& field : canonical(tuple)->record->fields) {
+        if (!isPrintable(field.type)) {
+            return &field;
         }
     }
     return nullptr;
@@ -614,6 +772,13 @@ bool hasZeroValue(const Type* type)
         return false;
     case TypeKind::fixedArray:
         return hasZeroValue(type->inner);
+    case TypeKind::record:
+        for (const FieldInfo& field : type->record->fields) {
+            if (!hasZeroValue(field.type)) {
+                return false;
+            }
+        }
+        return true;
     case TypeKind::payloadEnum: {
         const EnumMemberInfo& first = type->enumInfo->members.front();
         return first.payload == nullptr || hasZeroValue(first.payload);
@@ -691,6 +856,7 @@ bool isCType(const Type* type)
     case TypeKind::ioPort:
         return true;
     case TypeKind::record:
+        return !type->record->isTuple && isPointee(type);
     case TypeKind::payloadEnum:
         return isPointee(type);
     case TypeKind::optional:
@@ -753,13 +919,14 @@ bool isPointee(const Type* type)
     case TypeKind::character:
     case TypeKind::enumType:
     case TypeKind::subrange:
-    case TypeKind::record:
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::opaque:
     case TypeKind::ioPort:
     case TypeKind::vector:
         return true;
+    case TypeKind::record:
+        return !type->record->isTuple;
     case TypeKind::fixedArray:
         return isPointee(type->inner);
     case TypeKind::optional:
@@ -842,9 +1009,10 @@ std::string blockTypeName(const Type* type)
     if (type->pending && !type->arityKnown && type->result == nullptr) {
         return "block";
     }
-    std::string name = "{";
+    std::string name = type->noalloc ? "@[noalloc] {" : "{";
     for (size_t i = 0; i < type->params.size(); ++i) {
-        name += (i == 0 ? " " : ", ") + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
+        std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
+        name += (i == 0 ? " " : ", ") + label + (type->params[i] != nullptr ? type->params[i]->name : std::string("?"));
     }
     if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
         name += " -> " + type->result->name;
@@ -863,10 +1031,24 @@ bool canWiden(const Type* from, const Type* to)
         return false;
     }
     if (isBlock(from) && isBlock(to)) {
-        return sameBlockShape(from, to);
+        // Labels follow D1: a labelled block converts to the unlabelled shape, never back.
+        bool labelsFit = to->labels.empty() || from->labels == to->labels;
+        return sameBlockShape(from, to) && (from->noalloc || !to->noalloc) && labelsFit;
     }
     if (from->kind == TypeKind::nilType) {
         return isOptional(to);
+    }
+    // A named tuple converts to the unnamed one with the same elements (D1), never back.
+    if (isTuple(from) && isTuple(to)) {
+        if (!from->record->labelled || to->record->labelled || from->record->fields.size() != to->record->fields.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < from->record->fields.size(); ++i) {
+            if (canonical(from->record->fields[i].type) != canonical(to->record->fields[i].type)) {
+                return false;
+            }
+        }
+        return true;
     }
     if (isClass(from) && isClass(to)) {
         return from->classInfo->isKindOf(to->classInfo);

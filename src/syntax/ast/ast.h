@@ -32,6 +32,7 @@ enum class NodeKind : uint8_t {
     assignment,
     returnStmt,
     failStmt,
+    deferStmt,
     errorSection,
     contractSection,
     expressionStmt,
@@ -55,6 +56,9 @@ enum class NodeKind : uint8_t {
     identifier,
     fieldAccess,
     arrayLiteral,
+    tupleLiteral,
+    destructuring,
+    patternElement,
     blockLiteral,
     blockParam,
     unarySend,
@@ -62,6 +66,8 @@ enum class NodeKind : uint8_t {
     keywordSend,
     caseEntry,
     attributedExpr,
+    ifExpr,
+    caseExpr,
     typeName,
     optionalType,
     tupleType,
@@ -85,6 +91,8 @@ struct Node {
     SourceRange range;
     Node* parent = nullptr;
     std::vector<Attribute*> attributes;
+    // Written in its own parentheses: `(a + b)`.
+    bool parenthesized = false;
 };
 
 template <NodeKind K>
@@ -109,6 +117,8 @@ enum class MessageKind : uint8_t {
     unary,
     binary,
     keyword,
+    // `msg count := n:T`: selector `count:=`, one parameter, no result.
+    setter,
 };
 
 struct Attribute : NodeOf<NodeKind::attribute> {
@@ -231,6 +241,7 @@ struct MessageDecl : NodeOf<NodeKind::messageDecl> {
     std::vector<Node*> params;
     Node* returnType = nullptr;
     Node* body = nullptr;
+    bool unsafe = false;
 };
 
 struct VariableDecl : NodeOf<NodeKind::variableDecl> {
@@ -249,9 +260,21 @@ struct ReturnStmt : NodeOf<NodeKind::returnStmt> {
     std::vector<Node*> values;
 };
 
-// `fail value;` (design §5.6 item 4).
+// `fail value;` (design §5.6 item 4), or a bare `fail;` in an error section, which passes
+// on the failure being handled (P20-03): `value` is null, and the analyzer sets `lowered`
+// to a read of the caught error, whose node lives in the semantic model.
 struct FailStmt : NodeOf<NodeKind::failStmt> {
     Node* value = nullptr;
+    Node* lowered = nullptr;
+
+    const Node* error() const { return value != nullptr ? value : lowered; }
+};
+
+// `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6): `block` is a
+// BlockLiteral, with at most one parameter (the error) when `onFailure`.
+struct DeferStmt : NodeOf<NodeKind::deferStmt> {
+    bool onFailure = false;
+    Node* block = nullptr;
 };
 
 // `error { [e] … }` among a message body's top-level statements; `block` is a
@@ -274,6 +297,7 @@ struct ExpressionStmt : NodeOf<NodeKind::expressionStmt> {
 
 struct StatementGroup : NodeOf<NodeKind::statementGroup> {
     std::vector<Node*> statements;
+    bool unsafe = false;
 };
 
 // `elseBody` is a StatementGroup, another IfStmt (`else if`), or null.
@@ -281,6 +305,14 @@ struct IfStmt : NodeOf<NodeKind::ifStmt> {
     Node* condition = nullptr;
     Node* thenBody = nullptr;
     Node* elseBody = nullptr;
+};
+
+// `if c { a } else { b }` where a value is expected (D17). Each arm is one expression, or a
+// FailStmt (it leaves); `elseValue` is the else arm's, or another IfExpr (`else if`).
+struct IfExpr : NodeOf<NodeKind::ifExpr> {
+    Node* condition = nullptr;
+    Node* thenValue = nullptr;
+    Node* elseValue = nullptr;
 };
 
 struct WhileStmt : NodeOf<NodeKind::whileStmt> {
@@ -292,8 +324,13 @@ struct ForStmt : NodeOf<NodeKind::forStmt> {
     std::string variable;
     SourceRange variableRange;
     Node* variableType = nullptr;
+    // `for [k, v] in …`: PatternElements, and `variable` is empty.
+    std::vector<Node*> pattern;
     Node* iterable = nullptr;
     Node* body = nullptr;
+    // Set by the analyzer for `for x in obj` over a class's `do:` (design §5.5, D19): the
+    // send `obj do: { [x] body }` the loop runs as. Its nodes live in the semantic model.
+    Node* lowered = nullptr;
 };
 
 struct LoopStmt : NodeOf<NodeKind::loopStmt> {
@@ -360,6 +397,28 @@ struct ArrayLiteral : NodeOf<NodeKind::arrayLiteral> {
     std::vector<Node*> elements;
 };
 
+// `[count: 3, name: "x"]`: a named tuple (design §3.6, D1). An unnamed `[a, b]` is an
+// ArrayLiteral that the analyzer makes a tuple where one is expected.
+struct TupleLiteral : NodeOf<NodeKind::tupleLiteral> {
+    std::vector<Node*> elements;
+    std::vector<std::string> labels;
+    std::vector<SourceRange> labelRanges;
+};
+
+// One name in a destructuring pattern: `x`, `count: n`, `_` (skips).
+struct PatternElement : NodeOf<NodeKind::patternElement> {
+    std::string label;
+    SourceRange labelRange;
+    std::string name;
+    SourceRange nameRange;
+};
+
+// `[x, y] := value;` (elements are PatternElements).
+struct Destructuring : NodeOf<NodeKind::destructuring> {
+    std::vector<Node*> elements;
+    Node* value = nullptr;
+};
+
 struct BlockParam : NodeOf<NodeKind::blockParam> {
     std::string name;
     Node* type = nullptr;
@@ -383,11 +442,16 @@ struct BinarySend : NodeOf<NodeKind::binarySend> {
     Node* argument = nullptr;
 };
 
+// A setter send `p count := v` is a KeywordSend with selector `count:=`; its one
+// part range covers `count :=`.
+// With failureHandler, `send ifFailed { [e] … }` (design §5.6 item 4): not a message;
+// the receiver is the failing send, the one argument the handler, the selector "ifFailed".
 struct KeywordSend : NodeOf<NodeKind::keywordSend> {
     Node* receiver = nullptr;
     std::string selector;
     std::vector<SourceRange> partRanges;
     std::vector<Node*> arguments;
+    bool failureHandler = false;
 };
 
 // The body is a BlockLiteral; entries don't bind values, so it has no parameters.
@@ -396,14 +460,26 @@ struct CaseEntry : NodeOf<NodeKind::caseEntry> {
     Node* body = nullptr;
 };
 
+// As a statement the else is a StatementGroup. Inside a CaseExpr each entry's body holds
+// one statement, the arm's value (an expression, or a FailStmt), and the else is that value.
 struct CaseStmt : NodeOf<NodeKind::caseStmt> {
     Node* subject = nullptr;
     std::vector<Node*> entries;
     Node* elseBody = nullptr;
 };
 
+// `case s of { … } else { … }` where a value is expected (D17): the labels, bindings and
+// arms as a CaseStmt (above), so a case expression is checked and compiled as one.
+struct CaseExpr : NodeOf<NodeKind::caseExpr> {
+    CaseStmt* cases = nullptr;
+};
+
+// `@[overflow: wrap] (e)`, `unsafe (e)` or both: `@[overflow: wrap] unsafe (e)`.
+// With async, `async send` (no attributes, no parentheses; design §10.4 decision 2).
 struct AttributedExpr : NodeOf<NodeKind::attributedExpr> {
     Node* expression = nullptr;
+    bool unsafe = false;
+    bool async = false;
 };
 
 struct TypeName : NodeOf<NodeKind::typeName> {
@@ -437,6 +513,9 @@ struct TypeMessage : NodeOf<NodeKind::typeMessage> {
 // `cFunction { … }` is the same shape as a plain C function pointer.
 struct BlockType : NodeOf<NodeKind::blockType> {
     std::vector<Node*> params;
+    // `{ width: int32, height: int32 -> int32 }` (D18): one label per parameter, or none.
+    std::vector<std::string> labels;
+    std::vector<SourceRange> labelRanges;
     Node* result = nullptr;
     bool cFunction = false;
 };
@@ -464,6 +543,7 @@ public:
 
     Node* byId(NodeId id) const;
     size_t size() const { return nodes_.size(); }
+    NodeId firstId() const { return firstId_; }
 
 private:
     NodeId firstId_ = 1;

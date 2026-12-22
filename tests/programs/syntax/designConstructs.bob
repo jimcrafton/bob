@@ -15,7 +15,7 @@ import core.collections, 2.0.0;
     }
 
     @[protocol] class Printable {
-        msg printOn: s:Stream;
+        msg printOn: (s: Stream);
     }
 
     class Man {
@@ -31,11 +31,11 @@ import core.collections, 2.0.0;
             @[volatile] status: uint32;
         }
 
-        msg toString: t:int32 isFat:bool -> string {
+        msg toString: (t: int32) isFat: (bool) -> string {
             return "my name is " + name;
         }
 
-        msg at: i:int64 put: value:int32 -> int32 {
+        msg at: (i: int64) put: (value: int32) -> int32 {
             return value;
         }
 
@@ -47,19 +47,19 @@ import core.collections, 2.0.0;
             return 1, "one";
         }
 
-        msg sum: nums:[array of: int32] -> int64 {
+        msg sum: (nums: array of: int32) -> int64 {
             total := 0;
             nums do: { [n] total := total + n; };
             return total;
         }
 
-        @[static] msg named: n:string -> Bob {
+        @[static] msg named: (n: string) -> Bob {
             b: Bob;
             b.name := n;
             return b;
         }
 
-        msg printOn: s:Stream {
+        msg printOn: (s: Stream) {
             s print: name;
         }
 
@@ -87,7 +87,7 @@ import core.collections, 2.0.0;
     }
 
     extends Point {
-        msg + other:Point -> Point {
+        msg + (other: Point) -> Point {
             return Point x: x + other.x y: y + other.y;
         }
     }
@@ -117,7 +117,7 @@ import core.collections, 2.0.0;
 
     namespace kernel.mm {
         @[overflow: wrap] class PageTable {
-            msg map: v:VirtAddr to: p:PhysAddr;
+            msg map: (v: VirtAddr) to: (p: PhysAddr);
         }
     }
 
@@ -134,7 +134,7 @@ import core.collections, 2.0.0;
             p: pointer to: uint32;
         }
 
-        msg run: c:Color v:Value -> int32 {
+        msg run: (c: Color) v: (Value) -> int32 {
             # 3.3 declarations
             x: int32;
             y: int32 := 4;
@@ -194,10 +194,10 @@ import core.collections, 2.0.0;
             }
 
             # blocks as values and block messages
-            mx := (a > b) ifTrue: { a } ifFalse: { b };
+            mx := if a > b { a } else { b };
             1 to: 10 do: { [i] z := z + i; };
             items do: { [each] io out println: each; };
-            sq := { [i: int32] i * i };
+            sq := { [i: int32] return i * i; };
 
             # 4.1 overflow attributes
             hh := @[overflow: wrap] (a * 31 + b);

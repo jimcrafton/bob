@@ -1,0 +1,41 @@
+# expect-exit: 0
+# `case` as an expression (design §3.5, D17): the statement's labels, ranges, payload
+# bindings and coverage rule, with one expression per entry.
+program caseExpressions, 0.1.0
+{
+    enum Color { red; green; blue; }
+    enum Token { number: int64; word: string; open; }
+
+    # Every member covered: no else needed.
+    msg name: (c: Color) -> string {
+        return case c of { Color red: { "red" }  Color green: { "green" }  Color blue: { "blue" } };
+    }
+
+    msg show: (t: Token) -> string {
+        return case t of {
+            Token number: { [n] "\(n)" }
+            Token word: { [w] w + "!" }
+        } else { "(" };
+    }
+
+    msg size: (n: int32) -> int32 {
+        return case n of { 0: { 0 }  (1 to: 9): { 1 } } else { fail "too big" };
+    }
+
+    msg main -> int32 {
+        check that: (self name: Color green) = "green";
+        check that: (self show: (Token number: 42)) = "42";
+        check that: (self show: (Token word: "hi")) = "hi!";
+        check that: (self show: Token open) = "(";
+        check that: (self size: 0 ifFailed { [e] -1 }) = 0;
+        check that: (self size: 5 ifFailed { [e] -1 }) = 1;
+        check that: (self size: 50 ifFailed { [e] -1 }) = -1;
+
+        k := 3;
+        total := 100 + (case k of { 3: { 1 } } else { 2 });
+        check that: total = 101;
+        letter := case k of { 1, 2: { 'a' }  3: { 'b' } } else { 'z' };
+        check that: letter = 'b';
+        return 0;
+    }
+}

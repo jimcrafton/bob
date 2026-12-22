@@ -30,26 +30,26 @@ program extends, 0.1.0
     # A record: fields by name; self is a copy, so a message answers a new value.
     extends Size {
         msg area -> int32 { return w * h; }
-        msg scaledBy: k:int32 -> Size { return Size w: w * k h: h * k; }
+        msg scaledBy: (k: int32) -> Size { return Size w: w * k h: h * k; }
         msg isSquare -> bool { return w = h; }
-        @[static] msg square: side:int32 -> Size { return Size w: side h: side; }
+        @[static] msg square: (side: int32) -> Size { return Size w: side h: side; }
     }
 
     # Built-in value types.
     extends string {
         msg shout -> string { return self + "!"; }
-        msg repeated: n:int32 -> string {
+        msg repeated: (n: int32) -> string {
             out := "";
             n timesRepeat: { out := out + self; };
             return out;
         }
-        @[static] msg dashes: n:int32 -> string { return "-" repeated: n; }
+        @[static] msg dashes: (n: int32) -> string { return "-" repeated: n; }
     }
 
     extends int32 {
         msg squared -> int32 { return self * self; }
         msg isEven -> bool { return self % 2 = 0; }
-        msg clampLow: low:int32 high: high:int32 -> int32 { return (self max: low) min: high; }
+        msg clampLow: (low: int32) high: (int32) -> int32 { return (self max: low) min: high; }
     }
 
     extends real64 {
@@ -57,7 +57,7 @@ program extends, 0.1.0
     }
 
     extends bool {
-        msg asBit -> int32 { return self ifTrue: { 1 } ifFalse: { 0 }; }
+        msg asBit -> int32 { return if self { 1 } else { 0 }; }
     }
 
     extends char {
@@ -79,45 +79,43 @@ program extends, 0.1.0
 
     extends Meters {
         msg asKilometers -> int64 { return self value / 1000; }
-        msg plus: other:Meters -> Meters { return Meters fromValue: self value + other value; }
+        msg plus: (other: Meters) -> Meters { return Meters fromValue: self value + other value; }
     }
 
-    extends extends {
-        @[static] msg main: args:array -> int32 {
-            p := Point x: 3 y: 4;
-            d: Describable := p;
-            check that: p doubled = 14;
-            check that: d describe = "(3, 4)";
-            check that: Point origin sum = 0;
-            q := Point3 x: 1 y: 2 z: 3;
-            check that: q doubled = 6;
+    msg main: (args: array) -> int32 {
+        p := Point x: 3 y: 4;
+        d: Describable := p;
+        check that: p doubled = 14;
+        check that: d describe = "(3, 4)";
+        check that: Point origin sum = 0;
+        q := Point3 x: 1 y: 2 z: 3;
+        check that: q doubled = 6;
 
-            s := Size w: 3 h: 4;
-            check that: s area = 12;
-            check that: (s scaledBy: 2) area = 48;
-            check that: (Size square: 5) isSquare;
-            check that: s isSquare not;
+        s := Size w: 3 h: 4;
+        check that: s area = 12;
+        check that: (s scaledBy: 2) area = 48;
+        check that: (Size square: 5) isSquare;
+        check that: s isSquare isFalse;
 
-            check that: "hi" shout = "hi!";
-            check that: ("ab" repeated: 3) = "ababab";
-            check that: (string dashes: 4) = "----";
+        check that: "hi" shout = "hi!";
+        check that: ("ab" repeated: 3) = "ababab";
+        check that: (string dashes: 4) = "----";
 
-            n: int32 := 7;
-            check that: n squared = 49;
-            check that: 12 isEven;
-            check that: (n clampLow: 0 high: 5) = 5;
-            check that: 3.0 half = 1.5;
-            check that: (true asBit + false asBit) = 1;
-            check that: '7' isDigit and 'x' isDigit not;
+        n: int32 := 7;
+        check that: n squared = 49;
+        check that: 12 isEven;
+        check that: (n clampLow: 0 high: 5) = 5;
+        check that: 3.0 half = 1.5;
+        check that: (true asBit + false asBit) = 1;
+        check that: '7' isDigit and 'x' isDigit isFalse;
 
-            check that: Suit hearts isRed;
-            check that: Suit spades isRed not;
-            check that: Suit diamonds symbol = "D";
+        check that: Suit hearts isRed;
+        check that: Suit spades isRed isFalse;
+        check that: Suit diamonds symbol = "D";
 
-            run := Meters fromValue: 4200;
-            total := run plus: (Meters fromValue: 800);
-            check that: total asKilometers = 5;
-            return 0;
-        }
+        run := Meters fromValue: 4200;
+        total := run plus: (Meters fromValue: 800);
+        check that: total asKilometers = 5;
+        return 0;
     }
 }

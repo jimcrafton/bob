@@ -1,0 +1,45 @@
+# expect-exit: 0
+# `x ifNil: default` (E3): the unwrapped value, or the default, which runs only when `x` is nil.
+program ifNilDefault, 0.1.0
+{
+    class Counter {
+        public { calls: int32; }
+        msg next -> int32 {
+            calls := calls + 1;
+            return calls * 10;
+        }
+    }
+
+    msg positive: (n: int32) -> int32? {
+        if n > 0 {
+            return n;
+        }
+        return nil;
+    }
+
+    msg main -> int32 {
+        none: int32? := nil;
+        some: int32? := 5;
+        counter: Counter;
+        check that: (none ifNil: counter next) = 10;
+        check that: (some ifNil: counter next) = 5;
+        check that: counter calls = 1;
+
+        text: string? := nil;
+        greeting := text ifNil: "hello " + "world";
+        check that: greeting = "hello world";
+        text := "kept";
+        check that: (text ifNil: "other") = "kept";
+
+        missing: Counter? := nil;
+        picked := missing ifNil: counter;
+        check that: picked calls = 1;
+        missing := Counter calls: 7;
+        check that: (missing ifNil: counter) calls = 7;
+
+        maybe := none ifNil: (self positive: 5);
+        check that: (maybe ifNil: 0) = 5;
+        check that: ((none ifNil: nil) ifNil: -1) = -1;
+        return 0;
+    }
+}

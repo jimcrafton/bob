@@ -1,79 +1,77 @@
 # expect-exit: 0
 program blocks, 0.1.0
 {
-    extends blocks {
-        # f is a bare 'block': inferred as '{ int32 [int32] }' from the body
-        @[static] msg apply: f:block to: x:int32 -> int32 {
-            return f value: x;
-        }
+    # f is a bare 'block': inferred as '{ int32 [int32] }' from the body
+    msg apply: (f: block) to: (x: int32) -> int32 {
+        return f run: x;
+    }
 
-        # inferred as '{ int32 }' (the result is never used)
-        @[static] msg upTo: n:int32 each: f:block {
-            for i in 1 to: n {
-                f value: i;
-            }
+    # inferred as '{ int32 }' (the result is never used)
+    msg upTo: (n: int32) each: (f: block) {
+        for i in 1 to: n {
+            f run: i;
         }
+    }
 
-        # inferred by passing it on to apply:to:
-        @[static] msg twice: f:block on: x:int32 -> int32 {
-            return self apply: f to: (self apply: f to: x);
-        }
+    # inferred by passing it on to apply:to:
+    msg twice: (f: block) on: (x: int32) -> int32 {
+        return self apply: f to: (self apply: f to: x);
+    }
 
-        @[static] msg combine: a:int32 with: b:int32 using: f:{ int32, int32 -> int32 } -> int32 {
-            return f value: a value: b;
-        }
+    msg combine: (a: int32) with: (b: int32) using: (f: { int32, int32 -> int32 }) -> int32 {
+        return f run: [a, b];
+    }
 
-        @[static] msg firstAbove: limit:int32 -> int32 {
-            1 to: 100 do: { [i]
-                (i * i > limit) ifTrue: {
-                    return i;
-                };
+    msg firstAbove: (limit: int32) -> int32 {
+        for i in 1 to: 100 {
+            if i * i > limit {
+                return i;
             };
-            return -1;
-        }
+        };
+        return -1;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            check that: (self apply: { [n] n * 2 } to: 21) = 42;
+    msg main: (args: array) -> int32 {
+        check that: (self apply: { [n] return n * 2; } to: 21) = 42;
 
-            total := 0;
-            self upTo: 4 each: { [k] total := total + k; };
-            check that: total = 10;
+        total := 0;
+        self upTo: 4 each: { [k] total := total + k; };
+        check that: total = 10;
 
-            check that: (self twice: { [n] n + 3 } on: 1) = 7;
-            check that: (self combine: 6 with: 7 using: { [a, b] a * b }) = 42;
+        check that: (self twice: { [n] return n + 3; } on: 1) = 7;
+        check that: (self combine: 6 with: 7 using: { [a, b] return a * b; }) = 42;
 
-            sq := { [i: int32] i * i };
-            check that: (sq value: 9) = 81;
+        sq := { [i: int32] return i * i; };
+        check that: (sq run: 9) = 81;
 
-            counter := 0;
-            bump: block := { counter := counter + 1; };
-            bump value;
-            bump value;
-            check that: counter = 2;
+        counter := 0;
+        bump: block := { counter := counter + 1; };
+        bump run;
+        bump run;
+        check that: counter = 2;
 
-            outer := 5;
-            nested := { [x: int32] ({ [y: int32] y + outer } value: x) * 2 };
-            check that: (nested value: 1) = 12;
+        outer := 5;
+        nested := { [x: int32] return ({ [y: int32] return y + outer; } run: x) * 2; };
+        check that: (nested run: 1) = 12;
 
-            m := (outer > 3) ifTrue: { 100 } ifFalse: { 200 };
-            check that: m = 100;
+        m := if outer > 3 { 100 } else { 200 };
+        check that: m = 100;
 
-            check that: (self firstAbove: 50) = 8;
+        check that: (self firstAbove: 50) = 8;
 
-            reps := 0;
-            3 timesRepeat: { reps := reps + 2; };
-            check that: reps = 6;
+        reps := 0;
+        3 timesRepeat: { reps := reps + 2; };
+        check that: reps = 6;
 
-            hits := 0;
-            1 to: 10 do: { [i]
-                (i > 4) ifTrue: {
-                    break;
-                };
-                hits := hits + 1;
+        hits := 0;
+        for i in 1 to: 10 {
+            if i > 4 {
+                break;
             };
-            check that: hits = 4;
+            hits := hits + 1;
+        };
+        check that: hits = 4;
 
-            return 0;
-        }
+        return 0;
     }
 }

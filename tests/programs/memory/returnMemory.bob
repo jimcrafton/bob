@@ -7,26 +7,24 @@ program returnMemory, 0.1.0
         public { value: int64; label: string; }
     }
 
-    extends returnMemory {
-        @[static] msg build: count:int64 -> int64 {
-            nodes: array of: Node;
-            for i in 1 to: count {
-                nodes add: (Node value: i label: "a label long enough to need its own buffer " + i printString);
-            }
-            total: int64 := 0;
-            for node in nodes {
-                total := total + node value;
-            }
-            return total;
+    msg build: (count: int64) -> int64 {
+        nodes: array of: Node;
+        for i in 1 to: count {
+            nodes add: (Node value: i label: "a label long enough to need its own buffer " + i printString);
         }
+        total: int64 := 0;
+        for node in nodes {
+            total := total + node value;
+        }
+        return total;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            total := returnMemory build: 600000;
-            Console printLine: "freed";
-            start := Clock nanoseconds;
-            while Clock nanoseconds - start < 2000000000 {
-            }
-            return (total > 0) ifTrue: { 0 } ifFalse: { 1 };
+    msg main: (args: array) -> int32 {
+        total := returnMemory build: 600000;
+        Console printLine: "freed";
+        start := Clock nanoseconds;
+        while Clock nanoseconds - start < 2000000000 {
         }
+        return if total > 0 { 0 } else { 1 };
     }
 }

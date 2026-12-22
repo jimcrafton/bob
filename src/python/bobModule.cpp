@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace py = pybind11;
@@ -38,7 +39,13 @@ struct Type {
     const sema::Type* type = nullptr;
 
     std::string name() const { return sema::typeName(type); }
-    std::string kind() const { return bob::query::typeKindName(sema::canonical(type)->kind); }
+    std::string kind() const
+    {
+        if (sema::isTuple(type)) {
+            return "tuple";
+        }
+        return bob::query::typeKindName(sema::canonical(type)->kind);
+    }
 };
 
 std::optional<Type> typeOf(const SessionPtr& session, const sema::Type* type)
@@ -86,6 +93,11 @@ struct Enum {
     const sema::EnumInfo* info = nullptr;
 };
 
+struct Block {
+    SessionPtr session;
+    const sema::BlockInfo* info = nullptr;
+};
+
 struct Diagnostic {
     std::string severity;
     std::string code;
@@ -93,6 +105,8 @@ struct Diagnostic {
     std::string path;
     uint32_t line = 0;
     uint32_t column = 0;
+    // (begin, end, replacement): byte offsets into the source.
+    std::vector<std::tuple<uint32_t, uint32_t, std::string>> fixIts;
 };
 
 struct Unit {
@@ -170,7 +184,27 @@ PYBIND11_MODULE(bob, m)
 
     py::class_<Type>(m, "Type", "A bob type")
         .def_property_readonly("name", &Type::name, "How bob spells it: 'int64', 'array of: string', 'Counter?'")
-        .def_property_readonly("kind", &Type::kind, "Its kind: 'integer', 'classType', 'optional', 'array', …")
+        .def_property_readonly("kind", &Type::kind, "Its kind: 'integer', 'classType', 'optional', 'array', 'tuple', …")
+        .def_property_readonly("elements", [](const Type& t) {
+            std::vector<std::pair<std::string, Type>> elements;
+            if (sema::isTuple(t.type)) {
+                const sema::RecordInfo* record = sema::canonical(t.type)->record;
+                for (const sema::FieldInfo& field : record->fields) {
+                    elements.emplace_back(record->labelled ? field.name : std::string(), Type{t.session, field.type});
+                }
+            }
+            return elements;
+        }, "A tuple's elements as (label, type); the label is '' when unnamed. Empty for other types")
+        .def_property_readonly("parameters", [](const Type& t) {
+            std::vector<std::pair<std::string, Type>> parameters;
+            const sema::Type* type = sema::canonical(t.type);
+            if (type != nullptr && (sema::isBlock(type) || sema::isCFunction(type))) {
+                for (size_t i = 0; i < type->params.size(); ++i) {
+                    parameters.emplace_back(i < type->labels.size() ? type->labels[i] : std::string(), Type{t.session, type->params[i]});
+                }
+            }
+            return parameters;
+        }, "A block or C function's parameters as (label, type); the label is '' when unlabelled. Empty for other types")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })
@@ -188,6 +222,7 @@ PYBIND11_MODULE(bob, m)
         .def_readonly("path", &Diagnostic::path)
         .def_readonly("line", &Diagnostic::line)
         .def_readonly("column", &Diagnostic::column)
+        .def_readonly("fix_its", &Diagnostic::fixIts, "Suggested edits: (begin, end, replacement), byte offsets into the source")
         .def("__str__", [](const Diagnostic& d) {
             return d.path + ":" + std::to_string(d.line) + ":" + std::to_string(d.column) + ": " + d.severity + ": " + d.message + " [" + d.code + "]";
         })
@@ -219,7 +254,11 @@ PYBIND11_MODULE(bob, m)
             }
             return Message{s.session, s.site.info->target};
         }, "The message it calls, when it calls one")
-        .def_property_readonly("result", [](const Send& s) { return typeOf(s.session, s.site.info->resultType); }, "Its type, or None")
+        .def_property_readonly("result", [](const Send& s) {
+            return typeOf(s.session, s.site.info->answers != nullptr ? s.site.info->answers : s.site.info->resultType);
+        }, "Its type, or None")
+        .def_property_readonly("answers_receiver", [](const Send& s) { return s.site.info->answers != nullptr; },
+                               "True when the message has no result and the send's value is used, so it's the receiver")
         .def_property_readonly("operand", [](const Send& s) { return typeOf(s.session, s.site.info->operandType); },
                                "The type its operands are converted to (often the receiver's), or None")
         .def_property_readonly("line", [](const Send& s) { return locate(s.session, s.site.offset).line; })
@@ -237,7 +276,24 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
+        .def_property_readonly("is_init", [](const Message& x) { return x.info->isInit; }, "Its class's 'init': runs once when an object is made")
+        .def_property_readonly("is_destroy", [](const Message& x) { return x.info->isDestroy; }, "Its class's 'destroy': runs once when the object goes away")
         .def_property_readonly("is_extern", [](const Message& x) { return x.info->externC; }, "A C import or export (@[extern: \"C\"])")
+        .def_property_readonly("is_noalloc", [](const Message& x) { return x.info->noalloc; },
+                               "Promised never to allocate: @[noalloc] on it, its class or unit, or required (protocol, override, interrupt)")
+        .def_property_readonly("may_allocate", [](const Message& x) { return x.info->mayAllocate; },
+                               "What the effect analysis found, given blocks that don't allocate")
+        .def_property_readonly("allocation_reason", [](const Message& x) { return x.info->allocationReason; },
+                               "Why it may allocate ('a → b what'), or empty")
+        .def_property_readonly("runs_blocks", [](const Message& x) {
+            std::vector<std::string> names;
+            for (size_t i = 0; i < x.info->runsBlockParam.size() && i < x.info->params.size(); ++i) {
+                if (x.info->runsBlockParam[i]) {
+                    names.push_back(x.info->params[i]->name);
+                }
+            }
+            return names;
+        }, "The block parameters it runs during the call (pass-through: it allocates if they do)")
         .def_property_readonly("parameters", [](const Message& x) {
             std::vector<Parameter> result;
             for (const sema::LocalInfo* param : x.info->params) {
@@ -248,6 +304,13 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("result", [](const Message& x) { return typeOf(x.session, x.info->returnType); }, "Its result type, or None")
         .def_property_readonly("failure", [](const Message& x) { return typeOf(x.session, x.info->failureType); },
                                "What it fails with (inferred from its 'fail' statements), or None when it can't fail")
+        .def_property_readonly("section_errors", [](const Message& x) {
+            std::vector<Type> types;
+            for (const sema::Type* type : x.info->sectionErrors) {
+                types.push_back(Type{x.session, type});
+            }
+            return types;
+        }, "The types that reach its 'error' section, empty when it has none or nothing in the body fails")
         .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
         .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
         .def_property_readonly("column",
@@ -290,6 +353,12 @@ PYBIND11_MODULE(bob, m)
             }
             return result;
         }, "Every field, inherited ones first (see Field.owner)")
+        .def_property_readonly("init", [](const Class& c) -> std::optional<Message> {
+            return c.info->initMessage != nullptr ? std::optional<Message>(Message{c.session, c.info->initMessage}) : std::nullopt;
+        }, "Its own 'init', or None (not in messages: nothing sends it)")
+        .def_property_readonly("destroy", [](const Class& c) -> std::optional<Message> {
+            return c.info->destroyMessage != nullptr ? std::optional<Message>(Message{c.session, c.info->destroyMessage}) : std::nullopt;
+        }, "Its own 'destroy', or None (not in messages: nothing sends it)")
         .def_property_readonly("messages", [](const Class& c) { return messagesOf(c.session, c.info->methodList, true); },
                                "Its own instance messages, in order")
         .def_property_readonly("class_messages", [](const Class& c) {
@@ -355,6 +424,32 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("line", [](const Enum& e) { return e.info->decl != nullptr ? locate(e.session, e.info->decl->nameRange.begin).line : 0; })
         .def("__repr__", [](const Enum& e) { return "<bob.Enum " + e.info->name + ">"; });
 
+    py::class_<Block>(m, "Block", "A block literal: the same answers as 'b meta …' (design §5.5)")
+        .def_property_readonly("type", [](const Block& b) { return typeOf(b.session, b.info->type); }, "Its type; parameters and result are on it")
+        .def_property_readonly("representation", [](const Block& b) {
+            return std::string(sema::blockRepresentationName(sema::blockRepresentation(b.session->model(), b.info)));
+        }, "'inlined', 'function', 'stackFunction', 'heapClosure' or 'cFunction'")
+        .def_property_readonly("escapes", [](const Block& b) { return sema::blockEscapes(b.session->model(), b.info); },
+                               "True when it outlives the frame that made it")
+        .def_property_readonly("escape_reason", [](const Block& b) {
+            std::string reason;
+            sema::blockEscapes(b.session->model(), b.info, &reason);
+            return reason;
+        }, "Why it escapes, or ''")
+        .def_property_readonly("context", [](const Block& b) {
+            std::vector<std::pair<std::string, std::string>> result;
+            for (const sema::LocalInfo* captured : b.info->captures) {
+                result.emplace_back(sema::capturedName(captured),
+                                    sema::captureHoldingName(sema::captureHolding(b.session->model(), b.info, captured)));
+            }
+            return result;
+        }, "What it captures, as (name, held) pairs; held is 'reference', 'box' or 'copy'")
+        .def_property_readonly("line", [](const Block& b) { return locate(b.session, b.info->node->range.begin).line; })
+        .def_property_readonly("column", [](const Block& b) { return locate(b.session, b.info->node->range.begin).column; })
+        .def("__repr__", [](const Block& b) {
+            return "<bob.Block " + sema::typeName(b.info->type) + " at line " + std::to_string(locate(b.session, b.info->node->range.begin).line) + ">";
+        });
+
     py::class_<Unit>(m, "Unit", "An analyzed program, module or lib")
         .def_property_readonly("path", [](const Unit& u) { return u.session->file().path(); })
         .def_property_readonly("name", [](const Unit& u) { return u.session->unit() != nullptr ? u.session->unit()->name : std::string(); })
@@ -365,7 +460,11 @@ PYBIND11_MODULE(bob, m)
             std::vector<Diagnostic> result;
             for (const bob::Diagnostic& d : u.session->diagnostics().diagnostics()) {
                 Location at = locate(u.session, d.range.begin);
-                result.push_back(Diagnostic{bob::severityName(d.severity), d.code, d.message, u.session->file().path(), at.line, at.column});
+                Diagnostic diagnostic{bob::severityName(d.severity), d.code, d.message, u.session->file().path(), at.line, at.column};
+                for (const bob::FixIt& fix : d.fixIts) {
+                    diagnostic.fixIts.emplace_back(fix.range.begin, fix.range.end, fix.replacement);
+                }
+                result.push_back(std::move(diagnostic));
             }
             return result;
         })
@@ -405,7 +504,14 @@ PYBIND11_MODULE(bob, m)
                 result.push_back(Message{u.session, info});
             }
             return result;
-        }, "The program's own messages (extends <unit> { … })")
+        }, "The program's own messages (msg at unit level)")
+        .def_property_readonly("blocks", [](const Unit& u) {
+            std::vector<Block> result;
+            for (const sema::BlockInfo* info : u.session->blocks()) {
+                result.push_back(Block{u.session, info});
+            }
+            return result;
+        }, "Every block literal, in source order")
         .def_property_readonly("sends", [](const Unit& u) { return sendsOf(u.session, u.session->sends()); }, "Every send site, in source order")
         .def("class_named", [](const Unit& u, const std::string& name) -> std::optional<Class> {
             for (const sema::ClassInfo* info : u.session->classes()) {

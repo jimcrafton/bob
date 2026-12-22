@@ -9,12 +9,12 @@ program weakRefs, 0.1.0
             @[weak] parent: TreeNode?;
             children: array of: TreeNode;
         }
-        msg add: child:TreeNode {
-            child parent: self;
+        msg add: (child: TreeNode) {
+            child parent := self;
             children add: child;
         }
         msg parentName -> string {
-            return parent ifNil: { "none" } ifNotNil: { [p] p name };
+            return parent ifNil: { return "none"; } ifNotNil: { [p] return p name; };
         }
     }
 
@@ -32,11 +32,11 @@ program weakRefs, 0.1.0
         msg wire {
             @[weak] me := self;
             onPress := {
-                me ifNil: { -1 } ifNotNil: { [b] b clicks: b clicks + 1; b clicks }
+                return me ifNil: { return -1; } ifNotNil: { [b] b clicks := b clicks + 1; return b clicks; };
             };
         }
         msg press -> int32 {
-            return onPress ifNil: { 0 } ifNotNil: { [f] f value };
+            return onPress ifNil: { return 0; } ifNotNil: { [f] return f run; };
         }
     }
 
@@ -56,32 +56,30 @@ program weakRefs, 0.1.0
         msg ownerName -> string { return owner name; }
     }
 
-    extends weakRefs {
-        @[static] msg main: args:array -> int32 {
-            root := TreeNode name: "root";
-            leaf := TreeNode name: "leaf";
-            root add: leaf;
-            root add: (TreeNode name: "other");
-            check that: leaf parentName = "root";
-            check that: root parentName = "none";
+    msg main: (args: array) -> int32 {
+        root := TreeNode name: "root";
+        leaf := TreeNode name: "leaf";
+        root add: leaf;
+        root add: (TreeNode name: "other");
+        check that: leaf parentName = "root";
+        check that: root parentName = "none";
 
-            holder: Item? := Item tag: 7;
-            @[weak] w := holder;
-            check that: w <> nil;
-            check that: (w ifNil: { 0 } ifNotNil: { [i] i tag }) = 7;
-            holder := nil;
-            check that: w = nil;
+        holder: Item? := Item tag: 7;
+        @[weak] w := holder;
+        check that: w <> nil;
+        check that: (w ifNil: { return 0; } ifNotNil: { [i] return i tag; }) = 7;
+        holder := nil;
+        check that: w = nil;
 
-            button: Button;
-            button wire;
-            button press;
-            check that: button press = 2;
+        button: Button;
+        button wire;
+        button press;
+        check that: button press = 2;
 
-            customer: Customer;
-            customer issue;
-            check that: (customer card ifNil: { "" } ifNotNil: { [c] c ownerName }) = "ann";
+        customer: Customer;
+        customer issue;
+        check that: (customer card ifNil: { return ""; } ifNotNil: { [c] return c ownerName; }) = "ann";
 
-            return 0;
-        }
+        return 0;
     }
 }

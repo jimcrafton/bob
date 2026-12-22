@@ -6,20 +6,21 @@ Everything marked **not yet** is designed or proposed but not built. The last ap
 
 **Contents**
 1. [Introduction](#part-1-introduction)
-2. [Getting started](#part-2-getting-started)
+2. [Getting started](#part-2-getting-started), with a tour of bob
 3. [Program structure](#part-3-program-structure)
 4. [The basics](#part-4-the-basics)
-5. [Types](#part-5-types)
-6. [Objects and messages](#part-6-objects-and-messages)
-7. [Blocks](#part-7-blocks)
-8. [Memory](#part-8-memory)
-9. [Text](#part-9-text)
-10. [Errors and correctness](#part-10-errors-and-correctness)
+5. [Blocks](#part-5-blocks)
+6. [Errors and correctness](#part-6-errors-and-correctness)
+7. [Types](#part-7-types)
+8. [Objects and messages](#part-8-objects-and-messages)
+9. [Memory](#part-9-memory)
+10. [Text](#part-10-text)
 11. [I/O and the runtime](#part-11-io-and-the-runtime)
 12. [Concurrency](#part-12-concurrency)
 13. [Compile time and reflection](#part-13-compile-time-and-reflection)
-14. [Systems programming](#part-14-systems-programming)
-15. [Tools](#part-15-tools)
+14. [Safety and `unsafe`](#part-14-safety-and-unsafe)
+15. [Systems programming](#part-15-systems-programming)
+16. [Debugging and tools](#part-16-debugging-and-tools)
 - [Appendices](#appendices)
 
 ---
@@ -27,7 +28,7 @@ Everything marked **not yet** is designed or proposed but not built. The last ap
 ## Part 1: Introduction
 
 ### What is bob?
-bob is a statically typed, compiled language whose syntax reads like Smalltalk-80: everything you write is a message sent to something. `3 + 4`, `list add: x` and `window close` are all message sends. The difference from Smalltalk is what happens next. bob's compiler looks at every send and resolves it at compile time when it can, which is nearly always. Adding two integers becomes one machine instruction, a message that nobody overrides becomes a direct call, and only the rest is dispatched through a vtable, a protocol table, or (for reflection) a runtime lookup like Objective-C's `objc_msgSend`.
+bob is a statically typed, compiled language whose syntax reads like Smalltalk-80: most of what you write is a message sent to something. `3 + 4`, `list add: x` and `window close` are all message sends. Control flow is the exception: `if`, `while`, `for` and `case` are statements, for reasons Part 4 explains. The difference from Smalltalk is what happens next. bob's compiler looks at every send and resolves it at compile time when it can, which is nearly always. Adding two integers becomes one machine instruction, a message that nobody overrides becomes a direct call, and only the rest is dispatched through a vtable, a protocol table, or (for reflection) a runtime lookup like Objective-C's `objc_msgSend`.
 
 The compiler is written in C++20 and generates code with LLVM. Programs link against bob's own runtime, not the C runtime.
 
@@ -50,10 +51,29 @@ The same language is meant to be pleasant for ordinary programs: real strings, b
 - It isn't finished. It runs on Windows x64 (plus UEFI and freestanding x86-64), and several features are still proposals.
 
 ### How fast is bob compared to C++?
-Close, and sometimes faster. `docs/benchmarks.md` has pairs of programs that do the same work in bob and C++ (MSVC `/O2`), checked to give the same answer. A few results (bob time divided by C++ time; below 1 means bob is faster):
+Close, and on balance a little faster, but not everywhere. `docs/benchmarks.md` has pairs of programs that do the same work in bob and C++ (MSVC `/O2`), checked to give the same answer and timed as whole processes. Here is every row, each with its latest measurement (bob time divided by C++ time; below 1 means bob is faster):
 
 | Benchmark | bob / C++ |
 |---|---|
+| empty program, start and exit | 0.91 |
+| 20M `add:` to an array vs `std::vector::push_back` | 1.03 |
+| 100M bounds-checked `at:` reads vs `[]` / vs `at()` | 1.05 / 0.77 |
+| 1M integer keys in a hashtable vs `std::unordered_map` | 0.61 |
+| 200k string keys in a dictionary vs `std::unordered_map` | 1.12 |
+| `s := s + "ab"` ×50,000 vs `s += "ab"` | 1.00 |
+| walking a string's bytes | 0.75 |
+| 4M string `=` with a long common prefix | 1.80 |
+| 2M `"item " + n printString + ";"` | 0.84 |
+| file write and read vs `fopen`/`fread` | 0.92 |
+| 5M small objects in an array vs `unique_ptr` | 0.75 |
+| 50k objects of 5 KB vs `unique_ptr` | 0.40 |
+| small objects from 8 tasks at once vs `unique_ptr` | 0.86 |
+| n-body, scalar vs C++ scalar | 0.96 |
+| n-body with `real64x2` vectors vs C++ SSE intrinsics | 1.05 |
+
+bob pays for its checks (bounds, overflow, zeroed memory), and its compiler removes the ones it can prove can't fail. Where it's ahead, it's usually the allocator or the hash tables. Where it's behind, it's mostly that its containers live in the separately compiled runtime, so each operation is a call C++ would inline, and string comparison works 8 bytes at a time where MSVC's `memcmp` does 16. `benchmarks.md` explains each gap and what would close it. Not measured yet: reference counting on its own, closures and dynamic sends.
+
+---|---|
 | 20M `add:` to an array vs `std::vector::push_back` | 1.12 |
 | 1M integer keys in a hashtable vs `std::unordered_map` | 0.61 |
 | `s := s + "ab"` ×50,000 vs `s += "ab"` | 1.00 |
@@ -67,25 +87,12 @@ bob pays for its checks (bounds, overflow, zeroed memory), and its compiler remo
 
 ## Part 2: Getting started
 
-### What do I need installed?
-bob builds on Windows x64 (details in `building.md`):
-
-| Tool | For |
-|---|---|
-| Visual Studio 2026 (MSVC and MASM) | building the compiler, runtime and tests |
-| CMake 3.30 or later, Ninja | the build (both come with Visual Studio) |
-| LLVM 22.1 or later, a Debug and a Release build | code generation; the presets use 23.1.2 |
-| `lld-link` | linking bob programs (from an LLVM install) |
-
-The CMake presets point at `D:/code/LLVM-23.1.2` (Release) and `D:/code/LLVM-23.1.2_debug` (Debug). To use another location, set `BOB_LLVM_ROOT` in a `CMakeUserPresets.json`. A Debug build of bob has to link a Debug LLVM, because MSVC's debug and release runtimes can't be mixed, and LLVM doesn't ship a Debug build, so that one is built from source. GoogleTest is downloaded by CMake.
-
-### How do I build bob?
-From a Visual Studio developer prompt:
+### What do I need installed, and how do I build bob?
+bob builds on Windows x64 with Visual Studio's C++ tools, CMake and an LLVM installation; `building.md` lists the versions and how to point the build at your LLVM. From a Visual Studio developer prompt:
 ```
 cmake --preset x64-release
 cmake --build --preset x64-release
 ```
-Visual Studio can also open the folder directly and use the presets.
 
 ### What does the build produce? What is `bobc`?
 Everything lands in `out/build/<preset>/bin`. The parts you'll use:
@@ -106,11 +113,9 @@ Everything lands in `out/build/<preset>/bin`. The parts you'll use:
 ```
 program hello, 1.0.0
 {
-    extends hello {
-        @[static] msg main: args:array -> int32 {
-            Console printLine: "Hello, world";
-            return 0;
-        }
+    msg main: (args: array) -> int32 {
+        Console printLine: "Hello, world";
+        return 0;
     }
 }
 ```
@@ -121,11 +126,11 @@ hello.exe
 ```
 
 ### Where is main?
-A program is a `program` unit. Its messages live in an `extends <program name> { … }` block, and the entry point is the class-side message `main:`:
-- `@[static] msg main: args:array -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
-- or `@[static] msg main -> int32` when you don't need them.
+A program is a `program` unit. A `msg` written directly in it is the program's own message, sent to the program itself (there's no object of it), and the entry point is the message `main:`:
+- `msg main: (args: array) -> int32`, where `args` is an `array of: string` of the command-line arguments after the program name, already converted to UTF-8;
+- or `msg main -> int32` when you don't need them.
 
-What `main:` returns is the process's exit code. `@[static]` marks a class-side message (there's no object to send it to; it's sent to the program itself), and `-> int32` is the result type. Part 6 covers both.
+What `main:` returns is the process's exit code, and `-> int32` is the result type (Part 8). (Before phase 19 the program's messages sat in an `extends <program name> { … }` block, each marked `@[static]`; both are errors now, and `bobc --fix` rewrites them.)
 
 ### How do I build a bob program?
 ```
@@ -141,12 +146,82 @@ Building one that uses modules is in Part 3, and `building.md` lists every optio
 # expect-exit: 101
 # expect-stderr: bob: runtime trap: integer overflow
 ```
-To add one, drop a new `.bob` file in that folder. Inside, programs check what they expect with `check that: condition;` (Part 10). Every program must also finish without leaking memory.
+To add one, drop a new `.bob` file in that folder. Inside, programs check what they expect with `check that: condition;` (Part 6). Every program must also finish without leaking memory.
+
+### What does a real bob program look like?
+Here's a short tour: a module that counts words, and a program that counts two files at once. First the module, `wordkit.bob`:
+```
+module wordkit, 1.0.0
+{
+    interface {
+        enum CountError { unreadable; empty; }
+
+        class WordCount {
+            public { words: dictionary of: int64; }
+            msg add: (text: string) {
+                for line in text split: "\n" {
+                    for word in line split: " " {
+                        if word isEmpty isFalse {
+                            words at: word put: (words at: word ifAbsent: { return 0; }) + 1;
+                        }
+                    }
+                }
+            }
+            msg total -> int64 {
+                n: int64 := 0;
+                for word in words keys {
+                    n := n + (words at: word ifAbsent: { return 0; });
+                }
+                return n;
+            }
+        }
+
+        msg countFile: (path: string) -> int64 {
+            text := File readText: path ifFailed { [e] fail CountError unreadable; };
+            if text isEmpty {
+                fail CountError empty;
+            }
+            counter: WordCount;
+            counter add: text;
+            return counter total;
+        }
+    }
+}
+```
+Then the program, `tour.bob`:
+```
+program tour, 1.0.0
+import wordkit;
+{
+    msg main: (args: array) -> int32 {
+        File write: "the cat sat on the mat\n" to: "a.txt" ifFailed { [e] return 1; };
+        total := Tasks run: { [group]
+            a := group start: { return wordkit countFile: "a.txt" ifFailed { [e] 0 }; };
+            b := group start: { return wordkit countFile: "missing.txt" ifFailed { [e] 0 }; };
+            return a wait + b wait;
+        };
+        Console printLine: "\(total) words";
+        return 0;
+    }
+}
+```
+```
+bobc wordkit.bob        # → wordkit.lib and wordkit.bobi
+bobc tour.bob           # finds wordkit.bobi, links wordkit.lib
+tour.exe                # 6 words
+```
+In about fifty lines, that shows most of what makes bob bob:
+- **Messages:** `text split: "\n"` and `words at: word put: …` are keyword messages, and `word isEmpty isFalse` is two unary ones (Part 4).
+- **Inference:** only fields, parameters and results have written types.
+- **A module** with an `interface` section, compiled separately (Part 3).
+- **A class** whose `words` dictionary is a value; `counter: WordCount;` makes a default object, which lives on the stack here because it never escapes (Part 9).
+- **Failures instead of exceptions:** `countFile:` can fail with a `CountError`, and the compiler won't let the program call it without `ifFailed { }` (Part 6).
+- **Structured concurrency:** the two counts run as tasks, and `Tasks run:` doesn't return until both have finished (Part 12).
 
 ### What platforms does bob run on?
 - **Windows x64**: console and GUI programs, static libraries, DLLs.
 - **UEFI** (`--profile=uefi`): an EFI application, tested under QEMU.
-- **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 14).
+- **Freestanding x86-64** (`--profile=freestanding`): no OS at all; you supply memory and output (Part 15).
 
 `porting.md` sketches Linux, macOS, Android, and small processors such as ARM Cortex-M and RISC-V. The compiler and runtime are layered so a port replaces one platform layer, but none of those ports exists yet.
 
@@ -163,12 +238,10 @@ import textkit;
 {
     record Item { name: string; count: int32; }
     class Store { … }
-    extends inventory {
-        @[static] msg main: args:array -> int32 { … }
-    }
+    msg main: (args: array) -> int32 { … }
 }
 ```
-The body holds classes, records, enums, type declarations, constants and `extends` blocks, in any order. Declarations can refer to each other regardless of order.
+The body holds classes, records, enums, type declarations, constants, `extends` blocks and the unit's own messages, in any order. Declarations can refer to each other regardless of order.
 
 There's one more piece of punctuation to know: `;` ends every statement and declaration, as in Pascal and C. Smalltalk's `.` is used for qualified names and field access instead (`geometry.Point`, `p.x`).
 
@@ -187,12 +260,10 @@ module geometry, 1.4.11
 {
     interface {                     # what importers see
         record Point { x: int32; y: int32; }
-        extends geometry {
-            @[static] msg distanceSquared: a:Point to: b:Point -> int32 {
-                dx := a.x - b.x;
-                dy := a.y - b.y;
-                return dx * dx + dy * dy;
-            }
+        msg distanceSquared: (a: Point) to: (b: Point) -> int32 {
+            dx := a.x - b.x;
+            dy := a.y - b.y;
+            return dx * dx + dy * dy;
         }
     }
     implementation {               # private to the module
@@ -203,6 +274,7 @@ module geometry, 1.4.11
 Anything outside an `interface { }` section is private. The interface can't depend on the implementation: an exported class can't have a field of a private type, because importers need to know its layout. A program has no sections, since nothing imports it.
 
 ### How do I build and use a module?
+One rule covers both header lines: **`import` brings a module in; `use` only shortens names.** `import geometry;` loads a compiled module, and nothing else does. `use` never loads anything: it opens a namespace that's already there, from an import or from your own unit (see namespaces, below). Mix them up and the compiler points the other way: `use strings;` with no import asks "did you mean 'import strings'?", and `import geo;` naming one of your own namespaces says namespaces are opened with `use`.
 ```
 bobc geometry.bob                     # → geometry.lib and geometry.bobi
 bobc app.bob                          # app imports geometry: finds geometry.bobi beside it
@@ -263,13 +335,13 @@ use f := io.files;                  # an alias:            f.Socket
 ### What are attributes (`@[...]`), and which ones will I use most?
 An attribute is a note to the compiler, written before what it applies to:
 ```
-@[static] msg main: args:array -> int32 { … }
+@[noalloc] msg checksum: (data: array of: uint8) -> uint32 { … }
 @[constant] LIMIT := 100;
 @[overflow: wrap] { hash := hash * 31 + b; }
 ```
-They attach to units, declarations, statements, statement groups, and parenthesised expressions. When several apply, the innermost wins. Several go in one group, in a canonical order (`@[static, unsafe]`), which `bobc --lint` checks and `--lint=fix` applies.
+They attach to units, declarations, statements, statement groups, and parenthesised expressions. When several apply, the innermost wins. Several go in one group, in a canonical order (`@[static, noalloc]`), which `bobc --lint` checks and `--lint=fix` applies.
 
-The ones you'll meet first: `static` (a class-side message), `constant`, `protocol`, `unsafe`, `overflow:`, `weak`, `reflect:`, `extern: "C"`, `async` and `shareable`. Appendix C lists them all.
+The ones you'll meet first: `static` (a class-side message), `constant`, `protocol`, `overflow:`, `weak`, `reflect:`, `extern: "C"`, `async` and `shareable`. Appendix C lists them all.
 
 ---
 
@@ -287,9 +359,9 @@ In C++ those would be `items.count()`, `price * 3 + tax` and `items.atPut(2, "pe
 Some other differences from C-family languages:
 - `:=` assigns and `=` compares. Not-equal is `<>`.
 - `#` starts a comment to the end of the line; `#{ … }#` is a block comment.
-- Logical and bitwise operations are words: `and`, `or`, `xor`, `shl`, `shr`. There's no `&&`, `||`, `&`, `|`, `<<` or `>>`. `not` is a unary message: `done not`.
+- Logical and bitwise operations are words: `and`, `or`, `xor`, `shl`, `shr`. There's no `&&`, `||`, `&`, `|`, `<<` or `>>`. Negation is a unary message: `done isFalse`.
 - Strings use double quotes and characters single quotes: `"text"`, `'x'`.
-- Blocks, bob's closures, are written in braces: `{ [x] x * 2 }`.
+- Blocks, bob's closures, are written in braces: `{ [x] return x * 2; }`.
 
 ### How do I read `a foo: 1 bar: 2`?
 Unary messages bind tightest, then binary, then keyword:
@@ -339,7 +411,7 @@ Every variable starts with a value: numbers at zero, strings empty, enums at the
 A literal takes its type from where it's used: in `x + 1` the `1` is whatever `x` is, and passed to a `uint8` parameter it's a `uint8`. With nothing to go by, integers are `int32` and reals `real64`. A suffix forces a type: `10u8`, `5i64`, `2.0r32`. Integers may be written `1_000_000`, `0x7F` or `0b1010`.
 
 ### How can an `int32` receive a message?
-It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 6), and those compile to direct calls.
+It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 8), and those compile to direct calls.
 
 ### What implicit conversions are there?
 Only lossless ones:
@@ -347,7 +419,7 @@ Only lossless ones:
 - an unsigned integer to a strictly wider signed one (`uint8` → `int16`);
 - `real32` → `real64`.
 
-Everything else is explicit, with a message that checks it: `asInt32`, `asUInt8`, `asReal64` and so on. A conversion that doesn't fit traps (Part 10). The compiler says what to write:
+Everything else is explicit, with a message that checks it: `asInt32`, `asUInt8`, `asReal64` and so on. A conversion that doesn't fit traps (Part 6). The compiler says what to write:
 ```
 y: int32 := x;     # x is an int64
 ```
@@ -387,9 +459,18 @@ loop {                         # until a break
 - `break` and `continue` apply to the innermost loop.
 - `for` also walks arrays, sets, enums, subranges and string views (`for c in name codepoints { … }`).
 
-The Smalltalk-style messages still exist where they're useful, mainly to produce a value:
+To choose a value, use `if` as an expression. Each arm is one expression, with no `;`, and `else` is required so there's always a value:
 ```
-label := (count > 5) ifTrue: { "big" } ifFalse: { "small" };
+label := if count > 5 { "big" } else { "small" };
+grade := if n >= 90 { "A" } else if n >= 80 { "B" } else { "C" };
+total := 10 + (if bonus { 5 } else { 0 });      # parentheses when it's an operand
+```
+An arm may be `fail …` instead, to leave. If an arm needs statements, use the `if` statement and assign or `return` in each branch. `case` works the same way (next question).
+
+Smalltalk's `ifTrue:`, `ifFalse:` and `ifTrue:ifFalse:` are gone, and so is `not`: a bool is negated with `isFalse` (`if done isFalse { … }`). Older code gets an error with a fix-it, and `bobc --fix` rewrites it (`c ifFalse: { … }` becomes `if c isFalse { … }`).
+
+A few Smalltalk-style messages remain where they're useful:
+```
 5 timesRepeat: { v := v + 1; };
 1 to: 3 do: { [i] v := v + i; };
 ```
@@ -409,7 +490,7 @@ Labels are constants, comma-separated lists of them, or parenthesised ranges, an
 ```
 enum Day { mon; tue; wed; thu; fri; sat; sun; }
 
-msg kindOf: d:Day -> string {
+msg kindOf: (d: Day) -> string {
     case d of {
         (Day mon to: Day fri): { return "workday"; }
         Day sat, Day sun: { return "weekend"; }
@@ -417,6 +498,15 @@ msg kindOf: d:Day -> string {
 }
 ```
 If you later add a member to `Day`, this `case` stops compiling (`sema.caseNotExhaustive`, naming what's missing), which is the point of leaving `else` out. A `case` that covers everything and returns from every entry counts as returning, so the message above needs no `return` after it.
+
+Where a value is expected, `case` is an expression, with one expression per entry, like an `if` expression:
+```
+msg kindOf: (d: Day) -> string {
+    return case d of { (Day mon to: Day fri): { "workday" }  Day sat, Day sun: { "weekend" } };
+}
+label := case t of { Token number: { [n] "\(n)" }  Token open: { "(" } } else { "?" };
+```
+The same labels and the same coverage rule apply, and an entry of a payload enum can still take its payload (`[n]`).
 
 ### Why can't I assign to a parameter or a loop variable?
 They're read-only, so a reader always knows a parameter holds what was passed, and a loop variable what the loop put there:
@@ -438,11 +528,307 @@ wrapped := @[overflow: wrap] (w + 10u8);          # 250 + 10 → 4
 }
 level := volume satAdd: step;                       # saturates, whatever the mode
 ```
-Division by zero always traps, as does a shift by a negative amount or by the width or more. Part 10 lists every trap. The compiler leaves out an overflow check it can prove can't fail, for example `k + 1` where `k` is a `0 to: 10` subrange.
+Division by zero always traps, as does a shift by a negative amount or by the width or more. Part 6 lists every trap. The compiler leaves out an overflow check it can prove can't fail, for example `k + 1` where `k` is a `0 to: 10` subrange.
+
+### How do division, remainder and number conversions behave?
+As in C, with the undefined cases made defined:
+- **Integer `/` truncates toward zero**, and **`%` takes the sign of the dividend**: `-7 / 2` is `-3`, `-7 % 2` is `-1`, `7 % -2` is `1`. There's no floored `div`/`mod` pair. `%` is for integers only.
+- **Division by zero** traps, for `/` and `%` alike, in every overflow mode.
+- **The one overflowing division**, the most negative value divided by `-1`, follows the overflow mode: it traps by default, gives the most negative value under `@[overflow: wrap]` and the most positive under `saturate`. Its remainder traps by default and is `0` in the other two modes.
+- **Real to integer** (`x asInt32`, `asUInt8` …) truncates toward zero and traps (`conversion out of range`) if the result doesn't fit. A NaN never fits, so it traps too.
+- **Integer to real** (`n asReal64`) never traps, and rounds to the nearest representable value when the integer is too big to be exact.
+- **Reals** are IEEE 754: `1.0 / 0.0` is infinity, `=` on reals is IEEE equality (a NaN equals nothing, not even itself), and nothing about reals traps.
 
 ---
 
-## Part 5: Types
+## Part 5: Blocks
+
+### What is a block? Is it a lambda or a closure?
+A block is a piece of code in braces that you can pass around and run later: a closure. It can take parameters, written in brackets at the start, and it answers a value with `return`:
+```
+square := { [i: int32] return i * i; };
+n := square run: 5;                    # 25
+greet := { Console printLine: "hi"; };
+greet run;
+add := { [a: int32, b: int32] return a + b; };
+m := add run: [3, 4];                  # 7
+```
+You run a block by sending it `run` when it takes nothing, `run: x` when it takes one argument, and `run: [x, y]` when it takes several. The list is shaped like the parameter list, and each element goes to one parameter; no list is built. (Before phase 19 this was `value`, `value:`, `value:value:`; that's an error now, and `bobc --fix` rewrites it.) C function pointers run the same way.
+
+### How do I write a block's type?
+In braces, the parameter types, then `->` and the result:
+
+| Type | Means |
+|---|---|
+| `{ int32, int32 -> bool }` | two `int32`s in, a `bool` out |
+| `{ int32 }` | an `int32` in, nothing out |
+| `{ -> int32 }` | nothing in, an `int32` out |
+| `{ }` | neither |
+
+A shape can be named, and blocks match by shape, so any block of that shape is one:
+```
+type Transform := { int32 -> int32 };
+msg adder: (n: int32) -> Transform { return { [x] return x + n; }; }
+```
+A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
+```
+msg apply: (f: block) to: (v: int32) -> int32 { return f run: v; }
+```
+A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] return x * 10; } to: 4` needs no annotation.
+
+### Can a block's parameters have names?
+Yes, in its type. Label every parameter, and the labels become a way to run it:
+```
+type Area := { width: int32, height: int32 -> int32 };
+area: Area := { [w, h] return w * h; };
+n := area width: 3 height: 4;          # 12, the same as 'area run: [3, 4]'
+```
+The labels belong to the type, so the literal's own names (`w`, `h`) are only names inside it. They work like a tuple's labels: a labelled block can go where an unlabelled one of the same shape is expected, but not the other way round, and `area run: [width: 3, height: 4]` must give the labels in order. Brackets in a block type still mean a tuple: `{ [x: int32, y: int32] -> int32 }` takes one tuple.
+
+### Can a block keep state of its own?
+Yes: give it a context when you make it. The entries are variables only the block sees, set once, when the block is made:
+```
+msg counter -> { -> int32 } {
+    return { count := count + 1; return count; } context: [count: 0];
+}
+
+c := self counter;
+c run;                                 # 1
+c run;                                 # 2
+```
+Each block `counter` makes has its own `count`, and it lasts as long as the block. The same form takes a snapshot: `{ return n; } context: [n: n]` keeps the `n` the block was made with, while a plain `{ return n; }` sees `n` as it is when it runs (next question). A block made in a loop gets a fresh context on each pass.
+
+### How do blocks capture variables?
+By reference. A block sees and changes the variables around it, and the change is visible outside:
+```
+count := 0;
+bump := { count := count + 1; };
+bump run;
+bump run;            # count is 2
+```
+To see what a block captures and how it holds each variable, ask it at compile time: `bump meta context` answers `[name: "count", held: "reference"]` here. `bump meta representation` says how it's compiled (`stackFunction` here, `heapClosure` once it escapes), and `bump meta escapes` and `escapeReason` say whether it outlives the message and why. `bobc --explain-dispatch` prints the same for every block, and Python has it as `unit.blocks`. These questions are about one block, so they need the literal or a variable given one once; a parameter could hold any block of its type, so it only answers `meta parameters` and `meta resultType`.
+
+### Can I return or store a block? What does "escaping" mean in bob?
+Yes. A block can be returned, stored in a field or a container, and passed on:
+```
+class Button {
+    public { onPress: { -> int32 }; }
+    msg press -> int32 { return onPress run; }
+}
+clicks := 0;
+b := Button onPress: { clicks := clicks + 1; return clicks; };
+
+ops: array of: Transform;
+ops add: { [x] return x + 1; };
+ops add: { [x] return x * 2; };
+```
+A block **escapes** when it outlives the message that made it: returned, stored, captured by another escaping block. You don't mark this; the compiler works it out across the whole program:
+- A block that doesn't escape keeps its captured variables where they are, on the stack, and allocates nothing.
+- A block that escapes becomes a reference-counted heap closure. A variable it can change moves into a small shared box, so the code around it and the block still see the same variable. Read-only captures (parameters, `self`) are copied.
+
+`--explain-dispatch` says which each block became and why:
+```
+blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', captures n (copied) -> heap closure (returned)
+```
+
+### What does `return` do inside a block?
+It leaves the block, the way it leaves a C++ lambda or a Swift closure. Every block is a function, so this holds for every block, even one the compiler inlines. That's how you exit early from a loop inside a block:
+
+```
+root := { [n: int32]
+    for i in 0 to: n {
+        if i * i >= n {
+            return i;
+        }
+    }
+    return n;
+};
+```
+
+`return x;` gives the block's result, so it has to match the block's type; when the type is inferred, as here, the returns must agree. A block answers a value only through `return`. One that ends in a bare expression, like `{ [x] x * 2 }`, is an error, and the fix-it adds the `return`. A block with no result can still use `return;` to stop early. In a loop's block, `return;` ends that one pass, like `continue`:
+
+```
+xs do: { [x] if x < 0 { return; } total := total + x; };
+```
+
+Watch for one thing. If you write your own looping message, `tree each: { [n] if n = target { return n; } }` doesn't leave the message that wrote it. It only ends that one call of the block. The compiler catches this when the block has no result: the error says `return` leaves the block, not your message. To leave the message, use a statement: `for n in tree { … }` (when the class has a `do:`), or `if x <> nil { return … }` rather than `x ifNotNil: { [v] return … }`, which is an error for this reason.
+
+Smalltalk's `^` is different. It returns from the method that *created* the block, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so it has no equivalent. `break`, `continue` and `fail` can't leave a block either; `break` and `continue` work in a loop inside one. Write a loop that needs them as a `for` statement, and `bobc --fix` rewrites `xs do: { [x] … break; … }` for you.
+
+### Which messages compile to plain loops and branches?
+With literal blocks, these never create a closure:
+- `ifNil:`, `ifNotNil:` and their two-block forms
+- `a to: b do: { [i] … }` and `n timesRepeat: { … }`
+- `do:` on arrays, sets and string views
+- `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
+
+Their blocks still mean what any block means: `return` leaves the block, and a block that gives the send's value says so with `return`, as in `n := queue use: { [q] return q count; };`. The `ifFailed { }` clause isn't a block: it's the send's value, or statements that leave.
+
+---
+
+## Part 6: Errors and correctness
+
+### How does bob handle errors? Are there exceptions?
+No exceptions, and nothing ever unwinds the stack. A message that can fail says so with `fail`, and the caller must handle it:
+```
+msg digit: (c: char) -> int32 {
+    if c < '0' or c > '9' {
+        fail c;                                  # this message fails with a char
+    }
+    return (c value - '0' value) asInt32;
+}
+```
+There's no declaration: the compiler sees the `fail` and knows `digit:` can fail with a `char`. A send to it that doesn't handle the failure is a compile error, with the two ways to fix it:
+```
+error: 'pop' can fail with 'StackError', and nothing handles it: add 'ifFailed { [e] … }' to the send, or an 'error { [e] … }' section to 'main:' (it can pass the failure on with 'fail e') [sema.unhandledFailure]
+```
+**Handle it at the send**, with a value to use instead, or by leaving:
+```
+n := self digit: c ifFailed { [bad] 0 };
+v := self digit: c ifFailed { return -1; };
+```
+**Or handle every failure of a message in its `error` section**, which stands in for the rest of the body:
+```
+msg parse: (s: string) -> int32 {
+    n := 0;
+    for c in s codepoints {
+        n := n * 10 + (self digit: c);
+    }
+    return n;
+    error { [bad] Console error: "not a digit: \(bad)\n"; return -1; }
+}
+```
+The section returns a result, or passes the failure on. A bare `fail;` passes on the failure being handled, so a message that only hands failures to its caller ends in `error { fail; }`.
+
+When the sends in the body fail with different types, the section gets them all. `case` tells them apart, and `e` has the named type inside each entry:
+```
+msg start: (path: string) -> int32 {
+    text := self load: path;              # can fail with a LoadError
+    return self parse: text;              # can fail with a ParseError
+    error { [e]
+        case e of {
+            ParseError: { return -1; }
+            LoadError: { fail; }          # passed on; e is a LoadError here
+        }
+    }
+}
+```
+The compiler checks that every type is covered (or that there's an `else`). To look at the value itself, write another `case` inside the entry.
+
+What *leaves* a message always has one type, so its callers never have to sort them out. It can be an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. When the reason needs details, give its members payloads:
+```
+enum LoadError { missing; status: int32; text: string; }
+
+msg load: (n: int32) -> int32 {
+    if n = 0 { fail LoadError missing; }
+    if n < 0 { fail LoadError status: n; }
+    return n;
+}
+msg tryLoad: (n: int32) -> int32 {
+    return self load: n;
+    error { [e] case e of {
+        LoadError missing: { return 0; }
+        LoadError status: { [s] return s; }     # the detail it carried
+        LoadError text: { return -1; }
+    } }
+}
+```
+`load:` fails with a `LoadError`, whichever member it is, and the `case` must cover them all or have an `else`. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
+
+`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. Any other message may declare it too. Then the compiler checks that the body and any overrides fail only with that type, and callers handle it even before anything fails. That's worth doing on a library's public messages. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
+
+Because nothing unwinds, a failure never jumps over code, and kernels, drivers and C callbacks can use the same mechanism. The flip side is that bob frames can't be unwound by someone else's exceptions either (Part 15, C functions).
+
+### What should a message fail with?
+Start with a plain enum and move down this list only when you need to:
+
+| The caller needs | Fail with | Example |
+|---|---|---|
+| the reason | an enum | `enum ParseError { empty; badDigit; }` |
+| the reason and its details | an enum with payloads | `enum SyntaxError { unexpected: string; endOfFile; }` |
+| a family of errors that shares fields and behaviour, handled as its base class | a class | `class TimeoutError inherits NetworkError { … }` |
+
+- **Enums** are the default. `case` makes the caller cover every reason, and adding a member shows you every place that has to deal with it. A plain enum allocates nothing, so it works in `@[noalloc]` code. So does one with payloads, as long as none of them can hold a reference (a string, a container or an object).
+- **A payload is one value.** Put several details in a record: `unclosed: Place;`. An enum with a record payload can't be printed with `\(e)`, though.
+- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` can't tell subclasses apart yet, so choose them when callers treat the whole family alike.
+- **Avoid a bare number or string** except in small programs. The caller can't check that it handled every case, and can only compare text.
+
+**Wrap errors where your module ends.** A message that uses files, a parser and a network can fail in all their ways, but its callers shouldn't have to know its parts. Give it an error type of its own, with the underlying error as the payload:
+```
+enum ConfigError { file: IoError; syntax: SyntaxError; }
+
+@[fails: ConfigError] msg loadConfig: (path: string) -> int32 {
+    return self parse: (File readText: path);
+    error { [e]
+        case e of {
+            IoError: { fail ConfigError file: e; }
+            SyntaxError: { fail ConfigError syntax: e; }
+        }
+    }
+}
+```
+Callers see one type and nothing is lost: `ConfigError file: { [cause] … }` gives them the `IoError` back. Inside a module, where the parts are yours, just let the failure through with `error { fail; }`.
+
+### What is an error-return trace?
+At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
+```
+v := 0;
+parser term: 0 ifFailed { [e]
+    Console writeTrace;
+    v := -1;
+};
+```
+```
+bob: error trace, oldest first:
+  traces.bob:9:24 in 'Lexer next:': fails
+  traces.bob:17:20 in 'Parser term:': caught
+  traces.bob:18:21 in 'Parser term:': passes it on
+  traces.bob:25:18 in 'traces main:': caught
+```
+`Console trace` gives the same steps as an array. Traces cost nothing on the success path, and they're off at `-O1` and above unless you ask.
+
+### What are contracts (pre and post)?
+A message can state what must be true when it starts and when it returns:
+```
+class Stack {
+    private { items: array of: int32; }
+    msg push: (v: int32) -> int32 {
+        pre { before := items count; check that: v >= 0; }
+        items add: v;
+        return items count asInt32;
+        post { [result] check that: items count = before + 1 because: "push adds one item"; }
+    }
+}
+```
+- `pre { }` runs on entry and `post { [result] }` on every normal return. Locals declared in `pre` are visible in `post`, which is how you compare against the old state.
+- A false check traps with the condition's text and where it is:
+  ```
+  bob: precondition failed in 'Stack push:': v >= 0 (stack.bob:6:42)
+  ```
+- They must not change anything, since they can be switched off: `@[contracts: off]` on a message, class or unit, or `bobc --contracts=off`.
+- Contracts on a protocol message apply to every implementation.
+
+A **guard** turns a precondition into a failure instead of a trap, for checks that callers are expected to handle. Guards are always on:
+```
+msg pop -> int32 {
+    pre { check that: items isEmpty isFalse; error { fail StackError empty; } }
+    return items removeLast;
+}
+```
+The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { fail; }` passes the failed check itself to the caller. It works across modules like any other error type.
+
+`check that: cond because: "…"` also works in ordinary code, as an assertion.
+
+### What is a trap, and what happens when one fires?
+A trap is a bug the program can't continue past: overflow, a bad index, a failed check. It isn't a failure (`ifFailed { }` doesn't catch it). A hosted program prints the reason to stderr and exits with code 101:
+```
+bob: runtime trap: index out of range
+```
+Appendix B lists every trap and its message. An ordinary trap says what went wrong but not where; only a failed contract or `check that:` names the place. On a freestanding system a trap goes to your `Platform` hooks (Part 15). The compiler removes checks it can prove can't fail, and `--explain-dispatch` shows what's left.
+
+---
+
+## Part 7: Types
 
 ### What's the difference between a record and a class?
 A **record** is a value, like a C struct. It's laid out exactly as C would lay it out, copying it copies the data, and it holds only plain data (no objects, strings or containers):
@@ -453,7 +839,7 @@ p := Point x: 3 y: 4;        # made by naming its fields in order
 q := p;                       # a copy
 q.x := 10;                    # p.x is still 3
 ```
-A **class** is a reference type with an identity, managed by reference counting (Part 8). It can inherit, have private members and send messages to `self`. Part 6 covers classes. A rule of thumb: if C would use a struct, use a record.
+A **class** is a reference type with an identity, managed by reference counting (Part 9). It can inherit, have private members and send messages to `self`. Part 8 covers classes. A rule of thumb: if C would use a struct, use a record.
 
 ### What are enums?
 ```
@@ -503,16 +889,18 @@ next: Link?;                   # nil to start with
 ```
 A non-optional reference is never `nil`, and you can't send messages to an optional. To use the value, test it or unwrap it:
 ```
-n := maybe ifNil: { 7 } ifNotNil: { [v] v };
+n := maybe ifNil: 7;           # the value, or 7 when it's nil
 next ifNotNil: { [link] link visit; };
 if next <> nil { … }
 ```
+`maybe ifNil: 7` is like `??` in Swift or C#: the default is only worked out when `maybe` is nil, so `cache ifNil: self load` loads only on a miss.
+
 Any type can be optional. A class optional is a pointer that may be null; any other optional carries a flag next to the value.
 
 ### What is flow narrowing?
 After a test proves an optional local or parameter isn't nil, the compiler lets you use it as the value:
 ```
-msg sum: list:Link? -> int32 {
+msg sum: (list: Link?) -> int32 {
     total := 0;
     cursor := list;
     while cursor <> nil {
@@ -525,7 +913,41 @@ msg sum: list:Link? -> int32 {
 `if x = nil { return 0; }` narrows `x` for the rest of the message, and `and`/`or` carry what their left side proved. Fields are never narrowed, because a send could change them, and neither are `@[weak]` variables. `semantics.md` "Flow narrowing" has the full rules.
 
 ### What are tagged unions? What are C-style unions and bit-fields for?
-**Tagged unions** (a value that is one of several cases, each with its own data, like Swift's enums with payloads) are **not yet** built; `proposals.md` §3 has the design.
+**Tagged unions** are enums whose members carry a payload, as in Swift or Rust. Each member carries at most one value; put several in a record.
+```
+enum Token {
+    none;              # declare the "nothing yet" member first: it's the default
+    number: int64;
+    word: string;
+    open;
+    close;
+}
+
+t := Token number: 42;      # the literal adopts the payload type
+u := Token open;
+```
+A `Token` is a value, like a record. It holds a tag and room for its largest payload; there's no allocation and no class hierarchy. Here's how you get the payload back out:
+```
+case t of {
+    Token number: { [n] total := total + n; }     # n is a read-only copy of the payload
+    Token word:   { [w] names add: w; }
+    Token none, Token open, Token close: { }
+}
+
+if t is: Token open { depth := depth + 1; }
+(t word) ifNotNil: { [w] Console printLine: w; }  # each payload member is a query: t word is a string?
+```
+`case` must cover every member or have an `else`, so adding a member makes every incomplete `case` stop compiling. An entry with several labels can bind only if they all carry the same type.
+
+What a payload enum can do:
+- **Payloads** can be anything a local can hold: numbers, strings, records, containers, optionals, objects, blocks and other payload enums. Strings, containers and objects are reference counted as usual. Copying a `Token` retains whatever the live member holds, and dropping it releases it.
+- **`=` and `<>`** compare the member and then the payload. They work when every payload can be compared: numbers, `bool`, `char`, enums, strings, optionals of those, objects (by identity) and other such payload enums. There's no `<`.
+- **`printString` and interpolation** give the source form: `"\(t)"` is `Token number: 42`, and a string payload prints as `Token word: "hi"`. `t name` is just the member's name (`"number"`).
+- **Keys:** if `=` can compare it, it can be a hashtable key, a set element or the argument of `includes:`.
+- **Constants:** `@[constant] START := Token word: "begin";` works when every payload is a compile-time value (no objects or blocks).
+- **Not ordinal:** members carry no numbers, so there's no `value`, `succ`, `for t in Token` or `set of:` bitmask. `Token count` and `name` still work.
+- **No recursion by value:** `enum Expr { num: int64; neg: Expr; }` is rejected (`sema.recursiveEnum`), because the value would have to contain itself. Hold the inner expression in a class or a container instead, as you would in C or Rust.
+- **Defaults:** a payload enum without an initializer is its first member with a zero payload. If that payload is an object or a block, which has no zero value, there is no default, so a local needs an initializer and a class field becomes a required constructor argument.
 
 **C-style unions** and **bit-fields** exist to match C layouts, mostly for hardware and C APIs:
 ```
@@ -537,7 +959,57 @@ record Flags {
     @[bits: 7] count: uint32;      # bits 3-9
 }
 ```
-Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `@[unsafe]`. Bit-fields follow MSVC's layout, and writing one changes only its bits.
+Every field of a union starts at offset 0, so reading one reinterprets the bytes another wrote. Writing a field is safe; reading one needs `unsafe`. Bit-fields follow MSVC's layout, and writing one changes only its bits.
+
+### Does bob have SIMD vectors?
+Yes, four types of real lanes, written as values with ordinary operators instead of intrinsics:
+
+| Type | Lanes | Size |
+|---|---|---|
+| `real64x2` | 2 × `real64` | 128 bits |
+| `real64x4` | 4 × `real64` | 256 bits |
+| `real32x4` | 4 × `real32` | 128 bits |
+| `real32x8` | 8 × `real32` | 256 bits |
+
+```
+record Particle { position: real64x4; velocity: real64x4; }
+
+a := real64x2 x: 1.0 y: 2.0;
+b := real64x2 all: 3.0;
+c := a + b * 2.0;                  # lane by lane: 7.0, 8.0
+total := c sum;                    # 15.0
+second := c at: 1;                 # 8.0; a lane index is checked
+p.position := p.position + p.velocity * dt;
+```
+- **Making one:** `all:` fills every lane; `x:y:` and `x:y:z:w:` name them; `low:high:` joins two 128-bit halves into a 256-bit vector. A vector variable starts at zero.
+- **Lanes:** `x`, `y`, `z`, `w` and `at:` read them. A literal index past the end is a compile error, and a computed one is checked. There's no `at:put:`: build a new vector.
+- **Arithmetic:** `+ - * /` work lane by lane, with a vector of the same type or a scalar that goes to every lane (`v * 2.0`). Also `negated`, `abs`, `sqrt`, `min:`, `max:`, `sum`, `reciprocalSqrtEstimate`, `low`/`high`, and conversions between types with the same number of lanes (`asReal64x4`).
+- **`--cpu=`** picks the instruction set for the whole program: `baseline` (SSE2, the default), `v2`, `v3` (AVX2, FMA), `v4` (AVX-512) or `native`. A `real64x4` is one AVX instruction with `--cpu=v3` and two SSE instructions without it. A program built for `v3` won't start on a CPU without AVX2.
+- **Not yet:** integer vectors, comparisons and masks, shuffles, printing, vectors in C signatures, and choosing the instruction set at run time.
+
+The n-body benchmark written with `real64x2` compiles to the same instructions as the C++ version written with SSE intrinsics.
+
+### How do I answer several values? What are tuples?
+A tuple is a fixed group of values. You write its type the way you write its literal: brackets, with or without names.
+```
+msg divide: (a: int32) by: (b: int32) -> [quotient: int32, remainder: int32] {
+    return [quotient: a / b, remainder: a % b];
+}
+
+r := self divide: 17 by: 5;
+Console printLine: r.quotient printString;     # 3
+[q, rest] := self divide: 17 by: 5;           # take it apart
+[quotient: q2, remainder: _] := self divide: 9 by: 2;   # names checked in order, _ skips
+[a, b] := [b, a];                             # swap
+for [key, value] in pairs { … }
+```
+- **Named or not.** `[count: 3, name: "x"]` is always a tuple. `[3, "x"]` is a tuple where one is expected (a declared type, an argument, a result); elsewhere it's an array, so `t := [3, "x"]` is an error that tells you to declare the type or name the elements.
+- **Access** is by name: `r.quotient`, and `r.quotient := 4` changes it. On a send, parenthesise: `(self divide: 17 by: 5).quotient`. An unnamed tuple has no `.0`: take it apart instead.
+- **Names are part of the type**, and they're checked in the order they were declared, never matched up. A named tuple converts to the unnamed one with the same element types, not back, except that a literal takes its names from where it's going.
+- **Values:** a tuple is copied like a record. `=`, `printString` (`[quotient: 3, remainder: 2]`) and hashing work when every element allows them, so tuples can be set elements and dictionary keys. Elements may be objects or strings; they're retained and released as usual.
+- **Not for C:** a C signature can't take or return a tuple. Declare a record.
+
+`return a, b;` is an error pointing you to `return [a, b];` with `-> [A, B]`.
 
 ### What are the built-in containers? Are they values or references?
 | Type | Literal and declaration | Notes |
@@ -545,16 +1017,16 @@ Every field of a union starts at offset 0, so reading one reinterprets the bytes
 | `array` | `[1, 2, 3]`, `a: array of: int32;` | 0-based, bounds-checked |
 | fixed array | `array of: Body by: [0 to: 4]` | stored inline; indexed by its range, so no bounds check |
 | `dictionary` | `d: dictionary;` | string keys |
-| `hashtable` | `h: hashtable keys: int64 values: string;` | integer, enum, `char`, `bool` or string keys |
+| `hashtable` | `h: hashtable keys: int64 values: string;` | integer, enum, `char`, `bool`, string or comparable payload-enum keys |
 | `set` | `s: set of: string := ["a"];` | an enum set is a bitmask |
 
-Element types are inferred from a literal or from the first thing stored, so `d: dictionary;` followed by `d at: "one" put: 1;` makes it a dictionary of `int32`. Message parameters spell the type out: `nums:[array of: int32]`.
+Element types are inferred from a literal or from the first thing stored, so `d: dictionary;` followed by `d at: "one" put: 1;` makes it a dictionary of `int32`. Message parameters spell the type out: `(nums: array of: int32)`.
 ```
 a := [1, 2, 3];
 a add: 4;
 d: dictionary;
 d at: "one" put: 1;
-n := d at: "two" ifAbsent: { 0 };     # at: alone answers an int32?
+n := d at: "two" ifAbsent: { return 0; };     # at: alone answers an int32?
 for x in a { … }
 ```
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
@@ -590,7 +1062,9 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ---
 
-## Part 6: Objects and messages
+## Part 8: Objects and messages
+
+> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited and `@[mutating]` messages on value types. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -612,10 +1086,54 @@ class Rect implements Shape {
 }
 ```
 - Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
-- Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Parameters are written `name:Type`: `msg moveBy: dx:int32 dy:int32` is the message `moveBy:dy:`. A later parameter can give itself a different name from its keyword: `msg at: i:int64 put: value:int32` has the selector `at:put:` and uses `i` and `value` in its body.
+- Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
-- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w: 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
+- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance.
+
+### How do I change a field from outside? What's a setter?
+`r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
+
+A setter is a message like any other, so you can write your own, declared the way it's sent:
+```
+class Counter {
+    public { count: int64; }
+    msg count := (n: int64) {
+        pre { check that: n >= 0; }
+        count := n;                 # inside the class, the field itself
+    }
+}
+class Temperature {
+    public { celsius: int64; }
+    msg fahrenheit -> int64 { return celsius * 9 / 5 + 32; }
+    msg fahrenheit := (f: int64) { celsius := (f - 32) * 5 / 9; }
+}
+```
+- A setter takes one parameter and answers nothing. Yours replaces the generated one.
+- A setter with no field behind it, like `fahrenheit`, is a **computed property**.
+- A protocol can require one (`msg frame := (r: Rect);`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
+- `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.
+
+### What does a message with no result answer?
+The instance it operates on. If a message doesn't declare a result, the value of the send is the object you sent it to:
+```
+class Counter {
+    public { n: int32; }
+    msg bump { n := n + 1; }
+    @[static] msg hello { Console printLine: "hello"; }
+}
+
+c: Counter;
+d := c bump;              # d is c
+((c bump) bump) bump;     # so sends can be chained
+cls := Counter hello;     # class-side: the instance is the class, as in `Counter class`
+ys := xs add: 3;          # built-in messages too: the array after the change
+```
+- The value has the receiver's type where you wrote the send, so a `Circle` stays a `Circle` even when the message comes from `Shape`.
+- Used as a statement, `c bump;` costs nothing extra.
+- Containers are values, so `ys` is independent of `xs` from then on. That's also why `(xs add: 1) add: 2` is an error: the second `add:` would change a copy.
+- Running a block that has no result answers the block.
+- Some sends have no instance, so using their value is an error: the program's own messages (`self report`), `Console printLine:`, and C functions with no result.
 
 ### How do I create an object?
 There's no `new`. There are two ways:
@@ -655,7 +1173,11 @@ class Puppy inherits Dog {
 a: Animal := Puppy name: "Rex";
 Console printLine: a speak;          # Rex says woof!
 ```
-A subclass inherits fields and messages and may override messages, keeping their exact signature. `super sound` calls the superclass's implementation directly. Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
+A subclass inherits fields and messages and may override messages, keeping their exact signature. `super sound` calls the superclass's implementation directly.
+
+Two things that will surprise Smalltalk and Delphi programmers, both scheduled to change:
+- **Class-side (`@[static]`) messages aren't inherited.** If `Animal` has `@[static] msg named:`, then `Dog named:` is `sema.unknownMessage`. Write it on each class that needs it for now.
+- **There's no `@[override]`.** A message with the same selector as an inherited one overrides it, and a misspelt one quietly declares a new message instead. Check with `--explain-dispatch` if in doubt: a real override makes the base class's sends tier 1v. Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
 ### What are private messages, and who is allowed to send them?
 A message in a `private { }` section can only be sent to `self` or `super`, from the class's own code, its subclasses or its extensions in the same unit. Sending one to any other object, even another instance of the same class, is `sema.privateMessage`. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
@@ -674,7 +1196,7 @@ class Circle implements Shape {
 ```
 A message with no body is required; one with a body is a default the class adopts unless it defines its own. A protocol has no fields, can't be instantiated, and can refine another (`@[protocol] class Solid inherits Shape`).
 
-Compared to Java interfaces, protocols are closer to Java 8's interfaces with default methods. Compared to Swift, they're explicit: a class conforms by saying `implements`, or by an extension adding the conformance in the same unit. Protocols also carry contracts and declared failures (Part 10). And they're the only way to extend a class hierarchy across modules (below).
+Compared to Java interfaces, protocols are closer to Java 8's interfaces with default methods. Compared to Swift, they're explicit: a class conforms by saying `implements`, or by an extension adding the conformance in the same unit. Protocols also carry contracts and declared failures (Part 6). And they're the only way to extend a class hierarchy across modules (below).
 
 ### What are extensions? Can I add messages to `int32` or `string`?
 Yes. `extends T { … }` adds messages to an existing type:
@@ -688,19 +1210,80 @@ extends string {
 record Size { w: int32; h: int32; }
 extends Size {
     msg area -> int32 { return w * h; }
-    @[static] msg square: side:int32 -> Size { return Size w: side h: side; }
+    @[static] msg square: (side: int32) -> Size { return Size w: side h: side; }
 }
 ```
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
-An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned.
+An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. Containers' `add:` changes its receiver, but that's built into the compiler; a `@[mutating]` attribute to let you write such messages is decided but not built. An extension can't declare a binary operator either (`sema.cannotExtend`).
+
+### Can I define operators like `+` and `<` for my own types?
+On a class, yes: a binary message is declared like a keyword message with an operator for its selector.
+```
+class Money {
+    public { cents: int64; }
+    msg + (other: Money) -> Money { return Money cents: cents + other cents; }
+    msg < (other: Money) -> bool { return cents < other cents; }
+}
+
+total := (Money cents: 150) + (Money cents: 275);
+```
+It keeps the operator's precedence, so `a + b * c` still multiplies first. Two exceptions:
+- **`=` and `<>` can't be redefined.** On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality.
+- **Records and the other value types can't have operators**, because extensions can't declare them. A record has no `=` at all yet.
+
+### How do equality and hashing work for my own types?
+| Type | `=` | Can be a hashtable key or set element |
+|---|---|---|
+| numbers, `bool`, `char`, enums, `string` | by value | yes |
+| enums with payloads | same member, equal payloads (when every payload can be compared) | yes |
+| objects | identity, always | no |
+| records | not yet | no |
+| optionals | only against `nil` | no |
+
+There's no way yet to give your own type its own `=` or hash for the containers to use. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
+
+### Can I iterate over my own collection with `for … in`?
+Yes: give the class a `do:` that takes a block with one parameter answering `bool`, and stop as soon as the block answers `false`:
+```
+class Playlist {
+    private { songs: array of: string; }
+    msg add: (song: string) { songs add: song; }
+    msg do: (action: { string -> bool }) {
+        for song in songs {
+            if (action run: song) isFalse {
+                return;
+            }
+        }
+    }
+}
+
+for s in list {
+    if s = "" {
+        break;
+    }
+    Console printLine: s;
+}
+```
+The loop runs as `list do: { [s] … }`, and its body keeps its loop meaning. Reaching the end or `continue` makes the block answer `true`, and `break` makes it answer `false`. A `return` leaves the message the loop is in, not the block. The loop variable gets its type from the block's parameter, so declare the block type in full: a plain `block` isn't enough here. A `do:` that runs the block again after it answered `false`, or after the loop has ended, traps. The body can't `fail` yet: set a variable, `break`, and fail after the loop.
+
+You can still send `do:` with a block of your own (`list do: { [s] Console printLine: s; return true; };`). Unlike the built-in `do:`, yours isn't inlined. The block is a real closure, but one that doesn't escape lives on the stack and allocates nothing.
+
+### Does bob have generics?
+No, by decision. There are no type parameters on classes, records or messages. What covers most of what generics are used for:
+- **The built-in containers** are generic, and their element types are inferred (`array`, `dictionary`, `hashtable`, `set`).
+- **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover `Optional<T>` and `Result<T, E>`.
+- **Protocols** cover code that works on anything with certain messages.
+- **Plain `block` parameters** get their types from how the message uses them, as in `do:` above. The message is still compiled once.
+
+What's decided but not built is a narrower form: compile-time messages that answer a type (`RingBuffer of: int32`), like Zig's, with limits on what they can do. `design.md` §4.5 has the plan.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
 
 | Tier | When | Becomes |
 |---|---|---|
-| 0, intrinsic | a primitive (`x + 1`), a field accessor, a built-in with an inlined form (`ifTrue:`, `do:` with a literal block) | inline instructions |
+| 0, intrinsic | a primitive (`x + 1`), a field accessor, a built-in with an inlined form (`to:do:`, `do:` with a literal block) | inline instructions |
 | 1, static | a record, a class-side message, an extension, `super`, or a message nobody below the receiver's class overrides | a direct call |
 | 1v, vtable | a message overridden somewhere below the receiver's static class | one load from the class's vtable, an indirect call |
 | 2, protocol | the receiver's static type is a protocol | a load from the class's table for that protocol, an indirect call |
@@ -728,109 +1311,10 @@ It's how to check that a hot loop does what you think, and the reason the design
 
 ---
 
-## Part 7: Blocks
-
-### What is a block? Is it a lambda or a closure?
-A block is a piece of code in braces that you can pass around and run later: a closure. It can take parameters, written in brackets at the start, and its value is its last expression:
-```
-square := { [i: int32] i * i };
-n := square value: 5;                  # 25
-greet := { Console printLine: "hi"; };
-greet value;
-```
-You run a block by sending it `value`, `value:`, `value:value:` and so on, one `value:` per parameter.
-
-### How do I write a block's type?
-In braces, the parameter types, then `->` and the result:
-
-| Type | Means |
-|---|---|
-| `{ int32, int32 -> bool }` | two `int32`s in, a `bool` out |
-| `{ int32 }` | an `int32` in, nothing out |
-| `{ -> int32 }` | nothing in, an `int32` out |
-| `{ }` | neither |
-
-A shape can be named, and blocks match by shape, so any block of that shape is one:
-```
-type Transform := { int32 -> int32 };
-msg adder: n:int32 -> Transform { return { [x] x + n }; }
-```
-A message parameter can be typed just `block`, and the compiler works out its shape from how the body uses it:
-```
-msg apply: f:block to: v:int32 -> int32 { return f value: v; }
-```
-A block literal passed where a type is known gets its parameter types from it, so `self apply: { [x] x * 10 } to: 4` needs no annotation.
-
-### How do blocks capture variables?
-By reference. A block sees and changes the variables around it, and the change is visible outside:
-```
-count := 0;
-bump := { count := count + 1; };
-bump value;
-bump value;          # count is 2
-```
-
-### Can I return or store a block? What does "escaping" mean in bob?
-Yes. A block can be returned, stored in a field or a container, and passed on:
-```
-class Button {
-    public { onPress: { -> int32 }; }
-    msg press -> int32 { return onPress value; }
-}
-clicks := 0;
-b := Button onPress: { clicks := clicks + 1; clicks };
-
-ops: array of: Transform;
-ops add: { [x] x + 1 };
-ops add: { [x] x * 2 };
-```
-A block **escapes** when it outlives the message that made it: returned, stored, captured by another escaping block. You don't mark this; the compiler works it out across the whole program:
-- A block that doesn't escape keeps its captured variables where they are, on the stack, and allocates nothing.
-- A block that escapes becomes a reference-counted heap closure. A variable it can change moves into a small shared box, so the code around it and the block still see the same variable. Read-only captures (parameters, `self`) are copied.
-
-`--explain-dispatch` says which each block became and why:
-```
-blocks.bob:22:20: block -> compiled to function 'bob.blocks.adder:.block1', captures n (copied) -> heap closure (returned)
-```
-
-### What does `return` do inside a block?
-It depends on whether the block is inlined.
-- **In an inlined block** (`ifTrue:`, `to:do:`, `timesRepeat:` and the others listed below), `return` leaves the message, because the block is the message's own code.
-- **In any other block**, `return` leaves the block, the way it leaves a C++ lambda or a Swift closure. That's how you exit early from a loop inside a block:
-
-```
-root := { [n: int32]
-    for i in 0 to: n {
-        if i * i >= n {
-            return i;
-        }
-    }
-    n
-};
-```
-
-`return x;` gives the block's result, so it has to match the block's type. When the type is inferred, as here, the returns and the last expression must agree. A block with no result can still use `return;` to stop early.
-
-Watch for one thing. If you write your own looping message, `tree each: { [n] if n = target { return n; } }` doesn't leave the message that wrote it. It only ends that one call of the block. The compiler catches this when the block has no result: the error says `return` leaves the block, not your message.
-
-Smalltalk's `^` is different. It returns from the method that *created* the block, even if the block runs much later, which means unwinding through whoever called it. bob never unwinds the stack, so it has no equivalent. `break` and `continue` can't leave a block either, but they work in a loop inside one.
-
-### Which messages compile to plain loops and branches?
-With literal blocks, these never create a closure:
-- `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:`, `ifFalse:ifTrue:`
-- `ifNil:`, `ifNotNil:` and their two-block forms
-- `a to: b do: { [i] … }` and `n timesRepeat: { … }`
-- `do:` on arrays, sets and string views
-- `ifFailed:`, `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
-
-Inside them `return`, `break` and `continue` work as in the surrounding code.
-
----
-
-## Part 8: Memory
+## Part 9: Memory
 
 ### How does bob manage memory? Is there a garbage collector?
-No garbage collector. Objects are freed the moment the last reference to them goes away, by **automatic reference counting** (ARC), as in Swift. Values (numbers, records, fixed arrays) live where they're declared. Strings and containers are values that share their storage by reference counting (Part 5). Memory is freed deterministically, so an object that holds a file closes it when it's dropped, as C++ RAII would.
+No garbage collector. Objects are freed the moment the last reference to them goes away, by **automatic reference counting** (ARC), as in Swift. Values (numbers, records, fixed arrays) live where they're declared. Strings and containers are values that share their storage by reference counting (Part 7). Memory is freed deterministically, at a point you can predict. The built-in `File` uses that to close itself when its last reference goes. Your own classes can't hook it yet: see below.
 
 ### What is ARC, and what does it cost?
 Each object has a reference count in its header. The compiler inserts the increments (retain) and decrements (release):
@@ -870,14 +1354,14 @@ bob: leak: 2 object(s), 96 bytes still allocated at exit
 In bob that almost always means a reference cycle you need to break with `@[weak]`. The test suite requires every program to finish without one.
 
 ### What is the tracked allocator?
-bob's runtime has its own allocator, not the C runtime's `malloc`. It gives each thread its own heap with no locking, sorts blocks into size classes, returns empty memory to the OS, and counts what's live for the leak report. **Every block is zeroed** before it's handed out. That's a deliberate safety measure, and it's why a new object or container never holds stale data. On a freestanding system the same allocator takes its pages from your `Platform` hooks (Part 14).
+bob's runtime has its own allocator, not the C runtime's `malloc`. It gives each thread its own heap with no locking, sorts blocks into size classes, returns empty memory to the OS, and counts what's live for the leak report. **Every block is zeroed** before it's handed out. That's a deliberate safety measure, and it's why a new object or container never holds stale data. On a freestanding system the same allocator takes its pages from your `Platform` hooks (Part 15).
 
 ### Can I use raw pointers? What are slices?
-Yes, inside `@[unsafe]` code:
+Yes, inside `unsafe` code:
 ```
-@[unsafe] {
+unsafe {
     p: pointer to: uint32 := counter address;
-    p contents: 5;
+    p contents := 5;
     q := p advancedBy: 1;
 }
 ```
@@ -898,11 +1382,36 @@ A **slice**, `slice of: T`, is a pointer plus a count: a bounds-checked view of 
 Layouts follow C's rules, and `T meta size` and `T meta alignment` tell you the result. Heap storage is only 16-byte aligned, so a type that needs more can't be a class field or a container element (`sema.alignTooLarge`).
 
 ### What is `@[noalloc]`?
-**Not yet built.** It's a proposal (`proposals.md` §1): a message marked `@[noalloc]` would be checked, through everything it calls, to never allocate, retain or release. Today the same check already runs, inferred, on interrupt handlers and `Platform` hooks (Part 14).
+A message marked `@[noalloc]` is checked, through everything it calls, to never allocate, retain or release a heap object (phase 16). Interrupt handlers and `Platform` hooks get the same check without the attribute. Part 15 has the details and an example.
+
+### How do I clean up resources other than memory?
+Two ways, depending on whether the resource has an owner.
+
+**A class that owns it gets a `destroy`.** It runs when the object goes away: when its last reference goes, or, for an object on the stack, when its variable's scope ends. It runs before the fields are released, so they're all still there:
+```
+class Socket {
+    private { handle: int64; }
+    msg destroy { Net close: handle; }
+}
+```
+Every path cleans up, failures included, and nothing is written where the object is used. In a class hierarchy each class's own `destroy` runs, subclass first. You can't send `destroy`, and it can't fail out or keep `self`. A class with a `destroy` has no automatic `copy`, since two copies would both release the one resource: write a `copy` that makes a real duplicate if you need one. `File` closes its handle this way.
+
+**Anything else gets a `defer`.** It runs when the enclosing block is left, by any route (falling off the end, `return`, `fail`, `break`, `continue`), in reverse order:
+```
+base := self pages: count;
+defer ifFailed { [e] self free: base; }      # only if this block is left by a failure
+file := self open: path;
+defer { file close; }                        # always
+…
+return base;                                 # success: the pages are handed over
+```
+`defer ifFailed` runs only when the block is left by a failure; `[e]` is the error. Use `defer` for what has no owning class: raw pages, borrowed handles, C memory, and actions that aren't resources at all (restoring a setting, re-enabling interrupts). A defer's body can't leave its block itself.
+
+Variables are released, and stack objects destroyed, when the block that declares them ends, after its defers: `{ f := Socket …; … }` closes the socket at the `}`.
 
 ---
 
-## Part 9: Text
+## Part 10: Text
 
 ### Does bob support Unicode?
 Fully. A `string` is always valid UTF-8, a `char` is one Unicode scalar value, and the runtime segments text into grapheme clusters by Unicode 16.0's rules, passing all of Unicode's own conformance tests.
@@ -953,106 +1462,38 @@ raw := s toUtf8;                             # array of: uint8
 back := string fromUtf8: raw;                # string?, nil if not valid UTF-8
 fixed := string fromUtf8Lossy: raw;          # each bad byte becomes U+FFFD
 ```
-For C strings there are `string fromCString:` and `fromUtf16:` (Part 14). Since a `string` is always valid UTF-8, code that takes one never has to check it again.
+For C strings there are `string fromCString:` and `fromUtf16:` (Part 15). Since a `string` is always valid UTF-8, code that takes one never has to check it again.
 
 ### How do I format numbers into strings?
 `x printString` works on numbers, `bool`, `char`, enums (the member's name) and strings, and interpolation uses it. Reals print up to 15 significant digits. **Not yet:** format specifiers (width, precision, hex).
 
----
+### How do I turn a string into a number?
+There's no built-in parser yet, so write one as an extension; it's short, and its failures are checked like any other:
+```
+enum ParseError { empty; notADigit; tooBig; }
 
-## Part 10: Errors and correctness
-
-### How does bob handle errors? Are there exceptions?
-No exceptions, and nothing ever unwinds the stack. A message that can fail says so with `fail`, and the caller must handle it:
-```
-msg digit: c:char -> int32 {
-    if c < '0' or c > '9' {
-        fail c;                                  # this message fails with a char
-    }
-    return (c value - '0' value) asInt32;
-}
-```
-There's no declaration: the compiler sees the `fail` and knows `digit:` can fail with a `char`. A send to it that doesn't handle the failure is a compile error, with the two ways to fix it:
-```
-error: 'pop' can fail with 'StackError', and nothing handles it: add 'ifFailed: { [e] … }' to the send, or an 'error { [e] … }' section to 'main:' (it can pass the failure on with 'fail e') [sema.unhandledFailure]
-```
-**Handle it at the send**, with a value to use instead, or by leaving:
-```
-n := self digit: c ifFailed: { [bad] 0 };
-v := self digit: c ifFailed: { return -1; };
-```
-**Or handle every failure of a message in its `error` section**, which stands in for the rest of the body:
-```
-msg parse: s:string -> int32 {
-    n := 0;
-    for c in s codepoints {
-        n := n * 10 + (self digit: c);
-    }
-    return n;
-    error { [bad] Console error: "not a digit: \(bad)\n"; return -1; }
-}
-```
-The section returns a result, or passes the failure on with `fail e`. A message fails with one type: an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
-
-`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
-
-Because nothing unwinds, a failure never jumps over code, and kernels, drivers and C callbacks can use the same mechanism. The flip side is that bob frames can't be unwound by someone else's exceptions either (Part 14, C functions).
-
-### What is an error-return trace?
-At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
-```
-v := parser term: 0 ifFailed: { [e]
-    Console writeTrace;
-    -1
-};
-```
-```
-bob: error trace, oldest first:
-  traces.bob:9:24 in 'Lexer next:': fails
-  traces.bob:17:20 in 'Parser term:': caught
-  traces.bob:18:25 in 'Parser term:': passes it on
-  traces.bob:25:18 in 'traces main:': caught
-```
-`Console trace` gives the same steps as an array. Traces cost nothing on the success path, and they're off at `-O1` and above unless you ask.
-
-### What are contracts (pre and post)?
-A message can state what must be true when it starts and when it returns:
-```
-class Stack {
-    private { items: array of: int32; }
-    msg push: v:int32 -> int32 {
-        pre { before := items count; check that: v >= 0; }
-        items add: v;
-        return items count asInt32;
-        post { [result] check that: items count = before + 1 because: "push adds one item"; }
+extends string {
+    msg asInteger -> int64 {
+        if self isEmpty {
+            fail ParseError empty;
+        }
+        n: int64 := 0;
+        for c in self codepoints {
+            if c < '0' or c > '9' {
+                fail ParseError notADigit;
+            }
+            if n > 922337203685477579 {
+                fail ParseError tooBig;
+            }
+            n := n * 10 + (c value - '0' value) asInt64;
+        }
+        return n;
     }
 }
-```
-- `pre { }` runs on entry and `post { [result] }` on every normal return. Locals declared in `pre` are visible in `post`, which is how you compare against the old state.
-- A false check traps with the condition's text and where it is:
-  ```
-  bob: precondition failed in 'Stack push:': v >= 0 (stack.bob:6:42)
-  ```
-- They must not change anything, since they can be switched off: `@[contracts: off]` on a message, class or unit, or `bobc --contracts=off`.
-- Contracts on a protocol message apply to every implementation.
 
-A **guard** turns a precondition into a failure instead of a trap, for checks that callers are expected to handle. Guards are always on:
+port := (args at: 0) asInteger ifFailed { [e] 8080 };
 ```
-msg pop -> int32 {
-    pre { check that: items isEmpty not; error { fail StackError empty; } }
-    return items removeLast;
-}
-```
-The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { [e] fail e; }` passes the failed check itself to the caller. It works across modules like any other error type.
-
-`check that: cond because: "…"` also works in ordinary code, as an assertion.
-
-### What is a trap, and what happens when one fires?
-A trap is a bug the program can't continue past: overflow, a bad index, a failed check. It isn't a failure (`ifFailed:` doesn't catch it). A hosted program prints the reason to stderr and exits with code 101:
-```
-bob: runtime trap: index out of range
-```
-The traps are: integer overflow, division by zero, a conversion or subrange value out of range, a shift amount out of range, an index out of range, no next or previous enum member, an invalid pointer, a failed contract or check, reading a destroyed unowned reference, and misuse of locks and tasks (Part 12). On a freestanding system a trap goes to your `Platform` hooks (Part 14). The compiler removes checks it can prove can't fail, and `--explain-dispatch` shows what's left.
+The `tooBig` test keeps `n * 10 + 9` inside `int64`, so the arithmetic can't trap. Parsing reals, signs and other bases is the same pattern, with more cases.
 
 ---
 
@@ -1067,19 +1508,26 @@ line := Console readLine;            # string?, nil at the end of input
 ```
 Output is UTF-8. A Windows console's input is converted from UTF-16, and invalid bytes become U+FFFD.
 
-### How do I read from and write to disk?
-`File` operations can fail, and they fail the ordinary way (Part 10) with an `IoError`: `notFound`, `accessDenied`, `alreadyExists`, `invalidUtf8`, `closed` or `other`. So each one is handled at the send or in an `error` section:
-```
-File write: "first line\n" to: path ifFailed: { [e] return 1; };
-log := File open: path mode: FileMode append ifFailed: { [e] return 2; };
-log write: "second line\n" ifFailed: { };
-log close;
-text := File readText: path ifFailed: { [e] return 3; };
+### What does a program get from its environment?
+- **Arguments:** `main: args:array` gets the command-line arguments after the program's name, split by the Windows rules and converted to UTF-8.
+- **Exit code:** what `main:` returns. A trap exits with 101.
+- **Standard input:** text only, a line at a time with `Console readLine`. There's no binary stdin yet; to read bytes, read a file.
+- **Environment variables:** none yet. A C import of `GetEnvironmentVariableW` works in the meantime (Part 15).
+- **Stack overflow** isn't caught by bob. Deep enough recursion, or a local value near 1 MB, hits Windows' guard page, and Windows ends the process with `0xC00000FD` and no bob message. Task threads have the default 1 MB stack.
 
-msg lengthOf: path:string -> int64 {
+### How do I read from and write to disk?
+`File` operations can fail, and they fail the ordinary way (Part 6) with an `IoError`: `notFound`, `accessDenied`, `alreadyExists`, `invalidUtf8`, `closed` or `other`. So each one is handled at the send or in an `error` section:
+```
+File write: "first line\n" to: path ifFailed { [e] return 1; };
+log := File open: path mode: FileMode append ifFailed { [e] return 2; };
+log write: "second line\n" ifFailed { };
+log close;
+text := File readText: path ifFailed { [e] return 3; };
+
+msg lengthOf: (path: string) -> int64 {
     text := File readText: path;
     return text codepoints count;
-    error { [e] return (e = IoError notFound) ifTrue: { 0 } ifFalse: { -1 }; }
+    error { [e] return if e = IoError notFound { 0 } else { -1 }; }
 }
 ```
 
@@ -1117,7 +1565,7 @@ Yes, through **tasks**: a block started on a pool of threads, whose result you c
 
 ### What is a `Task`? What do `start` and `wait` do?
 ```
-t := { self sumTo: 1000 } start;            # Task of: int64, already running
+t := { return self sumTo: 1000; } start;    # Task of: int64, already running
 total := t wait;                             # blocks until it's done
 ```
 `start` runs the block on the default pool (one worker per processor) and answers a `Task of: R`, where `R` is the block's result. `wait` blocks until it's done and answers the result. A task is a value: keep it in a variable, a field or an array of tasks, and wait on it as often as you like. `startOnNewThread` gives a long or blocking task a thread of its own.
@@ -1130,7 +1578,7 @@ Because it splits a language in two: an `async` function can only be awaited fro
 ### How do timeouts work?
 ```
 maybe := t wait: 500 milliseconds;                    # int64?, nil if not done yet
-total := t wait: 2 seconds ifTimedOut: { 0 };         # or a stand-in value
+total := t wait: 2 seconds ifTimedOut: { return 0; };  # or a stand-in value
 done := t isDone;                                     # never blocks
 ```
 A timeout stops the waiting, not the task.
@@ -1139,35 +1587,38 @@ A timeout stops the waiting, not the task.
 `Tasks run:` starts a group of tasks and doesn't let the code continue until all of them have finished:
 ```
 total := Tasks run: { [group]
-    a := group start: { self sumTo: 100 };
-    b := group start: { self sumTo: 200 };
-    a wait + b wait
+    a := group start: { return self sumTo: 100; };
+    b := group start: { return self sumTo: 200; };
+    return a wait + b wait;
 };
 ```
-Every way out of the block waits first: its end, a `return` from the message, `break` or `continue`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
+Every way out of the block waits first: its end or a `return`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
 
 ### What does `@[async]` on a message do?
-Sending an `@[async]` message starts its body as a task and answers the `Task` at once:
+Sending an `@[async]` message starts its body as a task and answers the `Task` at once. The send is marked `async`, so you can see where a task starts:
 ```
-@[static, async] msg slowSquare: n:int64 -> int64 { return n * n; }
+@[async] msg slowSquare: (n: int64) -> int64 { return n * n; }
 
-sq := self slowSquare: 12;                          # Task of: int64
-v := sq wait: 2 seconds ifTimedOut: { 0 };
+sq := async self slowSquare: 12;                    # Task of: int64
+v := sq wait: 2 seconds ifTimedOut: { return 0; };
+w := (async self slowSquare: 3) wait;
 ```
+Leaving the mark off is a compile error, and so is putting it on a send that isn't `@[async]`; both come with a fix-it (`bobc --fix`). Nothing else changes: the message sending it needs no mark, and waiting is an ordinary send. To run some other work on another thread, start a block: `{ … } start`.
+
 It's allowed on program messages, class-side messages and value-type extensions, and on instance messages of `@[shareable]` classes, where `self` is safe to share. The arguments are copied when the task starts.
 
 **An `@[async]` message can fail.** The task keeps the failure, and waiting for it is what fails:
 ```
-@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
+@[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
 
-t := self load: "app.cfg";                          # Task of: Config fails: ConfigError
-c := t wait ifFailed: { [e] Config defaults };
-d := t wait: 2 seconds ifFailed: { nil };          # Config?: nil if it failed or is still running
+t := async self load: "app.cfg";                    # Task of: Config fails: ConfigError
+c := t wait ifFailed { [e] Config defaults };
+d := t wait: 2 seconds ifFailed { nil };          # Config?: nil if it failed or is still running
 ```
-- `wait`, `wait:` and `wait:ifTimedOut:` fail with the message's error, and you handle them like any failing send: `ifFailed:`, or the message's `error` section. `isDone` doesn't fail.
+- `wait`, `wait:` and `wait:ifTimedOut:` fail with the message's error, and you handle them like any failing send: `ifFailed { }`, or the message's `error` section. `isDone` doesn't fail.
 - Every wait gets the error, so waiting twice is fine.
 - The type is written `Task of: R fails: E` (`Task fails: E` with no result) for a field or a parameter. It doesn't mix with a plain `Task of: R`, so the failure can't be lost by storing the task.
-- Starting one and throwing the task away, `self load: p;` as a statement, is a compile error (`sema.droppedFailure`), since nothing could see the failure. A task you keep but never wait on drops its error, as in C++, Swift and Delphi.
+- Starting one and throwing the task away, `async self load: p;` as a statement, is a compile error (`sema.droppedFailure`), since nothing could see the failure. A task you keep but never wait on drops its error, as in C++, Swift and Delphi.
 - The error crosses threads, so it must be shareable, like the result.
 - Swift is the closest relative: `Task<Success, Failure>` and `try await task.value`. bob infers the failure instead of `throws`, and checks the exact type.
 
@@ -1176,7 +1627,7 @@ It's close to one. A shareable object can be used from many tasks, and its messa
 ```
 @[shareable] class Account {
     public { balance: int64; }
-    msg deposit: n:int64 { balance := balance + n; }
+    msg deposit: (n: int64) { balance := balance + n; }
 }
 
 acct := Account balance: 0;
@@ -1198,7 +1649,7 @@ Ordinary objects, blocks and pointers aren't. The error says which part of a val
 ```
 error: … its field 'cache' can't be shared: … [sema.notShareable]
 ```
-There are no mutable globals, so nothing else can reach two tasks at once. Code inside `@[unsafe]` is outside the check.
+There are no mutable globals, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
 
 ### What about mutexes and condition variables?
 They're fields, so data and its lock can't be separated:
@@ -1207,16 +1658,16 @@ class Stats {
     public { @[atomic] hits: int64; }
     private { @[mutex] words: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
-    msg note: w:string {
-        words use: { [t] t at: w put: (t at: w ifAbsent: { 0 }) + 1; };
+    msg note: (w: string) {
+        words use: { [t] t at: w put: (t at: w ifAbsent: { return 0; }) + 1; };
     }
 }
 ```
 - **`@[atomic]`** holds an integer, `bool`, enum or pointer. Every read and write is atomic. Updates go through `add:`, `subtract:`, `exchange:` and `compare:swap:`. Writing `hits := hits + 1` is an error, because it's two steps.
 - **`@[mutex]`** holds any shareable value, and can only be reached inside `use: { [v] … }`, which holds the lock while the block runs and unlocks on every way out. You can't forget to lock it, or keep a reference past the unlock.
-- **`waitUntil: { [v] condition } then: { [v] … }`** on a mutex field is the condition variable: it waits, without holding the lock, until the condition is true, then runs the second block with the lock held.
+- **`waitUntil: { [v] return condition; } then: { [v] … }`** on a mutex field is the condition variable: it waits, without holding the lock, until the condition is true, then runs the second block with the lock held.
 - **`Semaphore count: n`** limits how many tasks do something at once: `gate use: { … }`, or `acquire` and `release`.
-- **`@[spinLock]`** is for freestanding kernels: it turns interrupts off while held, so an interrupt handler can share data with ordinary code (Part 14).
+- **`@[spinLock]`** is for freestanding kernels: it turns interrupts off while held, so an interrupt handler can share data with ordinary code (Part 15).
 
 A class whose every field is `@[atomic]` or `@[mutex]` is shareable without `@[shareable]`, and its messages run concurrently.
 
@@ -1224,16 +1675,12 @@ A class whose every field is `@[atomic]` or `@[mutex]` is shareable without `@[s
 The default pool suits computation. For blocking work (disk, network) or to limit how many tasks run at once, make a pool:
 ```
 io := TaskPool threads: 4;
-t := io start: { self fetch: url };
+t := io start: { return self fetch: url; };
 ```
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 
 ### How can I deadlock, and how do I avoid it?
-Some deadlocks are caught at compile time, most of the rest trap at run time with both parties named, and a few can still happen:
-- waiting on your own queue (`self later wait` inside a shareable object) is a compile error where it's visible, a trap otherwise;
-- re-entering a shareable object, or a mutex you already hold, traps (`shareableReentry`, `lockReentry`);
-- an untimed `wait` on a one-thread pool for a task queued on that same pool traps (`waitOnOwnPool`);
-- `waitUntil:` or `acquire` with no other task running to change things traps (`waitAlone`).
+Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
 
 What can still deadlock is two objects or locks taken in opposite orders by two tasks, or tasks on a small `TaskPool` waiting for tasks queued behind them. The usual rules apply: take locks in a fixed order, keep `use:` blocks short, and don't wait on tasks queued on your own pool.
 
@@ -1244,17 +1691,15 @@ What can still deadlock is two objects or locks taken in opposite orders by two 
 ### Can I run code at compile time?
 Yes, and it's ordinary bob. The compiler compiles it with the same code generator and runs it in a JIT inside the compiler, against the same runtime:
 ```
-extends meta {
-    @[static] msg squaresUpTo: n:int32 -> array of: int32 {
-        out: array of: int32;
-        for i in 0 to: n {
-            out add: i * i;
-        }
-        return out;
+msg squaresUpTo: (n: int32) -> array of: int32 {
+    out: array of: int32;
+    for i in 0 to: n {
+        out add: i * i;
     }
+    return out;
 }
 
-@[constant] SQUARES := meta squaresUpTo: 15;     # computed once, while compiling
+@[constant] SQUARES := tables squaresUpTo: 15;     # computed once, while compiling
 
 @[compiletime] {
     if Header meta size <> 8 {
@@ -1300,7 +1745,7 @@ What a level doesn't need isn't in the binary at all, which matters for size and
 ```
 c := box class;
 c name                                     # "Rect"
-c qualifiedName                            # "meta.Rect"
+c qualifiedName                            # "shapes.Rect"
 c respondsTo: "area"                       # true
 for m in c messages { … }                  # selector, argument types, result type
 w: int32 := c get: "w" of: box;            # the result type comes from context
@@ -1309,7 +1754,7 @@ w: int32 := c get: "w" of: box;            # the result type comes from context
 ### What is a `Reflector`, and why do I need one to call `perform:`?
 Reading through reflection is harmless; acting through it (`perform:`, `set:of:to:`, `new`, `Class named:`) can do anything. Those four only compile in a program whose `main:` declares a `Reflector` parameter:
 ```
-@[static] msg main: args:array reflector: r:Reflector -> int32 {
+msg main: (args: array) reflector: (r: Reflector) -> int32 {
     c set: "w" of: box to: 5i32;
     n: int32 := c perform: "scale:" on: box with: 2i32;
     (Class named: "Rect") ifNotNil: { [k]
@@ -1322,45 +1767,54 @@ The parameter carries nothing at run time; declaring it is the permission. A mod
 
 ---
 
-## Part 14: Systems programming
+## Part 14: Safety and `unsafe`
 
-### Can I really write an operating system in bob?
-A small one exists: `tests/programs/boot` holds a UEFI bootloader and a kernel, both in bob (`boot.md`). The loader reads the kernel from disk, relocates it, leaves the firmware and jumps to it. The kernel loads a plugin from a bob DLL, builds its own interrupt table, starts the APIC timer and handles real interrupts in bob, then reports over the serial port. The test suite boots it under QEMU. It's a sketch, not an OS, but every piece is the language's own: no C, and no assembly outside what the compiler generates.
+### What does safe bob code guarantee?
+Code outside `unsafe` can't corrupt memory, and the rules behind that are each covered somewhere in this book. Collected:
+- **No null.** A reference, pointer or handle is never nil unless its type is optional, and an optional must be tested or unwrapped before use (Part 7). A pointer the program makes from a number is checked: `asPointer` traps on zero or misalignment.
+- **No uninitialised memory.** Every variable starts with a value; new objects and every heap block are zeroed (Part 9). A type with no zero value (an object, a block, a pointer) must be given one.
+- **Bounds.** Arrays, slices, strings' `bytes at:` and vector lanes are checked. A fixed array indexed by its own range needs no check.
+- **Arithmetic.** Overflow, division by zero, bad shifts and conversions that don't fit trap (Part 4). Writes into a subrange are checked.
+- **Lifetimes.** Reference counting frees an object only when nothing refers to it, `@[unowned]` traps if read too late, and a pointer to a local can't outlive its frame (`sema.pointerEscapes`). A pointer can only point at plain data, so nothing reached through one is reference counted.
+- **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no mutable globals (Part 12).
 
-### What is a freestanding program?
-A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
-```
-extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
-    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
-    msg write: bytes:[slice of: uint8] stream:int32 { … }
-    msg halt: reason:int32 { … }
-}
-```
-The runtime's allocator asks `allocatePages:` for memory, console output and trap reports go to `write:stream:`, and a trap ends in `halt:`. Leave out `allocatePages:` and any allocation traps. Code that never allocates pulls in no heap at all, and a freestanding program that doesn't allocate is under 1 KB. The compiler checks that the hooks, and everything they call, never allocate or reference count, since the runtime calls them from inside its allocator. There are no threads and no `File` in a freestanding program.
+A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
 
-### Can a kernel load bob DLLs?
-Yes. A kernel has no file system, so it gets the DLL file into memory some other way (the test kernel's boot loader reads it from disk) and hands the bytes to `Library loadImage:`:
-```
-bytes: pointer to: uint8 := module.base asPointer;
-library := Library loadImage: (bytes slice: module.size asInt64) ifFailed: { [e] return 7; };
-for c in library classesImplementing: Plugin {
-    plugin: Plugin := c new;
-    …
-}
-```
-The DLL is an ordinary `bobc --dll=bob` file, the same file a Windows program loads with `Library load:`. The kernel's runtime maps it, relocates it, and fills in its imports from the runtime functions the kernel carries, so the kernel and its DLLs share one heap and one class registry. A DLL may import another bob DLL that was loaded before it. The DLL's console output goes to the kernel's `write:` hook.
+### What does `unsafe` unlock?
+`unsafe` is a keyword written just before what it marks: a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe ( … )`). Blocks written inside it count too, C function pointer blocks included. Anywhere else `unsafe` is an ordinary name. There's no unsafe module. (The older spelling `@[unsafe]` is an error now; `bobc --fix` rewrites it.) Inside it, and only there, you can:
+- make a pointer (`address`, `asPointer`) and use one (`contents`, `contents :=`, `p.x`, `advancedBy:`);
+- make a slice from a pointer (`slice:`); using a slice is safe;
+- read a field of a `@[union]` record (writing one is safe);
+- call a C function or a `cFunction` pointer, and call the generated COM wrappers;
+- forge a handle from a number (`HWND fromValue: n`), or turn C text back into a `string` (`string fromCString:`, `fromUtf16:`);
+- use I/O ports and the privileged `Cpu` instructions (`cli`, `hlt`, control registers, MSRs …). User-mode ones such as `cpuid:` and `timestamp` need no `unsafe`.
+
+Unsafe code is also outside the check that only shareable values cross between tasks. Holding, passing and comparing pointers is safe; only making and dereferencing them isn't. Each use is `sema.unsafeRequired` until it's in an unsafe region, so a code reviewer can find every one with a search.
+
+### What can unsafe code break?
+The compiler can't check what unsafe code does, and these are the ways it can break what the safe parts rely on:
+- **Writing through a pointer or a union** can put a value in memory that its type doesn't allow: a subrange out of range, an enum that isn't a member. The compiler trusts those types, and removes checks it has proven unnecessary from them, so later code can index past an array or skip a trap it would have taken.
+- **Reading a union** reinterprets bytes another field wrote. That gives meaningless bits, but can't break memory safety on its own: a union holds only plain data, so there's no reference count or trusted pointer in it.
+- **A forged pointer or handle**, or a wrong C declaration, can point anywhere.
+- **Storing nil through a pointer** to an optional local defeats flow narrowing, so the compiler never narrows a local whose address has been taken.
+- **A foreign exception** (C++, SEH or `longjmp`) unwinding through bob frames skips their cleanup: references leak, and `@[mutex]` locks and shareable objects' turns stay held. C and C++ code must catch its own exceptions (Part 15).
+
+Two limits outside `unsafe` to know about: a stack overflow (deep recursion, or a value near 1 MB in a local) isn't a bob trap. Windows ends the process with `0xC00000FD`. And contract conditions must not change anything, because they can be switched off.
+
+---
+
+## Part 15: Systems programming
+
+This part is about the edges of a program: C, COM and DLLs on Windows, then programs with no OS underneath, then the hardware.
 
 ### How do I call C functions? How do I pass a C function pointer?
 Declare the C function as a message without a body:
 ```
 @[links: "user32"] program io, 1.0.0
 {
-    extends io {
-        @[extern: "C"] msg GetSystemMetrics: index:int32 -> int32;
-        …
-        width := @[unsafe] (self GetSystemMetrics: 0);
-    }
+    @[extern: "C"] msg GetSystemMetrics: (index: int32) -> int32;
+    …
+    width := unsafe (self GetSystemMetrics: 0);
 }
 ```
 - The first keyword is the C name; `@[symbol: "X"]` gives another.
@@ -1387,6 +1841,36 @@ constant WM_*
 ```
 `bobimport win32.bobimport` writes `win32.bob` (records, constants, typed handles, one class per DLL) and a `.def` file per DLL. `bobc win32.bob` compiles it, and any program that imports `win32` links what it needs.
 
+### How do I use COM, Direct2D and other Windows APIs?
+For COM, use Microsoft's Win32 metadata instead of headers. Headers don't say which parameter hands an object back, which may be nil, or what an interface's GUID is; the metadata does. A manifest names the metadata file instead of a header:
+```
+module direct2d, 1.0.0
+metadata Windows.Win32.winmd
+library d2d1
+    function D2D1CreateFactory
+type ID2D1Factory
+type ID2D1HwndRenderTarget
+type ID2D1SolidColorBrush
+```
+What bobimport makes of it (`bobimport.md`):
+- **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. Each COM interface is such a handle, inheriting its base interface down to `IUnknown`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
+- **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object and **fails with the `HRESULT`**. Other methods answer what C does. Each interface also gets `@[static] msg iid -> GUID`.
+- **No reference counting.** bob doesn't count COM objects; you send `release` yourself, as C does.
+
+```
+target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties;
+ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil;
+target beginDraw;
+target drawRectangle: frame brush: ink strokeWidth: 3.0 strokeStyle: nil;
+status := target endDraw: nil tag2: nil;
+ink release;
+target release;
+return status;
+
+error { [e] return e; }             # any failing COM call lands here with its HRESULT
+```
+`examples/direct2d/text.bob` is the whole program: a window with Direct2D drawing and DirectWrite text. **Not yet:** COM through headers, and implementing a COM interface in bob.
+
 ### How do I write a Windows GUI program or use a DLL?
 `examples/win32/hello.bob` opens a window, paints text and runs a message loop, built from a generated `win32` module and compiled with `bobc --subsystem=windows hello.bob`.
 
@@ -1394,22 +1878,56 @@ bob builds two kinds of DLL:
 - **`bobc --dll mathlib.bob`**: a DLL with C exports, plus an import library and a generated C header with the types laid out as bob lays them out. For use from C or C++.
 - **`bobc --dll=bob api.bob`**: a DLL for other bob code, with full objects, strings, protocols and blocks across the boundary. It shares one runtime (`bobrt.dll`) with the program. A program can import it like a module, or load it at run time as a plugin:
   ```
-  plugin := Library load: "doubler.dll" ifFailed: { [e] return 1; };
-  for c in plugin classesImplementing: Plugin {
-      p: Plugin := c new;
-      …
+  msg main: (args: array) reflector: (r: Reflector) -> int32 {
+      plugin := Library load: "doubler.dll" ifFailed { [e] return 1; };
+      for c in plugin classesImplementing: Plugin {
+          p: Plugin := c new;
+          …
+      }
   }
   ```
-  A freestanding kernel can load the same DLL file too (Part 14). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
+  Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
+
+### What happens when I ship a new version of a bob DLL?
+Importers compile against the DLL's interface file, and they trust it. The interface says which messages have one implementation, so importers call those directly, and which classes exist and how they're laid out.
+- **Safe changes:** anything that leaves the interface alone, such as new code inside existing messages, needs no rebuild of the programs that use the DLL.
+- **Interface changes** give the interface a new fingerprint. A program or module compiled against the old one is `sema.staleModule` at its next build, naming what to recompile. But nothing checks an already-built program at run time.
+- **The trap: adding an override.** If version 2 of a DLL overrides a message that version 1 had one implementation of, programs built against version 1 still call the old implementation directly, and the new override is never reached.
+
+So treat a DLL's interface like a C++ library's ABI: bump the DLL's version when it changes, and rebuild what uses it. A check in `bobc` that compares a new interface with the previous one is proposed (`proposals-classes.md` §1.11).
+
+### What is a freestanding program?
+A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
+```
+extends Platform {
+    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
+    msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
+    msg write: (bytes: slice of: uint8) stream: (int32) { … }
+    msg halt: (reason: int32) { … }
+}
+```
+The runtime's allocator asks `allocatePages:` for memory, console output and trap reports go to `write:stream:`, and a trap ends in `halt:`. Leave out `allocatePages:` and any allocation traps. Code that never allocates pulls in no heap at all, and a freestanding program that doesn't allocate is under 1 KB. The compiler checks that the hooks, and everything they call, never allocate or reference count, since the runtime calls them from inside its allocator. There are no threads and no `File` in a freestanding program.
+
+### Can a kernel load bob DLLs?
+Yes. A kernel has no file system, so it gets the DLL file into memory some other way (the test kernel's boot loader reads it from disk) and hands the bytes to `Library loadImage:`:
+```
+bytes: pointer to: uint8 := module.base asPointer;
+library := Library loadImage: (bytes slice: module.size asInt64) ifFailed { [e] return 7; };
+for c in library classesImplementing: Plugin {
+    plugin: Plugin := c new;
+    …
+}
+```
+The DLL is an ordinary `bobc --dll=bob` file, the same file a Windows program loads with `Library load:`. The kernel's runtime maps it, relocates it, and fills in its imports from the runtime functions the kernel carries, so the kernel and its DLLs share one heap and one class registry. A DLL may import another bob DLL that was loaded before it. The DLL's console output goes to the kernel's `write:` hook.
 
 ### How do I use I/O ports, processor instructions and inline assembly?
 Ports are typed values, and instructions are messages to `Cpu`:
 ```
 record Uart { data: port of: uint8; lineStatus: port of: uint8; }
 
-com1 := @[unsafe] (self uartAt: 0x3F8);
-@[unsafe] {
-    com1.data contents: 65;                 # out
+com1 := unsafe (self uartAt: 0x3F8);
+unsafe {
+    com1.data contents := 65;               # out
     status := com1.lineStatus contents;     # in
     Cpu disableInterrupts;
     Cpu loadIdt: base limit: 4095;
@@ -1427,7 +1945,7 @@ class Timer {
         @[atomic] ticks: uint64 := 0;
         @[spinLock] last: Ticks;
     }
-    @[interrupt, unsafe] msg fire: frame:[pointer to: InterruptFrame] {
+    @[interrupt] unsafe msg fire: (frame: pointer to: InterruptFrame) {
         ticks add: 1;
         last use: { [t] t.count := t.count + 1; };
         self report;                            # deferred: runs later, outside the interrupt
@@ -1440,30 +1958,40 @@ Idt at: idt vector: 32 handler: (timer interruptEntry: "fire");
 ```
 `timer interruptEntry: "fire"` binds the object and answers the address of a stub that saves registers, calls the handler with `self` and the CPU's frame, and returns with `iretq`. Fault vectors that push an error code take `errorCode:uint64` too.
 
-The compiler checks the handler, and everything it calls, for what an interrupt can't safely do: allocate, reference count, dispatch through a vtable, or touch a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
+A handler is always `@[noalloc]` (next question), so the compiler checks it, and everything it calls, for allocation and reference counting. It also checks that nothing touches a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
 
-### How does the bob bootloader boot a bob kernel?
-`boot.md` walks through it. In short: OVMF firmware starts `bootLoader.bob` (an EFI application), which reads `kernel.efi` from the boot disk, lays its sections out in memory, applies relocations, reserves the kernel's heap, takes the memory map, exits boot services and calls the kernel's entry with a `BootInfo` record. It also reads two bob DLLs for the kernel. The kernel (`--profile=freestanding`) serves its heap from that memory through its `Platform` hooks, loads the DLLs and runs their plugin, sets up interrupts, and runs.
+### How do I write code that never allocates?
+Mark it `@[noalloc]`: a message, a whole class, or the unit (`@[noalloc] module drivers, 1.0.0`, with `@[allocates]` to opt one out). The compiler proves that running it never allocates and never retains or releases a heap object. If it can't, it says why, through every call on the way:
+```
+error: 'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it
+```
+- **What's fine:** arithmetic, records, enums, fixed arrays, pointers, slices and ports; stack objects and stack blocks; string literals; reading fields and locals; calling other messages that are clean.
+- **What isn't:** making strings, growing containers, heap objects and closures, storing references into fields, reading `@[weak]` references, calling code the compiler can't see (C imports and other modules' messages need `@[noalloc]` on their declarations).
+- **Blocks pass through.** `msg each: (f: { int32 })` can be `@[noalloc]` and still run `f`. The caller decides: a literal that doesn't allocate keeps the call clean, while ordinary code may pass one that does.
+- **Stored callbacks** need a type that says so: `@[noalloc] type ByteHandler := { uint8 };`. A field of that type can be called from noalloc code, and only a block that doesn't allocate can be stored in it.
+- Protocols and base classes can require it: an implementation or override of a `@[noalloc]` message is checked as `@[noalloc]`. Interrupt handlers and `Platform` hooks always are.
 
-### How do I port bob to a new platform or CPU?
-`porting.md` is the guide. The runtime is layered: a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU and calling convention. A new OS implements the platform layer. The compiler side assumes Windows x64 in a known list of places (the target triple, the C ABI, COFF sections, the linker), which a new target has to change. Linux, macOS and Android are sketched there; none is built.
+There's a bonus. A message that's clean, declared or not, holds its references without counting them, so its code has no retains or releases at all. `bobc --explain-effects` lists every message: `may allocate: …` with the reason, or `noalloc (inferred), borrows its references`.
 
-### Can bob run on small processors like Arduino or ESP32?
-Not yet, but the freestanding profile is the model for it. `porting.md` §5 rates the targets: ARM Cortex-M boards (Arduino Uno R4, STM32) and RISC-V ESP32-C3 are good fits with in-tree LLVM backends; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR Arduinos could take only a subset without heap objects. The work is target plumbing (32-bit pointers, ELF, linker scripts), a smaller allocator page size, and per-CPU interrupt and `Cpu` messages.
+### Where does bob run, and where is it going?
+- **Today:** Windows x64, as console and GUI programs, static libraries, C DLLs and bob DLLs; freestanding x64 kernels; and UEFI applications.
+- **A small OS, as a sketch:** `tests/programs/boot` holds a UEFI boot loader and a kernel, both in bob (`boot.md`). The loader reads the kernel and two bob DLLs from disk, relocates the kernel, leaves the firmware and jumps to it. The kernel loads a plugin from a DLL, builds its interrupt table, handles timer interrupts in bob and reports over the serial port. The test suite boots it under QEMU. There's no C in it, and no assembly beyond what the compiler generates.
+- **Porting:** the runtime has a portable core, a platform layer (memory, output, threads, files, clock, entry point) behind one header, and a little assembly per CPU. The compiler assumes Windows x64 in a known list of places. `porting.md` sketches Linux, macOS and Android; none is built.
+- **Microcontrollers:** not yet, but the freestanding profile is the model. `porting.md` §5 rates the targets: ARM Cortex-M (Arduino Uno R4, STM32) and RISC-V (ESP32-C3) fit well; Xtensa ESP32s need Espressif's LLVM; 8-bit AVR could take only a subset with no heap objects.
 
 ---
 
-## Part 15: Tools
+## Part 16: Debugging and tools
 
-### How does the compiler work?
-```
-source → lexer → parser → syntax tree                       (bobSyntax, no LLVM)
-       → analyzer: names, types, inference, dispatch,
-         escape analysis, checks          ⇄ compile-time JIT   (bobSemantic, no LLVM)
-       → LLVM IR → LLVM optimiser → object file              (bobCompiler)
-       → lld-link with bobrt.lib → .exe / .lib / .dll / .efi
-```
-The analyzer decides everything: every expression's type, how each send is dispatched, where each object lives, which checks are needed. The code generator only carries out those decisions. That split is why the same model can serve the compiler, the Python bindings and other tools.
+### Can I use a debugger?
+Not at the source level yet: `bobc` writes no debug information (no PDB), so a debugger sees functions by name but not bob's lines or variables. What bob gives you instead:
+- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where, so the next tool is a `check that:` or a contract near the suspect: those print their condition and their place when they fail.
+- **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` block prints where the failure started and every send it passed through (Part 6).
+- **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
+- **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
+- **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
+- **`obj isOnStack`** answers whether escape analysis put an object on the stack, without making it escape.
+- **The dumps:** `--dump-tokens`, `--dump-ast` (or `=json`), and `--dump-llvm` for the generated IR. `-v` prints the link command.
 
 ### How do I read bob's diagnostics and error codes?
 Each diagnostic has a location, a message, the source line with a marker, and a code in brackets:
@@ -1475,14 +2003,10 @@ errs.bob:5:13: error: 'n' is a parameter and can't be assigned [sema.assignToRea
 The code's prefix says which stage found it: `lex.` (characters), `parse.` (grammar), `sema.` (meaning and types), `compiletime.` (code run while compiling) and `lint.` (style). Messages try to say what to write instead, and errors from an old spelling show the new one (`parse.oldResultType`). Appendix B lists the common codes.
 
 ### Is there a linter?
-`bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, unsafe]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
+`bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
-The front end is two libraries with no LLVM dependency (`tooling.md`):
-- **`bobSyntax`**: the lexer, parser and syntax tree. It's lossless (tokens and trivia reproduce the source byte for byte), error-tolerant (always a complete tree), precise about positions, and walkable generically. `bobc --dump-ast=json` gives the same tree as JSON, for tools written in other languages.
-- **`bobSemantic`**: the analyzer and its semantic model: the type of every expression, the variable behind every name, and how every send is implemented. `src/semantic/query.h` is a simpler API over one analyzed unit.
-
-Formatters, linters, language servers and documentation generators are meant to be built on these, so they understand bob exactly as the compiler does.
+The compiler's front end is two libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser) and `bobSemantic` (the analyzer and its model of types, names and sends). Formatters, linters, language servers and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
 
 ### Can I drive the compiler from Python?
 The `bob` Python module gives read-only access to the semantic model (`python.md`):
@@ -1508,12 +2032,12 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | unit | `program name, 1.0.0` / `module` / `lib`, then `import x, 1.4;` and `use x.y;` lines, then `{ … }` |
 | namespace | `namespace net { … }`, `namespace net.http { … }` |
 | declaration | `x: T;`, `x: T := e;`, `x := e;` |
-| message | `msg sel: a:T b:U -> R { … }`; `msg size -> int32;` is a required (protocol) message |
+| message | `msg sel: (a: T) b: (U) -> R { … }`; `msg size -> int32;` is a required (protocol) message |
 | send | `r unary`, `a + b`, `r key: x other: y` |
 | block | `{ [a, b: T] statements }` |
 | block type | `{ T, U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
-| failure | `fail e;`, `error { [e] … }`, `send ifFailed: { [e] … }` |
+| failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
 | attribute | `@[name, name: value]` before what it applies to |
 | comment | `# …`, `#{ … }#` |
@@ -1542,46 +2066,83 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
-| `sema.unsafeRequired` | the operation needs an `@[unsafe]` region |
+| `sema.asyncUnmarked`, `sema.asyncMark` | a send of an `@[async]` message is written `async x foo`, and only such a send is; `bobc --fix` adds or removes the mark |
+| `parse.oldFailureHandler` | the old `ifFailed: { … }`; the handler is written `ifFailed { … }`, without the colon (`bobc --fix`) |
+| `sema.unsafeRequired` | the operation needs an `unsafe` region |
+| `parse.unsafeAttribute` | the old `@[unsafe]` spelling; `bobc --fix` moves it to the keyword |
+| `parse.unitExtends`, `parse.unitMessageStatic` | the old `extends <unit> { … }` wrapper and `@[static]` on a unit's own messages; `bobc --fix` removes both |
 | `sema.pointerEscapes`, `sema.stackEscape` | a pointer or `@[stack]` object outlives its frame |
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
-| `sema.unknownNamespace` | a `use` path names no namespace |
+| `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
 | `compiletime.failed` | compile-time code trapped or ran too long |
+
+**Runtime traps.** A trap prints `bob: runtime trap: <message>` and exits with code 101 (Part 6). The messages:
+
+| Message | When |
+|---|---|
+| `integer overflow` | `+ - *`, `negated`, `abs`, `shl` or the one overflowing division, under the default overflow mode |
+| `division by zero` | `/` or `%` by zero |
+| `conversion out of range` | an `asX` conversion whose value doesn't fit, or a NaN |
+| `shift amount out of range` | a negative shift, or one of the width or more |
+| `value out of range` | a write into a subrange that doesn't fit |
+| `no next or previous member` | `next` past an enum's last member, `previous` before its first |
+| `index out of range` | an array, slice, `bytes at:` or vector lane index |
+| `key not found` | `at:` on a missing hashtable key |
+| `invalid UTF-8` | text that has to be valid isn't |
+| `out of memory` | the allocator has nothing left |
+| `message not understood` | a reflective send the object doesn't implement |
+| `unowned reference to a destroyed object` | reading an `@[unowned]` after its object went |
+| `copied an object whose class has a 'destroy'` | `copy` through a base class, of an object whose class has a `destroy` |
+| `reflection mismatch` | a reflective send with the wrong argument types |
+| `invalid pointer (null or misaligned)` | `asPointer` on zero or a misaligned address, or calling a nil C function pointer |
+| `a contract failed` | a `pre`, `post` or `check that:` that is false (printed with the check and its place) |
+| `a message re-entered a @[shareable] object` | a shareable object's message sent back into the same object |
+| `took a lock the thread already holds` | re-entering a `@[mutex]` or `@[spinLock]` |
+| `waited for a task queued behind the waiting message` | `wait` inside a shareable object on its own queued work |
+| `waited for a task queued behind the waiting task on a one-thread pool` | a one-thread pool waiting on itself |
+| `waited with no other task running to wake it` | `waitUntil:` or `acquire` that can never return |
+| `copied a @[shareable] object whose field a copy would share` | copying a shareable object would share a field it guards |
+| `bound a second object to an interrupt handler` | `interruptEntry:` on a handler that's already bound |
+| `a message sent through perform: failed` | a reflective send that failed with nothing to handle it |
+| `a string passed to C contains a NUL` | a `string` argument to C with a NUL byte in it |
+| `called a C function that only the final program links in` | compile-time code calling such a function |
+| `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 
 ### C. Attribute reference
 In canonical order (the order `--lint=fix` writes them):
 
 | Attribute | On | Effect | Part |
 |---|---|---|---|
-| `static` | message | class-side | 6 |
+| `static` | message | class-side | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
-| `constant` | unit-level declaration | a compile-time constant | 5 |
+| `constant` | unit-level declaration | a compile-time constant | 7 |
 | `async` | message | sending starts a task | 12 |
-| `interrupt`, `interrupt: n` | message | an interrupt handler | 14 |
-| `deferred` | message | queued from an interrupt, run later | 14 |
-| `protocol` | class | a protocol | 6 |
+| `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
+| `deferred` | message | queued from an interrupt, run later | 15 |
+| `protocol` | class | a protocol | 8 |
 | `shareable` | class | usable from many tasks, one message at a time | 12 |
-| `alias` | type | another name, not a distinct type | 5 |
-| `extern: "C"` | message | import or export a C function | 14 |
-| `symbol: "X"` | extern message | another C symbol name | 14 |
-| `strings: utf16` | extern message | pass strings as UTF-16 | 14 |
-| `variadic: n` | extern import | a C variadic function | 14 |
-| `links: "a, b"` | unit | import libraries to link | 14 |
-| `weak`, `unowned` | field, variable | a reference that doesn't own | 8 |
-| `atomic`, `mutex`, `spinLock` | class field | shared-data fields | 12, 14 |
-| `stack`, `heap` | object declaration | require or forbid stack placement | 8 |
-| `union` | record | C union | 5 |
-| `packed` | record | no padding | 8 |
-| `align: n` | record, field, variable | raise alignment | 8 |
-| `bits: n` | record field | a bit-field | 5 |
-| `fails: T` | protocol message | declares its failure type | 10 |
+| `alias` | type | another name, not a distinct type | 7 |
+| `extern: "C"` | message | import or export a C function | 15 |
+| `symbol: "X"` | extern message | another C symbol name | 15 |
+| `strings: utf16` | extern message | pass strings as UTF-16 | 15 |
+| `variadic: n` | extern import | a C variadic function | 15 |
+| `links: "a, b"` | unit | import libraries to link | 15 |
+| `weak`, `unowned` | field, variable | a reference that doesn't own | 9 |
+| `atomic`, `mutex`, `spinLock` | class field | shared-data fields | 12, 15 |
+| `stack`, `heap` | object declaration | require or forbid stack placement | 9 |
+| `union` | record | C union | 7 |
+| `packed` | record | no padding | 9 |
+| `align: n` | record, field, variable | raise alignment | 9 |
+| `bits: n` | record field | a bit-field | 7 |
+| `fails: T` | protocol message | declares its failure type | 6 |
 | `reflect: level` | class, unit | reflection level | 13 |
 | `overflow: trap \| wrap \| saturate` | unit, message, group, expression | arithmetic overflow mode | 4 |
-| `contracts: on \| off` | unit, class, message | plain `pre`/`post` checks | 10 |
-| `unsafe` | message, block, statement, expression | allows pointers, C calls, privileged instructions | 8, 14 |
+| `contracts: on \| off` | unit, class, message | plain `pre`/`post` checks | 6 |
+
+`unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
 `keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame` and `interface` are written by the compiler into interface files; you don't write them.
 
@@ -1590,7 +2151,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Primitives are machine values**, not objects. `3 + 4` is an `add` instruction.
 - **Precedence**: unary, binary, keyword, as in Smalltalk, but binary operators have arithmetic precedence: `2 + 3 * 4` is 14.
 - **Statements end with `;`**, not `.`; `.` is field access and qualification. There are no cascades.
-- **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`. `ifTrue:ifFalse:` and friends remain for values, inlined.
+- **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`; `if` and `case` are also expressions where a value is wanted. Smalltalk's `ifTrue:ifFalse:` and friends are gone.
 - **Blocks** write their parameters in brackets, `{ [a, b] … }`, not `[:a :b | … ]`, and use `{ }`, since `[ ]` makes arrays.
 - **`return`, not `^`.** In a message body or an inlined block it returns from the message. In any other block it returns from that block, like a lambda. There are no non-local returns.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
@@ -1599,7 +2160,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **Not equal is `<>`** (as in Smalltalk), and `==` doesn't exist; `=` on objects compares identity.
 
 ### E. bob for C and C++ programmers
-- `:=` assigns and `=` compares; `<>` is `!=`. Logical and bitwise operators are words (`and`, `or`, `xor`, `shl`, `shr`), and `not` is a message.
+- `:=` assigns and `=` compares; `<>` is `!=`. Logical and bitwise operators are words (`and`, `or`, `xor`, `shl`, `shr`), and negation is a message, `done isFalse`.
 - `obj.method(a, b)` is `obj method: a with: b`: the arguments are named by the message's keywords.
 - Records are structs, with C layout. Classes are reference-counted objects, like `std::shared_ptr` without the syntax, and often on the stack when they don't escape.
 - No null: a reference is never nil unless its type is optional (`T?`), and you must test it before use.
@@ -1608,22 +2169,25 @@ In canonical order (the order `--lint=fix` writes them):
 - `string` is UTF-8 and has no `length`: choose `bytes`, `codepoints` or `graphemes`.
 - No exceptions: failing messages are checked at compile time, like `std::expected` that you can't ignore.
 - No headers and no preprocessor: modules export an interface, generated by the compiler.
-- Pointers, C calls and casts exist, inside `@[unsafe]`. Layout is controllable (`@[packed]`, `@[align:]`, `@[union]`, `@[bits:]`).
+- Pointers, C calls and casts exist, inside `unsafe`. Layout is controllable (`@[packed]`, `@[align:]`, `@[union]`, `@[bits:]`).
 - No templates. Containers are generic and inferred; block parameters are inferred from use.
 
 ### F. bob for Swift and Objective-C programmers
-- **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`), and stack placement of objects is automatic.
-- **Unlike Swift:** no generics or associated types, no enums with payloads yet, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
+- **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, enums with payloads, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`), and stack placement of objects is automatic.
+- **Unlike Swift:** no generics or associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
 - **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (used for reflection), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-Collected from the "not yet" notes and `proposals.md`:
-- **Language:** tagged unions (enums with payloads); tuples as values; `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; mutable globals (by design, maybe never).
+As of 2026-12-10. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
+- **Classes (decided or proposed, Part 8):** inherited class-side messages, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
+- **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Systems:** user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
+- **Tools:** debug information for source-level debugging; trap locations; a check that a new DLL interface is compatible with the old.
+- **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

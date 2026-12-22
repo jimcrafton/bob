@@ -19,9 +19,7 @@ TEST(Query, SessionListsWhatTheUnitDeclares)
                          "        public { price: int64 := 0; }\n"
                          "        msg cost -> int64 { return price * 2; }\n"
                          "    }\n"
-                         "    extends shop {\n"
-                         "        @[static] msg main: args:array -> int32 { item: Item; return item cost asInt32; }\n"
-                         "    }\n"
+                         "    msg main: (args: array) -> int32 { item: Item; return item cost asInt32; }\n"
                          "}\n";
     auto session = bob::query::Session::analyzeSource(source, "shop.bob", {});
     ASSERT_EQ(session->diagnostics().errorCount(), 0u);
@@ -38,7 +36,7 @@ TEST(Query, SessionListsWhatTheUnitDeclares)
     auto cost = std::find_if(sends.begin(), sends.end(), [](const auto& s) { return s.selector == "cost"; });
     ASSERT_NE(cost, sends.end());
     EXPECT_STREQ(bob::query::sendKindName(cost->info->kind), "directMethodCall");
-    EXPECT_EQ(session->position(cost->offset).line, 10u);
+    EXPECT_EQ(session->position(cost->offset).line, 9u);
 
     const bob::sema::MessageInfo* costMessage = session->classes()[0]->methods.at("cost");
     std::vector<bob::query::SendSite> inCost = session->sendsIn(costMessage);

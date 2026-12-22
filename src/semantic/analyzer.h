@@ -15,12 +15,19 @@ namespace bob::sema {
 // implement are reported as `sema.unsupported`.
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics);
 
+// A module's interface given as text instead of a `.bobi` on disk (an editor's unsaved module, bobc --serve).
+struct InterfaceText {
+    std::string path;     // what the interface is called in locations (the .bobi it would be)
+    std::string text;     // as writeInterface writes it
+    std::string source;   // the module's source file
+};
+
 struct AnalyzeOptions {
     // Where `import name;` looks for `name.bobi`, in order (design §11.5).
     std::vector<std::string> modulePaths;
-    // Module name -> the interface `import name;` reads, ahead of `modulePaths`
-    // (`bobc --module-interface=`, which `--make` passes).
-    std::map<std::string, std::string> interfaces;
+    // Module name -> the `.bobi` `import name;` reads, ahead of `modulePaths` (after
+    // `interfaces`): `bobc --module-interface=`, which `--make` passes.
+    std::map<std::string, std::string> interfacePaths;
     // `--reflect-max=`: the most reflection metadata the unit's classes emit (design §9).
     ReflectLevel reflectMax = ReflectLevel::invoke;
     // `--profile=freestanding|uefi` (design §6.4): no `main`, `extends Platform`
@@ -33,6 +40,8 @@ struct AnalyzeOptions {
     bool errorTraces = false;
     // The unit's source, for contract reports (the condition's text, file, line); optional.
     const SourceFile* source = nullptr;
+    // Interfaces by module name, used before any `.bobi` on disk.
+    std::map<std::string, InterfaceText> interfaces;
 };
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);
@@ -41,7 +50,9 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 // its `interface { }` declarations in bob syntax without bodies, inferred types
 // written out, constant values as literals, escape summaries, and the
 // fingerprints of the interfaces it imported. `fingerprint` receives its own.
-std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint);
+// sourcePath (absolute) is recorded as `source:` so tools can go from the interface to the module's code; it isn't
+// part of the fingerprint.
+std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath = {});
 
 // The C header of a unit built as a DLL (`bobc --dll`, design §6.9): a prototype for each
 // `@[extern: "C"]` message with a body (its exports), and the C types they use (records,

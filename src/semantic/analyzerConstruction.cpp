@@ -35,9 +35,10 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "unsafe"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
+    applyNoalloc(message.get(), decl, info->noalloc);
     auto self = std::make_unique<LocalInfo>();
     self->name = "self";
     self->type = info->type;
@@ -48,6 +49,56 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     model_.locals.push_back(std::move(self));
     message->returnType = types_.voidType();
     info->initMessage = message.get();
+    if (importing()) {
+        applyInterfaceAttributes(message.get(), decl);
+    }
+    MessageInfo* raw = message.get();
+    model_.messages.push_back(std::move(message));
+    return raw;
+}
+
+// `msg destroy { ... }` (proposals-classes §1.5): no parameters, no result, instance side.
+// The generated destroy function runs it (subclass first) when the last strong
+// reference goes, before the fields are released; nobody can send it.
+MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, bool isStatic)
+{
+    if (info->isProtocol) {
+        error(decl->selectorRange, "sema.invalidDestroy", "a protocol can't declare 'destroy'; declare it in the class that holds what it releases");
+        return nullptr;
+    }
+    if (isStatic || hasAttribute(decl, "async") || !decl->params.empty() || decl->returnType != nullptr) {
+        error(decl->selectorRange, "sema.invalidDestroy",
+              "'destroy' takes no arguments, returns nothing and isn't @[static] or @[async]; it runs by itself when the last "
+              "owner of the object lets go");
+        return nullptr;
+    }
+    if (info->destroyMessage != nullptr) {
+        error(decl->selectorRange, "sema.redeclared", "'" + info->name + "' already declares 'destroy'");
+        return nullptr;
+    }
+    if (decl->body == nullptr && !importing()) {
+        error(decl->selectorRange, "sema.missingBody", "'destroy' needs a body");
+    }
+    auto message = std::make_unique<MessageInfo>();
+    message->selector = "destroy";
+    message->decl = decl;
+    message->owner = info;
+    message->isInstance = true;
+    message->isDestroy = true;
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "noalloc", "allocates"});
+    message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
+    message->origin = info->origin;
+    applyNoalloc(message.get(), decl, info->noalloc);
+    auto self = std::make_unique<LocalInfo>();
+    self->name = "self";
+    self->type = info->type;
+    self->isParameter = true;
+    self->readOnly = true;
+    message->self = self.get();
+    message->locals.push_back(self.get());
+    model_.locals.push_back(std::move(self));
+    message->returnType = types_.voidType();
+    info->destroyMessage = message.get();
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
@@ -83,6 +134,63 @@ void Analyzer::addCopyMessage(ClassInfo* info)
     model_.locals.push_back(std::move(self));
     MessageInfo* raw = message.get();
     info->methods["copy"] = raw;
+    info->methodList.push_back(raw);
+    checkState_[raw] = 2;
+    model_.messages.push_back(std::move(message));
+}
+
+// A public field satisfies a protocol's required getter `x -> T` or setter `x := v:T`
+// when its type is T, and the requirement has no contract and can't fail.
+const FieldInfo* Analyzer::accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const
+{
+    bool setter = isSetterSelector(required->selector);
+    if (required->contractOnly || required->failureType != nullptr || (setter ? required->params.size() != 1 : !required->params.empty())) {
+        return nullptr;
+    }
+    const FieldInfo* field = info->field(setter ? setterField(required->selector) : required->selector);
+    if (field == nullptr || !field->isPublic || field->isMutex || field->isSpinLock || field->isHidden) {
+        return nullptr;
+    }
+    const Type* wanted = setter ? required->params[0]->type : required->returnType;
+    return canonical(wanted) == canonical(field->type) ? field : nullptr;
+}
+
+void Analyzer::addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field)
+{
+    auto message = std::make_unique<MessageInfo>();
+    message->selector = required->selector;
+    message->owner = info;
+    message->isInstance = true;
+    message->accessorField = field;
+    message->overflow = unitOverflow_;
+    message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(required->selector);
+    message->origin = info->origin;
+    message->imported = info->origin.module != nullptr;
+    auto self = std::make_unique<LocalInfo>();
+    self->name = "self";
+    self->type = info->type;
+    self->isParameter = true;
+    self->readOnly = true;
+    message->self = self.get();
+    message->locals.push_back(self.get());
+    model_.locals.push_back(std::move(self));
+    if (isSetterSelector(required->selector)) {
+        auto value = std::make_unique<LocalInfo>();
+        value->name = "value";
+        value->type = field->type;
+        value->isParameter = true;
+        value->readOnly = true;
+        value->index = 1;
+        message->params.push_back(value.get());
+        message->locals.push_back(value.get());
+        model_.locals.push_back(std::move(value));
+        message->returnType = types_.voidType();
+    }
+    else {
+        message->returnType = field->type;
+    }
+    MessageInfo* raw = message.get();
+    info->methods[raw->selector] = raw;
     info->methodList.push_back(raw);
     checkState_[raw] = 2;
     model_.messages.push_back(std::move(message));
@@ -131,7 +239,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
             field.required = true;
             defaultable = false;
             if (!field.isPublic) {
-                std::string spelled = typeName(field.type).find(' ') != std::string::npos ? "[" + typeName(field.type) + "]" : typeName(field.type);
+                std::string spelled = typeName(field.type).find(' ') != std::string::npos && !isTuple(field.type) ? "[" + typeName(field.type) + "]" : typeName(field.type);
                 error(field.decl->nameRange, "sema.uninitializedReference",
                       "private field '" + field.name + "' needs an initializer: a " + (classObject ? "Class" : pointer ? nonNullWordName(field.type) : "block") +
                           " has no default, and only public fields can be passed when constructing; make it optional ('" + spelled +

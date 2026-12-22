@@ -18,13 +18,8 @@ const char* viewName(const Type* view)
 bool isEquatable(const Type* type)
 {
     const Type* base = decay(canonical(type));
-    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character;
-}
-
-bool isPrintable(const Type* type)
-{
-    type = decay(canonical(type));
-    return isNumeric(type) || isEnum(type) || isString(type) || type->kind == TypeKind::boolType || type->kind == TypeKind::character;
+    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character ||
+           ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
 }
 
 }
@@ -86,7 +81,7 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
             return false;
         }
         if (!isEquatable(key)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool or strings");
+            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
             return false;
         }
         concrete = types_.hashtableOf(canonical(key), canonical(element));
@@ -96,7 +91,7 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
             return false;
         }
         if (!isEquatable(element)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool or strings");
+            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
             return false;
         }
         concrete = types_.setOf(canonical(element));
@@ -225,9 +220,12 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
                 names += (names.empty() ? "" : ", ") + ("'" + typeName(types[i]) + "'");
             }
         }
+        std::string tupleHint = site->kind == NodeKind::arrayLiteral
+                                    ? ". For a tuple, declare its type ('t: [int32, string] := …') or name its elements ('[count: 3, name: \"x\"]')"
+                                    : "";
         error(site, "sema.mixedElementTypes",
               "these elements have no common type (" + names +
-                  "); every element must convert to one type, or be objects sharing a class or protocol");
+                  "); every element must convert to one type, or be objects sharing a class or protocol" + tupleHint);
         return types_.error();
     }
     if (sawNil) {
@@ -246,6 +244,9 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
 const Type* Analyzer::checkArrayLiteral(const ArrayLiteral* literal, const Type* expected)
 {
     const Type* want = canonical(expected);
+    if (isTuple(want) || (isOptional(want) && isTuple(want->inner))) {
+        return checkTupleLiteral(literal, literal->elements, nullptr, expected);
+    }
     auto checkAll = [&](const Type* element) {
         for (const Node* node : literal->elements) {
             checkArgument(node, element);
@@ -344,9 +345,15 @@ const Type* Analyzer::checkCollectionIterable(const ForStmt* statement)
         error(iterable, "sema.notIterable", "iterate 'd keys' or 'd values', or use 'd keysAndValuesDo: { [k, v] ... }'");
         return types_.error();
     }
+    else if (type->kind == TypeKind::classType && type->classInfo != nullptr && type->classInfo->lookup("do:") != nullptr) {
+        // Run through the class's `do:` (design §5.5, D19); checkFor lowers the loop.
+        forDoSubject_ = type;
+        return nullptr;
+    }
     else {
         error(iterable, "sema.notIterable",
-              "'" + typeName(type) + "' can't be iterated; use an interval 'a to: b', an enum, a subrange or a collection");
+              "'" + typeName(type) + "' can't be iterated; use an interval 'a to: b', an enum, a subrange, a collection, or give its class a "
+                                     "'do:' whose block answers 'bool'");
         return types_.error();
     }
     addSend(statement, SendKind::collectionRange, "", type, element);
@@ -360,6 +367,13 @@ const Type* Analyzer::checkStringUnary(const UnarySend* send, const Type* receiv
 {
     const std::string& selector = send->selector;
     if (selector == "printString") {
+        if (isPayloadEnum(receiver) && !isPrintable(receiver)) {
+            const EnumMemberInfo* member = unprintablePayload(receiver);
+            error(send->selectorRange, "sema.notPrintable",
+                  "'" + receiver->enumInfo->name + "' has no printString: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                      "', which can't be printed");
+            return types_.error();
+        }
         if (!isPrintable(receiver)) {
             return nullptr;
         }
@@ -463,7 +477,7 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             return types_.error();
         }
         if (selector == "do:") {
-            if (!checkInlinedEach(argument, "do:", receiver->inner, 1)) {
+            if (!checkInlinedEach(send, argument, "do:", receiver->inner, true)) {
                 return types_.error();
             }
             addSend(send, SendKind::inlineDo, selector, receiver, types_.voidType());
@@ -498,6 +512,14 @@ const Type* Analyzer::checkInterpolatedString(const InterpolatedString* string)
     for (const Node* part : string->parts) {
         const Type* type = check(part, nullptr);
         if (type == types_.error()) {
+            valid = false;
+            continue;
+        }
+        if (isPayloadEnum(canonical(type)) && !isPrintable(type)) {
+            const EnumMemberInfo* member = unprintablePayload(type);
+            error(part, "sema.notInterpolatable",
+                  "a '" + typeName(type) + "' can't be interpolated into a string: its member '" + member->name + "' carries a '" +
+                      typeName(member->payload) + "', which can't be printed");
             valid = false;
             continue;
         }
@@ -716,7 +738,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             return record(SendKind::containerRemove, types_.voidType());
         }
         if (selector == "keysDo:" || selector == "do:") {
-            if (!checkInlinedEach(args[0], selector.c_str(), selector == "do:" ? value : type->key, 1)) {
+            if (!checkInlinedEach(send, args[0], selector.c_str(), selector == "do:" ? value : type->key, false)) {
                 return types_.error();
             }
             return record(SendKind::inlineDo, types_.voidType());
@@ -729,7 +751,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 return types_.error();
             }
             BlockInfo* info = newBlockInfo(literal, true);
-            pushScope();
+            pushScope(&literal->statements);
             const Type* bound[] = {type->key, value};
             for (size_t i = 0; i < 2; ++i) {
                 auto param = static_cast<const BlockParam*>(literal->params[i]);
@@ -738,9 +760,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
                 info->params.push_back(local);
                 model_.localRefs[param->id] = local;
             }
-            ++context_.loopDepth;
-            checkStatements(literal->statements);
-            --context_.loopDepth;
+            checkInlinedBlock(literal, types_.voidType(), false, nullptr, {literal, send, InlinedKind::loop, false, false, nullptr});
             popScope();
             remember(literal, types_.voidType());
             return record(SendKind::inlineDo, types_.voidType());
@@ -769,7 +789,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
     }
     if (selector == "do:" && (type->kind == TypeKind::array || type->kind == TypeKind::fixedArray || type->kind == TypeKind::set)) {
         const Type* element = elementOf(type, send, true);
-        if (element == nullptr || !checkInlinedEach(args[0], "do:", element, 1)) {
+        if (element == nullptr || !checkInlinedEach(send, args[0], "do:", element, true)) {
             return types_.error();
         }
         return record(SendKind::inlineDo, types_.voidType());

@@ -116,6 +116,20 @@ std::vector<const sema::EnumInfo*> Session::enums() const
     return result;
 }
 
+std::vector<const sema::BlockInfo*> Session::blocks() const
+{
+    std::vector<const sema::BlockInfo*> result;
+    for (const auto& info : model_.blockInfos) {
+        // Not the ones the analyzer makes (a `for … in` over `do:`): they have no source of their own.
+        if (info->node != nullptr && info->node->id < model_.syntheticNodes.firstId()) {
+            result.push_back(info.get());
+        }
+    }
+    std::stable_sort(result.begin(), result.end(),
+                     [](const sema::BlockInfo* a, const sema::BlockInfo* b) { return a->node->range.begin < b->node->range.begin; });
+    return result;
+}
+
 std::vector<const sema::MessageInfo*> Session::programMessages() const
 {
     return std::vector<const sema::MessageInfo*>(model_.program.messages.begin(), model_.program.messages.end());
@@ -247,6 +261,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, arrayLiteral)
         BOB_NAME(SendKind, setLiteral)
         BOB_NAME(SendKind, fixedArrayLiteral)
+        BOB_NAME(SendKind, tupleLiteral)
         BOB_NAME(SendKind, containerCount)
         BOB_NAME(SendKind, containerIsEmpty)
         BOB_NAME(SendKind, containerAt)
@@ -296,6 +311,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, sliceAt)
         BOB_NAME(SendKind, sliceAtPut)
         BOB_NAME(SendKind, cFunctionInvoke)
+        BOB_NAME(SendKind, blockContext)
         BOB_NAME(SendKind, portFromInteger)
         BOB_NAME(SendKind, portCast)
         BOB_NAME(SendKind, portIn)
@@ -312,6 +328,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, failureHandler)
         BOB_NAME(SendKind, contractCheck)
         BOB_NAME(SendKind, vectorOperation)
+        BOB_NAME(SendKind, optionalOr)
     }
     return "unknown";
 }

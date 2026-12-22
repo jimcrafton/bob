@@ -16,17 +16,15 @@ program trapShareableCopy, 0.1.0
         private { helper: Helper; }
     }
 
-    extends trapShareableCopy {
-        @[static] msg copyOf: c:Counter -> Counter {
-            return c copy;
-        }
+    msg copyOf: (c: Counter) -> Counter {
+        return c copy;
+    }
 
-        @[static] msg main: args:array -> int32 {
-            plain: Counter;
-            fine := self copyOf: plain;
-            logged: Logged;
-            other := self copyOf: logged;
-            return 0;
-        }
+    msg main: (args: array) -> int32 {
+        plain: Counter;
+        fine := self copyOf: plain;
+        logged: Logged;
+        other := self copyOf: logged;
+        return 0;
     }
 }

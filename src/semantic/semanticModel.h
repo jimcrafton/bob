@@ -96,6 +96,11 @@ struct RecordInfo {
     bool isUnion = false;
     // `@[align: n]` on the record: its least alignment (0 = the natural one); the size rounds up to it.
     uint64_t align = 0;
+    // A tuple type (design §3.6, D1): anonymous, structural, owned by the TypeTable, never in
+    // `records`. Its fields are the elements, named by their labels or "0", "1", … when unnamed,
+    // and may hold references.
+    bool isTuple = false;
+    bool labelled = false;
     const ast::RecordDecl* decl = nullptr;
     Type* type = nullptr;
     bool resolved = false;
@@ -114,11 +119,15 @@ struct LocalInfo {
     const ast::Node* decl = nullptr;
     bool isParameter = false;
     bool readOnly = false;
+    // The `[e]` of an `error` section or a `defer ifFailed`, whose `case` can name types.
+    bool isCaughtError = false;
     uint32_t index = 0;
     // The block function that owns this variable's storage; null = the message itself.
     const BlockInfo* owner = nullptr;
     // Some block captures it by reference (loads of references are then retained).
     bool captured = false;
+    // The statement list (or for loop) whose end releases it; null = the message's own scope.
+    const void* scope = nullptr;
     // `@[align: n] buffer: …;`: the least alignment of the variable's storage (0 = its type's).
     uint64_t align = 0;
 };
@@ -168,11 +177,21 @@ struct MessageInfo {
     LocalInfo* self = nullptr;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;
+    // `msg destroy { }`: run by the generated destroy function (subclass first) before fields are released; not sendable.
+    bool isDestroy = false;
     // The generated `copy` (no declaration): a shallow copy, then `init`.
     bool isCopy = false;
     // A @[shareable] class's generated `copy` that would share this field, which
     // isn't shareable, between the copy and the original: it traps instead.
+    // The generated `copy` of a class whose chain has a `destroy`, reached through a base
+    // class without one: it traps (the class that has the destroy).
+    const ClassInfo* copyDestroys = nullptr;
     const FieldInfo* copyShares = nullptr;
+    // A field's generated getter or setter (`count`, `count:=`), made a message when it
+    // satisfies a protocol requirement: a plain load or store of this field.
+    const FieldInfo* accessorField = nullptr;
+    // Generated rather than declared: no declaration, not written to interfaces.
+    bool isGenerated() const { return isCopy || accessorField != nullptr; }
     // `@[deferred]` (design §6.8 decision 8): sending it queues the object's work item
     // (at most once until it runs); `Interrupts runDeferred` runs it.
     bool isDeferred = false;
@@ -194,6 +213,17 @@ struct MessageInfo {
     // its compiler-generated stub; params are `frame:` and, when vector n pushes one, `errorCode:`.
     bool isInterrupt = false;
     int interruptVector = -1;
+    // `@[noalloc]` (proposals §1): running it never allocates and touches no reference
+    // count. Written on it, its class or its unit, required by a protocol message or an
+    // overridden one, or implied (@[interrupt], Platform hooks); analyzerEffects.cpp proves
+    // it. An imported or C message is trusted.
+    bool noalloc = false;
+    // The effect analysis, for every message with a body: whether running it may allocate,
+    // given blocks that don't (`allocationReason` says where, as "a → b: what"), and which
+    // block parameters it runs during the call (pass-through, proposals §1.9).
+    bool mayAllocate = false;
+    std::string allocationReason;
+    std::vector<bool> runsBlockParam;
     // What the body uses directly, for ordering compile-time evaluation
     // (filled during checking; vtable and protocol sends list their target).
     std::vector<const MessageInfo*> calls;
@@ -209,17 +239,21 @@ struct MessageInfo {
     // A failing message takes a hidden last parameter, the caller's failure slot.
     const Type* failureType = nullptr;
     const ast::Node* failureSite = nullptr;
-    // Written, not inferred: `@[fails: T]` on a protocol message (none written: it can't
-    // fail), or an imported message's interface.
+    // Written, not inferred: `@[fails: T]` on any message, a protocol message without one
+    // (it can't fail), or an imported message's interface.
     bool failureFixed = false;
+    // `@[fails: T]` on a message whose failure would otherwise be inferred.
+    bool declaresFailure() const;
     // What its calling convention carries: the hidden slot is there when this is set.
     // A message, its overrides and the protocol messages it implements share one, so a
     // non-failing override of a failing message still takes the slot.
     const Type* slotFailureType = nullptr;
     // The `error { [e] … }` section: what reaches it, and the local holding it.
+    // The body can fail with several types (`sectionErrors`); with more than one,
+    // `sectionErrorType` is a hidden payload enum with a member for each (isErrorUnion).
     const ast::ErrorSection* errorSection = nullptr;
+    std::vector<const Type*> sectionErrors;
     const Type* sectionErrorType = nullptr;
-    const ast::Node* sectionErrorSite = nullptr;
     LocalInfo* errorLocal = nullptr;
     // Contracts (design §5.6 item 3): the `pre`/`post` sections, whether each is compiled
     // (a guard always is; a plain one unless contracts are off), and post's `[result]`.
@@ -264,6 +298,8 @@ struct ClassInfo {
     // Every field, inherited ones too, is @[atomic] or @[mutex] (at least one): shareable
     // without turns, its messages run on many tasks at once (design §10.4 decision 7).
     bool isSynchronized = false;
+    // The default for its messages: `@[noalloc]` / `@[allocates]` on the class, else the unit's.
+    bool noalloc = false;
     // After the unit default and the build cap; an imported class keeps its module's.
     ReflectLevel reflectLevel = ReflectLevel::introspect;
     ClassInfo* superclass = nullptr;
@@ -280,6 +316,9 @@ struct ClassInfo {
     // Context for field initializers, which run when an object is constructed.
     MessageInfo* initializer = nullptr;
     MessageInfo* initMessage = nullptr;
+    MessageInfo* destroyMessage = nullptr;
+    // This class or an ancestor declares `destroy`: it gets no generated `copy`.
+    const ClassInfo* destroyingClass() const;
     // `x: C;` can construct one with every field defaulted (no required fields).
     bool defaultable = false;
     int defaultState = 0;
@@ -332,6 +371,8 @@ struct EnumInfo {
     bool dense = true;
     // A member carries a payload: `type` is a payloadEnum, the value is the tag.
     bool hasPayloads = false;
+    // Made by the analyzer for an `error` section that several types reach; never written.
+    bool isErrorUnion = false;
 
     const EnumMemberInfo* member(std::string_view memberName) const;
     const EnumMemberInfo* memberWithValue(uint64_t value) const;
@@ -344,6 +385,8 @@ struct NamedTypeInfo {
     const ast::TypeAliasDecl* decl = nullptr;
     const Type* type = nullptr;
     bool isAlias = false;
+    // `@[noalloc] type ByteHandler := { uint8 };`: the block shape, @[noalloc].
+    bool noalloc = false;
     bool resolving = false;
 };
 
@@ -501,6 +544,7 @@ enum class SendKind : uint8_t {
     arrayLiteral,      // resultType: the array; elements converted to its element type
     setLiteral,
     fixedArrayLiteral,
+    tupleLiteral,      // `[a, b]` where a tuple is expected, `[count: a, name: b]`; resultType: the tuple
     containerCount,
     containerIsEmpty,
     containerAt,       // array/fixed array: index; dictionary/hashtable: key -> V?
@@ -555,7 +599,8 @@ enum class SendKind : uint8_t {
     sliceIsEmpty,
     sliceAt,           // bounds-checked
     sliceAtPut,
-    cFunctionInvoke,   // `f value: a` on a cFunction (operandType), through the C ABI
+    cFunctionInvoke,   // `f run: a` on a cFunction (operandType), through the C ABI
+    blockContext,      // `{ … } context: [count: 0]` (D18): sets the entries' locals, answers the block
 
     // I/O ports and processor instructions (design §6.7); operandType is the port type
     portFromInteger,   // `n asPort` -> resultType; traps outside 0 to: 65535
@@ -581,7 +626,7 @@ enum class SendKind : uint8_t {
     // An instance message added by an extension: a direct call of `target` with the
     // receiver (converted to `operandType`, the extended type) as self.
     extensionCall,
-    // `send ifFailed: { [e] … }` (design §5.6 item 4): the receiver is the failing send,
+    // `send ifFailed { [e] … }` (design §5.6 item 4): the receiver is the failing send,
     // whose Failure entry holds the handler.
     failureHandler,
     // `check that: c [because: "…"]` in a `pre`/`post` section (design §5.6 item 3);
@@ -590,6 +635,8 @@ enum class SendKind : uint8_t {
     // Vector messages (design §6.10): `op` is the selector, `operandType` the vector
     // (the receiver, or the type a class-side constructor makes).
     vectorOperation,
+    // `x ifNil: default`: the unwrapped value, or the default, evaluated only when `x` is nil.
+    optionalOr,
 };
 
 // One `check that:` (design §5.6 item 3): in a `pre`/`post`, or (inBody) an assertion in
@@ -618,17 +665,26 @@ bool joinFailure(const Type*& into, const Type* other);
 // Whether failing with `type` keeps a message declared `@[fails: declared]`: the same
 // type, or a subclass of a declared class.
 bool failureConforms(const Type* type, const Type* declared);
+// Adds what a body can fail with: classes join to their common superclass and a narrower
+// number widens, as far as that goes; anything else is a type of its own.
+void addSectionError(std::vector<const Type*>& types, const Type* type);
+bool isErrorUnion(const Type* type);
+// The member of an error union that holds an error of `type`.
+const EnumMemberInfo* errorUnionMember(const Type* errorUnion, const Type* type);
 
 // A send that can fail, or a `fail` statement (design §5.6 item 4).
 struct Failure {
     // What it fails with: the target's failure type (sends), or the value's (`fail`).
     const Type* errorType = nullptr;
-    // `ifFailed: { [e] … }` on the send: the block (inlined) and its parameter, if any.
+    // `ifFailed { [e] … }` on the send: the block (inlined) and its parameter, if any.
     const ast::BlockLiteral* handler = nullptr;
     const LocalInfo* bound = nullptr;
     // Goes to the message's `error { }` section; otherwise (no handler) it leaves the
     // message, which then fails with it.
     bool toSection = false;
+    // The send's value is thrown away (an expression statement), so the handler is
+    // statements that may carry on, and the send answers a zero value.
+    bool discardsValue = false;
 };
 
 // A step of an error-return trace, written into the program as a constant.
@@ -661,18 +717,55 @@ struct SendInfo {
     const ConstValue* value = nullptr;
     // `perform:`: the type each `with:` argument is passed as.
     std::vector<const Type*> argumentTypes;
+    // blockInvoke / cFunctionInvoke: what the block receives, one node per parameter
+    // (`b run: [x, y]` gives x and y; no list is built).
+    std::vector<ast::Node*> arguments;
     // `x address` of a local (or a field of one): the pointer must not outlive the frame.
     bool frameBound = false;
     // A send or field read from outside a @[shareable] object: it takes the object's turn
     // (an @[async] target is queued on the object instead).
     bool takesTurn = false;
+    // The message has no result (`resultType` is void) and the send's value is used: it
+    // answers the instance it operates on (D16), of this type.
+    const Type* answers = nullptr;
 };
+
+// The node a send is sent to; null when `send` isn't one.
+const ast::Node* sendReceiver(const ast::Node* send);
 
 // One case label as an inclusive range of the subject's values, stored as
 // two's-complement bit patterns and compared with the subject's signedness.
 struct CaseRange {
     uint64_t low = 0;
     uint64_t high = 0;
+};
+
+// `for x in obj` over a class's `do:` (design §5.5, D19): run as `obj do: { [x] body }`,
+// where the block answers true to carry on. Hidden locals of the enclosing function: the
+// subject, the loop's state (0 running, 1 broke, 2 returning, 3 ended) and, for a
+// `return x` in the body, x until the loop has ended.
+struct ForDoInfo {
+    const ast::ForStmt* loop = nullptr;
+    const ast::KeywordSend* send = nullptr;
+    const ast::BlockLiteral* body = nullptr;
+    const BlockInfo* block = nullptr;
+    LocalInfo* subject = nullptr;
+    LocalInfo* state = nullptr;
+    LocalInfo* result = nullptr;
+    // The loop variable's written type (`for n: Node in tree`), or null.
+    const Type* declared = nullptr;
+    // A `return` in the body (directly, or in a for-do loop inside it) leaves through this loop.
+    bool returns = false;
+};
+
+// `{ … } context: [count: 0]` (design §5.5, D18): each entry is a hidden local of the
+// enclosing function, set from its initializer where the block is made and seen inside the
+// block under the entry's name. The block captures it like any other variable.
+struct BlockContextInfo {
+    const ast::KeywordSend* send = nullptr;
+    std::vector<std::string> names;
+    std::vector<LocalInfo*> locals;
+    std::vector<const ast::Node*> initializers;
 };
 
 // All results are keyed by AST node id so tools can query them for any node.
@@ -689,6 +782,8 @@ struct ModuleInfo {
     // which shares bobrt.dll, so an importer does too (design §6.9).
     std::string dll;
     std::string interfacePath;
+    // The module's source file: the interface's `source:`, or where an in-memory interface came from; may be empty.
+    std::string sourcePath;
     // The compiled code next to the interface (`.lib`, else `.obj`); empty if missing.
     std::string libraryPath;
     // The modules this one was compiled against, with their interfaces' fingerprints.
@@ -720,8 +815,16 @@ public:
     std::vector<std::unique_ptr<MessageInfo>> messages;
     std::vector<std::unique_ptr<LocalInfo>> locals;
     std::vector<std::unique_ptr<BlockInfo>> blockInfos;
+    // Nodes the analyzer makes (a for-do loop's send and block); ids above any unit's.
+    ast::AstArena syntheticNodes{0x40000000};
+    std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
+    std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
+    std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;
+    // Keyed by the `context:` send's id.
+    std::unordered_map<ast::NodeId, BlockContextInfo> blockContexts;
     std::vector<std::unique_ptr<ClassInfo>> classes;
     std::vector<std::unique_ptr<EnumInfo>> enums;
+    std::vector<std::unique_ptr<EnumInfo>> errorUnions;
     std::vector<std::unique_ptr<NamedTypeInfo>> namedTypes;
     // In declaration order (imported modules' first), so interfaces are written stably.
     std::vector<std::unique_ptr<ExtensionInfo>> extensions;
@@ -740,10 +843,17 @@ public:
     std::unordered_set<ast::NodeId> implicitDeclarations;
     // `case` statements that cover every value of their subject (no `else` needed).
     std::unordered_set<ast::NodeId> exhaustiveCases;
+    // A `case` whose arms name types over an error with only one possible type: its
+    // entries' ranges are 0, and nothing is tested.
+    std::unordered_set<ast::NodeId> singleErrorCases;
     // `x: C;` declarations of class type: construct a C with every field defaulted.
     std::unordered_map<ast::NodeId, const ClassInfo*> defaultObjects;
     // Allocation statements whose object goes on the stack, keyed by the statement.
     std::unordered_map<ast::NodeId, StackObject> stackObjects;
+    // Each variable scope (LocalInfo::scope) to the scope around it; the message's own is null.
+    std::unordered_map<const void*, const void*> scopeParents;
+    // `scope` is `outer` or nested inside it.
+    bool scopeWithin(const void* scope, const void* outer) const;
     std::vector<std::unique_ptr<ConstantInfo>> constants;
     // Imported modules, in load order (dependencies first).
     std::vector<std::unique_ptr<ModuleInfo>> modules;
@@ -784,6 +894,14 @@ public:
     // Mutable variables captured by a heap closure: they live in a heap box that
     // the frame and the closures share, so every one sees the same variable.
     std::unordered_set<const LocalInfo*> boxedLocals;
+    // Variables a block on the stack reads in place (by address): they live until the
+    // function returns rather than to the end of their scope (docs/semantics.md "Scope exit").
+    std::unordered_set<const LocalInfo*> stackCapturedLocals;
+    // Functions the effect analysis proved never allocate, whatever they're given (proposals
+    // §1.3 R2): nothing in them or what they call can drop a reference, so their reference
+    // reads are borrowed (+0) and the generator emits no retain or release in them.
+    std::unordered_set<const MessageInfo*> borrowedMessages;
+    std::unordered_set<const BlockInfo*> borrowedBlocks;
     // Capture-free block literals that become plain C functions (design §6.6).
     std::unordered_set<const BlockInfo*> cFunctionBlocks;
     // Blocks sent `start` (design §10.4): heap closures that copy what they
@@ -821,5 +939,18 @@ public:
     // The extension of exactly this (canonical) type, or null.
     const ExtensionInfo* extensionOf(const Type* type) const;
 };
+
+// How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.
+enum class BlockRepresentation : uint8_t { inlined, function, stackFunction, heapClosure, cFunction };
+BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block);
+const char* blockRepresentationName(BlockRepresentation representation);
+// The block outlives the frame that made it; `reason` says why.
+bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::string* reason = nullptr);
+// How a block holds a variable it captures: in place (a stack block), in a shared box, or a copy.
+enum class CaptureHolding : uint8_t { reference, box, copy };
+CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local);
+const char* captureHoldingName(CaptureHolding holding);
+// The name a captured variable is written with: a context entry's hidden local gives the entry's name.
+std::string capturedName(const LocalInfo* local);
 
 }

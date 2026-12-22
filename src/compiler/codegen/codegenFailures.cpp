@@ -30,7 +30,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     // A vtable send may fail with a subclass of the family's slot type; both are a pointer.
     const Type* errorType = failure.errorType;
     llvm::StructType* slotType = failureSlotType(send.target->slotFailureType);
-    const Type* result = sema::canonical(send.resultType);
+    const Type* result = sema::canonical(send.answers != nullptr ? send.answers : send.resultType);
     bool hasValue = value != nullptr && result->kind != TypeKind::voidType;
 
     llvm::Value* failed = builder_.CreateLoad(builder_.getInt1Ty(), builder_.CreateStructGEP(slotType, slot, 0), "failed");
@@ -40,6 +40,10 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
     builder_.CreateCondBr(failed, failedBlock, ok);
 
     builder_.SetInsertPoint(ok);
+    if (send.answers != nullptr) {
+        value = answerReceiver(node);
+    }
+    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     builder_.CreateBr(done);
 
     builder_.SetInsertPoint(failedBlock);
@@ -54,16 +58,17 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
             releaseValue(error, errorType);
         }
         size_t mark = temporaries_.size();
-        if (hasValue) {
+        if (hasValue && !failure.discardsValue) {
             fallback = emitInlinedBody(failure.handler, result);
         }
         else {
             emitStatements(failure.handler->statements);
+            fallback = hasValue ? llvm::Constant::getNullValue(llvmType(result)) : nullptr;
         }
         flushTemporaries(mark);
     }
     else {
-        enterErrorSection(error);
+        enterErrorSection(error, errorType);
     }
     llvm::BasicBlock* failEnd = builder_.GetInsertBlock();
     bool failLeaves = blockTerminated();
@@ -76,7 +81,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
         return nullptr;
     }
     llvm::PHINode* phi = builder_.CreatePHI(value->getType(), 2);
-    phi->addIncoming(value, ok);
+    phi->addIncoming(value, okEnd);
     if (!failLeaves) {
         phi->addIncoming(fallback, failEnd);
     }
@@ -86,7 +91,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
 llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* failed, const std::function<llvm::Value*()>& error,
                                     const std::function<llvm::Value*()>& success, const std::string& failsIn)
 {
-    const Type* result = sema::canonical(send.resultType);
+    const Type* result = sema::canonical(send.answers != nullptr ? send.answers : send.resultType);
     bool hasValue = result->kind != TypeKind::voidType;
     const sema::Failure* failure = model_.failureOf(node);
     llvm::BasicBlock* ok = llvm::BasicBlock::Create(context_, "outcome.ok", function_);
@@ -96,8 +101,11 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
 
     builder_.SetInsertPoint(ok);
     llvm::Value* value = success();
-    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     bool okLeaves = blockTerminated();
+    if (!okLeaves && send.answers != nullptr) {
+        value = answerReceiver(node);
+    }
+    llvm::BasicBlock* okEnd = builder_.GetInsertBlock();
     if (!okLeaves) {
         builder_.CreateBr(done);
     }
@@ -117,16 +125,17 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
             releaseValue(errorValue, errorType);
         }
         size_t mark = temporaries_.size();
-        if (hasValue) {
+        if (hasValue && !failure->discardsValue) {
             fallback = emitInlinedBody(failure->handler, result);
         }
         else {
             emitStatements(failure->handler->statements);
+            fallback = hasValue ? llvm::Constant::getNullValue(llvmType(result)) : nullptr;
         }
         flushTemporaries(mark);
     }
     else if (failure != nullptr && failure->toSection) {
-        enterErrorSection(errorValue);
+        enterErrorSection(errorValue, errorType);
     }
     else {
         builder_.CreateUnreachable();
@@ -151,9 +160,27 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
     return phi;
 }
 
-void Generator::enterErrorSection(llvm::Value* owned)
+const Type* Generator::sectionTypeFor(const Type* type) const
 {
-    waitForGroups(0, true);
+    const Type* section = message_->sectionErrorType;
+    return sema::isErrorUnion(section) ? sema::errorUnionMember(section, type)->payload : section;
+}
+
+void Generator::enterErrorSection(llvm::Value* owned, const Type* type)
+{
+    const Type* held = sectionTypeFor(type);
+    owned = widen(owned, type, held);
+    if (sema::isErrorUnion(message_->sectionErrorType)) {
+        auto layout = llvm::cast<llvm::StructType>(llvmType(message_->sectionErrorType));
+        llvm::Value* slot = entryAlloca(layout, "error.union");
+        builder_.CreateStore(llvm::Constant::getNullValue(layout), slot);
+        uint32_t tag = sema::errorUnionMember(message_->sectionErrorType, held)->ordinal;
+        builder_.CreateStore(llvm::ConstantInt::get(layout->getElementType(0), tag), builder_.CreateStructGEP(layout, slot, 0));
+        builder_.CreateStore(owned, builder_.CreateStructGEP(layout, slot, 1));
+        owned = builder_.CreateLoad(layout, slot);
+    }
+    FailingExit failing{owned, message_->sectionErrorType};
+    leaveScopes(0, &failing);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
     }
@@ -224,11 +251,11 @@ void Generator::emitFail(const FailStmt* statement)
     }
     recordTrace(statement);
     if (failure->toSection) {
-        llvm::Value* value = emitOwnedAs(statement->value, message_->sectionErrorType);
-        enterErrorSection(value);
+        const Type* type = sectionTypeFor(failure->errorType);
+        enterErrorSection(emitOwnedAs(statement->error(), type), type);
         return;
     }
-    llvm::Value* value = emitOwnedAs(statement->value, message_->failureType);
+    llvm::Value* value = emitOwnedAs(statement->error(), message_->failureType);
     llvm::StructType* slotType = failureSlotType(message_->slotFailureType);
     builder_.CreateStore(value, builder_.CreateStructGEP(slotType, failureSlot_, 1));
     builder_.CreateStore(builder_.getTrue(), builder_.CreateStructGEP(slotType, failureSlot_, 0));
@@ -237,7 +264,35 @@ void Generator::emitFail(const FailStmt* statement)
         return;
     }
     const Type* returnType = message_->returnType;
+    FailingExit failing{value, message_->failureType};
+    failingExit_ = &failing;
     emitReturn(returnType->kind == TypeKind::voidType ? nullptr : defaultValue(returnType), false);
+    failingExit_ = nullptr;
+}
+
+// A defer's body, emitted at each exit of its scope; `failing` is set on a failure exit.
+void Generator::emitDefer(const DeferStmt* defer, const FailingExit* failing)
+{
+    if (defer->onFailure && failing == nullptr) {
+        return;
+    }
+    auto literal = static_cast<const BlockLiteral*>(defer->block);
+    const sema::BlockInfo* info = model_.blockOf(literal);
+    if (defer->onFailure && info != nullptr && !info->params.empty()) {
+        const sema::LocalInfo* bound = info->params[0];
+        if (!isStackOnly(bound)) {
+            retainValue(failing->value, failing->type);
+        }
+        storeLocal(bound, failing->value);
+    }
+    // Its own exits aren't failures of the scope it cleans up.
+    const FailingExit* saved = failingExit_;
+    failingExit_ = nullptr;
+    size_t mark = temporaries_.size();
+    emitStatements(literal->statements);
+    flushTemporaries(mark);
+    failingExit_ = saved;
+    ensureLiveBlock();
 }
 
 bool Generator::runsPost(const sema::MessageInfo* message)

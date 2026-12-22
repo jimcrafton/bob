@@ -38,7 +38,14 @@ bool embeddable(const Type* type)
             return false;
         }
         for (const FieldInfo& field : type->record->fields) {
-            if (canonical(field.type)->kind == TypeKind::record && !embeddable(field.type)) {
+            if ((type->record->isTuple || canonical(field.type)->kind == TypeKind::record) && !embeddable(field.type)) {
+                return false;
+            }
+        }
+        return true;
+    case TypeKind::payloadEnum:
+        for (const EnumMemberInfo& member : type->enumInfo->members) {
+            if (member.payload != nullptr && !embeddable(member.payload)) {
                 return false;
             }
         }
@@ -95,7 +102,7 @@ void Analyzer::declareConstant(const Node* declaration)
     }
     for (const Attribute* attribute : declaration->attributes) {
         if (attribute->name != "constant" || attribute->value != nullptr) {
-            unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a constant", "a later phase");
+            misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a constant");
         }
     }
     auto item = std::make_unique<CompileTimeItem>();
@@ -148,8 +155,10 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
     }
     FunctionContext savedContext = context_;
     auto savedScopes = std::move(scopes_);
+    auto savedOwners = std::move(scopeOwners_);
     auto savedOverflow = std::move(overflow_);
     scopes_.clear();
+    scopeOwners_.clear();
     context_ = FunctionContext{item->context, nullptr, &item->context->locals, false, 0};
     context_.compileTime = true;
     overflow_ = {unitOverflow_};
@@ -164,6 +173,7 @@ const Type* Analyzer::checkCompileTimeItem(CompileTimeItem* item, const Type* ex
     popScope();
     context_ = savedContext;
     scopes_ = std::move(savedScopes);
+    scopeOwners_ = std::move(savedOwners);
     overflow_ = std::move(savedOverflow);
     item->type = type;
     if (context_.message != nullptr) {
@@ -219,10 +229,30 @@ bool Analyzer::requireEmbeddable(const Node* node, const Type* type, const char*
     if (type == types_.error() || embeddable(type)) {
         return true;
     }
-    if (canonical(type)->kind == TypeKind::record) {
+    if (isTuple(type)) {
+        for (const FieldInfo& field : canonical(type)->record->fields) {
+            if (!embeddable(field.type)) {
+                error(node, "sema.notEmbeddable",
+                      std::string("'") + typeName(type) + "' can't be " + what + ": its element '" + field.name + "' is a '" + typeName(field.type) +
+                          "', which exists only while code runs");
+                return false;
+            }
+        }
+    }
+    else if (canonical(type)->kind == TypeKind::record) {
         error(node, "sema.notEmbeddable",
               std::string("'") + typeName(type) + "' can't be " + what + ": it is or holds a @[union], whose bytes have no one meaning to embed");
         return false;
+    }
+    if (isPayloadEnum(canonical(type))) {
+        for (const EnumMemberInfo& member : canonical(type)->enumInfo->members) {
+            if (member.payload != nullptr && !embeddable(member.payload)) {
+                error(node, "sema.notEmbeddable",
+                      std::string("'") + typeName(type) + "' can't be " + what + ": its member '" + member.name + "' carries a '" +
+                          typeName(member.payload) + "', which exists only while code runs");
+                return false;
+            }
+        }
     }
     error(node, "sema.notEmbeddable",
           std::string("'") + typeName(type) + "' can't be " + what +
@@ -287,8 +317,8 @@ void Analyzer::noteCall(const Node* site, const MessageInfo* target)
         else if (unsafeDepth_ == 0) {
             error(site, "sema.unsafeRequired",
                   "'" + target->cSymbol +
-                      "' is a C function the compiler can't check against its real declaration, so calling it needs an unsafe region: mark "
-                      "the message, a '{ }' block or a parenthesised expression '@[unsafe]'");
+                      "' is a C function the compiler can't check against its real declaration, so calling it needs an unsafe region: "
+                      "'unsafe msg', 'unsafe { … }' or 'unsafe ( … )'");
         }
     }
     if (context_.message != nullptr) {
@@ -434,10 +464,157 @@ const Type* Analyzer::checkMetaQuery(const UnarySend* send, const Type* metaType
         noteConstruct(fieldMeta);
         return result;
     }
+    if (isBlock(subject) || isCFunction(subject)) {
+        if (const Type* result = checkBlockMeta(send, subject)) {
+            return result;
+        }
+    }
     error(send->selectorRange, "sema.unknownMessage",
           "'meta' of '" + typeName(subject) + "' has no '" + selector +
-              "'; it knows size, alignment, typeName, name, type, count, members, elementType and fields");
+              "'; it knows size, alignment, typeName, name, type, count, members, elementType and fields" +
+              (isBlock(subject) || isCFunction(subject) ? ", and for a block parameters, resultType, context, escapes, escapeReason and representation"
+                                                        : ""));
     return types_.error();
+}
+
+const Type* Analyzer::checkBlockMeta(const UnarySend* send, const Type* subject)
+{
+    const std::string& selector = send->selector;
+    auto constant = [&](ConstValue value) {
+        const Type* type = value.type;
+        addSend(send, SendKind::constantValue, selector, subject, type);
+        model_.sends[send->id].value = makeConst(std::move(value));
+        return type;
+    };
+    auto text = [&](const std::string& s) {
+        ConstValue value;
+        value.type = types_.string();
+        value.text = s;
+        return value;
+    };
+    if (selector == "parameters") {
+        const Type* entry = types_.tupleOf({{"label", types_.string()}, {"typeName", types_.string()}});
+        ConstValue value;
+        value.type = types_.arrayOf(entry);
+        for (size_t i = 0; i < subject->params.size(); ++i) {
+            ConstValue parameter;
+            parameter.type = entry;
+            parameter.elements.push_back(text(i < subject->labels.size() ? subject->labels[i] : ""));
+            parameter.elements.push_back(text(typeName(subject->params[i])));
+            value.elements.push_back(parameter);
+        }
+        return constant(value);
+    }
+    if (selector == "resultType") {
+        const Type* result = subject->result != nullptr ? canonical(subject->result) : types_.voidType();
+        addSend(send, SendKind::metaInfo, typeName(result), result, types_.metaInfoOf(result));
+        return types_.metaInfoOf(result);
+    }
+    ConstValue placeholder;
+    if (selector == "context") {
+        placeholder.type = types_.arrayOf(types_.tupleOf({{"name", types_.string()}, {"held", types_.string()}}));
+    }
+    else if (selector == "escapes") {
+        placeholder.type = types_.boolType();
+    }
+    else if (selector == "escapeReason" || selector == "representation") {
+        placeholder = text("");
+    }
+    else {
+        return nullptr;
+    }
+    // Which block, and how it's compiled, are only known once the whole unit is checked.
+    auto meta = nodeCast<UnarySend>(send->receiver);
+    const SendInfo* metaSend = model_.sendOf(send->receiver);
+    if (meta == nullptr || meta->selector != "meta" || metaSend == nullptr || metaSend->kind != SendKind::metaInfo ||
+        model_.typeOf(meta->receiver)->kind == TypeKind::meta) {
+        error(send->selectorRange, "sema.invalidMeta",
+              "'meta " + selector + "' is about one block, so it needs the block itself, as in 'b meta " + selector + "', not its type");
+        return types_.error();
+    }
+    const Type* type = constant(placeholder);
+    auto answer = const_cast<ConstValue*>(model_.sends[send->id].value);
+    for (BlockMetaQuery& query : blockMetaQueries_) {
+        if (query.send == send) {
+            query.answer = answer;
+            return type;
+        }
+    }
+    blockMetaQueries_.push_back({send, meta->receiver, answer, nullptr});
+    return type;
+}
+
+const BlockInfo* Analyzer::metaBlock(const Node* value, int depth) const
+{
+    if (value == nullptr || depth > 16) {
+        return nullptr;
+    }
+    if (value->kind == NodeKind::blockLiteral) {
+        return model_.blockOf(value);
+    }
+    if (model_.blockContexts.count(value->id) != 0) {
+        return model_.blockOf(static_cast<const KeywordSend*>(value)->receiver);
+    }
+    if (value->kind == NodeKind::identifier) {
+        auto values = blockValues_.find(model_.localOf(value));
+        if (values != blockValues_.end() && values->second.size() == 1) {
+            return metaBlock(values->second.front(), depth + 1);
+        }
+    }
+    return nullptr;
+}
+
+void Analyzer::noteBlockValue(const LocalInfo* local, const Node* value)
+{
+    if (local != nullptr && (isBlock(local->type) || isCFunction(local->type))) {
+        blockValues_[local].push_back(value);
+    }
+}
+
+void Analyzer::resolveBlockMeta()
+{
+    for (BlockMetaQuery& query : blockMetaQueries_) {
+        query.block = metaBlock(query.value);
+        if (query.block == nullptr) {
+            error(query.send->selectorRange, "sema.invalidMeta",
+                  "'meta " + query.send->selector +
+                      "' needs to know which block this is: a block literal, or a variable given one once and never assigned "
+                      "again (a parameter or a field could hold any block of its type)");
+        }
+    }
+}
+
+void Analyzer::answerBlockMeta()
+{
+    for (const BlockMetaQuery& query : blockMetaQueries_) {
+        if (query.block == nullptr) {
+            continue;
+        }
+        const std::string& selector = query.send->selector;
+        if (selector == "context") {
+            const Type* entry = canonical(query.answer->type)->inner;
+            for (const LocalInfo* captured : query.block->captures) {
+                ConstValue item;
+                item.type = entry;
+                ConstValue name;
+                name.type = types_.string();
+                name.text = capturedName(captured);
+                ConstValue held = name;
+                held.text = captureHoldingName(captureHolding(model_, query.block, captured));
+                item.elements = {name, held};
+                query.answer->elements.push_back(item);
+            }
+        }
+        else if (selector == "escapes") {
+            query.answer->bits = blockEscapes(model_, query.block) ? 1 : 0;
+        }
+        else if (selector == "escapeReason") {
+            blockEscapes(model_, query.block, &query.answer->text);
+        }
+        else if (selector == "representation") {
+            query.answer->text = blockRepresentationName(blockRepresentation(model_, query.block));
+        }
+    }
 }
 
 // `FieldMeta { name; typeName; offset; size }`: the elements of `T meta fields` and `c fields`.

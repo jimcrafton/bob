@@ -10,7 +10,7 @@ import tally;
         @[reflect: invoke] class Doubler implements Plugin {
             private { sums: Tally; }
             msg name -> string { return "doubler, " + "made in a DLL"; }
-            msg run: n:int64 -> int64 {
+            msg run: (n: int64) -> int64 {
                 Console printLine: "plugin: doubling " + n printString;
                 return sums add: n * 2;
             }

@@ -1,0 +1,20 @@
+# expect-exit: 101
+# expect-stderr: bob: runtime trap: a 'do:' ran a for loop's body after the loop stopped
+# A `do:` must stop calling the block once it answers false (design §5.5, D19).
+program trapForInDo, 0.1.0
+{
+    class Careless {
+        msg do: (f: { int32 -> bool }) {
+            f run: 1;
+            f run: 2;
+        }
+    }
+
+    msg main -> int32 {
+        c: Careless;
+        for v in c {
+            break;
+        }
+        return 0;
+    }
+}

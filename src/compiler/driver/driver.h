@@ -77,6 +77,7 @@ public:
 private:
     int fail(const std::string& message);
     int reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file);
+    int applyFixIts(const DriverOptions& options, const DiagnosticEngine& diagnostics, const SourceFile& file);
     // A .bob input: with --make, its modules first; then runBobSource.
     int buildBobInput(const DriverOptions& options);
     int runIrInput(const DriverOptions& options);
@@ -97,6 +98,7 @@ private:
 
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
+    bool diagnosticsJson_ = false;
     // For --depfile: what this run wrote, and every file it read.
     std::string primaryOutput_;
     std::vector<std::string> readFiles_;

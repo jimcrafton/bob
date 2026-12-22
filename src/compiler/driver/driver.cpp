@@ -12,6 +12,7 @@
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
+#include "server.h"
 #include "source/sourceFile.h"
 
 #include <llvm/ADT/SmallString.h>
@@ -42,6 +43,14 @@ std::string directoryOf(const std::string& path)
     llvm::SmallString<260> directory(path);
     llvm::sys::path::remove_filename(directory);
     return directory.empty() ? "." : std::string(directory);
+}
+
+std::string absolutePath(const std::string& path)
+{
+    llvm::SmallString<260> absolute(path);
+    llvm::sys::fs::make_absolute(absolute);
+    llvm::sys::path::remove_dots(absolute, true);
+    return std::string(absolute);
 }
 
 std::string joined(const std::string& directory, const std::string& file)
@@ -184,6 +193,7 @@ int Driver::fail(const std::string& message)
 
 int Driver::run(const DriverOptions& options)
 {
+    diagnosticsJson_ = options.diagnosticsJson;
     if (options.showHelp) {
         out_ << driverUsage();
         return 0;
@@ -285,8 +295,9 @@ int Driver::writeDepFile(const DriverOptions& options)
 int Driver::runIrInput(const DriverOptions& options)
 {
     primaryOutput_ = defaultOutputPath(options);
-    if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch) {
-        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch and --syntax-only apply to .bob input only");
+    if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch ||
+        options.explainEffects) {
+        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch, --explain-effects and --syntax-only apply to .bob input only");
     }
     std::vector<std::string> libraries;
     if (!options.compileOnly) {
@@ -300,12 +311,44 @@ int Driver::runIrInput(const DriverOptions& options)
 
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
 {
-    err_ << diagnostics.format(file);
+    if (diagnosticsJson_) {
+        err_ << serve::diagnosticLines(file.path(), serve::problemsOf(file, diagnostics));
+    }
+    else {
+        err_ << diagnostics.format(file);
+    }
     if (diagnostics.errorCount() > 0) {
         err_ << diagnostics.errorCount() << (diagnostics.errorCount() == 1 ? " error" : " errors") << "\n";
         return 1;
     }
     return 0;
+}
+
+// `--fix`: rewrite the source with every fix-it, report the diagnostics that had none.
+int Driver::applyFixIts(const DriverOptions& options, const DiagnosticEngine& diagnostics, const SourceFile& file)
+{
+    std::vector<lint::Edit> edits;
+    DiagnosticEngine remaining;
+    for (const Diagnostic& diagnostic : diagnostics.diagnostics()) {
+        for (const FixIt& fix : diagnostic.fixIts) {
+            edits.push_back({fix.range, fix.replacement});
+        }
+        if (diagnostic.fixIts.empty()) {
+            remaining.report(diagnostic.severity, diagnostic.range, diagnostic.code, diagnostic.message);
+        }
+    }
+    size_t fixed = edits.size();
+    if (!edits.empty()) {
+        std::string text = lint::applyEdits(file.text(), std::move(edits));
+        std::error_code error;
+        llvm::raw_fd_ostream rewritten(options.inputPath, error);
+        if (error) {
+            return fail("cannot write '" + options.inputPath + "': " + error.message());
+        }
+        rewritten << text;
+    }
+    out_ << options.inputPath << ": " << fixed << " fixed\n";
+    return reportDiagnostics(remaining, file);
 }
 
 int Driver::runBobSource(const DriverOptions& options)
@@ -359,6 +402,9 @@ int Driver::runBobSource(const DriverOptions& options)
             diagnostics.warning(finding.range, finding.code, finding.message);
         }
     }
+    if (options.fix && diagnostics.errorCount() > 0) {
+        return applyFixIts(options, diagnostics, file);
+    }
     if (diagnostics.errorCount() > 0 || options.syntaxOnly || options.dumpTokens || options.dumpAst != AstDumpFormat::none) {
         return reportDiagnostics(diagnostics, file);
     }
@@ -370,7 +416,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.modulePaths.push_back(sourceDirectory.empty() ? "." : std::string(sourceDirectory));
     analyzeOptions.modulePaths.insert(analyzeOptions.modulePaths.end(), options.modulePaths.begin(), options.modulePaths.end());
     for (const auto& [name, interfacePath] : options.moduleInterfaces) {
-        analyzeOptions.interfaces.emplace(name, interfacePath);
+        analyzeOptions.interfacePaths.emplace(name, interfacePath);
     }
     sema::parseReflectLevel(options.reflectMax, analyzeOptions.reflectMax);
     analyzeOptions.freestanding = isFreestanding(options);
@@ -385,12 +431,18 @@ int Driver::runBobSource(const DriverOptions& options)
             readFiles_.push_back(imported->libraryPath);
         }
     }
+    if (options.fix) {
+        return applyFixIts(options, diagnostics, file);
+    }
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;
     }
     model.buildStamp = buildStamp(options);
     if (options.explainDispatch) {
         out_ << sema::explainDispatch(model, *parsed.arena, file);
+    }
+    if (options.explainEffects) {
+        out_ << sema::explainEffects(model, file);
     }
     // Compile-time code (constants, @[compiletime] expressions and blocks) runs
     // now, so the code generator can embed its results.
@@ -504,7 +556,7 @@ int Driver::runBobSource(const DriverOptions& options)
         // Its interface, for bob code that imports it (design §6.9): it names the DLL.
         model.dllName = std::string(llvm::sys::path::filename(dllPath));
         std::string fingerprint;
-        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint);
+        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
         std::string interfacePath = replaceExtension(dllPath, ".bobi");
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
@@ -562,7 +614,7 @@ int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, con
         members.emplace_back(input, std::string(llvm::sys::path::filename(input)));
     }
     std::string fingerprint;
-    std::string interfaceText = sema::writeInterface(unit, model, fingerprint);
+    std::string interfaceText = sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath));
 
     if (options.compileOnly) {
         if (std::optional<std::string> error = emitObject(outputPath)) {

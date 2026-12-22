@@ -30,113 +30,111 @@ program reflection, 0.1.0
     class Panel {
         public { title: string := "main"; owner: Rect?; }
         private { secret: int32 := 9; }
-        msg resize: w:int64 by: h:int32 -> bool { return w > 0; }
+        msg resize: (w: int64) by: (h: int32) -> bool { return w > 0; }
         msg reset { secret := 0; }
     }
 
-    extends reflection {
-        @[static] msg nameOf: s:Shape -> string {
-            return s class name;
+    msg nameOf: (s: Shape) -> string {
+        return s class name;
+    }
+
+    msg main: (args: array) -> int32 {
+        r: Rect;
+        q: Square;
+
+        check that: r class name = "Rect";
+        check that: r class = Rect class;
+        check that: q class <> Rect class;
+        check that: (q class isKindOf: Rect class);
+        check that: (r class isKindOf: Square class) isFalse;
+
+        # superclass is optional: Rect has none, Square's is Rect.
+        check that: r class superclass = nil;
+        check that: (q class superclass ifNil: { return ""; } ifNotNil: { [c] return c name; }) = "Rect";
+
+        # respondsTo: counts inherited messages; the name can be built at runtime.
+        check that: (q class respondsTo: "area");
+        check that: (q class respondsTo: "side");
+        check that: (r class respondsTo: "side") isFalse;
+        check that: (r class respondsTo: "ar" + "ea");
+
+        # Through a protocol: the dynamic class.
+        check that: (self nameOf: q) = "Square";
+
+        # `none` emits no name and no selectors; `identity` both.
+        s: Secret;
+        check that: s class name = "";
+        check that: (s class respondsTo: "reveal") isFalse;
+        check that: s reveal = 7;
+        t: Tag;
+        check that: t class name = "Tag";
+        check that: (t class respondsTo: "label");
+
+        # A Class is a plain value: stored in fields, compared, passed around.
+        h := Holder kind: Square class;
+        check that: h kind = q class;
+        c: Class? := nil;
+        check that: c = nil;
+        c := r class;
+        check that: (c ifNil: { return ""; } ifNotNil: { [k] return k name; }) = "Rect";
+
+        # Escape analysis kept these objects on the stack; asking doesn't move them.
+        check that: r isOnStack;
+        heap := Holder kind: Rect class;
+        keep: array of: Holder;
+        keep add: heap;
+        check that: heap isOnStack isFalse;
+
+        # Introspection: public fields superclass first, with their types and offsets.
+        names := "";
+        for f in q class fields {
+            names := names + f name + ":" + f typeName + "@" + f offset printString + "/" + f size printString + ";";
         }
-
-        @[static] msg main: args:array -> int32 {
-            r: Rect;
-            q: Square;
-
-            check that: r class name = "Rect";
-            check that: r class = Rect class;
-            check that: q class <> Rect class;
-            check that: (q class isKindOf: Rect class);
-            check that: (r class isKindOf: Square class) not;
-
-            # superclass is optional: Rect has none, Square's is Rect.
-            check that: r class superclass = nil;
-            check that: (q class superclass ifNil: { "" } ifNotNil: { [c] c name }) = "Rect";
-
-            # respondsTo: counts inherited messages; the name can be built at runtime.
-            check that: (q class respondsTo: "area");
-            check that: (q class respondsTo: "side");
-            check that: (r class respondsTo: "side") not;
-            check that: (r class respondsTo: "ar" + "ea");
-
-            # Through a protocol: the dynamic class.
-            check that: (self nameOf: q) = "Square";
-
-            # `none` emits no name and no selectors; `identity` both.
-            s: Secret;
-            check that: s class name = "";
-            check that: (s class respondsTo: "reveal") not;
-            check that: s reveal = 7;
-            t: Tag;
-            check that: t class name = "Tag";
-            check that: (t class respondsTo: "label");
-
-            # A Class is a plain value: stored in fields, compared, passed around.
-            h := Holder kind: Square class;
-            check that: h kind = q class;
-            c: Class? := nil;
-            check that: c = nil;
-            c := r class;
-            check that: (c ifNil: { "" } ifNotNil: { [k] k name }) = "Rect";
-
-            # Escape analysis kept these objects on the stack; asking doesn't move them.
-            check that: r isOnStack;
-            heap := Holder kind: Rect class;
-            keep: array of: Holder;
-            keep add: heap;
-            check that: heap isOnStack not;
-
-            # Introspection: public fields superclass first, with their types and offsets.
-            names := "";
-            for f in q class fields {
-                names := names + f name + ":" + f typeName + "@" + f offset printString + "/" + f size printString + ";";
-            }
-            check that: names = "w:int64@16/8;h:int64@24/8;";
-            p: Panel;
-            names := "";
-            for f in p class fields {
-                names := names + f name + ":" + f typeName + ";";
-            }
-            check that: names = "title:string;owner:Rect?;";
-
-            # Runtime and compile-time field metadata agree.
-            atRuntime: int64 := 0;
-            for f in Rect class fields { atRuntime := atRuntime + f offset; }
-            atCompileTime: int64 := 0;
-            for f in Rect meta fields { atCompileTime := atCompileTime + f offset; }
-            check that: atRuntime = atCompileTime;
-
-            # Messages with their signatures, inherited ones first; `init` is never listed.
-            names := "";
-            for m in q class messages {
-                names := names + m selector + "[" + m resultType + "];";
-            }
-            check that: names = "area[int64];side[int64];";
-            names := "";
-            for m in p class messages {
-                names := names + m selector + "(" + (", " join: m argumentTypes) + ")" + m resultType + ";";
-            }
-            check that: names = "resize:by:(int64, int32)bool;reset()void;";
-            check that: (", " join: q class protocols) = "Shape";
-
-            # Below introspect there's no metadata.
-            check that: s class fields count = 0 and t class fields count = 0;
-            check that: t class messages count = 0 and s class protocols count = 0;
-
-            # get:of: reads a public field, typed by context; checked at compile time here ...
-            w: int64 := Rect class get: "w" of: r;
-            check that: w = 2;
-            # ... and at runtime through a dynamic class, including inherited fields.
-            k: Class := q class;
-            hh: int64 := k get: "h" of: q;
-            check that: hh = 3;
-            field := "ti" + "tle";
-            title: string := p class get: field of: p;
-            check that: title = "main";
-            owner: Rect? := p class get: "owner" of: p;
-            check that: owner = nil;
-
-            return 0;
+        check that: names = "w:int64@16/8;h:int64@24/8;";
+        p: Panel;
+        names := "";
+        for f in p class fields {
+            names := names + f name + ":" + f typeName + ";";
         }
+        check that: names = "title:string;owner:Rect?;";
+
+        # Runtime and compile-time field metadata agree.
+        atRuntime: int64 := 0;
+        for f in Rect class fields { atRuntime := atRuntime + f offset; }
+        atCompileTime: int64 := 0;
+        for f in Rect meta fields { atCompileTime := atCompileTime + f offset; }
+        check that: atRuntime = atCompileTime;
+
+        # Messages with their signatures, inherited ones first; `init` is never listed.
+        names := "";
+        for m in q class messages {
+            names := names + m selector + "[" + m resultType + "];";
+        }
+        check that: names = "area[int64];side[int64];";
+        names := "";
+        for m in p class messages {
+            names := names + m selector + "(" + (", " join: m argumentTypes) + ")" + m resultType + ";";
+        }
+        check that: names = "resize:by:(int64, int32)bool;reset()void;";
+        check that: (", " join: q class protocols) = "Shape";
+
+        # Below introspect there's no metadata.
+        check that: s class fields count = 0 and t class fields count = 0;
+        check that: t class messages count = 0 and s class protocols count = 0;
+
+        # get:of: reads a public field, typed by context; checked at compile time here ...
+        w: int64 := Rect class get: "w" of: r;
+        check that: w = 2;
+        # ... and at runtime through a dynamic class, including inherited fields.
+        k: Class := q class;
+        hh: int64 := k get: "h" of: q;
+        check that: hh = 3;
+        field := "ti" + "tle";
+        title: string := p class get: field of: p;
+        check that: title = "main";
+        owner: Rect? := p class get: "owner" of: p;
+        check that: owner = nil;
+
+        return 0;
     }
 }

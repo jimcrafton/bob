@@ -1,19 +1,16 @@
 // Error handling (design §5.6 item 4): `fail`, inferred failure, the `error { }`
-// section and `ifFailed:` on any failing send.
+// section and `ifFailed { }` on any failing send.
 
 #include "analyzerInternal.h"
 
+#include "layout.h"
 #include "types.h"
+
+#include <algorithm>
 
 namespace bob::sema::detail {
 
 namespace {
-
-bool endsWithIfFailed(const std::string& selector)
-{
-    static const std::string suffix = "ifFailed:";
-    return selector.size() > suffix.size() && selector.compare(selector.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
 
 std::string messageName(const MessageInfo* message)
 {
@@ -83,22 +80,71 @@ bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumula
     }
     error(site, "sema.mixedFailure",
           "this fails with '" + typeName(type) + "', but " + what + " already fails with '" + typeName(accumulated) +
-              "'; one message fails with one type, so convert this one with 'ifFailed: { [e] fail … }'");
+              "'; one message fails with one type, so convert this one to a '" + typeName(accumulated) + "'");
     return false;
+}
+
+bool Analyzer::passOnCaught(const FailStmt* statement)
+{
+    if (context_.caught == nullptr || context_.inFailureHandler > 0) {
+        error(statement, "sema.failValue",
+              context_.caught != nullptr
+                  ? "a bare 'fail;' passes on the failure an 'error { }' section is handling; in 'ifFailed { [e] … }' say which: 'fail e;'"
+                  : "'fail' needs the error value, as in 'fail ParseError empty;' (only in an 'error { }' section does a bare 'fail;' pass on the "
+                    "failure being handled)");
+        return false;
+    }
+    if (isErrorUnion(context_.caught->type)) {
+        error(statement, "sema.errorTypes",
+              "the failure being handled can be " + errorTypeList(context_.caught->type) +
+                  " here, and one message fails with one type; tell them apart with 'error { [e] case e of { … } }' and fail with one");
+        return false;
+    }
+    auto read = model_.syntheticNodes.make<Identifier>(statement->range);
+    read->name = context_.caught->name;
+    read->parent = const_cast<FailStmt*>(statement);
+    model_.localRefs[read->id] = context_.caught;
+    remember(read, context_.caught->type);
+    const_cast<FailStmt*>(statement)->lowered = read;
+    return true;
 }
 
 void Analyzer::checkFail(const FailStmt* statement)
 {
+    if (statement->value == nullptr && !passOnCaught(statement)) {
+        return;
+    }
+    const Node* value = statement->error();
+    auto checkValue = [&](const Type* expected) { return statement->value != nullptr ? check(value, expected) : model_.typeOf(value); };
     MessageInfo* message = context_.message;
+    if (context_.block != nullptr && model_.forDoBlocks.count(context_.block) != 0) {
+        checkValue(nullptr);
+        error(statement, "sema.failInBlock",
+              "this 'for' runs its body through the collection's 'do:', so 'fail' can't leave the message from it yet; set a variable and "
+              "'break', then fail after the loop");
+        return;
+    }
+    if (innermostInlined() != nullptr) {
+        checkValue(nullptr);
+        error(statement, "sema.failInBlock",
+              "a block runs as its own function, so 'fail' can't leave the message from it; set a variable and fail after the send, or "
+              "handle the failure inside the block");
+        return;
+    }
     if (context_.block != nullptr || message == nullptr) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInBlock",
               "a block that isn't inlined runs as its own function, so 'fail' can't leave the message from it; answer a value the "
               "code around it can test, or handle the failure inside the block");
         return;
     }
+    if (context_.inDefer > 0) {
+        checkValue(nullptr);
+        error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't 'fail'");
+        return;
+    }
     if (inPlainContract()) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInContract",
               "a plain 'pre' or 'post' only checks; to fail when a check is false, add an 'error { [e] … }' block to it (a guard)");
         return;
@@ -110,25 +156,36 @@ void Analyzer::checkFail(const FailStmt* statement)
     if (context_.contractPart != 0) {
         message->contractFails = true;
     }
-    const Type*& accumulated = toSection ? message->sectionErrorType : message->failureType;
-    const ast::Node*& site = toSection ? message->sectionErrorSite : message->failureSite;
+    const Type* accumulated = message->failureType;
+    if (toSection) {
+        // An untyped literal takes the number type already in use.
+        const std::vector<const Type*>& types = message->sectionErrors;
+        auto number = std::find_if(types.begin(), types.end(), [](const Type* each) { return isInteger(each); });
+        accumulated = types.size() == 1 ? types.front() : (number != types.end() ? *number : nullptr);
+    }
     bool objectError = accumulated != nullptr && isClass(accumulated);
-    const Type* type = check(statement->value, accumulated);
+    const Type* type = checkValue(accumulated);
     if (type == types_.error()) {
         return;
     }
     if (!isErrorType(type)) {
-        error(statement->value, "sema.invalidFailure",
+        error(value, "sema.invalidFailure",
               "a '" + typeName(type) + "' can't be an error; fail with an integer, an enum, a record, a string or an object");
+        return;
+    }
+    if (toSection) {
+        addSectionError(message->sectionErrors, type);
+        model_.failures[statement->id] = Failure{type, nullptr, nullptr, true};
+        noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
         return;
     }
     // A narrower number widens to what the message already fails with.
     if (accumulated != nullptr && !objectError && !isClass(type) && commonType(type, accumulated) == canonical(accumulated)) {
         type = accumulated;
     }
-    if (!toSection && message->failureFixed) {
+    if (message->failureFixed) {
         if (!failureConforms(type, message->failureType)) {
-            error(statement->value, "sema.protocolFailure",
+            error(value, message->declaresFailure() ? "sema.declaredFailure" : "sema.protocolFailure",
                   "'" + messageName(message) + "' is declared " +
                       (message->failureType == nullptr ? std::string("without '@[fails: T]', so it can't fail")
                                                        : "'@[fails: " + typeName(message->failureType) + "]', so it fails with a '" +
@@ -139,19 +196,22 @@ void Analyzer::checkFail(const FailStmt* statement)
         noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
         return;
     }
-    std::string what = toSection ? "the body of '" + messageName(message) + "'" : "'" + messageName(message) + "'";
-    if (!mergeFailure(accumulated, site, type, statement->value, what)) {
+    if (!mergeFailure(message->failureType, message->failureSite, type, value, "'" + messageName(message) + "'")) {
         return;
     }
-    model_.failures[statement->id] = Failure{type, nullptr, nullptr, toSection};
+    model_.failures[statement->id] = Failure{type, nullptr, nullptr, false};
     noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
 }
 
 bool Analyzer::isErrorType(const Type* type) const
 {
+    if (isTuple(type)) {
+        return false;
+    }
     switch (canonical(type)->kind) {
     case TypeKind::integer:
     case TypeKind::enumType:
+    case TypeKind::payloadEnum:
     case TypeKind::subrange:
     case TypeKind::character:
     case TypeKind::boolType:
@@ -198,14 +258,10 @@ void Analyzer::applyFailsAttribute(MessageInfo* message, const MessageDecl* decl
     message->failureFixed = isProtocol || importing();
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "fails") {
-            if (!message->failureFixed) {
-                error(attribute, "sema.invalidAttribute",
-                      "only protocol messages declare '@[fails: T]', since their implementations may live in modules that don't exist "
-                      "yet; this message's failure is inferred from its 'fail' statements");
-                continue;
-            }
             message->failureType = failsAttributeType(attribute);
             message->failureSite = attribute;
+            // A bad type was reported; what the body fails with is then inferred as usual.
+            message->failureFixed = message->failureFixed || message->failureType != nullptr;
         }
         else if (attribute->name == "abiFails") {
             if (!importing()) {
@@ -279,37 +335,58 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
         return;
     }
     std::string sent = "'" + selector + "' can fail with '" + typeName(failure) + "'";
+    if (context_.inDefer > 0) {
+        error(send, "sema.unhandledFailure", sent + ", and a 'defer' body can't leave its scope, so handle it here with 'ifFailed { [e] … }'");
+        return;
+    }
+    if (context_.block != nullptr && model_.forDoBlocks.count(context_.block) != 0) {
+        error(send, "sema.unhandledFailure",
+              sent + ", and this 'for' runs its body through the collection's 'do:', so the failure can't reach the message's 'error' "
+                     "section yet; handle it here with 'ifFailed { [e] … }'");
+        return;
+    }
     if (context_.block != nullptr || message == nullptr) {
         error(send, "sema.unhandledFailure",
               sent + ", and this block runs as its own function, so the failure can't reach the message's 'error' section; handle it here "
-                     "with 'ifFailed: { [e] … }'");
+                     "with 'ifFailed { [e] … }'");
         return;
     }
     if (message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0) {
-        if (mergeFailure(message->sectionErrorType, message->sectionErrorSite, failure, send, "the body of '" + messageName(message) + "'")) {
-            model_.failures[send->id] = Failure{failure, nullptr, nullptr, true};
-            noteTraceSite(send, abi::TraceKind::caught);
-        }
+        addSectionError(message->sectionErrors, failure);
+        model_.failures[send->id] = Failure{failure, nullptr, nullptr, true};
+        noteTraceSite(send, abi::TraceKind::caught);
         return;
     }
     if (context_.inErrorSection) {
         error(send, "sema.unhandledFailure",
-              sent + ", and nothing handles it here: the 'error' section's own failures aren't caught, so add 'ifFailed: { [e] … }' to the send");
+              sent + ", and nothing handles it here: the 'error' section's own failures aren't caught, so add 'ifFailed { [e] … }' to the send");
         return;
     }
     error(send, "sema.unhandledFailure",
-          sent + ", and nothing handles it: add 'ifFailed: { [e] … }' to the send, or an 'error { [e] … }' section to '" +
+          sent + ", and nothing handles it: add 'ifFailed { [e] … }' to the send, or an 'error { [e] … }' section to '" +
               messageName(message) + "' (it can pass the failure on with 'fail e')");
 }
 
-const Type* Analyzer::checkHandledSend(const Node* send, const Node* handler, const std::string& selector,
-                                       const std::function<const Type*()>& checkSend)
+// `send ifFailed { [e] … }`: the receiver is the failing send, checked with its
+// failure going to the handler instead of the message (design §5.6 item 4).
+const Type* Analyzer::checkFailureClause(const KeywordSend* clause)
 {
+    bool discarded = statementExpression_ == clause;
+    const Node* inner = clause->receiver;
+    while (auto attributed = nodeCast<AttributedExpr>(inner)) {
+        inner = attributed->expression;
+    }
+    const Node* handler = clause->arguments[0];
+    if (inner->kind != NodeKind::unarySend && inner->kind != NodeKind::binarySend && inner->kind != NodeKind::keywordSend) {
+        check(clause->receiver, nullptr);
+        error(clause->partRanges[0], "sema.cannotFail", "only a send can fail, so 'ifFailed { [e] … }' goes after one");
+        return types_.error();
+    }
     const Node* savedSend = handledSend_;
     const Type* savedFailure = handledFailure_;
-    handledSend_ = send;
+    handledSend_ = inner;
     handledFailure_ = nullptr;
-    const Type* result = checkSend();
+    const Type* result = check(clause->receiver, nullptr);
     const Type* failure = handledFailure_;
     handledSend_ = savedSend;
     handledFailure_ = savedFailure;
@@ -317,50 +394,33 @@ const Type* Analyzer::checkHandledSend(const Node* send, const Node* handler, co
         return result;
     }
     if (failure == nullptr) {
-        error(handler, "sema.cannotFail", "'" + selector + "' can't fail, so it takes no 'ifFailed:'");
+        auto innerSend = model_.sendOf(inner);
+        std::string sent = innerSend != nullptr && innerSend->target != nullptr ? "'" + innerSend->target->selector + "'" : "this send";
+        error(clause->partRanges[0], "sema.cannotFail", sent + " can't fail, so it takes no 'ifFailed { }'");
         return types_.error();
     }
-    checkFailureHandler(send, handler, failure, result);
+    // A thrown-away value needs no stand-in: the handler is statements that may carry on.
+    bool discardsValue = discarded && result != types_.voidType();
+    checkFailureHandler(inner, handler, failure, discardsValue ? types_.voidType() : result);
+    if (auto found = model_.failures.find(inner->id); discardsValue && found != model_.failures.end()) {
+        found->second.discardsValue = true;
+    }
+    addSend(clause, SendKind::failureHandler, clause->selector, nullptr, result);
     return result;
-}
-
-const Type* Analyzer::checkCombinedIfFailed(const Node* send, const std::string& selector, const std::vector<Node*>& arguments,
-                                            const std::function<bool(const std::string&)>& understands,
-                                            const std::function<const Type*(const std::string&, const std::vector<Node*>&)>& checkSend)
-{
-    if (!endsWithIfFailed(selector) || arguments.size() < 2) {
-        return nullptr;
-    }
-    std::string prefix = selector.substr(0, selector.size() - std::string("ifFailed:").size());
-    if (!understands(prefix)) {
-        return nullptr;
-    }
-    std::vector<Node*> head(arguments.begin(), arguments.end() - 1);
-    return checkHandledSend(send, arguments.back(), prefix, [&]() { return checkSend(prefix, head); });
-}
-
-void Analyzer::warnIfFailedSelector(const MessageDecl* decl)
-{
-    if (importing() || !endsWithIfFailed(decl->selector)) {
-        return;
-    }
-    std::string prefix = decl->selector.substr(0, decl->selector.size() - std::string("ifFailed:").size());
-    diagnostics_.warning(decl->selectorRange, "sema.ifFailedSelector",
-                         "'" + decl->selector + "' ends in 'ifFailed:', so 'x " + prefix + " … ifFailed: { … }' sends this message instead of "
-                         "handling the failure of '" + prefix + "', and adding it changes what such sends already mean; pick a selector "
-                         "that doesn't end in 'ifFailed:'");
 }
 
 void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument, const Type* failure, const Type* result)
 {
     auto literal = nodeCast<BlockLiteral>(argument);
-    if (literal == nullptr || literal->params.size() > 1) {
-        error(argument, "sema.inlinedNeedsBlock",
-              "'ifFailed:' needs a block literal with at most one parameter, the error, such as '{ [e] … }'");
+    if (literal == nullptr) {
+        return;
+    }
+    if (literal->params.size() > 1) {
+        error(literal->params[1], "sema.inlinedNeedsBlock", "'ifFailed { }' has at most one parameter, the error: '{ [e] … }'");
         return;
     }
     BlockInfo* info = newBlockInfo(literal, true);
-    pushScope();
+    pushScope(&literal->statements);
     LocalInfo* bound = nullptr;
     if (!literal->params.empty()) {
         auto param = static_cast<const BlockParam*>(literal->params[0]);
@@ -381,9 +441,15 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
         remember(literal, types_.voidType());
     }
     else {
+        if (literal->statements.size() > 1 && nodeCast<ExpressionStmt>(literal->statements.back()) != nullptr &&
+            oldValueReported_.insert(literal->statements.back()).second) {
+            error(literal->statements.back(), "sema.clauseValueAfterStatements",
+                  "an 'ifFailed { }' clause is either a value, '{ [e] 0 }', or statements that leave with 'return' or 'fail'; "
+                  "compute the value before the send instead");
+        }
         const Type* value = checkBlockValue(literal->statements, result, false);
         remember(literal, value);
-        if (!alwaysReturns(literal->statements)) {
+        if (!alwaysReturns(literal->statements, true)) {
             requireAssignable(argument, value, result, "produce");
         }
     }
@@ -391,6 +457,265 @@ void Analyzer::checkFailureHandler(const Node* failingSend, const Node* argument
     popScope();
     model_.failures[failingSend->id] = Failure{failure, literal, bound, false};
     noteTraceSite(failingSend, abi::TraceKind::caught);
+}
+
+// `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6).
+void Analyzer::checkDefer(const DeferStmt* statement)
+{
+    auto literal = nodeCast<BlockLiteral>(statement->block);
+    if (literal == nullptr) {
+        return;
+    }
+    if (context_.contractPart != 0) {
+        error(statement, "sema.contractChanges", "a contract only checks; a 'defer' in it would change something when it ends");
+        return;
+    }
+    if (statement->onFailure && (context_.block != nullptr || context_.message == nullptr)) {
+        diagnostics_.warning(statement->range, "sema.deferNeverFails",
+                             "a block that isn't inlined can't fail, so this 'defer ifFailed' never runs");
+    }
+    else if (statement->onFailure && !literal->params.empty()) {
+        pendingDefers_.push_back({statement, scopes_, scopeOwners_, context_, overflow_, unsafeDepth_});
+        return;
+    }
+    checkDeferBody(statement, types_.error());
+}
+
+void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
+{
+    auto literal = static_cast<const BlockLiteral*>(statement->block);
+    BlockInfo* info = newBlockInfo(literal, true);
+    int savedLoops = context_.loopDepth;
+    context_.loopDepth = 0;
+    ++context_.inDefer;
+    pushScope(&literal->statements);
+    if (!literal->params.empty()) {
+        auto param = static_cast<const BlockParam*>(literal->params[0]);
+        if (param->type != nullptr) {
+            const Type* declared = resolveType(param->type);
+            if (declared != types_.error() && errorType != types_.error() && canonical(declared) != canonical(errorType)) {
+                error(param, "sema.typeMismatch", "the parameter is the error leaving the scope, a '" + typeName(errorType) + "'");
+            }
+        }
+        LocalInfo* bound = declareLocal(param->name, errorType, param, param->range);
+        bound->readOnly = true;
+        bound->isCaughtError = true;
+        info->params.push_back(bound);
+        model_.localRefs[param->id] = bound;
+    }
+    checkStatements(literal->statements);
+    popScope();
+    --context_.inDefer;
+    context_.loopDepth = savedLoops;
+    remember(literal, types_.voidType());
+}
+
+// A body's failures go to its section when there is one; the section's (and a body's
+// without one) leave the message.
+void Analyzer::resolvePendingDefers(const MessageInfo* message, bool inSection)
+{
+    std::vector<PendingDefer> ready;
+    for (auto it = pendingDefers_.begin(); it != pendingDefers_.end();) {
+        if (message == nullptr || (it->context.message == message && it->context.inErrorSection == inSection)) {
+            ready.push_back(std::move(*it));
+            it = pendingDefers_.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+    if (ready.empty()) {
+        return;
+    }
+    const Type* type = message == nullptr                                  ? nullptr
+                       : !inSection && message->errorSection != nullptr ? message->sectionErrorType
+                                                                         : message->failureType;
+    auto savedScopes = std::move(scopes_);
+    auto savedOwners = std::move(scopeOwners_);
+    FunctionContext savedContext = context_;
+    auto savedOverflow = std::move(overflow_);
+    int savedUnsafe = unsafeDepth_;
+    for (PendingDefer& pending : ready) {
+        scopes_ = std::move(pending.scopes);
+        scopeOwners_ = std::move(pending.owners);
+        context_ = pending.context;
+        overflow_ = std::move(pending.overflow);
+        unsafeDepth_ = pending.unsafeDepth;
+        if (type == nullptr) {
+            diagnostics_.warning(pending.defer->range, "sema.deferNeverFails",
+                                 "nothing leaves this scope by failing, so this 'defer ifFailed' never runs");
+        }
+        checkDeferBody(pending.defer, type != nullptr ? type : types_.error());
+    }
+    scopes_ = std::move(savedScopes);
+    scopeOwners_ = std::move(savedOwners);
+    context_ = savedContext;
+    overflow_ = std::move(savedOverflow);
+    unsafeDepth_ = savedUnsafe;
+}
+
+void Analyzer::settleSectionErrors(MessageInfo* message)
+{
+    const std::vector<const Type*>& types = message->sectionErrors;
+    if (types.size() < 2) {
+        message->sectionErrorType = types.empty() ? nullptr : types.front();
+        return;
+    }
+    auto info = std::make_unique<EnumInfo>();
+    info->hasPayloads = true;
+    info->isErrorUnion = true;
+    for (const Type* type : types) {
+        if (alignmentOf(type) > 16) {
+            unsupported(message->errorSection, "an 'error' section that several types reach, one of them ('" + typeName(type) +
+                                                   "') aligned to more than 16 bytes", "a later phase");
+            message->sectionErrorType = types_.error();
+            return;
+        }
+        EnumMemberInfo member;
+        member.name = typeName(type);
+        member.ordinal = static_cast<uint32_t>(info->members.size());
+        member.value = member.ordinal;
+        member.payload = type;
+        info->name += (info->members.empty() ? "" : " or ") + member.name;
+        info->members.push_back(member);
+    }
+    info->storage = types_.integer(info->members.size() <= 256 ? 8 : 16, false);
+    info->type = types_.addPayloadEnum(info.get(), info->storage);
+    message->sectionErrorType = info->type;
+    model_.errorUnions.push_back(std::move(info));
+}
+
+std::string Analyzer::errorTypeList(const Type* errorUnion)
+{
+    const std::vector<EnumMemberInfo>& members = errorUnion->enumInfo->members;
+    std::string list;
+    for (const EnumMemberInfo& member : members) {
+        const char* before = member.ordinal == 0 ? "a '" : (member.ordinal + 1 == members.size() ? " or a '" : ", a '");
+        list += before + member.name + "'";
+    }
+    return list;
+}
+
+// The caught error a `case` tells the types of apart, or null for an ordinary `case`.
+const LocalInfo* Analyzer::caughtErrorCase(const CaseStmt* statement)
+{
+    auto subject = nodeCast<Identifier>(statement->subject);
+    const LocalInfo* local = subject != nullptr ? lookupLocal(subject->name) : nullptr;
+    if (local == nullptr || !local->isCaughtError || local->type == types_.error()) {
+        return nullptr;
+    }
+    if (isErrorUnion(local->type)) {
+        return local;
+    }
+    for (const Node* node : statement->entries) {
+        if (auto entry = nodeCast<CaseEntry>(node)) {
+            for (const Node* label : entry->labels) {
+                std::string name = dottedName(label);
+                if (!name.empty() && isTypeName(name)) {
+                    return local;
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught)
+{
+    const Node* savedSubject = errorCaseSubject_;
+    errorCaseSubject_ = statement->subject;
+    check(statement->subject, nullptr);
+    errorCaseSubject_ = savedSubject;
+
+    bool several = isErrorUnion(caught->type);
+    std::vector<const Type*> types;
+    if (several) {
+        for (const EnumMemberInfo& member : caught->type->enumInfo->members) {
+            types.push_back(member.payload);
+        }
+    }
+    else {
+        types.push_back(caught->type);
+        model_.singleErrorCases.insert(statement->id);
+    }
+    const LocalInfo* savedCaught = context_.caught;
+    std::string choices = several ? errorTypeList(caught->type) : "a '" + typeName(caught->type) + "'";
+    std::vector<bool> covered(types.size(), false);
+    for (const Node* node : statement->entries) {
+        auto entry = nodeCast<CaseEntry>(node);
+        if (entry == nullptr) {
+            continue;
+        }
+        std::vector<CaseRange> ranges;
+        for (const Node* label : entry->labels) {
+            std::string name = dottedName(label);
+            const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
+            if (meta == types_.error()) {
+                continue;
+            }
+            if (meta == nullptr || meta->kind != TypeKind::meta) {
+                error(label, "sema.caseLabelNotType",
+                      "'" + caught->name + "' can be " + choices + ", so each entry of this 'case' names a type; look at its value in a 'case' inside the entry");
+                continue;
+            }
+            auto found = std::find_if(types.begin(), types.end(), [&](const Type* type) { return canonical(type) == canonical(meta->instance); });
+            if (found == types.end()) {
+                auto wider = std::find_if(types.begin(), types.end(), [&](const Type* type) { return failureConforms(meta->instance, type); });
+                error(label, "sema.neverFailsWith",
+                      "'" + caught->name + "' is never a '" + typeName(meta->instance) + "' here; it can be " + choices +
+                          (wider != types.end() ? ", and telling a subclass from '" + typeName(*wider) + "' isn't supported yet" : std::string()));
+                continue;
+            }
+            size_t index = static_cast<size_t>(found - types.begin());
+            if (covered[index]) {
+                error(label, "sema.overlappingCaseLabels", "this case label overlaps an earlier one");
+                continue;
+            }
+            covered[index] = true;
+            ranges.push_back({index, index});
+        }
+        model_.caseRanges[entry->id] = ranges;
+        auto body = nodeCast<BlockLiteral>(entry->body);
+        if (body == nullptr) {
+            continue;
+        }
+        beginBranch();
+        pushScope(&body->statements);
+        if (!body->params.empty()) {
+            error(body->params.front(), "sema.invalidCaseBinding",
+                  "an entry that names a type binds nothing: '" + caught->name + "' itself has that type in it");
+        }
+        if (several && entry->labels.size() == 1) {
+            // The entry's own `e`, with the type it names, bound as a payload is.
+            const Type* type = ranges.empty() ? types_.error() : types[static_cast<size_t>(ranges.front().low)];
+            BlockInfo* block = newBlockInfo(body, true);
+            LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
+            narrowed->readOnly = true;
+            block->params.push_back(narrowed);
+            context_.caught = context_.caught == caught ? narrowed : context_.caught;
+        }
+        checkCaseBody(statement, body->statements);
+        context_.caught = savedCaught;
+        popScope();
+    }
+
+    std::string missing;
+    for (size_t i = 0; i < types.size(); ++i) {
+        if (!covered[i]) {
+            missing += (missing.empty() ? "" : ", ") + typeName(types[i]);
+        }
+    }
+    if (missing.empty()) {
+        model_.exhaustiveCases.insert(statement->id);
+    }
+    if (statement->elseBody != nullptr) {
+        beginBranch();
+        checkCaseElse(statement);
+    }
+    else if (!missing.empty()) {
+        error(statement, "sema.caseNotExhaustive",
+              "this 'case' doesn't cover every type '" + caught->name + "' can be (missing: " + missing + "); add the missing entries or an 'else'");
+    }
 }
 
 void Analyzer::checkErrorSection(MessageInfo* message)
@@ -408,7 +733,7 @@ void Analyzer::checkErrorSection(MessageInfo* message)
         type = types_.error();
     }
     context_.inErrorSection = true;
-    pushScope();
+    pushScope(&literal->statements);
     std::string name = " error";
     const Node* declaration = section;
     SourceRange nameRange = section->range;
@@ -426,13 +751,16 @@ void Analyzer::checkErrorSection(MessageInfo* message)
     }
     LocalInfo* local = declareLocal(name, type, declaration, nameRange);
     local->readOnly = true;
+    local->isCaughtError = true;
     if (!literal->params.empty()) {
         model_.localRefs[literal->params[0]->id] = local;
     }
     info->params.push_back(local);
     message->errorLocal = local;
+    context_.caught = local;
     checkStatements(literal->statements);
     popScope();
+    context_.caught = nullptr;
     context_.inErrorSection = false;
     if (message->returnType != types_.voidType() && message->returnType != types_.error() && !alwaysReturns(literal->statements)) {
         error(section->range, "sema.missingReturn",
@@ -447,7 +775,7 @@ void Analyzer::checkFailingMessages()
             error(recursive.send, "sema.failureCycle",
                   "'" + recursive.target->selector + "' fails with '" + typeName(recursive.target->failureType) +
                       "', which isn't known yet at this send because the messages call each other; put a 'fail' of '" +
-                      recursive.target->selector + "' before its first send in the cycle");
+                      recursive.target->selector + "' before its first send in the cycle, or declare '@[fails: " + typeName(recursive.target->failureType) + "]' on it");
         }
     }
     auto entry = [&](const MessageInfo* message, const std::string& what) {
@@ -483,11 +811,15 @@ void Analyzer::checkFailingMessages()
                 continue;
             }
             if (message->externC) {
-                entry(message, "is exported to C");
+                entry(message, message->decl->body != nullptr ? "is exported to C" : "is a C function");
                 continue;
             }
             if (message->isDeferred) {
                 entry(message, "is @[deferred], run later by 'Interrupts runDeferred'");
+                continue;
+            }
+            if (message->isDestroy) {
+                entry(message, "runs by itself when the object goes away");
                 continue;
             }
             if (message->isInit) {
@@ -513,7 +845,7 @@ void Analyzer::resolveFailureSlots()
     std::vector<MessageInfo*> members;
     for (const auto& owned : model_.messages) {
         MessageInfo* message = owned.get();
-        if (message->owner != nullptr && message->isInstance && !message->isCopy && !message->isInit) {
+        if (message->owner != nullptr && message->isInstance && !message->isGenerated() && !message->isInit && !message->isDestroy) {
             parent[message] = message;
             members.push_back(message);
         }
@@ -567,7 +899,7 @@ void Analyzer::resolveFailureSlots()
         const std::vector<MessageInfo*>& family = families[root];
         const MessageInfo* declared = nullptr;
         for (const MessageInfo* member : family) {
-            if (!member->failureFixed) {
+            if (!member->failureFixed || member->declaresFailure()) {
                 continue;
             }
             if (declared == nullptr) {
@@ -582,11 +914,28 @@ void Analyzer::resolveFailureSlots()
                           "' are the same message, so they must declare the same '@[fails: T]' (or none)");
             }
         }
+        // `@[fails: T]` on an ordinary message binds its overrides too.
+        std::unordered_set<const MessageInfo*> violating;
+        for (const MessageInfo* member : family) {
+            for (const ClassInfo* base = member->owner->superclass; base != nullptr; base = base->superclass) {
+                auto own = base->methods.find(member->selector);
+                if (own == base->methods.end() || !own->second->declaresFailure()) {
+                    continue;
+                }
+                if (!failureConforms(member->failureType, own->second->failureType)) {
+                    violating.insert(member);
+                    error(site(member), "sema.declaredFailure",
+                          "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(own->second) +
+                              "', which it overrides, is declared '@[fails: " + typeName(own->second->failureType) + "]'");
+                }
+                break;
+            }
+        }
         const Type* slot = nullptr;
         if (declared != nullptr) {
             slot = declared->failureType;
             for (const MessageInfo* member : family) {
-                if (member->failureFixed || failureConforms(member->failureType, slot)) {
+                if (violating.count(member) != 0 || (member->failureFixed && !member->declaresFailure()) || failureConforms(member->failureType, slot)) {
                     continue;
                 }
                 std::string what = declared->owner->isProtocol ? "the protocol message it implements, '" + messageName(declared) + "'"
@@ -608,7 +957,7 @@ void Analyzer::resolveFailureSlots()
         else {
             const MessageInfo* first = nullptr;
             for (const MessageInfo* member : family) {
-                if (member->failureType == nullptr) {
+                if (member->failureType == nullptr || violating.count(member) != 0) {
                     continue;
                 }
                 if (first == nullptr) {

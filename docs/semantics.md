@@ -2,9 +2,13 @@
 
 What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of phase 7. `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is reported as `sema.unsupported`, with the phase it's planned for.
 
+## Attributes
+- An attribute bob doesn't read anywhere is `sema.unknownAttribute` (the list is the canonical order in `docs/tooling.md`), so a misspelling can't be silently ignored. A known attribute where it isn't taken is `sema.unsupported` or `sema.invalidAttribute`.
+
 ## Programs and messages
-- An executable is a `program name, version { … }` unit with an `extends name { … }` block. Messages there are **class-side** and must be marked `@[static]`. Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call.
-- The entry point is `@[static] msg main: args:array -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: r:Reflector` or `main: args:array reflector: r:Reflector` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
+- An executable is a `program name, version { … }` unit. A `msg` written at unit level (in a module, also inside its `interface { }` or `implementation { }`) is the unit's own message, **class-side** by nature, with no `@[static]` (design §3.6, D6). Inside them `self` is the program, so `self fact: 5` and `factorial fact: 5` are the same direct call. In a namespace a message is `sema.invalidNamespace`.
+- The old spellings, `extends name { … }` around them and `@[static]` on each, are migration errors (`parse.unitExtends`, `parse.unitMessageStatic`) whose fix-its `bobc --fix` applies (grammar.md, "Unit messages: the old spellings").
+- The entry point is `msg main: (args: array) -> int32` (or `msg main -> int32`). A program that acts through reflection adds a Reflector: `main: (r: Reflector)` or `main: (args: array) reflector: (r: Reflector)` (see **Reflection**). Its return value is the process exit code. `args` is an `array of: string` holding the command-line arguments after the program name.
 - Messages are compiled to internal LLVM functions named `bob.<program>.<selector>`. The runtime calls `bobMain`, which the compiler generates.
 - **Parameters and `for` loop variables are read-only.** Assigning to them is `sema.assignToReadOnly`.
 - A message with a return type must return on every path (`sema.missingReturn`). `loop { }` without a `break` counts as returning.
@@ -25,7 +29,7 @@ What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compi
 | `string`, `char` | see [Strings](#strings-phase-5) |
 | `array`, `dictionary`, `hashtable`, `set`, fixed arrays | see [Containers](#containers-phase-5) |
 
-Not yet: `int128`, tuples, `slice`, `pointer`, distinct record and class types.
+Not yet: `int128`, `slice`, `pointer`, distinct record and class types. Tuples: see [Tuples](#tuples-phase-17-design-36-d1).
 
 ### Implicit conversions
 Only lossless ones: a wider integer of the same signedness, an unsigned integer to a strictly wider signed one, `real32` to `real64`. Everything else is explicit.
@@ -49,7 +53,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 | `and`, `or`, `xor` | `bool` | `bool`; `and`/`or` **short-circuit** |
 | `x negated`, `x abs` | signed integer or real (`abs` also unsigned) | same |
 | `x sqrt` | real (an integer is `sema.typeMismatch`, convert it with `asReal64`) | same; the LLVM `sqrt` intrinsic (one `sqrtsd`/`sqrtss`, no libm), IEEE correctly rounded, NaN below zero |
-| `b not` | `bool` | `bool` |
+| `b isFalse` | `bool` | `bool`, the negation (`b not` is `sema.oldNot` with a fix-it, P19-04c) |
 | `x asInt8 … asUInt64 asReal32 asReal64` | numeric | target type, **checked** |
 | `a max: b`, `a min: b` | numeric | common type |
 | `a wrapAdd:`/`wrapSub:`/`wrapMul: b` | integers | always wraps |
@@ -59,18 +63,87 @@ An untyped literal takes its type from context: the declared type, the parameter
 | `p.x` | record | field type; assignable when `p` is a variable |
 | `self m: …`, `prog m: …` | per the message's parameter types | its return type |
 
+**Evaluation order** is left to right: a binary operator's left operand before its right, a send's receiver before its arguments, and keyword arguments in order. A failing left operand leaves the expression before the right one runs. (Before P14-06 arithmetic, comparisons and shifts ran their right operand first, because the code generator passed both operands to one C++ call. `run/evaluationOrder.bob` pins the order down.)
+
+
+## Sends with no result (D16, P19-07)
+A send whose message declares no result answers the instance the message operates on, when its value is used (`SendInfo::answers`, `answerInstance`). Used as a statement (also through `unsafe ( )` or with an `ifFailed { }` clause) it answers nothing and its code is unchanged.
+- **What it answers:**
+  - an instance message (direct, vtable, protocol, extension): the receiver, with its static type at the send; `super m` answers `self`;
+  - a class-side message of a class: the class, a `Class`, as `Counter class` gives. `Class` has no class-side messages yet, so `(Counter hello) hello` is `sema.unknownMessage` (P24-04);
+  - running a block with no result: the block;
+  - a built-in message (`xs add: 3`, `at:put:`, `do:`, `timesRepeat:`, `f write: s`, `t wait` on a bare `Task`, `slots acquire`): the receiver.
+- **Value types.** A record or other value type answers the copy that was `self`. A container or bit set answers its value after the change, independent of the variable from then on; `(xs add: 1) add: 2` is still `sema.notAssignable`. `xs do: { … }` answers the collection the loop ran over, even if the body assigned `xs`.
+- **`sema.noInstance`:** the value is used but there's nothing to answer: a unit's own message, a class-side message of a type that isn't a class, `Console printLine:` and the like, a C function with no result, a `@[deferred]` message. An `@[async]` send answers its `Task` as before.
+- **Unchanged:** an in-place block that must give a value needs `return` (`sema.missingBlockValue`), `check that:` is a statement, and `perform:` answers only what the context asks for.
+- **Failing sends.** With the value used, the `ifFailed { }` clause gives a value of the receiver's type or leaves, as for any send with a result.
+- **`{ return c bump; }`** answers `c`, so an inferred block type gets a result there.
+- **Code.** The receiver is evaluated once. The callee still returns nothing; the caller retains its own reference for the value. Escape analysis treats the receiver as going wherever the send's value goes, so `return c bump;` keeps `c` off the stack.
+
+## `if` expressions (D17, P19-04a)
+`x := if c { a } else { b };`, with `else if` chains ending in `else` (`IfExpr`, grammar.md).
+- **Type.** Each arm is checked with the expected type, if there is one. With one, the result is that type when every arm fits it (`x: Node? := if c { nil } else { n }`). Otherwise it's the arms' common type (`commonType`), where `nil` and a reference give its optional (`if c { nil } else { n }` is `Node?`). Errors: no common type (`sema.typeMismatch`), an arm with no value (`sema.armValue`, or `sema.noInstance` for a send that answers nothing), every arm `nil` (`sema.cannotInfer`), every arm `fail` (`sema.armValue`). The condition is `sema.conditionNotBool` as for the statement.
+- **A `fail` arm** leaves (to the `error` section, or out of the message); it gives no value, so it doesn't take part in the type.
+- **Narrowing.** The condition's facts reach the arms as for the `if` statement (`if o <> nil { o + 1 } else { 0 }`); nothing proved inside an arm survives the expression.
+- **Code.** The condition branches to each arm; each arm's value is made owned and converted to the result type, its temporaries released at the end of the arm, and a phi joins them. The expression's value is owned (+1), like a send's. Escape analysis passes the expression's effect to each arm.
+
+## `case` expressions (D17, P19-04b)
+`label := case t of { Token number: { [n] "\(n)" }  Token open: { "(" } } else { "?" };`
+- **The case statement's rules.** It is checked and compiled by the case statement's own code (integers, enums and subranges, payload enums): the same labels, ranges, overlaps, payload bindings (`[n]`, the payload enum's only) and coverage, so `else` is needed unless every member is covered (`sema.caseNotExhaustive`). Each entry's body (and the else) is one arm's value; the analyzer and code generator take it through a hook (`checkCaseBody`/`checkCaseElse`, `emitCaseBody`/`emitCaseValue`) that applies only to the `CaseStmt` the expression wraps, so a block inside an arm can still hold a `case` statement.
+- **Type** as for `if` expressions (above): every arm's value with the expected type, or their common type; `fail` arms don't count.
+- **Code.** The arms store their owned value in one slot, loaded after the case; the value is owned, like a send's.
 
 ## Statements
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
-- `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views and containers (below).
+- `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
+- **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19, trial). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
+  ```
+  msg do: (f: { int32 -> bool }) {
+      for v in items {
+          if (f run: v) isFalse {
+              return;
+          }
+      }
+  }
+  ```
+  - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). A `do:` taking plain `block` doesn't work: plain-block inference gives `f run: v` no result, so the block is inferred as `{ T }` and the loop is `sema.notIterable` even with a written type; declare the parameter `{ T -> bool }`. (`checkForDoBody` also reports `sema.cannotInferBlock`, "write it: 'for x: T in …'", if the `do:` parameter has no type at all, which nothing reaches today.) Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
+  - **One name.** A destructuring pattern (`for (a, b) in obj`) is `sema.notIterable`; destructure inside the body.
+  - **The body keeps loop meaning,** even though it runs inside the block:
+    - reaching the end, or `continue`, makes the block answer `true`;
+    - `break` makes it answer `false`;
+    - `return` (with or without a value) leaves the **enclosing message or block**, not the `do:` block. The value is stored in a hidden result variable of the enclosing function, the block answers `false`, and when `do:` comes back the loop returns the stored value (moved out, so it isn't released twice). In a `for … in` over a `do:` nested inside another, the `return` hands the value on through each loop in turn. Inside an inferred block, the result variable takes the block's inferred result type.
+  - **Hidden state.** The loop keeps three hidden locals in the enclosing function: the subject (its own reference to `obj`, evaluated once), the result, and a state: 0 running, 1 after `break`, 2 after `return`, 3 once `do:` has come back. Whatever `do:` itself answers is discarded.
+  - **Running the body after it stopped traps.** If `do:` runs the block again after it answered false, or after the loop ended (for example a `do:` that stored the block and runs it later), the block traps: `bob: runtime trap: a 'do:' ran a for loop's body after the loop stopped`, exit 101 (`abi::TrapReason::loopBodyAfterStop`, 28).
+  - **Not yet in the body:** `fail` is `sema.failInBlock` ("set a variable and 'break', then fail after the loop"), and a failing send without a handler is `sema.unhandledFailure` ("handle it here with 'ifFailed { [e] … }'"). Carrying a failure out would need the same store-and-leave route as `return`.
+  - The block is an ordinary block function (not inlined), so `do:` is a real send; escape analysis decides as usual whether its environment stays on the stack. The loop variable is read-only, and narrowed variables that can be assigned stop being narrowed inside the body.
 - `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
 
 ## Blocks (phase 3, escaping in phase 8)
-- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`. Call it with `value`, `value:`, `value:value:` and so on.
-- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: n:int32 -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
-- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: n:int32 -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
+- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`.
+- **Running one (D18, P19-08a): `run` and `run:`.** `b run` runs a block with no parameters, `b run: x` one with one parameter, and `b run: [x, y]` one with several. The list is written where the call is and shaped like the parameter list: its elements are passed one per parameter, and no list or tuple is built (`SendInfo::arguments` holds the element nodes). A one-parameter block gets its argument whole, even a list or tuple (`first run: [x: 1, y: 2]` passes one tuple). A labelled list (`[width: 3, height: 4]`) is accepted for several parameters; on a labelled block its labels are checked (below). Errors, all `sema.blockArity`: `run:` on a block with no parameters ("send it 'run'"), and for several parameters an argument that isn't a list or a list of the wrong length ("needs a list of 2, such as 'run: [a, b]'"). A tuple *value* (a variable) doesn't spread: write the list, or destructure first. A plain `block` parameter takes its arity from the first `run:` it meets: a list of two or more means that many parameters, anything else one.
+- **Labelled block types (D18, P19-08b).** `{ width: int32, height: int32 -> int32 }` labels the parameters (all or none, grammar.md). The labels are part of the type (`Type::labels`; `typeName` and interfaces print them) and follow D1's tuple rules:
+  - A labelled block converts to the unlabelled shape (`plain: { int32, int32 -> int32 } := area`), never back: an unlabelled block, or one with other labels, where a labelled one is expected is `sema.typeMismatch`.
+  - A block literal takes its labels from the expected type; its own parameter names are just local names (`area: Area := { [w, h] return w * h; }`).
+  - **The shorthand send.** Where the receiver's static type is labelled, the labels as a selector run it: `area width: 3 height: 4` is `area run: [width: 3, height: 4]`, one argument per part, in order (`{ side: int32 -> int32 }` gives `square side: 9`). Any other order or selector is the ordinary `sema.unknownMessage`. A block with no parameters has no shorthand.
+  - `run:` with a labelled list on a labelled block must use its labels, in order (`sema.typeMismatch`, "the list's labels must be those, in order"); an unlabelled list is positional, and any list suits an unlabelled block.
+  - `sema.blockLabel`: a label `run` (every block runs with `run`/`run:`), a repeated label, or labels on a `cFunction` type (C functions have no labels).
+  - Containers of blocks are keyed by shape and labels together, so `array of: { width: int32 -> int32 }` keeps its labels.
+  - Python: `Type.parameters` gives a block's or C function's parameters as `(label, type)`, with `''` when unlabelled.
+- **Explicit context entries (D18, P19-08c).** `{ … } context: [count: 0]` gives the block variables of its own, for state kept between runs or a snapshot of a value when the block is made (C++ `[count = 0]() mutable`):
+  ```
+  msg counter -> { -> int32 } {
+      return { count := count + 1; return count; } context: [count: 0];
+  }
+  ```
+  - Only directly on a block literal (`context:` on anything else is an ordinary send). The argument is a named list; each entry's type is its initializer's type (`sema.blockContext` for an unnamed list, a repeated name, a name that is also one of the block's parameters, `nil` alone, or a value that can't be held).
+  - **How it works.** Each entry is a hidden local of the enclosing function (`" context<send id>.<name>"`), set from its initializer each time the `context:` send runs, which is where the block is made; inside the block (only there) the entry's name means that local. The block captures it like any variable, so the usual rules give the meaning: a stack block works on it in place, a heap closure keeps it (boxed when the block assigns it, so the state survives the message that made it), and each pass of a loop makes a new one. An entry with an outer variable's name shadows it inside the block, which is how a snapshot is written: `{ return n; } context: [n: n]`. The context isn't part of the block's type.
+  - `SemanticModel::blockContexts` (by the send's id) gives each send's entry names, hidden locals and initializers; the send's kind is `blockContext`, its type the block's. Code generation stores the entries, then makes the block.
+  - A started block (`start:`) copies what it captures and can't assign it (`sema.startedBlockAssigns`), so a context entry there is a snapshot only.
+- **`value`, `value:`, `value:value:` (before D18)** on a block or a C function pointer is `sema.blockValue` with a fix-it: `value` → `run`, `value: x` → `run: x`, `value: x value: y` → `run: [x, y]` (with the source text, as `bobc --fix` has it, the spaces around each `value:` go too). The send is still checked as a run, so nothing else is reported. `value` on anything else (enums, `char`, handles, distinct types, a task's `t value`) is unchanged.
+- **Types** are written in braces when needed, with the result after `->`: `{ int32, int32 -> bool }`, `{ int32 }` (no result), `{ -> int32 }` (no parameters), `{ }` (neither), or plain `block` (inferred, below). A message returning a block writes it after its own arrow: `msg adder: (n: int32) -> { int32 -> int32 }`. The old `[block takes: … returns: …]` form is `sema.invalidBlockType`.
+- **Named block types.** `type Transform := { int32 -> int32 };` names a shape, so `msg adder: (n: int32) -> Transform` reads better than nesting braces in brackets. A named block type (or optional block, `type Handler := { -> int32 }?;`) is always an alias, with or without `@[alias]`: blocks match by shape, so any block of that shape is a `Transform`. `type B := block;` is `sema.cannotInferBlock`. Exported ones appear in interfaces as `@[alias] type …`.
 - **Inference.**
-  - A message parameter typed plain `block` gets its type from how the body uses it. `f value: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
+  - A message parameter typed plain `block` gets its type from how the body uses it. `f run: x` fixes the parameter types, and a result used as `int32` fixes the result. Passing it to another message's block parameter fixes it from there.
   - If the body doesn't pin it down (never invoked, or only in a cycle of messages), you get `sema.cannotInferBlock`, asking for the annotation.
   - A block literal's parameter types come from the expected block type. Without one, write them, as in `{ [i: int32] … }`.
   - A local declared `b: block := …` takes its type from the initializer.
@@ -91,16 +164,33 @@ An untyped literal takes its type from context: the declared type, the parameter
   - A class field of block type with no initializer is **required**: the constructor message must pass it (`Button onPress: { … }`). A private one needs an initializer.
 - **Values and ARC.** A block value is `{function, environment}`, and block values are reference counted like strings: copying retains the environment, dropping it releases it. A stack environment carries the immortal flag, so those calls return at once, and a block that captures nothing has a null environment.
 - **Inlined messages.** These compile to plain branches and loops, with no closure:
-  - `b ifTrue: { … }`, `ifFalse:`, `ifTrue:ifFalse:`, `ifFalse:ifTrue:` with block literals. The two-branch forms produce a value when both branches end in expressions of a common type: `m := (x > 3) ifTrue: { 100 } ifFalse: { 200 };`.
   - `a to: b do: { [i] … }` behaves like `for i in a to: b`.
   - `n timesRepeat: { … }`.
 
-  Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them, and inside the `ifTrue:` family they apply to the surrounding loop.
-- **`return`** (design §5.5, 2026-11-30) leaves the function it's in. In the message body and inlined blocks that's the message. In any other block it's the block, like a C++ lambda, and nothing ever unwinds the stack.
+  Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them.
+- **The `ifTrue:` family is gone** (D17, P19-04c). `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:` and `ifFalse:ifTrue:` sent to a `bool` are `sema.oldIfTrue`; a class's own message of that name is an ordinary send. The analyzer still checks the blocks (so other errors in them are reported) but nothing compiles. With the source text, the error carries fix-its, which `bobc --fix` applies:
+  - used as a statement, or with no value: `(n > 1) ifTrue: { … }` → `if n > 1 { … }`, `c ifTrue: { … } ifFalse: { … }` → `if c { … } else { … }`;
+  - its value used: `x := c ifTrue: { a } ifFalse: { b };` → `x := if c { a } else { b };`, the `;` after an arm's expression dropped; as a block's last expression (its value) the `if` is parenthesised, since at a statement's start `if` is the statement: `ifFailed { [e] (if e = E bad { 1 } else { 2 }) }`;
+  - `ifFalse:` negates with `isFalse`: `c ifFalse: { … }` → `if c isFalse { … }`, with parentheses when the condition is a binary or keyword send (`if (a = b) isFalse { … }`);
+  - the receiver's parentheses go (`if a = b`) unless it holds a block, where a condition needs them.
+
+  Where the value is used and an arm has statements, the error has no fix-it: write the `if` statement and assign or `return` in each branch.
+- **`not` is gone** too: `b not` on a `bool` is `sema.oldNot`, fixed to `b isFalse`.
+- **Every block is a function** (D4, design §5.5 and §3.5a; P19-01, built 2026-12-20). An inlined block (`ifNil:`/`ifNotNil:`, `do:`, `to:do:`, `timesRepeat:`, `keysAndValuesDo:`, `Tasks run:`, `use:`, `waitUntil:then:`, `at:ifAbsent:`, `wait:ifTimedOut:`, `Clock nanosecondsToRun:`) keeps its code in place but has a function's meaning (`checkInlinedBlock`; its locals still belong to the function around it).
+  - **`return` leaves the nearest block or message.** In a loop send's block a bare `return;` ends that run of the block (like `continue`), and `return x;` is `sema.unexpectedReturnValue`. In a block that gives the send's value (`ifNil:ifNotNil:` used as a value, `Tasks run:`, `use:`, `at:ifAbsent:` …) `return x;` gives it. The ifFailed clause and statement bodies (`if`, `for`, `case`) aren't blocks: a `return` there leaves whatever block or message they're in.
+  - **A block answers only through `return`.** There's no last-expression rule: a block that must give a value and can reach its end is `sema.missingBlockValue`, with a fix-it to `return …;` when it ends in an expression. A send whose value is used wants one from each of its blocks even when the type is inferred (`x := o ifNil: { a } ifNotNil: { [v] v }` gets two fix-its). An inferred block's result is the common type of its returns' values (`void` with none); `return x;` is checked against the type the code around wants (`blockHint`), so `{ return nil; }` where an optional is wanted gives it. Running a block with no result answers the block itself (D16, "Sends with no result").
+  - **E2:** a block whose only statement just works out a value (a literal, a name, a field read or a built-in operator on those, `hasNoEffect`) is `sema.blockWithoutEffect`. Where the block's result is inferred the fix-it writes `return …;`, and checking goes on as if it had.
+  - **`break` and `continue` can't leave a block** (`sema.jumpLeavesBlock`); a loop inside the block is fine. In a statement-level loop send's block the fix-it rewrites the send as a `for` statement: `a to: b do: { [i] … }` → `for i in a to: b { … }`, `xs do: { [x: T] … }` → `for x: T in xs { … }` (arrays, sets, string views, enums), `n timesRepeat: { … }` → `for _ in 1 to: n { … }`. There's no fix-it when the block also has a `return` (in a `for` body it would leave the message) or for dictionary `do:`/`keysDo:`/`keysAndValuesDo:`.
+  - **Option B:** a `return` in a block of a statement-level `ifNil:`/`ifNotNil:` (or two-block form) is `sema.returnInNilBlock`: it would end only the block, which reads as leaving the message. The fix-it writes `if x = nil { … }` / `if x <> nil { … } else { … }`, renaming an `ifNotNil:` block's parameter to `x` (which narrows), so `x` must be a local or parameter that can narrow; the fix-it waits until the whole send is checked, so every use of the parameter is known. On a field there's no fix-it.
+  - **`fail` can't leave a block** (`sema.failInBlock`), inlined or not; a failing send inside an inlined block still reaches the message's `error` section or its caller, as before.
+  - A `for` over a `do:` (D19) inside an inlined block returns through its loop to that block (`InlinedKind::forBody` markers; `noteForDoReturn` stops at the first real block).
+  - A block's `return` doesn't count as leaving the message for `alwaysReturns` (`sema.missingReturn`) or flow narrowing; escape analysis gives its value the send's value effect (`inlinedReturns_`).
+  - **Codegen** (`emitInlinedBlock`): the block gets an end block and, when it gives a value, a slot. `return` stores its owned value, leaves the scopes, task groups and locks the block opened (running their defers), releases the block's pending temporaries and branches to the end (`emitInlinedLeave`). A loop send's block is wrapped the same way inside the loop (`emitLoopBody`), so its end goes on to the next element.
+- **`return`** (design §5.5, 2026-11-30) leaves the function it's in: the message body, or the nearest block, inlined or not, like a C++ lambda. Nothing ever unwinds the stack.
   - With a known block type, `return x;` must be assignable to its result (`sema.typeMismatch`). A bare `return;` is only for a block with no result (`sema.missingReturnValue`). A value in a block with no result is `sema.unexpectedReturnValue`, and the message says the `return` leaves the block, not the message.
-  - An inferred block's result is the common type of its returns' values and its last expression. The last expression only counts when the end can be reached (`alwaysReturns`). Mixing `return;` with `return x;` is `sema.missingReturnValue`. A block that returns a value but can also end without one is `sema.missingBlockValue`, and so is a typed block whose end is reachable without a value.
-  - Codegen: a block's `return` converts the value to the block's result type, releases the block function's temporaries and locals, and leaves any task group or lock opened in it. An end that every path has already returned from is `unreachable`.
-  - `return` in a compile-time block or a field initializer is `sema.returnOutsideMessage`. `break`/`continue` still can't leave a block function.
+  - Mixing `return;` with `return x;` in an inferred block is `sema.missingReturnValue`.
+  - Codegen: a block function's `return` converts the value to the block's result type, releases the block function's temporaries and locals, and leaves any task group or lock opened in it. An end that every path has already returned from is `unreachable`.
+  - `return` in a compile-time block or a field initializer is `sema.returnOutsideMessage`.
 - **Code generation.** A non-inlined block becomes an internal function `bob.<program>.<message>.blockN(env, args…)`, and calling a block value is an indirect call. An environment is `{class*, refCount, flags, captures…}`: each capture is the variable's address (in its box, for a boxed variable) or, for a copied capture, the value. A heap closure's class releases its captures when it's destroyed. `bobc --explain-dispatch` lists every send and block with how it was compiled, including whether a block's environment is on the stack or a heap closure, and why.
 
 ## Classes, protocols and ARC (phase 4)
@@ -139,6 +229,14 @@ There's no `new` (design §4.3a).
   - `x: C;` is `sema.uninitializedReference` when C has required fields, and the error shows the constructor to write.
   - A *private* required field is an error at its declaration, because nothing outside the class could set it.
 - **`msg init { … }`** takes no arguments and returns nothing (`sema.invalidInit` otherwise, also for `init:` selectors). It runs automatically for each class that declares one, superclass first. It sees every field and can set private ones. It isn't a message you can send.
+- **`msg destroy { … }`** (phase 18, proposals-classes §1.5) runs when the object goes away: the last strong reference goes, or, for a stack object, its variable's scope ends.
+  - No arguments, no result, an instance message, not `@[static]` or `@[async]` (`sema.invalidDestroy`), at most one per class (`sema.redeclared`), not in a protocol, and not added by an extension to another type (`sema.cannotExtend`; a same-unit `extends` of the class is part of the class).
+  - Each class's own `destroy` runs, subclass first, while every field is still set; then the fields are released (each class's `destroy` doesn't need to call `super`).
+  - It can't be sent (`sema.destroyNotSendable`) and isn't listed or reachable by reflection. To release early, give the class its own message (`close`) and have `destroy` skip what's already released.
+  - It can't fail out (`sema.entryCantFail`); a failing send in it needs `ifFailed { }` or its own `error` section.
+  - It can't keep `self` (`sema.destroyKeepsSelf`): storing it, returning it or passing it to something that keeps it. Inside it, weak references to the object already read nil.
+  - A class whose chain has a `destroy` has no generated `copy`: `a copy` is `sema.noCopy` (declare a `copy` that makes a real duplicate). Reached through a base class without one, the generated copy traps (`copied an object whose class has a 'destroy'`, exit 101).
+  - Interfaces carry it, so a module's class keeps its rules in importers; the module's generated destroy function runs it. `File` closes its handle the same way, in its built-in destroy.
 - **`copy`** is generated for every class that doesn't declare its own:
   - It makes a new object of the receiver's dynamic class with the same field values. References and strings are shared and retained, not deep-copied.
   - It then runs `init` again.
@@ -151,16 +249,26 @@ There's no `new` (design §4.3a).
   - Nothing it's assigned to escapes. Escaping means it's stored into a field or container, returned, passed to a block, used as a key, captured by a heap closure, held by a weak or unowned variable, or passed to a message that keeps that parameter or `self`.
   - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run.
   - No `init` in the class chain keeps `self`.
-  - Every variable it's assigned to is declared in the same function and the same loop body. That lets the next pass of a loop, or the frame's exit, reuse the memory safely.
+  - Every variable it's assigned to is declared in the same function and the same loop body, in its variable's scope or one inside it. That lets the end of the scope destroy it, and the next pass of a loop reuse the memory, safely.
   - The object is at most 4 KB (larger ones need `@[stack]`).
 - Everything else goes on the heap, including `copy` and other message results, which are built inside the message.
-- **No reference counting on stack objects.** A local whose every assignment is a stack object, nil, or another such local (`SemanticModel::stackOnlyLocals`) gets no retain or release calls at all: not on stores, loads, `ifNotNil:` bindings or function exit. A stack object reached some other way (as `self` inside its own messages, or through a parameter) still sees the ordinary calls, but it carries the immortal flag, so they return at once. It never appears in the leak report. Its fields are released when the function returns, or when a loop runs its declaration again.
+- **No reference counting on stack objects.** A local whose every assignment is a stack object, nil, or another such local (`SemanticModel::stackOnlyLocals`) gets no retain or release calls at all: not on stores, loads, `ifNotNil:` bindings or function exit. A stack object reached some other way (as `self` inside its own messages, or through a parameter) still sees the ordinary calls, but it carries the immortal flag, so they return at once. It never appears in the leak report. It's destroyed (its `destroy` runs and its fields are released) when its variable's scope ends, or when a loop runs its declaration again.
 - `@[stack] x := C f: …;` *requires* stack placement: if the object escapes, it's `sema.stackEscape` at the point where it escapes, with the reason. `@[heap]` keeps it on the heap.
 - Both attributes apply only to declarations that create an object (`sema.invalidAttribute` otherwise). Records and other values already live in the variable.
 
 **Fields**
 - Inside the class (and its subclasses), fields are reached by bare name (`count := count + 1`) or with `.` on another instance (`other.x`).
-- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x: 5`), compiled to inline loads and stores. A message with the same selector takes precedence.
+- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message with the same selector takes precedence.
+
+**Setters** (phase 15)
+- `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.
+- **Lookup** is the ordinary one: a message `count:=` (declared, inherited, from a protocol or an extension) wins. Otherwise a public field `count` gives the generated setter, a store. Visibility, overrides, `@[shareable]` (`sema.readOnlyField` from outside) and `@[atomic]` fields work as for any send or store.
+- **Custom setters:** `msg count := (n: int64) { … }` replaces the generated one. Inside it, `count := n` is the field store, as anywhere in the class. A setter with no field behind it is a computed property (`msg fahrenheit := (f: int64) { celsius := … }`).
+- **Rules** (`sema.invalidSetter`): one parameter (the grammar), no result, an instance message, not `@[async]`, `@[deferred]` or `@[interrupt]`. An extension may add a setter to a class. On a value type it's `sema.unsupported`, because `self` is a copy (planned with `@[mutating]`, phase 23).
+- **Protocols** can require setters (`msg frame := (r: Rect);`). A public field satisfies a protocol's required getter `frame -> T` or setter `frame := (v: T)` when its type is exactly `T`, the requirement has no `pre`/`post` and can't fail, and the field isn't `@[mutex]` or `@[spinLock]`. The class then gets a generated accessor message (`MessageInfo::accessorField`), whose function is the field's load or store, for the witness table and for vtable and direct sends. Accessors aren't written to interfaces: an importer makes the same one. A field of the wrong type leaves the requirement missing (`sema.missingRequiredMessage`).
+- **The old form** `r count: v`, where `count:` names no message but `count:=` or a public field exists, is `sema.setterSyntax`. Its fix-it replaces `count:` with `count :=` (`bobc --fix` applies it). It's then checked as the setter, so no other errors follow from it. With the setters gone from keyword selectors, `count:` is an ordinary keyword message, which an extension may add.
+- **Symbols:** a setter's function is `bob.<unit>.<Class>.count:set`, because `=` in a COFF export directive would read as an alias.
+- **Reflection** lists custom setters as `count:=` and `perform: "count:="` sends them. Generated accessors aren't listed; fields are listed as fields.
 
 **`nil` and optionals**
 - A non-optional class reference is never `nil`. A local or field declared without a value is default-constructed (see **Creating**), or it's `sema.uninitializedReference` when that isn't possible. A protocol-typed local needs a value (`sema.newProtocol`).
@@ -179,6 +287,7 @@ There's no `new` (design §4.3a).
 - No fields, no `new`, no class-side messages.
 - `@[protocol] class Q inherits P` refines P.
 - A conforming class must define every required message with exactly the declared signature (`sema.missingRequiredMessage`, `sema.overrideMismatch`). Defaults it doesn't define are adopted.
+- When two protocols both supply a default for one selector, a refining protocol's default wins over the one it refines. Two unrelated defaults clash (`sema.conflictingDefaults`, even with the same signature), and the class must define the message itself to choose. Before P14-08 the class silently adopted whichever came first, and its witness slot for the other protocol could hold a function of the wrong type.
 - Overrides in subclasses must also keep the signature.
 
 **Dispatch** (`--explain-dispatch` shows it per send)
@@ -207,11 +316,21 @@ There's no `new` (design §4.3a).
 - Message results and `new` are owned (+1).
 - An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends.
 - Assignments retain the new value and release the old one.
-- A function releases its class-typed locals when it returns. Variables declared in a loop release their previous value on each new declaration.
+- A variable is released when its scope ends (phase 18, "Scope exit" below), by any route out of it. Variables declared in a loop are released at the end of each pass.
 - Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source.
-- When the count reaches 0, the class's `destroy` releases the object's reference fields and the memory is freed.
+- When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
-- An `ifNotNil:` binding is released when its block ends, unless a block captures it.
+- An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
+
+**Scope exit** (phase 18, design §6.1)
+- A variable's scope is the statement list it's declared in: a message body, a `{ }` group, an `if`/`else` branch, a loop body (each pass), a case entry, the block of an inlined send (`do:`, `ifNotNil:`, `ifFailed { }`, `Tasks run:`, `use:` …), a `defer` body, or a whole `for` loop for its loop variable. Block parameters bound by an inlined send belong to that block's list.
+- When the scope is left, by falling off its end, `return`, `fail`, a failure going to the `error` section, `break` or `continue`, its `defer`s run (below), then its variables are released and its stack objects destroyed, in reverse order of declaration. Leaving several scopes at once does this for each, innermost first, and leaves each `Tasks run:` group (waiting for it) and `use:` lock in between.
+- The body's own variables go when it's left, before the `error` section or `post` runs (neither can see them).
+- A value a scope produces (an inlined block's `return` value, the ifFailed clause's value, a returned value) is taken (+1) before the scope's variables go.
+- Captured variables: a closure that copies a variable keeps its own reference, so the variable still goes at the end of its scope. One shared with heap closures lives in a box: the scope lets go of its box (getting a fresh one if the scope runs again), and the value lives as long as the closures. Only a variable that a block on the stack reads in place (`SemanticModel::stackCapturedLocals`) lives until the message returns, since the block may still be called.
+- A started task lets go of what its block captured as soon as the block returns, before it reports done; so once a `wait` (or the end of `Tasks run:`) returns, nothing a finished task captured is still held by it, and an object whose last reference was a task's copy has been destroyed.
+- The value a `use:` binds is moved back into its field when the lock opens, not released.
+- A scope's variables are zero once it's cleaned up, so a later exit or the function's own release finds nothing left.
 
 **Weak and unowned references** (phase 8)
 - `@[weak]` and `@[unowned]` go on a class field or on a variable's declaration: `@[weak] parent: Node?;`, `@[weak] me := self;`, `@[unowned] owner: Customer;`. Neither keeps its object alive.
@@ -242,7 +361,7 @@ There's no `new` (design §4.3a).
   - When the class is named statically and the field name is a literal (`Rect class get: "w" of: r`), the same checks happen at compile time: `sema.unknownField` (no public field), `sema.reflectLevel` (the declaring class is below `introspect`) and `sema.typeMismatch`. The runtime lookup still runs, because `obj` might not be a `Rect`.
 - `c qualifiedName` is `"unit.Class"`: the declaring unit's dotted name, then its namespace path if any (`"io.net.Socket"`), then the class name. It's `""` below `introspect`.
 - **Invoke-level operations** need the class at `invoke`, and the program needs a `Reflector`:
-  - `msg main: r:Reflector -> int32` or `msg main: args:array reflector: r:Reflector -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
+  - `msg main: (r: Reflector) -> int32` or `msg main: (args: array) reflector: (r: Reflector) -> int32`. `Reflector` is only allowed as the type of main's parameter (`sema.invalidReflector`). It carries nothing at runtime (null is passed); declaring it is what allows the four operations below.
   - When a program uses any of them, or imports a module whose interface says `reflector: "needed"`, and its main has no Reflector, that's `sema.reflectorRequired`. It's reported at the first such send, or at main when only a module needs it. A module or lib that uses them, or imports one that does, writes `reflector: "needed"` in its interface header.
   - Compile-time code can't use them (`sema.reflectorRequired`).
 - `c perform: "sel" on: obj` with zero to three `with:` arguments. The selector's colon count must match the arguments (`sema.blockArity` for a literal). The argument types are the expressions' own types, so an untyped `2` is an `int32`; write `2i64` for an int64 parameter. The result type comes from context. Without one, the message must return nothing.
@@ -307,19 +426,50 @@ There's no `new` (design §4.3a).
 - **Default:** the first member with its payload's default (a subrange payload starts at its low bound). When that payload has no zero value (an object, a block, a `Class`, a task, a pointer, handle or C function, or a payload enum without a default; `hasZeroValue`), the enum has no default: a local needs an initializer (`sema.missingInitializer`), a class field is required (a private one is `sema.missingInitializer`), and it can't be a fixed-array element or a record field (`sema.invalidElementType`). Every message says to put a payload-less member first.
 - **Payload types:** anything a local can hold: numbers, `bool`, `char`, enums, subranges, records, fixed arrays, optionals, pointers, objects, strings, containers, blocks, other payload enums. A bare container (`items: array`) is `sema.invalidElementType`.
 - **Managed payloads (P13-03):** an enum with a payload that needs cleanup needs cleanup itself (`needsCleanup`, `managedPayload`), so every place that copies or drops values (locals, fields, containers, optionals, temporaries, captures) retains and releases it. Codegen does that through one retain and one release function per enum (`bob.retain.N` / `bob.release.N`, the container element callbacks) that switches on the tag and visits only the live member's payload. Construction takes its own reference to the payload; a query retains what it returns; a `case` binding retains its copy and releases it at the end of the entry. An object built only to go into a payload escapes (it's heap allocated).
-- **Transitive rules:** a record field can't be a payload enum that can hold a reference (`sema.referenceInRecord`, naming the member and its payload); a payload enum is shareable between tasks only if every payload is (`sema.notShareable` names the member); it's a C type only when every payload is plain data. It's never a hashtable key or set element (`sema.invalidKeyType`).
+- **Transitive rules:** a record field can't be a payload enum that can hold a reference (`sema.referenceInRecord`, naming the member and its payload); a payload enum is shareable between tasks only if every payload is (`sema.notShareable` names the member); it's a C type only when every payload is plain data.
 - **At a C boundary** a plain payload enum crosses like a record of its size (1, 2, 4 or 8 bytes as an integer, otherwise by reference to a copy). The DLL header declares it as `typedef struct Token { uint8_t tag; union { int64_t number; … } payload; } Token;` with an `enum { Token_number = 0, … }` of its tags.
 - **Recursion:** an enum that holds itself by value, directly or through an optional, a record, a fixed array or another payload enum, is `sema.recursiveEnum`, which names the path.
 - **Interfaces** write `enum Token : uint8 { number: int64; word: tokens.Span; open; }`; an exported enum's payload types must be in the interface (`sema.privateInInterface`). `extends` works as for other enums.
 - **Matching:** `case t of { Token number: { [n] … } Token open, Token close: { … } }`. Labels name members without their payload (`Token number`); member ranges are `sema.notOrdinal`, anything else `sema.caseLabelNotConstant`. Covering every member makes `else` optional, as for enums. An entry's block may take one parameter, a read-only copy of the payload (`[n]` or `[n:int64]`): every label of that entry must carry the same payload type, else `sema.invalidCaseBinding` names two of them; a payload-less label, or a second parameter, is also `sema.invalidCaseBinding`. `else` never binds. Codegen compares the tag and loads the payload from a copy of the subject.
 - **Queries:** `t is: Token open` is a `bool` tag test; its argument must name a member without a payload (`sema.typeMismatch` otherwise). Each payload member answers a query of its own name: `t number` gives `int64?`, nil when `t` holds another member (the payload is read only when the tag matches). A payload-less member has no query (`t open` is `sema.unknownMessage`, pointing at `is:`). A payload member named `name`, `printString`, `count`, `value`, `ordinal`, `succ` or `pred` is `sema.memberNameClash`. The bare member form `Token number` is valid only as a case label and as the argument of `is:`; elsewhere it's `sema.missingPayload`.
-- **Not yet:** `=`, `printString`, `name` (step 4). Payload enums aren't compile-time constants (`sema.notEmbeddable`) or error types.
+- **Equality (P13-04):** `=` and `<>` are true when both hold the same member with equal payloads. The other side is checked against the enum's type (parenthesise a construction: `t = (Token number: 42)`). Every payload must be comparable (`payloadComparable`): numbers (reals by `=` on reals), `bool`, `char`, enums, bit sets, strings, objects, pointers and handles by identity, optionals of those (equal when both are nil or both hold equal values), and payload enums whose payloads all are; otherwise `sema.notComparable` names the first member that isn't. Another type on the right is `sema.typeMismatch`; `<`, `>`, `<=`, `>=` are `sema.unknownMessage` (no ordering). Codegen calls one `bob.equals.N(ptr, ptr)` per enum, which compares the tags, then only the live member's payloads.
+- **Printing (P13-04):** `printString` and interpolation give the source form: `Token number: 42`, `Token word: "hi"` (string contents aren't escaped), `Token letter: 'x'`, `Token paint: Color green`, `Outer inner: (Token open)` (a nested payload enum is always parenthesised), `Token open`. Every payload must be printable (numbers, `bool`, `char`, enums, strings, printable payload enums; `isPrintable`); otherwise `printString` is `sema.notPrintable` and interpolation `sema.notInterpolatable`, both naming the member. Codegen calls one `bob.print.N(ptr)` per enum.
+- **`t name`** is the live member's name (`"word"`), read from the enum's name table by tag; it never allocates.
+- **Extensions** can't redeclare what a payload enum answers: `name`, `printString`, `is:`, its payload queries, and class-side `count` and its members.
+- **Keys and `includes:`:** a payload enum that `=` can compare is a hashtable key, a set element and an `includes:` argument; otherwise `sema.invalidKeyType` (naming the member, for a hashtable key) or `sema.unknownMessage` for `includes:`. Its element descriptor has kind 2 and points at `bob.equals.N` and a generated `bob.hash.N(ptr) -> i64`, which hashes the tag and only the live payload (strings by contents through `bobStringHash`, reals with `-0.0` as `0.0`, optionals as 0 when nil), so equal values hash alike whatever the unused payload bytes hold.
+- **Compile-time constants:** a payload enum is embeddable when every payload is (`sema.notEmbeddable` names the first member that isn't, such as an object). The evaluator reads the tag and the live payload back; codegen rebuilds it as `Token number: 42` would (it's never an LLVM constant, since the payload area's type is an array of integers). A record holding one is embedded field by field. Interfaces write the value as `(tokens.Token number: 42)`.
+- **As errors (D9, P20-01a):** a payload enum is an error type, see "Error handling".
+
+## Tuples (phase 17, design §3.6 D1)
+`[count: int32, name: string]` and `[int32, string]`: a fixed group of values, written like the literal that makes it. A tuple is an anonymous record (`RecordInfo::isTuple`, `labelled`, kind `record`) interned by `TypeTable::tupleOf` from its (label, canonical type) elements, so the same elements anywhere are the same type. It is never in `model.records`, its fields are named by the labels (`"0"`, `"1"`, … when unnamed, which `.0` can't reach) and its `typeName` is its spelling. Container and optional names don't bracket it again (`array of: [int32, string]`, `[int32, string]?`).
+- **Types:** every element is named or none is (`sema.invalidTuple`, as is a repeated label). An element is any value a local can hold, references included; `void`, a bare block, a bare container and `Reflector` are rejected as for record fields.
+- **Literals:** a literal with a label (`[count: 3, name: "x"]`) is a tuple: the parser makes a `TupleLiteral`, and an unlabeled element in it is `parse.unnamedTupleElement`. Without labels, `[a, b]` is a tuple only where a tuple is expected (a declared type, an argument, a result, the other side of `=`, a container's element, an optional of a tuple); elsewhere it's an array literal, and mixed elements there are `sema.mixedElementTypes`, with a hint to declare the tuple type or name its elements. Against an expected tuple a literal needs the same element count (`sema.wrongElementCount`), labels in the declared order (`sema.typeMismatch` naming the order), and each element converts as an argument would. An unlabeled literal takes the expected labels. With nothing expected, each element's type is inferred (`nil` is `sema.cannotInfer`). The send kind is `tupleLiteral`.
+- **Access:** `t.count` reads and `t.count := 4` writes a named element, through `fieldAccess` as for records. On a message result, parenthesise: `(self pair).name`. An unknown name is `sema.unknownField`. An unnamed tuple has no element names, and its message says to take it apart.
+- **Destructuring:** `[x, y] := value;` declares or assigns one local per element in order; `_` skips one. A label must match the element's label in order (`[count: c, name: _] := p`), else `sema.typeMismatch`; a label on an unnamed tuple is also `sema.typeMismatch`. Other errors:
+  - the wrong count is `sema.wrongElementCount`, suggesting `_`;
+  - a value that isn't a tuple is `sema.notATuple`;
+  - a name repeated in the pattern is `sema.redeclared`;
+  - a field is `sema.notAssignable` (take it into a local);
+  - a constant is `sema.assignToConstant`;
+  - a read-only local is `sema.assignToReadOnly`.
+
+  A bracketed value on the right is checked as a tuple literal, so `[a, b] := [b, a]` swaps: the whole right side is built before any name is assigned. In a contract a pattern is `sema.contractChanges`. `for [k, v] in pairs` binds read-only names for each element of a collection of tuples. The parser takes `[` as a pattern only when it holds nothing but names, labels and commas and is followed by `:=`. Any other bracketed target is `parse.invalidPattern`. A block body may start with a pattern (`{ [a, b] := t; }`), and that isn't a parameter list.
+- **Conversion:** a named tuple converts to the unnamed one with the same element types (`canWiden`), never back: `t: [count: int32, name: string] := u` with an unnamed `u` is `sema.typeMismatch`. Only a literal takes labels from its context.
+- **Several results:** a message answers several values as one tuple result: `-> [int32, int32]` with `return [a, b];`. `return a, b;` is `sema.severalResults`, which says so.
+- **Equality and printing:** `=` and `<>` compare element by element (both sides convert to their common type, so a literal on the right takes the left's labels) when every element is comparable (`payloadComparable`; otherwise `sema.notComparable` names the element). The other comparisons are `sema.unknownMessage` (no ordering). `printString` and interpolation give `[count: 3, name: "x"]`, `[3, "x"]`, with strings and chars quoted and enums qualified (`Color blue`). Every element must be printable (`sema.notPrintable` names the one that isn't). Codegen generates `bob.equals.N`, `bob.hash.N` and `bob.print.N` per tuple type, as for payload enums. A comparable tuple is a hashtable key, a set element and an `includes:` argument (element descriptor kind 2).
+- **Layout and ownership:** an LLVM literal struct of its elements, laid out as a record, so named and unnamed tuples with the same elements share one LLVM type. A tuple needs cleanup when an element does: retains and releases visit each such element through `elementCallback`. A literal takes its own reference to each element. Destructuring and `for` patterns retain what they bind. An object built only to go into a tuple escapes (escape analysis treats a tuple element as stored, and a destructured value as escaping), so it's heap allocated.
+- **Effects:** building a tuple of plain values allocates nothing, so `@[noalloc]` code may build and take apart such tuples. Returning or storing a tuple that holds a reference counts as handing over a reference. Re-assigning a local that holds a reference through a pattern counts like an assignment.
+- **Elsewhere:** a tuple is shareable between tasks when every element is (`sema.notShareable` names the element). It is never a C type: a C signature with a tuple is `sema.notCType`, with a hint to declare a record. It isn't an error type, and it can't be extended (an extension names a declared type). Reflection's `perform:` passes and returns tuples like records, and its signature key spells them.
+- **Compile-time constants:** a tuple is embeddable when every element is (`sema.notEmbeddable` names the element). An `@[constant]` tuple, or an array of them, is embedded like a record and iterated as usual (`for [n, word] in PAIRS`). Interfaces write the value as a literal: `[x: 1, y: 2]`.
+- **Interfaces:** `.bobi` files spell tuple types in place, with module-qualified element types (`-> [shapes.Tag, int32]?`). An exported signature's tuple is in the interface when all its elements are (`sema.privateInInterface` otherwise). Importers intern the same types, so tuples cross static modules and bob DLLs unchanged.
+- **Not yet:** `=` on records (only tuples and payload enums compare structurally).
 
 ## Optionals (phase 5)
 - Any value type can be optional: `int32?`, `Color?`, `string?`, `[array of: int32]?`.
 - A class optional is still a nullable pointer. Every other optional is `{present, value}`, and an absent one holds the zero value.
 - `T` converts to `T?` implicitly, and `nil` converts to any optional. `x = nil` and `x <> nil` test it. Two optionals that aren't class references can't be compared with each other; unwrap first.
-- `ifNotNil:`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap any optional. The two-block forms produce a value when both blocks end in expressions of a common type: `n := (d at: "k") ifNil: { 0 } ifNotNil: { [v] v };`.
+- `ifNotNil:`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap any optional. Used as a value, a two-block form gives what its blocks return, of their common type: `n := (d at: "k") ifNil: { return 0; } ifNotNil: { [v] return v + 1; };` (for the value itself, `(d at: "k") ifNil: 0`).
+- **`x ifNil: default` (E3, P19-01a)**, with an argument that isn't a block literal, answers the unwrapped value, or the default when `x` is nil (like `??` in Swift and C#): `n := (d at: "k") ifNil: 0;`. The default is evaluated only when `x` is nil. It must be assignable to the unwrapped type, and the answer has that type. An optional default (or `nil`) keeps the answer optional: `a ifNil: (b ifNil: nil)` is a `T?`. The send's kind is `optionalOr`. Codegen tests once and joins the two paths; the answer is owned like any send's result.
 
 ### Flow narrowing (P12-12, 2026-11-29)
 Where the flow proves an optional **local or parameter** holds a value, reading it gives the value's type. Its declared type doesn't change, so it can still be assigned nil.
@@ -333,7 +483,7 @@ return list value;                     # narrowed for the rest of the message
 ```
 - **What proves it:**
   - `x <> nil` (when true), `x = nil` (when false), either way round;
-  - `a and b` (both sides' facts when it's true), `a or b` (both sides' when it's false), `c not` (swapped);
+  - `a and b` (both sides' facts when it's true), `a or b` (both sides' when it's false), `c isFalse` (swapped);
   - parentheses are transparent.
 - **Where it applies:**
   - an `if`'s branches;
@@ -346,8 +496,8 @@ return list value;                     # narrowed for the rest of the message
   - `y := x` with a narrowed `x` declares `y` with `x`'s declared (optional) type, narrowed.
   - `y: T? := value` starts narrowed.
 - **What ends it, so a narrowed read is always sound:**
-  - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifTrue:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
-  - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifTrue:ifFalse:`, `ifNil:ifNotNil:`, case entries) or the code after the send.
+  - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifNotNil:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
+  - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifNil:ifNotNil:`, case entries) or the code after the send.
   - **Blocks that run as their own function** may run at any later time. Inside one, only narrowed parameters (read-only) stay narrowed. A local such a block assigns is never narrowed again in that message, since any later send could run the block.
 - **Never narrowed:**
   - fields, since a send could change them;
@@ -402,7 +552,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 | `array` | `[1, 2, 3]`, `a: array;`, `array of: T` | 0-based, bounds-checked (`index out of range`) |
 | fixed array | `array of: T by: Opcode`, `array of: uint8 by: [0 to: 511]` | stored inline, `at:` takes the index type, so there's no bounds check |
 | `dictionary` | `d: dictionary;`, `dictionary of: V` | keys are always `string` |
-| `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool` or strings |
+| `hashtable` | `h: hashtable;`, `hashtable keys: K values: V` | keys are integers, enums, `char`, `bool`, strings or payload enums that `=` can compare |
 | `set` | `s: set of: string := ["a"];`, `s: set;` | a bitmask when the element is an enum (above) |
 
 **Large values in code generation.** Fixed arrays and records are values, copied on assignment. When one is 256 bytes or more, the code generator turns storing it into memory operations (`codegenAggregates.cpp`): zeroing becomes `memset`, another constant a `memcpy` from read-only data, and a copy (`b := a`) a `memmove`. LLVM's instruction selector can't handle whole values of tens of kilobytes.
@@ -417,7 +567,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
 - From the first store into a bare `array`/`dictionary`/`hashtable`/`set` local, field or `[array]` result: `add:`, `at:put:`, an assignment, or a returned value. Later stores must match.
 - Reading the elements before anything is stored is `sema.cannotInferElement`. So is never storing anything.
-- Message **parameters** must spell out the element type (`nums:[array of: int32]`). Specialising a message per element type at each call site (design §4.5) is still to come.
+- Message **parameters** must spell out the element type (`(nums: array of: int32)`). Specialising a message per element type at each call site (design §4.5) is still to come.
 - **Mixed literals**: the elements must share a type. Values that convert to one type give it (`[1, 2.5]` is `real64`), and objects that share a superclass or protocol give that class or protocol. Anything else is `sema.mixedElementTypes`, which names the types (there are no inferred unions; removed 2026-11-27).
 
 **Value semantics**
@@ -440,7 +590,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 
 **Runtime representation**
 - Strings, arrays and tables are runtime buffers with an object header (`src/shared/objectModel.h`), counted by the leak report.
-- Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes or string contents.
+- Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes (kind 0), string contents (kind 1) or its own `equals` and `hash` callbacks (kind 2, payload enums).
 
 ## Compile time (phase 6)
 Compile-time code is ordinary bob, type checked like everything else. `bobc` compiles it with the same code generator and runs it inside the compiler (an LLVM ORC JIT) against a build of the runtime linked into the compiler (`bobrtHosted`). Its results are embedded in the program.
@@ -460,7 +610,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
   - A constant needs a value (`sema.invalidConstant`).
 - A unit-level declaration without `@[constant]` is `sema.unitLevelVariable`: mutable globals aren't supported yet.
 - Constants are visible in every message, and may refer to each other in any order. They're evaluated in dependency order, and a cycle is an error (`sema.constantCycle` or `compiletime.cycle`).
-- Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
+- Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, payload enums, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
 - **How constants are embedded:** strings and arrays become immortal read-only objects shared by every use (a 256-entry table exists once in the binary). Records and scalars become immediate constants. Dictionaries, hashtables and hash sets are rebuilt where they're used.
 - Constants have value semantics like any container: `mine := TABLE; mine add: x;` copies first.
 - Any other statement at unit level must be in a `@[compiletime] { … }` block (`sema.unitLevelCode`).
@@ -490,6 +640,13 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 | `Color meta members` | `array of: Color` |
 | `c meta elementType` | `meta` of a container's or optional's element type |
 | `T meta fields` | `array of: FieldMeta` (`name`, `typeName`, `offset`, `size`), the same class as `c fields` (Reflection). Outside compile-time code it's an array built where it's used, from constants, with no reflection level needed. Outside the class, only public fields |
+| `b meta parameters` | a block's or C function's parameters, `array of: [label: string, typeName: string]` (label `""` when unlabelled) |
+| `b meta resultType` | `meta` of its result type (`void` for none) |
+| `b meta context` | what the block captures, `array of: [name: string, held: string]`: held is `"reference"` (a stack block works on it in place), `"box"` (a heap closure shares it with the frame) or `"copy"` (a heap closure that only reads it, or a started block); a `context:` entry appears under its own name, and only if the block uses it |
+| `b meta escapes`, `b meta escapeReason` | `bool`, and why (`""` when it doesn't): escape analysis's answer |
+| `b meta representation` | `"inlined"`, `"function"` (captures nothing: no environment), `"stackFunction"`, `"heapClosure"` or `"cFunction"` |
+
+- **Block queries (D18, P19-08d).** `parameters` and `resultType` are about the type. The other four are about one block, so `b` must be a block literal, `{ … } context: […]`, or a variable given one of those once and never assigned again; anything else (a parameter, a field, a reassigned variable, a type) is `sema.invalidMeta`. Their answers come from escape analysis, after the whole unit is checked: the analyzer records each query (`blockMetaQueries_`), works out the block once checking is done, and fills the constant in after `analyzeEscapes`. `sema::blockRepresentation`, `blockEscapes`, `captureHolding` and `capturedName` (in `semanticModel.h`) compute them, and code generation and `--explain-dispatch` use the same functions; the explain-dispatch block line ends in `[representation]`.
 
 - The layout rules live in the semantic library (`layout.h`).
 - `Layout.MatchesTheCodeGenerator` checks them against LLVM's for every kind of type.
@@ -518,7 +675,7 @@ The model is Object Pascal's units (design §11.5).
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
 **Importing**
-- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`).
+- `import geometry, 1.4;` looks for `geometry.bobi` in the source file's directory, then in each `--module-path=` directory (`sema.importNotFound`) When the name is one of the unit's own namespaces (or a namespace inside one), the error says namespaces are opened with `use`.
 - `import x, 1.4;` accepts 1.4.0 and later with the same major version (`sema.importVersion`).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
@@ -549,7 +706,7 @@ use wire := io.net.tcp;         # name it
 ```
 **Declaring**
 - `namespace a { … }` or `namespace a.b { … }` at unit level, inside an `interface`/`implementation` section, or inside another namespace. A namespace belongs to its unit: `net` in module `io` is `io.net`. The same path may be opened again anywhere in the unit.
-- Inside: classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and namespaces. A section inside a namespace is `sema.sectionInNamespace`; `extends <unit>` (the program's or module's own messages) and `extends Platform` are `sema.invalidNamespace`.
+- Inside: classes, records, enums, `type` declarations, constants, `extends` of a type, `@[compiletime]` blocks and namespaces. A section inside a namespace is `sema.sectionInNamespace`; a `msg` (the unit's own messages) and `extends Platform` are `sema.invalidNamespace`.
 - The same name may be declared in different namespaces of one unit; within one namespace it's `sema.redeclared`, as at unit level.
 
 **Looking a name up.** A plain name is looked for, in order:
@@ -561,7 +718,7 @@ Two different declarations found at step 2 or 3 are `sema.ambiguousName` (`'Sock
 
 A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in order, as: a `use` alias (then the rest of the path inside it); a namespace relative to where the code is (innermost first, so `http.Request` inside `net` works); an imported module, the longest name that matches, then a namespace in it. A prefix that resolves but has no such name is `sema.unknownMember`. In an expression the chain is only read this way when its first name isn't a local variable or a field of `self`. A namespace alone isn't a value (`sema.undeclared`, saying it's a namespace).
 
-**`use` lines** follow the imports in the header and apply to the whole unit, not to its imports. The path starts with one of the unit's own namespaces or an imported module (`sema.unknownNamespace` otherwise). Each name in a `{ … }` list must be in that namespace (`sema.unknownMember`). Two aliases with one name are `sema.redeclared`. Paths are resolved before any declaration (declaring resolves types), and the names checked once everything is declared.
+**`use` lines** follow the imports in the header and apply to the whole unit, not to its imports. The path starts with one of the unit's own namespaces or an imported module (`sema.unknownNamespace` otherwise; when no import provides the path's start it asks "did you mean 'import x'?"). **`import` brings a module in; `use` only shortens names** (D8.3). Each name in a `{ … }` list must be in that namespace (`sema.unknownMember`). Two aliases with one name are `sema.redeclared`. Paths are resolved before any declaration (declaring resolves types), and the names checked once everything is declared.
 
 **What carries the path**
 - Symbols: a class's `unitName` is `<unit>.<path>`, so its symbols are `class.io.net.Socket`, `bob.io.net.Socket.describe`, and two `Socket`s in one unit don't clash. Extension messages on a namespaced type put the path in their symbol (`bob.app.ext.net.Socket.isWeb`).
@@ -581,6 +738,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **C imports** (`@[extern: "C"]` without a body) resolve against the runtime and the imported modules' libraries, which include their objects.
   - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
   - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
+- **An imported bob DLL's code** (symbols `bob.M.…` and `class.M.…`) isn't loaded into the JIT: it runs against `bobrt.dll`, not the compiler's runtime. Its symbols stand in as the same stubs, so a program that calls into the DLL can still evaluate its constants (including the DLL's own imported constants); compile-time code that calls the DLL stops with `linkedLater`.
 - A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
@@ -611,13 +769,14 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   - A record field, or a fixed-array element, must be the optional `[pointer to: T]?` (`sema.invalidElementType`), because records and fixed arrays start zero-filled.
   - A slice defaults to empty.
 - Pointers compare by identity with `=`/`<>`. An optional pointer compares with nil, and a non-optional one can't (`sema.typeMismatch`: "is never nil"). A `pointer` and a `volatilePointer` don't compare with each other.
-- Interfaces spell them as written (`p:[pointer to: uint32]`, `volatilePointer to: dev.Regs`). As parameters they need the brackets, like any type message.
+- Interfaces spell them as written (`(p: pointer to: uint32)`, `volatilePointer to: dev.Regs`). Brackets group one only inside another type or before `?` (`[pointer to: uint32]?`), like any type message (grammar.md, "Brackets in types").
 
 **Unsafe regions**
-- `@[unsafe]` marks a message, a `{ }` block, a single statement or a parenthesised expression (`@[unsafe] (p contents)`). Blocks written inside one are inside it too. There's no module-level unsafe.
+- The contextual keyword `unsafe` marks a message (`unsafe msg …`, after any attributes: `@[noalloc] unsafe msg …`), a statement group (`unsafe { … }`) or a parenthesised expression (`unsafe (p contents)`, with attributes `@[overflow: wrap] unsafe (…)`). It's a keyword only directly before `msg`, `{` or `(`; anywhere else `unsafe` is an ordinary name. Blocks written inside a region are inside it too, C function pointer blocks included. There's no module-level unsafe. `unsafe { … }` is a statement; for a value write `unsafe ( … )` (`parse.unsafeBlockValue`).
+- The old attribute `@[unsafe]` is a migration error (`parse.unsafeAttribute`) whose fix-it moves it to the keyword (`@[noalloc, unsafe] msg` → `@[noalloc] unsafe msg`); the construct is still treated as unsafe, so nothing else is reported. `bobc --fix` applies it, even though it's a parse error.
 - These need one (`sema.unsafeRequired`):
   - making a pointer: `address`, `asPointer`, `asPointer:`;
-  - reaching memory through one: `contents`, `contents:`, `p.x`;
+  - reaching memory through one: `contents`, `contents :=`, `p.x`;
   - pointer arithmetic: `advancedBy:`;
   - making a slice: `slice:`.
 - Everything else works in ordinary code: holding, passing and comparing pointers, `asUIntPtr`, and every slice operation.
@@ -627,7 +786,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 | Message | Result | Notes |
 |---|---|---|
 | `x address` | `pointer to: T` | `x` must be a variable, a field of a record variable (`f.hdr address`), or a place reached through a pointer (`p.x address`, which keeps the pointer's volatility). See the rules below |
-| `p contents` / `p contents: v` | `T` / — | One load or store of the whole `T`, at `T`'s alignment; volatile through a `volatilePointer` |
+| `p contents` / `p contents := v` | `T` / — | One load or store of the whole `T`, at `T`'s alignment; volatile through a `volatilePointer`. The old `p contents: v` is `sema.setterSyntax` |
 | `p.x`, `p.a.b`, `p.x := v` | the field | Reaches only that field (a GEP into the record, never a load of the whole record), at the field's alignment (1 inside `@[packed]` records); volatile through a `volatilePointer` |
 | `p advancedBy: n` | same pointer type | `n` elements (`int64`), like C's `p + n` |
 | `n asPointer` | the context's pointer type | `n` is a `uintptr` (`uint64`; an integer literal is one). Traps (`invalid pointer`) when `n` is misaligned for the target, or 0 into a non-optional pointer. Into an optional pointer, 0 is nil. Without a pointer type from context: `sema.pointerNeedsType` |
@@ -688,7 +847,7 @@ record Parts { low: uint32; high: int32; }
 q: Quad;                                  # zeroed, like every record
 q.whole := 0x0000000500000007;
 q.parts.high := -1;                       # writing a field needs no unsafe
-x := @[unsafe] (q.parts.low);             # reading one does
+x := unsafe (q.parts.low);                # reading one does
 r := Quad whole: 42;                      # created from one field, the rest zero
 ```
 - **Fields** are plain data, as in every record. So reading the wrong one gives meaningless bits but can't break memory safety: no reference count, no pointer the program trusts.
@@ -727,7 +886,7 @@ x := f.count;                     # a uint32, 0..127
 
 ## C functions (phase 9c, design §6.6)
 **Declaring**
-- `@[extern: "C"] msg name: a:T b:U -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or on the program without `@[static]`.
+- `@[extern: "C"] msg name: (a: T) b: (U) -> R;` (no body) imports the C function `name`, the first keyword. `@[symbol: "X"]` gives another symbol. It's class-side wherever it's declared: in a class, or at unit level.
 - The same declaration with a body exports it: the message keeps its bob symbol for bob callers and is also defined as `name` with the C ABI.
 - Anything but `"C"` in `@[extern:]` is `sema.invalidAttribute`, and so is `@[symbol:]` without `@[extern:]`. An extern message can't be in a protocol, be `@[compiletime]`, have an operator selector, or be `main` (`sema.invalidExtern`).
 - Parameters and the result must be C types (`sema.notCType`): integers, reals, `bool`, `char`, enums, records and payload enums (all plain data), pointers, `cFunction`s, opaque handles, and optionals of pointers, `cFunction`s and handles. The message explains what to do with a slice, a reference-counted value or another optional.
@@ -735,8 +894,8 @@ x := f.count;                     # a uint32, 0..127
 **Variadic C functions (design §6.9 step 6)**
 - `@[extern: "C", variadic: n]` on an import calls a C variadic function: its first `n` parameters are the C function's fixed ones, and the rest are passed as its variadic arguments. Each binding declares the arguments one use passes, so several can share a C symbol through `@[symbol:]`:
   ```
-  @[extern: "C", variadic: 2] msg sprintf: buffer:[pointer to: uint8] format:string n:int32 x:real64 -> int32;
-  @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: buffer:[pointer to: uint8] format:string s:string -> int32;
+  @[extern: "C", variadic: 2] msg sprintf: (buffer: pointer to: uint8) format: (string) n: (int32) x: (real64) -> int32;
+  @[extern: "C", symbol: "sprintf", variadic: 2] msg sprintfText: (buffer: pointer to: uint8) format: (string) s: (string) -> int32;
   ```
 - **C's default promotions** apply to the variadic arguments: integers narrower than 32 bits (and `bool`) widen to `int`, sign-extended when signed; `real32` becomes `double`. On Windows x64 a variadic real also goes in the matching integer register, which LLVM's varargs call does.
 - Strings convert as for any import argument, in the message's encoding.
@@ -793,11 +952,11 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - The escape analysis treats C parameters as not keeping what they're given, so `x address` can be passed.
 
 **`cFunction { T… -> R }`**
-- A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `[cFunction { … }]?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
+- A plain code pointer, one word, never null: a local needs a value, a class field without one is required, and a record field or fixed-array element must be `cFunction { … }?` (nil is 0). It compares with `=`/`<>` by address. A named one (`type Op := cFunction { … };`) is always an alias.
 - Its parameters and result must be C types (`sema.notCType`).
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
-- `f value: a …` calls it, inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
-- An optional one (`[cFunction { … }]?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
+- `f run`, `f run: a` or `f run: [a, b]` calls it (as for blocks, D18; `value…` is `sema.blockValue`), inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
+- An optional one (`cFunction { … }?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
 - A `string` or `string?` argument for a text-pointer parameter (`[pointer to: uint16]?` as UTF-16, `[pointer to: uint8]?` as UTF-8, optional or not) converts for the call, as an import's string parameter does: a NUL-terminated copy freed after the call, nil for a nil `string?`. A `string?` for a non-optional pointer is `sema.typeMismatch`. A `volatile` pointer never takes one.
 
 **Opaque handles (design §6.9 step 1)**
@@ -827,7 +986,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 | `n asPort: T`, `p asPort: T` | `port of: T` | Unsafe. From a port: the same number, another width |
 | `p asPort` | the context's port type | Unsafe; the same number, the context's width |
 | `p contents` | `T` | Unsafe. Exactly one `in` of `T`'s width |
-| `p contents: v` | — | Unsafe. Exactly one `out` of `T`'s width |
+| `p contents := v` | — | Unsafe. Exactly one `out` of `T`'s width |
 | `p advancedBy: n` | the same port type | Unsafe. `n` is an `int64` in port numbers (a device's register bank); traps outside `0 to: 65535` |
 | `p asUInt16` | `uint16` | The number; works in safe code |
 
@@ -857,15 +1016,15 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 ## Interrupt handlers (phase 9e, design §6.8)
 ```
 class Kernel {
-    @[interrupt] msg timer: frame:[pointer to: InterruptFrame] { … }
-    @[interrupt: 14] msg pageFault: frame:[pointer to: InterruptFrame] errorCode:uint64 { … }
+    @[interrupt] msg timer: (frame: pointer to: InterruptFrame) { … }
+    @[interrupt: 14] msg pageFault: (frame: pointer to: InterruptFrame) errorCode: (uint64) { … }
 }
 entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 ```
 **Declaration** (`sema.invalidInterrupt` unless noted)
 - `@[interrupt]` or `@[interrupt: n]` with n from 0 to 255 (else `sema.invalidAttribute`) on a message of a class. Like any message, it belongs to the object unless it's `@[static]` (design §6.8 decision 8; class-side handlers before that were written `@[interrupt, static]`). Not on the program, not in a protocol, not with `@[extern:]` or `@[compiletime]`. It returns nothing.
 - `InterruptFrame` is a built-in record `{ rip; cs; rflags; rsp; ss }` of `uint64`, the frame the CPU pushes. Unlike `CpuidResult` it can be named, and a declaration of the same name shadows it. Interfaces spell it unqualified.
-- Parameters: `frame:[pointer to: InterruptFrame]`, then `errorCode:uint64` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
+- Parameters: `(frame: pointer to: InterruptFrame)`, then `errorCode: (uint64)` exactly when the CPU pushes one: n is one of 8, 10–14, 17, 21, 29 or 30. Other n from 0 to 31, n from 32 up and plain `@[interrupt]` take only the frame. The error message shows the expected declaration and says why.
 - Sending the message from bob is `sema.interruptCall`; the error points to `interruptEntry:`.
 - `C interruptEntry: "name"` (safe code) is a `uint64`: the address of the stub for the `@[static]` handler whose first keyword is `name`. The argument must be a string literal (`sema.invalidInterrupt`), naming an interrupt handler of `C` (`sema.unknownInterrupt`, which lists them). It works on imported classes too.
 - **Handlers that belong to an object** (§6.8 decision 8):
@@ -888,14 +1047,9 @@ entry := Kernel interruptEntry: "pageFault";   # uint64, for the IDT
 - Interfaces write `@[spinLock]` and `@[deferred]`, not the hidden work items, which the importer rebuilds in the same order.
 - Units that import C functions from linked objects can have `@[constant]`s: see the compile-time section on C imports.
 
-**Inferred check** (`sema.interruptUnsafe`). It runs once the unit has no other errors. The handler, and every bob message it calls statically (through any depth, recursion included), must not:
-- declare or produce a value that needs retain/release: class instances, strings and string views, containers, block values (optionals and fixed arrays of these too).
-- create an object (`x: C;`, constructors, `new`).
-- make a non-inlined block (a closure). Capture-free C function literals are fine.
-- send through a vtable or `bob_msgSend`, or use reflection.
-- call a bob message from another module, whose body can't be checked.
-
-The error is placed at the offending code and names the path, as in `tick: → log: → format: makes a string`. C imports are allowed (the unsafe call vouches for them), as are pointers, ports, `Cpu`, reals and traps.
+**Inferred checks.** They run once the unit has no other errors.
+- **A handler is `@[noalloc]`** (§ `@[noalloc]`, phase 16); `@[allocates]` on one is `sema.invalidAttribute`. When it, or what it calls, may allocate, the error is `sema.interruptUnsafe`, worded for the handler: `interrupt handler 'tick:' must not allocate or touch reference counting (an interrupt can arrive in the middle of either): tick: → log: → format: makes a string`. Since phase 16 a handler may use string literals, stack objects and stack blocks, which never reach the allocator, and a C import only if it's declared `@[noalloc]`.
+- **Sharing:** the handler and every bob message it calls (statically, or through a vtable to each implementation in the unit) may touch only the fields above, and must not wait or run deferred work. A plain field or `Interrupts runDeferred` is `sema.interruptUnsafe` (`interrupt handler 'irq:' runs while the interrupted code is stopped at any instruction: …`); a wait is `sema.interruptCannotWait`. A handler with a sharing error gets no `@[noalloc]` error as well.
 
 **Code generation**
 - The handler compiles as an ordinary Windows x64 function `(frame, errorCode)`, or `(self, frame, errorCode)` for an object's handler, whose stub loads `self` from the handler's `<symbol>.bound` slot. Next to it is a naked stub `<symbol>.interrupt`, with the handler's linkage. The stub pushes `rax rcx rdx r8–r11 rbp`, aligns `rsp` to 16 and saves `xmm0–xmm5`, runs `cld`, passes `rcx` = the frame (and `rdx` = the error code). It reserves 32 bytes of shadow space and calls the handler, then restores everything, drops the error code and runs `iretq`. Interrupts stay as the gate left them, off for an interrupt gate.
@@ -905,10 +1059,10 @@ The error is placed at the offending code and names the path, as in `tick: → l
 ## Freestanding programs (phase 9f, design §6.4)
 ```
 extends Platform {
-    @[unsafe] msg allocatePages: count:uint64 -> [pointer to: uint8]? { … }
-    msg freePages: pages:[pointer to: uint8] count:uint64 { … }
-    msg write: bytes:[slice of: uint8] stream:int32 { … }
-    msg halt: reason:int32 { … }
+    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { … }
+    msg freePages: (pages: pointer to: uint8) count: (uint64) { … }
+    msg write: (bytes: slice of: uint8) stream: (int32) { … }
+    msg halt: (reason: int32) { … }
 }
 ```
 **Profiles.** `--profile=hosted` (the default) is a Windows console program. `--profile=freestanding --entry=<symbol>` and `--profile=uefi` (entry `efi_main`, output `.efi`) build a program with no OS layer.
@@ -923,7 +1077,7 @@ extends Platform {
   - no `write:stream:`: output is thrown away.
   - no `halt:`: nothing happens before the runtime runs `cli; hlt` forever, and it does the same after `halt:` returns.
 - A user class or record named `Platform` shadows the built-in, and `extends Platform` then adds messages to it as usual.
-- **Inferred check** (`sema.platformUnsafe`): the same rule and message format as interrupt handlers (§ Interrupt handlers), applied to each hook and what it calls statically. The runtime calls hooks from inside its allocator and its traps.
+- **Hooks are `@[noalloc]`** (§ `@[noalloc]`): the runtime calls them from inside its allocator and its traps. `@[allocates]` on one is `sema.invalidPlatform`. An allocation in a hook, or in what it calls, is `sema.platformUnsafe`, worded like the interrupt one: `Platform hook 'halt:' must not allocate or touch reference counting (…): halt: → log: makes a string`.
 
 **Runtime and code generation**
 - The program links `bobrtFreestanding.lib` (no `kernel32`), with `/subsystem:efi_application` (uefi) or `/subsystem:native` and `/entry:<symbol>`.
@@ -935,17 +1089,17 @@ extends Platform {
 ```
 Console printLine: "n = " + n printString;
 line := Console readLine;                                     # string?, nil at the end of input
-text := File readText: path ifFailed: { [e] return 2; };      # string; e: IoError
-log := File open: path mode: FileMode append ifFailed: { [e] … };
-log write: "entry\n" ifFailed: { };
+text := File readText: path ifFailed { [e] return 2; };      # string; e: IoError
+log := File open: path mode: FileMode append ifFailed { [e] … };
+log write: "entry\n" ifFailed { };
 buffer: array of: uint8 by: [0 to: 4095];
-n := log readInto: buffer ifFailed: { [e] 0 };                # int64, 0 at the end
+n := log readInto: buffer ifFailed { [e] 0 };                # int64, 0 at the end
 spent := Clock nanosecondsToRun: { self work };
 
-msg load: path:string -> int64 {
+msg load: (path: string) -> int64 {
     text := File readText: path;                              # a failure goes to the section
     return text codepoints count;
-    error { [e] return e = IoError notFound ifTrue: { 0 } ifFalse: { -1 }; }
+    error { [e] return if e = IoError notFound { 0 } else { -1 }; }
 }
 ```
 **Names.** `Console`, `Clock` and `File` are built-ins like `Cpu`. `File`, `IoError` and `FileMode` are created the first time a unit uses them, unless it declares those names itself (then its own wins).
@@ -957,9 +1111,9 @@ msg load: path:string -> int64 {
   - `readWrite`: an existing file.
 
 **Failures are ordinary failures, never traps.** A `File` operation that can fail is a failing send with an `IoError` (an enum, so nothing allocates), handled like any other (see Error handling below):
-- `…ifFailed: { [e] … }` on the send, in the combined form (`File readText: p ifFailed: { … }`) or on a parenthesized send (`(File readText: p) ifFailed: { … }`, `f size ifFailed: { … }`). The parameter is optional and may be written `[e: IoError]`.
+- `ifFailed { [e] … }` after the send (`File readText: p ifFailed { … }`, `f size ifFailed { … }`). The parameter is optional and may be written `[e: IoError]`.
 - Or the message's `error { [e] … }` section, which can pass the failure on with `fail e`.
-- Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed:` is `sema.cannotFail`.
+- Unhandled, it's `sema.unhandledFailure`. On a send that can't fail (`isOpen`, `close`, `Console`, `Clock`), `ifFailed { }` is `sema.cannotFail`.
 - There are no plain forms answering an optional or a `bool`: one send means one thing wherever it's written. (`Console readLine`'s nil is the end of input, not a failure.)
 
 | Send | Result | Notes |
@@ -993,7 +1147,7 @@ msg load: path:string -> int64 {
   - `Clock nanoseconds` calls the optional `Platform` hook `msg nanoseconds -> int64`, or counts processor timestamp ticks without one. `wallNanoseconds` is 0.
   - `File` is `sema.platformHosted`.
 - **Compile-time code** can use all of them. Its console output is collected by the compiler.
-- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed:` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
+- **Code generation:** one runtime call per send (`core/io.cpp`, C functions `bobConsole*`/`bobFile*`/`bobClock*`). The error code (the `IoError` + 1, 0 for success) comes back in a stack slot; on failure the code branches to the `ifFailed { }` block or the error section, as `emitFailingSend` does for a message's slot. The model records a `Failure` for the send like any other (`SemanticModel::failures`). The OS work is `platform.h`'s (`docs/porting.md`).
 
 ## Tasks and durations (design §10.4, stages 1–4)
 ```
@@ -1010,7 +1164,7 @@ jobs: array of: [Task of: string];
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
 - **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `@[unsafe]` code is outside the check.
-- `{ … } value` still runs a block in place.
+- `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
 ```
@@ -1022,7 +1176,7 @@ total := Tasks run: { [group]
 ```
 - **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). Its value, when it ends in an expression, is the send's value.
 - **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
-- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `ifTrue:` count. From another block it is `sema.groupOutsideRun`.
+- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
 - **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
@@ -1049,7 +1203,7 @@ class Stats {                                    # shareable: every field is @[a
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
-    msg note: k:string { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
+    msg note: (k: string) { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
 }
 ```
 - **Shareable by inference.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` (at least one) is shareable (`ClassInfo::isSynchronized`). Its messages take no turn and run on many tasks at once.
@@ -1107,10 +1261,16 @@ class Stats {                                    # shareable: every field is @[a
 
 **`@[async] msg`** (stage 3): sending it starts the body on a new thread and answers `Task of: R` at once, where `R` is the declared result (a bare `Task` for none). Inside the body, `return` gives an `R` as usual.
 ```
-@[static, async] msg total: values:[array of: int64] -> int64 { … }
-t := self total: numbers;     # Task of: int64
+@[async] msg total: (values: array of: int64) -> int64 { … }
+t := async self total: numbers;     # Task of: int64
 sum := t wait;
+sum2 := (async self total: more) wait;
 ```
+- **The send is marked `async`** (D8.1, design §10.4 decision 2), so a reader sees where a task starts.
+  - A send of an `@[async]` message without the mark is `sema.asyncUnmarked`. The fix-it inserts `async ` in front, or `(async …)` around the send when it is the receiver of another send (`self later wait` → `(async self later) wait`).
+  - `async` in front of anything else (a plain send, a literal) is `sema.asyncMark`, with a fix-it removing it; to run other work on another thread, use `{ … } start`.
+  - The mark covers the send in front of a failure clause: `async x foo ifFailed { … }` is the clause on the async send, which can't fail (`sema.cannotFail`).
+  - Nothing else is marked: the enclosing message needs nothing, and waiting (`wait`) is an ordinary send. Interfaces being imported aren't checked.
 - **Allowed on:**
   - program messages;
   - `@[static]` class-side messages;
@@ -1132,9 +1292,9 @@ sum := t wait;
 ```
 @[shareable] class Counter {
     public { total: int64 := 0; }
-    private { msg add: n:int64 { total := total + n; } }
+    private { msg add: (n: int64) { total := total + n; } }
     msg bump { self add: 1; }                  # c bump: waits its turn, then runs here
-    @[async] msg record: n:int64 { … }         # c record: 5: queued on c, answers a Task
+    @[async] msg record: (n: int64) { … }         # async c record: 5: queued on c, answers a Task
 }
 ```
 - **Sharing:** a shareable class's objects are shareable values. They can be captured by started blocks and passed to `@[async]` sends.
@@ -1188,14 +1348,14 @@ sum := t wait;
 
 **Failing tasks** (design §5.6 item 4, §10.4). An `@[async]` message that fails answers a `Task of: R fails: E` (`Task fails: E` with no result), where `E` is what a send of the message would have to handle (overrides below a vtable send included).
 ```
-@[static, async] msg load: path:string -> Config { … fail ConfigError missing; … }
-t := self load: "app.cfg";                         # Task of: Config fails: ConfigError
-c := t wait ifFailed: { [e] Config defaults };     # or the message's error section
+@[async] msg load: (path: string) -> Config { … fail ConfigError missing; … }
+t := async self load: "app.cfg";                   # Task of: Config fails: ConfigError
+c := t wait ifFailed { [e] Config defaults };     # or the message's error section
 ```
-- **The waits fail:** `wait`, `wait: d` and `wait: d ifTimedOut: { … }` fail with `E` when the task failed, and are handled like any failing send: `ifFailed:` (`t wait: d ifFailed: { … }` and `t wait: d ifTimedOut: { … } ifFailed: { … }` work too) or the error section. Unhandled, it's `sema.unhandledFailure`. A task that timed out hasn't failed. `isDone` doesn't fail; a failed task is done.
+- **The waits fail:** `wait`, `wait: d` and `wait: d ifTimedOut: { … }` fail with `E` when the task failed, and are handled like any failing send: `ifFailed { }` (`t wait: d ifFailed { … }` and `t wait: d ifTimedOut: { … } ifFailed { … }` work too) or the error section. Unhandled, it's `sema.unhandledFailure`. A task that timed out hasn't failed. `isDone` doesn't fail; a failed task is done.
 - **Every wait gets the error,** its own copy (a reference for an object or a heap string).
 - **Written types.** `Task of: R fails: E` and `Task fails: E` can be written wherever a type can (fields, parameters, containers). A failing task and a plain `Task of: R` don't convert either way, so the failure can't be lost by storing the task. `E` must be an error type (`sema.invalidFailure`).
-- **Dropping one is an error:** a statement that starts a failing task and discards it (`self load: p;`) is `sema.droppedFailure`, since nothing could ever see its failure. A task that's kept and never waited on releases its error with the task, silently.
+- **Dropping one is an error:** a statement that starts a failing task and discards it (`async self load: p;`) is `sema.droppedFailure`, since nothing could ever see its failure. A task that's kept and never waited on releases its error with the task, silently.
 - **The error crosses threads,** so it must be shareable (`sema.notShareable` on the message, like its parameters and result).
 - **Families:** any `@[async]` message may fail, including instance messages of `@[shareable]` classes and extension messages. A non-failing `@[async]` message in a failing family takes the slot too; its tasks just never fail.
 - **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
@@ -1256,41 +1416,54 @@ c := t wait ifFailed: { [e] Config defaults };     # or the message's error sect
 
 ## Error handling (design §5.6 item 4, stages 1–2)
 ```
-msg digit: n:int32 -> int32 {
+msg digit: (n: int32) -> int32 {
     if n < 0 { fail ParseError empty; }       # this message fails with ParseError
     return n;
 }
-msg sum: a:int32 with: b:int32 -> int32 {
+msg sum: (a: int32) with: (b: int32) -> int32 {
     return (self digit: a) + (self digit: b);
     error { [e] return -1; }                    # every failure of the body comes here
 }
-x := p digit: n ifFailed: { [e] 0 };            # one send, handled where it is
-y := self risky ifFailed: { return 1; };       # any failing send, unary and binary too
+x := p digit: n ifFailed { [e] 0 };            # one send, handled where it is
+y := self risky ifFailed { return 1; };       # any failing send, unary and binary too
 ```
 **`fail value;`** leaves the message with an error. A message fails if it has a `fail` that leaves it. What it fails with is the type of what it fails with. Nothing declares it.
-- **Error values** are integers, enums, subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
-- **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed:` to convert it, with these exceptions:
+- **Error values** are integers, enums (with or without payloads), subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
+- **One type per message.** What leaves a message has one type. A second one is `sema.mixedFailure`, which asks for it to be converted, with the exceptions below. (Inside, its `error` section can receive several: see "Several types in one section".)
   - an untyped literal takes the type already in use;
   - a narrower number widens to it (`int32` into `int64`);
   - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
-- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed:` blocks outside the body, it leaves the message. Inlined blocks (`ifTrue:`, `do:`, `to:do:`, `ifFailed:` …) are part of their message. In a block that runs as its own function it's `sema.failInBlock`.
+- **Where a `fail` goes:** in the body of a message with an `error` section, to the section. Otherwise, including inside the section and inside `ifFailed { }` clauses outside the body, it leaves the message. In any block, inlined or not, it's `sema.failInBlock` (D4); a failing send inside an inlined block is part of its message.
+- **Payload enums (D9, P20-01a).** `fail LoadError status: n;` needs no parentheses. The message fails with the enum, never with one member, so every member is the same failure type, across overrides and protocols too. The payload is reference counted with the error: released when no handler binds it, moved to `[e]` when one does, and each `wait` of a failed task gets its own reference. An `@[async]` message's payloads must all be shareable (`sema.notShareable`). An enum that can hold a reference makes its message allocate for `@[noalloc]`, whichever member it fails with; one with plain payloads doesn't. Traces keep only source positions, never the error.
 - `fail` ends a path like `return` does (for "returns a value on every path").
 
 **A send that can fail must be handled** (`sema.unhandledFailure`, reported once per send even where the analyzer checks an operand twice, as in `(self f: 1) > 0`). There are two ways:
-- **`ifFailed: { [e] … }` on the send.** It works on unary, binary and keyword sends: `p next ifFailed: { … }`, `(a + b) ifFailed: { … }`, `p load: f ifFailed: { … }`.
-  - The keyword form `load:ifFailed:` is used only when the receiver has no message of the whole selector.
-  - So declaring a message whose selector ends in `ifFailed:` (`msg load: p ifFailed: b`) is the warning `sema.ifFailedSelector`: it takes over every `x load: … ifFailed: { … }` send, and adding it later silently changes sends that used to handle `load:`'s failure. Interfaces being imported aren't warned again.
-  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves (`return`, `break`, `fail`). Where the result is an optional, `{ nil }` produces it (as does an inlined `ifTrue: { nil }` branch).
+- **`ifFailed { [e] … }` after the send** (D8.2). It's a clause on the whole send in front of it, unary, binary or keyword: `p next ifFailed { … }`, `(a + b) ifFailed { … }`, `p load: f ifFailed { … }`. It isn't part of any selector, so a message may have an `ifFailed:` part like any other word.
+  - Only a send can fail: after anything else it's `sema.cannotFail` ("only a send can fail"). `async x foo ifFailed { … }` puts it on the send that starts the task, which can't fail.
+  - The old `ifFailed: { … }` is the parse error `parse.oldFailureHandler` (docs/grammar.md), with a fix-it.
+  - The block is inlined. Its parameter is optional and has the error type (`[e: T]` must say that type). Its value stands in for the send's result, or it leaves on every path (`return`, `fail`, and in a loop `break` or `continue`). Where the result is an optional, `{ nil }` produces it (as does a `nil` arm of an `if` expression).
+  - **E1 (design §3.5a, P19-01a).** The clause is either one value, `{ [e] 0 }`, or statements that leave. Statements followed by a value (`{ [e] log add: "?"; 0 }`) are `sema.clauseValueAfterStatements`: compute the value before the send, or in a message.
+  - **A thrown-away value needs no stand-in.** When the send is a statement by itself, its value is unused, so the clause is statements that may carry on, as for a send with no result: `File readText: f ifFailed { [e] why := e; };`. The send then answers a zero value on that path (`Failure::discardsValue`).
   - It needs a block literal with at most one parameter (`sema.inlinedNeedsBlock`).
   - On a send that can't fail it's `sema.cannotFail`.
   - Inside a block that runs as its own function this is the only way.
 - **The message's `error { [e] … }` section.** It takes every failure of the body, `fail` included, that isn't handled at the send.
   - Execution doesn't resume. The section stands in for the rest of the body: it returns the message's result or fails on (`fail e`, or a converted value). Falling off its end returns from a message without a result. A message with a result must return or fail on every path of the section (`sema.missingReturn`).
-  - `e` (optional) is read-only and has the body's failure type. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
-  - A failing send inside the section must have `ifFailed:`, since nothing catches the section's own failures.
+  - `e` (optional) is read-only and has the body's failure type, when there's only one. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
+  - A failing send inside the section must have `ifFailed { }`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
-- **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`. They handle failures in their section instead.
-- **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed:` on the send itself is `sema.cannotFail`.
+- **A bare `fail;`** in an `error` section passes on the failure being handled (P20-03): `error { fail; }` is `error { [e] fail e; }`. In a `case` entry that names a type it passes on that type. It works in a contract's guard too (the `ContractFailure`), and is a "passes it on" step in the error trace.
+  - Where the failure can still be several types it's `sema.errorTypes`, since a message fails with one.
+  - Outside a section it's `sema.failValue`. That includes an `ifFailed { }` clause, even one inside a section, where it wouldn't be clear which failure is meant: write `fail e;`.
+- **Several types in one section** (D9, P20-01b). The section receives every type its body fails with (`MessageInfo::sectionErrors`), so sends that fail differently need no conversion.
+  - **`case e of { ParseError: { … } LoadError: { … } }`** tells them apart. Each entry names a type, and `e` has that type inside it. Look at its value there with an ordinary nested `case`. Every type needs an entry, or the `case` an `else` (`sema.caseNotExhaustive`). It works as a statement and as an expression.
+  - **That's the only use of `e` while it can be several types**: reading it any other way, `fail e` included, is `sema.errorTypes`. An entry naming two types (`ParseError, LoadError: { … }`) and the `else` leave it that way.
+  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). A subclass can't be told apart from its joined superclass yet (P25-02).
+  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`); an entry with a parameter is `sema.invalidCaseBinding`.
+  - **`defer ifFailed { [e] … }`** in such a body sees the same error, with the same rules.
+  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general.
+- **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
+- **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed { }` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
 - **Overrides are inferred.** An override may fail where the message it overrides doesn't, and the other way round.
   - **A send** must handle what any implementation it can reach fails with. A send to a leaf class's own non-failing message needs no handler, even when an override elsewhere in the family fails. A vtable send through a base class joins the failures of every override below that class.
@@ -1299,7 +1472,12 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
   - A protocol message without the attribute can't fail. An implementation that fails is then `sema.protocolFailure`, which suggests the attribute.
   - Implementations, protocol defaults and refining protocols fail with the declared type, a subclass of a declared class, or not at all (`sema.protocolFailure`).
   - A send through a protocol type handles the declared type.
-  - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). On any other message it's `sema.invalidAttribute`, since their failure is inferred.
+  - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). 
+- **Any other message may declare it** (P20-02): `@[fails: LoadError] msg read: …`. It's optional, a promise to callers that the compiler checks (`MessageInfo::declaresFailure`). Without it the failure is inferred as before.
+  - The body and every override below it fail with that type, a subclass of a declared class, or not at all. Anything else is `sema.declaredFailure`, as is a contract the message inherits whose guard fails with another type.
+  - Callers must handle it even if nothing in the body fails yet, so a message can start failing later without breaking them.
+  - It's known before any body is checked, so messages that call each other need no particular order (`sema.failureCycle` suggests it).
+  - Entry points can't declare it (`sema.entryCantFail`; `init` and `destroy` take no such attribute at all). On an `@[async]` message it's the task's error type.
 - **Interfaces** write each message's failure as `@[fails: T]`. For an instance message it's what a send through that class must handle, so overrides below the class count, including those of the module's private subclasses. When the calling convention differs (a non-failing override in a failing family) they add `@[abiFails: T]`, which only the compiler writes (`sema.invalidAttribute` in source). The failure types must be in the interface section (`sema.privateInInterface`) or built in. Built-in types (`ContractFailure`, `ContractPart`, `IoError`, `FileMode`, `File`, `TraceStep`, `TraceKind`, `InterruptFrame`) belong to no module: interfaces write them bare, wherever they appear, and each importer makes its own on first mention, so `@[fails: ContractFailure]` works across modules. Since interfaces are fingerprinted, a message that starts failing tells dependents to recompile.
 - **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`); an `@[async]` one passes the slot in its task.
 - **Recursion.** A message's failure is known once its first `fail` has been checked. A send in a cycle that runs before that is `sema.failureCycle`.
@@ -1309,19 +1487,33 @@ y := self risky ifFailed: { return 1; };       # any failing send, unary and bin
 **Code generation.** A message whose family fails (`slotFailureType`) takes a hidden last parameter, a pointer to the caller's slot `{ i1 failed, E error }`. Nothing unwinds. A send that can't fail (a non-failing member, called directly) still passes a slot but doesn't test it.
 - **The caller** clears `failed` before the call and tests it after.
   - On failure it moves the error into the handler's parameter (or releases an unused object error) and runs the handler inline, its value joining the result in a phi.
-  - Or it does what `return` does (the pending temporaries, `Tasks run:` groups and locks the code leaves), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
+  - With several types in the section, the error is first stored in a hidden payload enum with a member for each type (`EnumInfo::isErrorUnion`, `SemanticModel::errorUnions`), so `case` tests its tag and the enum's glue releases it. It never leaves the function and costs no allocation.
+  - Or it does what `return` does (the scopes it leaves, with their defers, and the pending temporaries), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
 - **`fail` that leaves** stores the error (+1 for objects), sets `failed`, and returns a zero result through the normal exit, which releases the locals.
 - **`perform:`** of a failing message passes a slot of its own and traps (`unhandledFailure`, "a message sent through perform: failed"), since reflection has no caller to give the failure to.
 - **The model:**
-  - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrorType` and `errorLocal`;
-  - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed:` handler and bound local, and whether it goes to the section;
-  - `SendKind::failureHandler` for the outer node of `send ifFailed: { … }`;
+  - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrors`, `sectionErrorType` and `errorLocal`;
+  - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed { }` handler and bound local, and whether it goes to the section;
+  - `SendKind::failureHandler` for the outer node of `send ifFailed { … }`;
   - in Python, `Message.failure`.
+
+### `defer` (phase 18, design §5.6 item 4.6)
+```
+base := self pages: count;
+defer ifFailed { [e] self free: base; }      # only when the scope is left by a failure
+file := self open: path;
+defer { file close; }                        # every exit, in reverse
+```
+- **`defer { … }`** runs when its scope (see "Scope exit") is left by any route. **`defer ifFailed { … }`** runs only on a failure exit: a `fail` that leaves the message, or a failure going to the `error` section (a failing send nothing handles at the send, or a `fail` in the body). An `ifFailed { }` handler that returns is an ordinary return.
+- **Order:** the defers reached in a scope run in reverse, before its variables are released. They read variables as they are at the exit, not when the `defer` ran. A body's defers run before its `error` section. A defer in a loop body runs at the end of every pass.
+- **`[e]`** in `defer ifFailed` is the error leaving the scope, read-only: the body's failure type (`sectionErrorType`) in a message with an `error` section, otherwise (and in the section) the message's. It's typed once the message's failure types are known, after the body or the section is checked. Where nothing can fail, a `defer ifFailed` is the warning `sema.deferNeverFails`, as it is in a block that runs as its own function.
+- **The body can't leave** (`sema.deferLeaves`): no `return`, `fail`, or `break`/`continue` out of it (loops inside it are fine). A failing send in it must have `ifFailed { }` (`sema.unhandledFailure`). In a `pre`/`post` it's `sema.contractChanges`. Otherwise it's checked like the code around it, `@[noalloc]` included.
+- **Code generation:** the code keeps a stack of open scopes, each with the defers reached in it. Each exit emits, for every scope it leaves (innermost first), its defers, the releases of its variables and the destroys of its stack objects, and between scopes the `Tasks run:` waits and lock releases. A failure exit passes its owned error to `defer ifFailed`, which binds `[e]` with its own reference. A defer's body is emitted once per exit.
 
 ### Error-return traces (design §5.6 item 4, decision 1)
 A trace records, while the program runs, where a failure started and the places it passed through on the way to the handler that has it now. A handler can print it or read it:
 ```
-v := parser term: 0 ifFailed: { [e]
+v := parser term: 0 ifFailed { [e]
     Console writeTrace;          # to stderr, allocates nothing
     -1
 };
@@ -1331,13 +1523,13 @@ steps := Console trace;          # array of: TraceStep, oldest first
 bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
-  traces.bob:18:25 in 'Parser term:': passes it on
+  traces.bob:18:21 in 'Parser term:': passes it on
   traces.bob:25:18 in 'traces main:': caught
 ```
 - **The steps.** Each step is recorded when the program reaches it:
   - **`fails`:** a `fail` outside any handler starts a new trace. So does a `File` send that fails, its step naming the operation (`'File readText:'`).
-  - **`passes it on`:** a `fail` inside an `error { }` section or an `ifFailed:` block (`fail e`, or a converted error) continues the trace of the failure being handled.
-  - **`caught`:** a failing send whose failure reaches an `ifFailed:` block or the message's `error` section.
+  - **`passes it on`:** a `fail` inside an `error { }` section or an `ifFailed { }` block (`fail e`, or a converted error) continues the trace of the failure being handled.
+  - **`caught`:** a failing send whose failure reaches an `ifFailed { }` block or the message's `error` section.
 - **`TraceStep`** is a built-in record, made on first use like `ContractFailure`: `kind: TraceKind` (`fails`, `passesOn`, `caught`), `line`, `column: int32`, `file`, `message: string`. `message` is where the step is (`'Lexer next:'`; a program's own messages are named with the program, `'traces main:'`). `file` is the source file's name without its directory.
 - **The build switch.** `--error-traces=on|off`, on by default at `-O0` and off at `-O1` and above (the user's call). When it's off nothing is recorded, `Console writeTrace` prints `bob: error traces are off in this build (compile with --error-traces=on)`, and `Console trace` answers an empty array. The setting belongs to each unit, so a module built without traces leaves its steps out of a traced program's trace.
 - **Limits.** Each thread has its own trace, holding the first 32 steps; `writeTrace` says how many more were dropped. A new failure replaces the trace, so a handler that runs other failing code before reading it sees the newer one.
@@ -1345,14 +1537,14 @@ bob: error trace, oldest first:
 
 ## Contracts (design §5.6 item 3)
 ```
-msg push: v:int32 -> int32 {
+msg push: (v: int32) -> int32 {
     pre { before := items count; check that: v >= 0; }
     items add: v;
     return items count asInt32;
     post { [result] check that: items count = before + 1 because: "push adds one item"; }
 }
 msg pop -> int32 {
-    pre { check that: items isEmpty not; error { fail StackError empty; } }   # a guard
+    pre { check that: items isEmpty isFalse; error { fail StackError empty; } }   # a guard
     return items removeLast;
 }
 ```
@@ -1368,7 +1560,7 @@ msg pop -> int32 {
   Locals are fine. Sends that change objects aren't checked yet.
 - **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
 - `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
-- Failing sends inside a section never go to the message's `error` section. They need `ifFailed:`.
+- Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
 
 **A failed plain check traps**, with this report, and exits 101 (hosted):
 ```
@@ -1389,7 +1581,7 @@ msg pop -> int32 {
   bob: check failed in 'Stack pop': pop needs an item (stack.bob:3:5)
   ```
   The part is `abi::ContractPart::body` (2). The built-in `ContractPart` enum keeps only `pre` and `post`, since a body check has no guard.
-- **It's a trap, not a failure:** `ifFailed:` doesn't catch it, and the message doesn't fail. A false check is a bug.
+- **It's a trap, not a failure:** `ifFailed { }` doesn't catch it, and the message doesn't fail. A false check is a bug.
 - **The same switches as plain contracts:** `@[contracts: off]` on the message, its class or the unit, and `--contracts=off`, remove it, and a removed check isn't evaluated. So **a condition must not have side effects**: `check that: s pop = 2` would skip the `pop` when checks are off.
 - In compile-time code a false check is a compile error (`compiletime.failed`, with the same report).
 - `ContractCheck::inBody` marks these in the model.
@@ -1409,13 +1601,13 @@ msg pop -> int32 {
 ```
 @[protocol] class Meter {
     msg level -> int32 { post { [r] check that: r >= 0; } }          # still a requirement
-    @[fails: MeterError] msg take: n:int32 -> int32 {
+    @[fails: MeterError] msg take: (n: int32) -> int32 {
         pre { check that: n > 0; error { fail MeterError badAmount; } }
     }
 }
 class Gauge implements Meter {
     msg level -> int32 { return value; }                              # Meter's post runs here
-    msg take: n:int32 -> int32 { … post { [r] check that: r < 1000; } }   # and may add a post
+    msg take: (n: int32) -> int32 { … post { [r] check that: r < 1000; } }   # and may add a post
 }
 ```
 - **A protocol message whose body holds only `pre`/`post` sections** is still a requirement (`MessageInfo::contractOnly`, `isRequired`), not a default: a class that conforms must implement it. A protocol default (a real body) may have a contract too.
@@ -1451,7 +1643,7 @@ class Gauge implements Meter {
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
-- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, and `invalid pointer (null or misaligned)` (`asPointer`).
+- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), and `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements).
 
 ### Proven ranges (P12-24)
 A check that can't fail is left out. `sema::integerRange(node, model)` (`src/semantic/ranges.h`, no LLVM) gives the values an integer expression can have, and code generation consults it. What it knows:
@@ -1467,6 +1659,51 @@ Where it's used:
 - **A vector's `at:`:** no lane check when the index's range is inside the lanes.
 
 `EndToEnd.ProvenRangesDropChecks` (`tests/programs/provenRanges.bob`) checks what's dropped and what's kept at -O0. `run/trapSubrangeCounter.bob` checks that an increment past a subrange still traps. Not yet: division and remainder (a divisor that can't be 0 or -1), dynamic array indexes, and ranges learned from `if` conditions. Dropping the zeroing of locals written before they're read isn't done in bob. LLVM already drops it for scalars, and for arrays whose writes it can see (in nbody, once the checks are gone). What's left there measured as nothing.
+
+## `@[noalloc]` (phase 16, proposals.md §1)
+```
+@[noalloc] type ByteHandler := { uint8 };
+class Ring {
+    private { data: array of: int32 by: [0 to: 15]; head: int32; }
+    public { count: int32; }
+    @[noalloc] msg add: (v: int32) { data at: head put: v; head := if head = 15 { 0 } else { head + 1 }; count := count + 1; }
+    @[noalloc] msg each: (f: { int32 }) { 0 to: count - 1 do: { [i] f run: (data at: i); }; }
+}
+```
+**The promise.** Running a `@[noalloc]` message, and everything it calls, never calls the allocator to allocate or free and does no retain or release on a heap object. The compiler proves it; when it can't, the error names the path from the message to the first thing that may allocate, as in `'Uart handle:' is @[noalloc] but may allocate: handle: → store: changes the size of a container, which may reallocate it`.
+
+**Where it comes from** (`MessageInfo::noalloc`)
+- `@[noalloc]` on the message, else on its class, else on the unit header (`@[noalloc] module drivers, 1.0.0`). `@[allocates]` on a message or class opts out of the default around it. Both on one message is `sema.invalidAttribute`, and so is a value or `@[noalloc]` on a `@[compiletime]` message.
+- **Required:** an override of a `@[noalloc]` message, and a class's implementation of a `@[noalloc]` protocol message, are `@[noalloc]` too, whatever they say. `@[allocates]` there is `sema.overrideMismatch`. So is inheriting a non-`@[noalloc]` implementation from another module.
+- **Implied:** interrupt handlers and Platform hooks (§ Interrupt handlers, § Freestanding programs).
+- **Trusted:** an imported message declared `@[noalloc]` in its interface, and a C import declared `@[extern: "C", noalloc]`. Those aren't checked here.
+- Interfaces write the declared (or required) attribute, never the inferred effect, which would change the fingerprint with every edit.
+
+**The effect analysis** (`analyzerEffects.cpp`) runs after escape analysis, once the unit has no other errors.
+- Every message with a body gets a summary: the first thing in it that may allocate (`MessageInfo::mayAllocate`, `allocationReason` as `a → b what`), the messages it calls, and the block parameters it runs (`runsBlockParam`). Effects spread from callee to caller until nothing changes, so recursion is fine.
+- Only a declared or required `@[noalloc]` is an error. Everything else is inferred and reported by `bobc --explain-effects`. When the path runs through another `@[noalloc]` message, only that message reports it.
+
+**What allocates or touches a reference count.** The codes are `sema.noalloc.allocates`, `sema.noalloc.heapObject` and `sema.noalloc.unknownTarget`.
+- **Objects:** creating one on the heap (`heapObject`; the escape analysis decides, see § Classes, and `--explain-dispatch` says why), `copy`, `new` through reflection. A stack object is fine unless its class (or a superclass) has a reference field, which is released when the object is destroyed. Its field initializers and `init` are checked as calls.
+- **Strings and containers:** concatenation, `printString`, `split:`/`join:`, the UTF-8/UTF-16/C conversions, string interpolation, array and set literals, `keys`/`values`, `toUtf8`; `add:`, `remove`, `removeLast`; `at:put:` on a dynamic container (it may copy or grow); walking a dictionary, hashtable or set. Any other built-in send whose result is a new reference (`makes a new '…'`). Fixed arrays, `at:`, `first`/`last`, `count` and the string views are fine.
+- **Stores of references:** assigning a reference field (directly, or through a generated setter) or a fixed-array or slice element of reference type, and assigning a reference-holding local again after its declaration. Releasing the old value may free it.
+- **Owned results:** a message send whose result is a reference (`sends 'x', which answers a reference that this code then owns`), or that can fail with one; returning or failing with a reference (a string literal or constant is fine); a non-inlined block that answers one.
+- **Weak and atomic reads:** reading a `@[weak]` or `@[unowned]` variable or field, or an `@[atomic]` reference field, retains what it finds.
+- **Closures:** a non-inlined block that becomes a heap closure (`heapObject`, with the escape reason). A stack block is fine; its body is checked as part of the message.
+- **Unknown code** (`unknownTarget`): a C import or an imported message not declared `@[noalloc]`; a protocol send whose protocol message isn't `@[noalloc]` (implementations in other modules can't be seen); calling a block of unknown origin; a C function pointer; `perform:`, `get:of:`, `set:of:to:`, `Class named:`; `Interrupts runDeferred`.
+- **Also:** `@[async]` sends and task operations (durations are fine), `Semaphore count:`, a constant built where it's used (an array, say).
+- **Fine:** arithmetic, comparisons, records, enums, bit sets, inlined blocks and loops, pointers, slices, ports, `Cpu`, `@[atomic]` plain data, locks, deferred sends, and calls of messages whose own effect is clean (through a vtable: every implementation in the unit).
+
+**Blocks** (decision D2, proposals.md §1.9)
+- **Block parameters are pass-through.** Running a block parameter (`f run: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
+- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f:@[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
+  - A `@[noalloc]` block converts to the plain shape, never the reverse (`sema.typeMismatch`). A literal takes the type it's given, and then its body is checked on its own: `this block is @[noalloc] but may allocate: makes a string`. Inside it, a parameter of the enclosing message isn't known (the block may outlive the call), and reading a reference variable that the enclosing code assigns again is an allocation.
+  - Calling a `@[noalloc]` block is fine anywhere. That's how a stored callback, such as a driver's byte handler, is reached from noalloc code.
+- Every other block call in noalloc code is `unknownTarget`: a plain block field, a local of plain block type that isn't known, a block a message returns.
+
+**Borrowed functions.** A message whose effect is clean and that runs none of its block parameters (declared `@[noalloc]` or not) can't drop a reference while it runs. Its non-inlined blocks are the same. So the generator holds every reference in it at +0 and emits no retain or release there (`SemanticModel::borrowedMessages`/`borrowedBlocks`; `--explain-effects` says `borrows its references`). A message that runs a block parameter keeps its retains, because ordinary code may give it a block that drops what it reads. Those retains never free anything in noalloc code, since nothing can be dropped there.
+
+**Not done:** borrowed returns (`@[borrowed] msg current -> Part`), borrowed weak reads, non-atomic reference counts for early boot, and a build that traps when trusted code allocates after all (proposals.md §1.9).
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:

@@ -55,18 +55,90 @@ parser = errors.class_named("Parser")
 check(errors.ok and str(parser.message("digit:").failure) == "ParseError", "digit: fails with ParseError")
 check(parser.message("digitOrZero:").failure is None, "digitOrZero: handles it")
 check(str(parser.message("strict:").failure) == "Problem", "strict: converts it to a Problem")
-check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed: { } is a failureHandler send")
+check(any(s.kind == "failureHandler" for s in errors.sends), "x ifFailed { } is a failureHandler send")
 
 # Diagnostics come with stable codes and positions.
-bad = bob.analyze_source('program p, 1.0.0 { extends p { @[static] msg main: args:array -> int32 { return "x"; } } }')
+bad = bob.analyze_source('program p, 1.0.0 { msg main: (args: array) -> int32 { return "x"; } }')
 check(not bad.ok and bad.diagnostics[0].code == "sema.typeMismatch" and bad.diagnostics[0].line == 1, "a type error")
+
+# A fix-it: the old setter form `b n: 1` becomes `b n := 1` (phase 15).
+old = 'program p, 1.0.0 { class B { public { n: int64; } } msg main: (args: array) -> int32 { b: B; b n: 1; return 0; } }'
+fixes = bob.analyze_source(old).diagnostics[0].fix_its
+check(len(fixes) == 1 and old[fixes[0][0]:fixes[0][1]] == "n:" and fixes[0][2] == "n :=", "a setter fix-it: " + repr(fixes))
+
+# Allocation effects (phase 16): declared and inferred noalloc, pass-through blocks, reasons.
+effects = bob.analyze(programs + "/run/noalloc.bob")
+ring = effects.class_named("Ring") if effects.ok else None
+check(ring is not None and ring.message("sum").is_noalloc and not ring.message("sum").may_allocate, "Ring sum is proven noalloc")
+check(ring is not None and ring.message("each:").runs_blocks == ["f"], "each: runs its block 'f'")
+labels = effects.class_named("Node").message("labelBytes") if effects.ok else None
+check(labels is not None and not labels.is_noalloc and not labels.may_allocate, "labelBytes is inferred noalloc")
+main = [m for m in effects.messages if m.selector == "main:"] if effects.ok else []
+check(len(main) == 1 and main[0].may_allocate and main[0].allocation_reason.startswith("main: "), "main may allocate, with a reason")
 
 # A payload enum (phase 13): its payload members and their types.
 tokens = bob.analyze_source('program p, 1.0.0 { enum Token { number: int64; open; } '
-                            'extends p { @[static] msg main: args:array -> int32 { t := Token number: 1; return 0; } } }')
+                            'msg main: (args: array) -> int32 { t := Token number: 1; return 0; } }')
 token = tokens.enums[0] if tokens.ok else None
 check(token is not None and token.has_payloads and token.members == ["number", "open"], "a payload enum's members")
 check(token is not None and [(p.name, p.type.name) for p in token.payloads] == [("number", "int64")], "a payload enum's payloads")
+
+pairs = bob.analyze_source('program p, 1.0.0 { class K { msg pair -> [count: int32, name: string] { return [count: 1, name: "a"]; } } '
+                           'msg main: (args: array) -> int32 { return 0; } }')
+pair = pairs.classes[0].messages[0].result if pairs.ok else None
+check(pair is not None and pair.kind == "tuple" and pair.name == "[count: int32, name: string]", "a tuple result's kind and name")
+check(pair is not None and [(label, t.name) for label, t in pair.elements] == [("count", "int32"), ("name", "string")],
+      "a tuple's elements")
+
+areas = bob.analyze_source('program p, 1.0.0 { class K { msg area: (f: { width: int32, height: int32 -> int32 }) -> int32 '
+                           '{ return f width: 2 height: 3; } } msg main: (args: array) -> int32 { return 0; } }')
+area = areas.classes[0].messages[0].parameters[0].type if areas.ok else None
+check(area is not None and area.name == "{ width: int32, height: int32 -> int32 }", "a labelled block type's name")
+check(area is not None and [(label, t.name) for label, t in area.parameters] == [("width", "int32"), ("height", "int32")],
+      "a labelled block's parameters")
+
+# What reaches an 'error' section (D9): every type its body fails with.
+sections = bob.analyze_source('program p, 1.0.0 { enum A { x; } class C { msg go: (n: int32) { if n = 0 { fail A x; } fail "no"; '
+                              'error { } } msg plain { } } msg main -> int32 { return 0; } }')
+reached = [[t.name for t in m.section_errors] for m in sections.classes[0].messages] if sections.ok else None
+check(reached == [["A", "string"], []], "section_errors: " + repr(reached))
+
+# A used send of a message with no result answers its receiver (D16).
+answers = bob.analyze_source('program p, 1.0.0 { class C { msg go { } } '
+                             'msg main: (args: array) -> int32 { c: C; d := c go; c go; return 0; } }')
+goes = [(s.answers_receiver, s.result.name if s.result else None) for s in answers.sends if s.selector == "go"]
+check(goes == [(True, "C"), (False, None)], "sends that answer their receiver: " + repr(goes))
+
+# init and destroy (phase 18): reached through the class, not in its messages.
+cleanup = bob.analyze_source('program p, 1.0.0 { class Log { public { text: string; } msg add: (s: string) { text := text + s; } } '
+                             'class Base { public { log: Log; } msg init { log add: "i"; } msg destroy { log add: "d"; } } '
+                             'class Leaf inherits Base { msg destroy { log add: "l"; } } class Plain { } '
+                             'msg main: (args: array) -> int32 { return 0; } }')
+base = cleanup.class_named("Base") if cleanup.ok else None
+leaf = cleanup.class_named("Leaf") if cleanup.ok else None
+plain = cleanup.class_named("Plain") if cleanup.ok else None
+check(base is not None and base.init is not None and base.init.is_init and not base.init.is_destroy, "Base has an init")
+check(base is not None and base.destroy is not None and base.destroy.is_destroy and base.destroy.owner == base, "Base has a destroy")
+check(base is not None and [m.selector for m in base.messages] == [], "init and destroy aren't in messages")
+check(base is not None and [s.selector for s in base.destroy.sends] == ["add:"], "a destroy's sends: " +
+      repr([s.selector for s in base.destroy.sends] if base and base.destroy else None))
+check(base is not None and base.destroy.failure is None and base.destroy.line == 1, "a destroy can't fail and has a position")
+check(leaf is not None and leaf.init is None and leaf.destroy is not None and leaf.destroy != base.destroy, "Leaf has its own destroy only")
+check(plain is not None and plain.init is None and plain.destroy is None, "Plain has neither")
+destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
+check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
+
+# Blocks (D18): the same answers as `b meta …`.
+blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '
+                            'msg main: (args: array) -> int32 { n := 3; add := { [x: int32] return x + n; }; '
+                            'plain := { [x: int32] return x; }; return (add run: 1) + (plain run: 2); } }')
+found = blocks.blocks if blocks.ok else []
+check([b.representation for b in found] == ["heapClosure", "stackFunction", "function"], "block representations: " +
+      repr([b.representation for b in found]))
+check(len(found) == 3 and found[0].escapes and found[0].escape_reason == "returned" and found[0].context == [("count", "box")],
+      "a returned counter keeps its context entry in a box")
+check(len(found) == 3 and not found[1].escapes and found[1].context == [("n", "reference")], "a stack block reads n in place")
+check(len(found) == 3 and found[2].context == [] and found[2].type.name == "{ int32 -> int32 }" and found[2].line == 1, "a plain block")
 
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")

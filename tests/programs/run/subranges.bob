@@ -12,52 +12,50 @@ program subranges, 0.1.0
         port: Port;
     }
 
-    extends subranges {
-        @[static] msg grade: p:Percent -> int32 {
-            case p of {
-                (0 to: 49):   { return 1; }
-                (50 to: 89):  { return 2; }
-                (90 to: 100): { return 3; }
-            }
+    msg grade: (p: Percent) -> int32 {
+        case p of {
+            (0 to: 49):   { return 1; }
+            (50 to: 89):  { return 2; }
+            (90 to: 100): { return 3; }
         }
+    }
 
-        @[static] msg map: v:VirtAddr to: p:PhysAddr -> uint64 {
-            return v value + p value;
+    msg map: (v: VirtAddr) to: (p: PhysAddr) -> uint64 {
+        return v value + p value;
+    }
+
+    msg main: (args: array) -> int32 {
+        pct: Percent := 40;
+        n := pct + 1;
+        check that: n = 41;
+        wide: int32 := pct;
+        check that: wide = 40;
+        x := pct;
+        x := 75;
+        check that: (self grade: x) = 2 and (self grade: 100) = 3;
+
+        raw := 99;
+        pct := raw;
+        check that: pct = 99;
+        check that: (Percent fromValue: 150) = nil;
+        (Percent fromValue: 7) ifNotNil: { [p] check that: p = 7; };
+
+        s: Setting;
+        check that: s.port = 1 and s.level = 0;
+
+        total := 0;
+        for i in Percent {
+            total := total + i;
         }
+        check that: total = 5050 and Percent count = 101;
 
-        @[static] msg main: args:array -> int32 {
-            pct: Percent := 40;
-            n := pct + 1;
-            check that: n = 41;
-            wide: int32 := pct;
-            check that: wide = 40;
-            x := pct;
-            x := 75;
-            check that: (self grade: x) = 2 and (self grade: 100) = 3;
-
-            raw := 99;
-            pct := raw;
-            check that: pct = 99;
-            check that: (Percent fromValue: 150) = nil;
-            (Percent fromValue: 7) ifNotNil: { [p] check that: p = 7; };
-
-            s: Setting;
-            check that: s.port = 1 and s.level = 0;
-
-            total := 0;
-            for i in Percent {
-                total := total + i;
-            }
-            check that: total = 5050 and Percent count = 101;
-
-            phys := PhysAddr fromValue: 4096;
-            phys := phys + 4096;
-            virt := VirtAddr fromValue: 1;
-            check that: (self map: virt to: phys) = 8193;
-            h: Handle := 5;
-            plain: uint64 := h;
-            check that: plain = 5;
-            return 0;
-        }
+        phys := PhysAddr fromValue: 4096;
+        phys := phys + 4096;
+        virt := VirtAddr fromValue: 1;
+        check that: (self map: virt to: phys) = 8193;
+        h: Handle := 5;
+        plain: uint64 := h;
+        check that: plain = 5;
+        return 0;
     }
 }

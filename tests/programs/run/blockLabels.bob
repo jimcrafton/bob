@@ -1,0 +1,35 @@
+# expect-exit: 0
+# Labelled block types and the shorthand send (design §5.5, D18): `area width: 3 height: 4`
+# runs a `{ width: int32, height: int32 -> int32 }`.
+program blockLabels, 0.1.0
+{
+    type Area := { width: int32, height: int32 -> int32 };
+
+    class Shape {
+        public { measure: { side: int32 -> int32 }; }
+    }
+
+    msg measure: (area: Area) -> int32 {
+        return area width: 3 height: 4;
+    }
+
+    msg main -> int32 {
+        area: Area := { [w, h] return w * h; };
+        check that: (area width: 2 height: 5) = 10;
+        check that: (area run: [width: 3, height: 3]) = 9;
+        check that: (area run: [6, 2]) = 12;
+        check that: (self measure: { [a, b] return a + b; }) = 7;
+        check that: (self measure: area) = 12;
+
+        plain: { int32, int32 -> int32 } := area;
+        check that: (plain run: [1, 1]) = 1;
+
+        offset := 100;
+        square: { side: int32 -> int32 } := { [s] return s * s + offset; };
+        check that: (square side: 9) = 181;
+
+        shape := Shape measure: square;
+        check that: (shape measure side: 2) = 104;
+        return 0;
+    }
+}

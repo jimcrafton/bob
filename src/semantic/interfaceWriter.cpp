@@ -55,14 +55,10 @@ public:
                 inSpace(constant->origin, [&]() { writeConstant(*constant); });
             }
         }
-        std::ostringstream messages;
         for (const MessageInfo* message : model_.program.messages) {
             if (message->origin.exported) {
-                messages << "        " << signature(*message, true) << ";\n";
+                out_ << "    " << signature(*message, true) << ";\n";
             }
-        }
-        if (!messages.str().empty()) {
-            out_ << "    extends " << unit_->name << " {\n" << messages.str() << "    }\n";
         }
         for (const auto& extension : model_.extensions) {
             std::ostringstream added;
@@ -111,7 +107,9 @@ private:
     {
         type = canonical(type);
         std::string text = spellBare(type);
-        bool needsGroup = text.find(' ') != std::string::npos && text.front() != '{';
+        bool typeMessage = text.find(": ") != std::string::npos && text.front() != '{' && text.front() != '[' && text.front() != '@' &&
+                           text.rfind("cFunction", 0) != 0;
+        bool needsGroup = typeMessage && !isTuple(type);
         return grouped && needsGroup ? "[" + text + "]" : text;
     }
 
@@ -133,6 +131,13 @@ private:
         // Built-in types belong to no module: every importer makes its own on first mention.
         switch (type->kind) {
         case TypeKind::record:
+            if (type->record->isTuple) {
+                std::string out = "[";
+                for (const FieldInfo& field : type->record->fields) {
+                    out += (field.index == 0 ? "" : ", ") + (type->record->labelled ? field.name + ": " : std::string()) + spell(field.type, false);
+                }
+                return out + "]";
+            }
             if (type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
                 type->record == model_.traceStepRecord.get()) {
                 return type->record->name;
@@ -179,9 +184,10 @@ private:
             return std::to_string(type->low) + " to: " + std::to_string(type->high);
         case TypeKind::block:
         case TypeKind::cFunction: {
-            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : "{";
+            std::string text = type->kind == TypeKind::cFunction ? "cFunction {" : type->noalloc ? "@[noalloc] {" : "{";
             for (size_t i = 0; i < type->params.size(); ++i) {
-                text += (i == 0 ? " " : ", ") + spell(type->params[i], false);
+                std::string label = i < type->labels.size() ? type->labels[i] + ": " : "";
+                text += (i == 0 ? " " : ", ") + label + spell(type->params[i], false);
             }
             if (type->result != nullptr && type->result->kind != TypeKind::voidType) {
                 text += " -> " + spell(type->result, false);
@@ -264,11 +270,26 @@ private:
         case TypeKind::string:
             return quote(value.text);
         case TypeKind::record: {
+            if (type->record->isTuple) {
+                std::string out = "[";
+                for (const FieldInfo& field : type->record->fields) {
+                    out += (field.index == 0 ? "" : ", ") + (type->record->labelled ? field.name + ": " : std::string()) +
+                           literal(value.elements[field.index], field.type);
+                }
+                return out + "]";
+            }
             std::string out = "(" + spell(type, false);
             for (size_t i = 0; i < type->record->fields.size(); ++i) {
                 out += " " + type->record->fields[i].name + ": " + literal(value.elements[i], type->record->fields[i].type);
             }
             return out + ")";
+        }
+        case TypeKind::payloadEnum: {
+            const EnumMemberInfo& member = type->enumInfo->members[static_cast<size_t>(value.bits)];
+            if (member.payload == nullptr) {
+                return spell(type, false) + " " + member.name;
+            }
+            return "(" + spell(type, false) + " " + member.name + ": " + literal(value.elements[0], member.payload) + ")";
         }
         case TypeKind::optional:
             return value.present ? literal(value.elements[0], type->inner) : "nil";
@@ -299,7 +320,7 @@ private:
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
-        if (isProgram || ((message.owner != nullptr || message.extension != nullptr) && !message.isInstance)) {
+        if (!isProgram && (message.owner != nullptr || message.extension != nullptr) && !message.isInstance) {
             attributes.push_back("static");
         }
         if (message.compileTimeOnly) {
@@ -313,6 +334,10 @@ private:
         }
         if (message.isDeferred) {
             attributes.push_back("deferred");
+        }
+        // Declared, not inferred: the inferred effect would change the fingerprint with every edit.
+        if (message.noalloc && !message.isInterrupt) {
+            attributes.push_back("noalloc");
         }
         if (message.isProtocolDefault) {
             attributes.push_back("default");
@@ -392,12 +417,17 @@ private:
             out += decl->selector;
         }
         else if (decl->messageKind == ast::MessageKind::binary) {
-            out += decl->selector + " " + message.params[0]->name + ":" + spell(message.params[0]->type, true);
+            out += decl->selector + " (" + message.params[0]->name + ": " + spell(message.params[0]->type, false) + ")";
+        }
+        else if (decl->messageKind == ast::MessageKind::setter) {
+            out += decl->selector.substr(0, decl->selector.size() - 2) + " := (" + message.params[0]->name + ": " +
+                   spell(message.params[0]->type, false) + ")";
         }
         else {
             for (size_t i = 0; i < decl->params.size(); ++i) {
                 auto param = static_cast<const ast::MessageParam*>(decl->params[i]);
-                out += (i == 0 ? "" : " ") + param->label + ": " + param->name + ":" + spell(message.params[i]->type, true);
+                std::string binding = param->name == param->label ? "" : param->name + ": ";
+                out += (i == 0 ? "" : " ") + param->label + ": (" + binding + spell(message.params[i]->type, false) + ")";
             }
         }
         if (message.returnType != nullptr && message.returnType->kind != TypeKind::voidType) {
@@ -518,7 +548,7 @@ private:
             out_ << " }\n";
         }
         for (const MessageInfo* message : info.methodList) {
-            if (message->owner == &info && !message->isCopy) {
+            if (message->owner == &info && !message->isGenerated()) {
                 out_ << "        " << signature(*message, false) << ";\n";
             }
         }
@@ -529,6 +559,9 @@ private:
         }
         if (info.initMessage != nullptr) {
             out_ << "        " << signature(*info.initMessage, false) << ";\n";
+        }
+        if (info.destroyMessage != nullptr) {
+            out_ << "        " << signature(*info.destroyMessage, false) << ";\n";
         }
         out_ << "    }\n";
     }
@@ -565,7 +598,7 @@ std::string hash(const std::string& text)
 
 }
 
-std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint)
+std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath)
 {
     InterfaceWriter writer(unit, model);
     std::string body = writer.body();
@@ -574,6 +607,11 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     for (const auto& module : model.modules) {
         depends += (depends.empty() ? "" : ";") + module->name + "=" + module->fingerprint;
     }
+    std::string escaped = "\"";
+    for (char c : sourcePath) {
+        escaped += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+    }
+    escaped += "\"";
     std::string header = "# The interface of " + std::string(unit->unitKind == ast::UnitKind::library ? "lib" : "module") + " '" + unit->name +
                          "', written by bobc. Don't edit it: recompile " + unit->name + " instead.\n";
     std::string links;
@@ -581,7 +619,8 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
         links += (links.empty() ? "" : " ") + name;
     }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
-              (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
+              (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (sourcePath.empty() ? "" : ", source: " + escaped) +
+              (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
               (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";

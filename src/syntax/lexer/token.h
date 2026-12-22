@@ -34,6 +34,7 @@ enum class TokenKind : uint8_t {
     attributeOpen,
     kwReturn,
     kwFail,
+    kwDefer,
     kwSelf,
     kwSuper,
     kwNil,

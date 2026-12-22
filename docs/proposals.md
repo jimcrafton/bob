@@ -117,10 +117,21 @@ Tests: `tests/programs/run/noalloc*.bob` (positive, including a stack object and
 
 ### 1.9 Open
 - **[Open]** Borrowed *returns*: `@[borrowed] msg current -> Part` (result aliases `self` or a parameter) would let more code qualify. v1 allows only synthesized accessors.
-- **[Open]** Block-typed parameters: block types are now written `{ int32 -> bool }`, so the effect needs a spelling there, for example an attribute on the type (`@[noalloc] { int32 -> bool }`) or a word inside the braces. The same question applies to `throws` on block types (§3.3).
+- **[Decided 2026-12-11, D2 in `roadmap.md`]** Blocks and `@[noalloc]`, after a look at Clang's `nonallocating`, D's `@nogc`, Nim's `effectsOf` and Swift's `rethrows`:
+  - **Block parameters are pass-through.** In a message declared `@[noalloc]`, calling a block-typed parameter is allowed, and every caller must pass a noalloc block: a literal whose body checks, or a value of a noalloc block type. It's sound because a noalloc body can't store the block. The declared `@[noalloc]` in `.bobi` carries this across modules, so no new syntax is needed. Inside a module, the same per-parameter summary is inferred for undeclared messages, as `paramEscapes` is.
+  - **Stored blocks need a noalloc block type.** `@[noalloc]` is an attribute on the block type: named (`@[noalloc] type ByteHandler := { uint8 };`, the recommended form) or inline (`f:[@[noalloc] { uint8 }]`). A noalloc block converts to a plain one, never the reverse. A noalloc block type is stricter than its shape, so it isn't a pure alias. It's written to `.bobi`.
+  - **Every other call through a block is an error inside noalloc code**: a block field, or a local or result of plain block type (`sema.noalloc.unknownTarget`).
+  - The same pattern serves `@[fails: E]` on block types (phase 20): a failing-block parameter is then like Swift's `rethrows`.
 - **[Open]** Whether non-atomic refcounts for single-core early boot belong here or as a separate per-module attribute.
+- **[Open]** The allocator guard build of §1.8 step 5. It's a separate build of the runtime and can't be a `--check-*` flag (the repository keeps test code out of the app).
+- **[Open]** Reading a `@[weak]` reference without retaining what it finds. For now it's an allocation in noalloc code.
 
----
+### 1.10 As built (phase 16, 2026-12-11)
+`semantics.md` § `@[noalloc]` is the spec. It differs from the sections above in these ways:
+- **`@[unsafe]` bodies are checked too.** Only declarations are trusted: a C import or an imported message declared `@[noalloc]`. An unsafe body can say so by calling such a declaration.
+- **Interrupt handlers lost two old rules:** sending through a vtable is fine when every implementation in the unit is clean, and string literals, stack objects and stack blocks are fine. C imports in handlers now need `@[noalloc]` like everywhere else.
+- **Borrow mode covers every clean message, declared or inferred, that runs none of its block parameters.** A pass-through message keeps its retains, because ordinary callers may hand it a block that drops what it reads. "Clean" includes no owned results, so every value in a borrowed function is a +0 alias, and the step 3 alias rule needed no separate analysis.
+- A built-in send whose result is a new reference counts as an allocation unless it's on the short list of sends that answer an existing one (`at:`, `first`, the string views…). The first version missed runtime results such as `File readText:` and leaked them in borrowed functions.
 
 ## 2. Itable dispatch for protocols
 
@@ -281,7 +292,7 @@ case t of {
 ### 3.5 Payload types
 - **Anything a local variable can hold:** objects, strings, containers, optionals, records, blocks, other payload enums.
 - The compiler generates copy (retain by tag) and destroy (release by tag) per enum; containers use the existing `BobElementType` callbacks. Built in this phase, not as a later step.
-- The rules for the places that hold it apply **transitively**, as for optionals: a record may hold a payload enum only if no payload is a reference (`sema.referenceInRecord`, naming the member); it's shareable between tasks only if every payload is; C signatures, `@[union] record` fields and compile-time constants take it only if every payload is plain data.
+- The rules for the places that hold it apply **transitively**, as for optionals: a record may hold a payload enum only if no payload is a reference (`sema.referenceInRecord`, naming the member); it's shareable between tasks only if every payload is; C signatures and `@[union] record` fields take it only if every payload is plain data; compile-time constants when every payload is embeddable (built 2026-12-10, so strings and containers too).
 
 ### 3.6 Recursion
 An enum that contains itself by value (directly, through an optional, a record or a fixed array) is `sema.recursiveEnum`; the message names the path (`Expr → negate → Expr`) and suggests a class or a container. Through a class field, a container or a block it's fine. There's no automatic boxing and no `@[indirect]`: like C, C++ and Rust, a self-containing value type is refused and the reference is written explicitly.
@@ -295,7 +306,7 @@ The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 
 ### 3.8 Equality, printing, reflection, interfaces
 - `=` / `<>`: same member and equal payloads, only when every payload type has `=` (numbers, `bool`, `char`, enums, strings, optionals of those, objects by identity, payload enums that qualify). Otherwise `sema.notComparable`, naming the member. Records gain this when records get `=`. No ordering.
-- Not a hashtable key in this phase.
+- A hashtable key, set element and `includes:` argument when `=` can compare it (added 2026-12-10 with generated hash functions).
 - `printString` gives the source form (`Token number: 42`, `Token word: "hi"`, `Token open`) when every payload is printable, else `sema.notPrintable`; interpolation follows. `t name` always works and gives the member name without allocating.
 - Layout `{ tag, payload }`: the tag first (the smallest unsigned type that fits, or the declared one), the payload at the largest member alignment and size. `meta size`, `meta alignment` and `layout.cpp` get the case.
 - Interfaces write the declaration as written.
@@ -313,8 +324,8 @@ The guide's convention: declare the "nothing yet" member first (`idle`, `none`).
 1. **P13-01** Declaration, construction, the non-ordinal rule, layout and `meta`, `.bobi`; plain-data payloads. **[Built 2026-12-09]**, with the recursion check moved up from step 4 so layout can't loop.
 2. **P13-02** `case` with binding, exhaustiveness and the multi-label rule; `is:` and the payload queries. **[Built 2026-12-09]**, with `sema.memberNameClash`.
 3. **P13-03** Managed payloads: copy and destroy by tag, containers, optionals, class fields; the transitive record, sharing and C rules; defaults and required fields. **[Built 2026-12-09]**; compile-time constants of payload enums stay unsupported (the compile-time evaluator doesn't build them yet).
-4. **P13-04** `=` / `<>`, `printString` and interpolation, `name`, recursion check, `extends`.
-5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary.
+4. **P13-04** `=` / `<>`, `printString` and interpolation, `name`, recursion check, `extends`. **[Built 2026-12-10]**; the recursion check was built in step 1 and `extends` already worked. Bit sets, pointers and handles also count as comparable payloads; string payloads print quoted but unescaped.
+5. **P13-05** Docs (`semantics.md`, `grammar.md` if the parser changes, `bob.md`), run programs leak-free at `-O0` and `-O2`, a payload enum across a module boundary. **[Built 2026-12-10]**, together with keys, sets, `includes:` and compile-time constants of payload enums; the module test runs a static module and a bob DLL.
 
 Tuples (`[int32, string]` results, still `unsupported`) are separate work.
 

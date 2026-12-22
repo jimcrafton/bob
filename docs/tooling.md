@@ -2,6 +2,16 @@
 
 `bobSyntax` (`src/syntax`) is the lexer, parser and AST as a standalone static library, with **no LLVM dependency**. The compiler (`bobCompiler`) is one client. Formatters, linters, syntax highlighters, language servers, documentation generators, refactoring tools and the planned Python bindings are meant to be others. Link `bobSyntax` and include from `src/syntax`.
 
+## Where the libraries sit in the compiler
+```
+source → lexer → parser → syntax tree                       (bobSyntax, no LLVM)
+       → analyzer: names, types, inference, dispatch,
+         escape analysis, checks          ⇄ compile-time JIT   (bobSemantic, no LLVM)
+       → LLVM IR → LLVM optimiser → object file              (bobCompiler)
+       → lld-link with bobrt.lib → .exe / .lib / .dll / .efi
+```
+The analyzer decides everything: every expression's type, how each send is dispatched, where each object lives, which checks are needed. The code generator only carries out those decisions. That split is why the same model can serve the compiler, the Python bindings and other tools.
+
 ## Design rules the library keeps
 - **Lossless.** `lexer::TokenStream` keeps every byte: tokens plus trivia (whitespace, newlines, line and block comments). `lexer::reconstructSource(stream, text)` reproduces the source exactly. That's what formatters and doc-comment extraction need.
 - **Reserved words.** `lexer::isReservedWord(word)` says whether a name can't be used, for tools that write bob source (bobimport, docs/bobimport.md).
@@ -14,7 +24,7 @@
 
   Both dumps are built only from these, so they're always complete.
 - **Navigable.** Nodes have `parent` links (set by `parseUnit`) and stable `id`s (`arena->byId(id)`). `ast::findInnermostNode(root, offset)` finds the node under a cursor.
-- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text.
+- **Structured diagnostics.** Each `Diagnostic` has severity, range, message and a stable `code` (below), so tools can filter or offer fixes without matching text. Some carry `fixIts`: replace `range` with `replacement` (`sema.setterSyntax` replaces `count:` with `count :=`). The text format prints each as a `fix:` line under the caret.
 - **No global state.** Everything lives in the objects you create, so parsing several files on several threads is safe.
 
 ## Minimal use
@@ -43,6 +53,9 @@ bobc --dump-ast     file.bob          # indented text tree
 bobc --dump-ast=json file.bob         # JSON tree, schema below
 bobc --lint --syntax-only file.bob    # style findings as warnings (lint.* codes, below)
 bobc --lint=fix file.bob              # rewrite the file with the fixes, then stop
+bobc --fix file.bob                   # analyze, rewrite the file with the diagnostics' fix-its, report the rest, then stop
+bobc --serve [--module-path=...]      # an editor's front end: JSON lines on stdin/stdout (docs/serve.md)
+bobc file.bob --diagnostics=json      # diagnostics as JSON lines on stderr, with ranges and fix-its (docs/serve.md)
 ```
 JSON node:
 ```json
@@ -70,40 +83,80 @@ JSON node:
 | `parse.expectedType` | a constant where a type is required |
 | `parse.expectedBraces` | a control-statement body or case entry without `{ }` (braces are mandatory) |
 | `parse.blockInCondition` | an unparenthesised block literal inside an `if`/`while`/`for`/`case` condition |
-| `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable or field |
+| `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable, a field or a unary send (a setter) |
 | `parse.duplicateParameter` | two message parameters with the same name |
-| `parse.messageOutsideClass` | `msg` outside a class or `extends` block |
+| `parse.messageOutsideClass` | `msg` at the top of a fragment (a source with no `program`/`module` header) |
+| `parse.unitExtends` | the pre-phase-19 `extends <unit> { … }` around a unit's own messages; fix-its remove the wrapper and move its lines out (grammar.md, "Unit messages: the old spellings") |
+| `parse.unitMessageStatic` | `@[static]` on a unit's own message; the fix-it removes it |
+| `parse.oldParameter` | a pre-phase-19 parameter, `label: name:Type`; one per message, with a fix-it for each old parameter giving `label: (name: Type)` (grammar.md, "Parameters: the old spellings") |
+| `parse.typeBrackets` | grouping brackets around a type where they aren't needed (`[Point]?`, `x: [array of: int32]`); fix-its remove them (grammar.md, "Brackets in types") |
 | `parse.groupWithParameters` | statement group with block parameters |
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |
 | `parse.oldResultType` | the pre-2026-11-29 `[T]` result; the message gives the `-> T` spelling |
+| `parse.unsafeAttribute` | the pre-phase-19 `@[unsafe]`; fix-its move it to the `unsafe` keyword (grammar.md § `unsafe`) |
+| `parse.unsafeBlockValue` | `unsafe { … }` used as a block value; write `unsafe ( … )` |
+| `parse.invalidPattern` | an array or tuple literal before `:=` that isn't a pattern of names (`[a, 1] := t`) |
+| `parse.unnamedTupleElement` | an element without a label in a named tuple literal (`[count: 1, 2]`) |
+| `parse.deferBody` | `defer` without a braced body |
+| `parse.deferParameters` | a parameter on a plain `defer`, or more than one on `defer ifFailed` |
+| `parse.oldFailureHandler` | the pre-phase-19 `send ifFailed: { … }`; the fix-it drops the colon, giving `send ifFailed { … }` (grammar.md, Expressions) |
 
 ## Lint (`lint/lint.h`, P12-14)
 Style checks on a parsed unit, part of bobSyntax so editors and scripts can run them without the compiler. They're warnings, never errors.
 - **API:**
   - `lint::lintUnit(parsed, text)` returns `Finding`s: `code`, `range`, `message`, and the `Edit`s that fix it (empty when a comment sits inside the span, so nothing is moved past it);
   - `lint::applyEdits(text, edits)` applies them and keeps everything else byte for byte, line endings included;
-  - `lint::attributeRank(name)` gives an attribute's place in the canonical order.
+  - `lint::attributeRank(name)` gives an attribute's place in the canonical order;
+  - `lint::isKnownAttribute(name)` says whether bob reads it anywhere. The analyzer reports any other name as `sema.unknownAttribute`.
 - **`bobc --lint`** reports the findings as warnings and goes on compiling. **`bobc --lint=fix`** rewrites the file and stops. A file with syntax errors isn't linted.
 - The repository's `.bob` programs are kept clean with `--lint=fix`. `tests/programs/syntax`, the parser's corpus, is left as written.
 
 | Code | Finding | Fix |
 |---|---|---|
-| `lint.attributeGroups` | a declaration, statement or expression with several `@[…]` groups | one group, in the canonical order: `@[unsafe] @[static]` → `@[static, unsafe]` |
+| `lint.attributeGroups` | a declaration, statement or expression with several `@[…]` groups | one group, in the canonical order: `@[noalloc] @[static]` → `@[static, noalloc]` |
 | `lint.attributeOrder` | one group out of order | the canonical order: `@[async, static]` → `@[static, async]` |
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `static compiletime constant async interrupt deferred protocol default private shareable opaque alias`;
-2. C: `extern symbol strings variadic links`;
+1. role: `interface depends reflector` (an interface's header) `static compiletime constant async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
-5. checking and compiling: `keeps fails abiFails contract contractFrame reflect overflow contracts unsafe`.
+5. checking and compiling: `keeps fails abiFails contract contractFrame reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
 
-Unknown names go last, in the order written.
+Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 
 ## Semantic model (bobSemantic)
-`bobSemantic` (`src/semantic`, no LLVM) adds name resolution and types on top of the tree. `bob::sema::analyze(unit, model, diagnostics)` fills a `SemanticModel` whose results are keyed by node id (`expressionTypes`, `localRefs`, `sends` (including the dispatch tier and target of every message send), `fieldRefs`, `selfFieldRefs`, `caseRanges`, `blocks` with each block's captures). `classes` holds every class and protocol with its fields, methods, vtable layout and subclasses. `sema::explainDispatch()` renders the per-send dispatch report behind `bobc --explain-dispatch`. `sema::integerRange()` (`ranges.h`) gives the values an integer expression can have, as code generation uses it to leave out checks that can't fail (docs/semantics.md "Proven ranges"). A language server can answer "what type is this?" or "where is this declared?" without the compiler. Details are in `docs/semantics.md`. Semantic diagnostic codes start with `sema.`: for example `sema.undeclared`, `sema.typeMismatch`, `sema.literalOutOfRange`, `sema.missingReturn`, `sema.unknownMessage`, `sema.notInterpolatable`, `sema.unsupported` (a planned feature, with its phase in the message).
+`bobSemantic` (`src/semantic`, no LLVM) adds name resolution and types on top of the tree. `bob::sema::analyze(unit, model, diagnostics)` fills a `SemanticModel` whose results are keyed by node id (`expressionTypes`, `localRefs`, `sends` (including the dispatch tier and target of every message send), `fieldRefs`, `selfFieldRefs`, `caseRanges`, `blocks` with each block's captures). `classes` holds every class and protocol with its fields, methods, vtable layout and subclasses. `sema::explainDispatch()` renders the per-send dispatch report behind `bobc --explain-dispatch`. `sema::integerRange()` (`ranges.h`) gives the values an integer expression can have, as code generation uses it to leave out checks that can't fail (docs/semantics.md "Proven ranges"). A language server can answer "what type is this?" or "where is this declared?" without the compiler. Details are in `docs/semantics.md`. Semantic diagnostic codes start with `sema.`: for example `sema.undeclared`, `sema.typeMismatch`, `sema.literalOutOfRange`, `sema.missingReturn`, `sema.unknownMessage`, `sema.notInterpolatable`, `sema.unsupported` (a planned feature, with its phase in the message), `sema.setterSyntax` (the old `p count: v`; with a fix-it), `sema.invalidSetter`, and for `@[noalloc]` `sema.noalloc.allocates`, `sema.noalloc.heapObject` and `sema.noalloc.unknownTarget`.
+
+**Allocation effects (phase 16).** After analysis every `MessageInfo` has `noalloc` (declared or required), `mayAllocate`, `allocationReason` (`a → b what`) and `runsBlockParam` (the block parameters it runs). `SemanticModel::borrowedMessages`/`borrowedBlocks` are the functions code generation emits without retain or release. `sema::explainEffects()` renders the report behind `bobc --explain-effects`: one line per message, `may allocate: …`, `noalloc (declared|inferred)`, `, if the blocks it runs are: 'f'`, `, borrows its references (no retain or release)`. Python has them as `Message.is_noalloc`, `may_allocate`, `allocation_reason` and `runs_blocks`.
+
+A setter send `p count := v` is a `Keyword` node with selector `count:=` (one part range, covering `count :=`), and a setter declaration is a `Message` with kind `setter`.
+
+**`async` and `ifFailed { }` (phase 19, D8).** `async x foo` is an `AttributedExpr` with property `async=true` and no attributes. `send ifFailed { [e] … }` is a `Keyword` node with selector `ifFailed` and property `failureHandler=true`: the failing send is its receiver, the block its one argument, and its send kind is `failureHandler`. The codes are `sema.asyncUnmarked` (a send of an `@[async]` message without the mark; the fix-it adds `async `, or `(async …)` around a send that is another send's receiver) and `sema.asyncMark` (the mark on anything else; the fix-it removes it). `sema.ifFailedSelector` is gone: `ifFailed` is no longer part of a selector.
+
+**`if` expressions (phase 19, D17).** `x := if c { a } else { b }` gives an `IfExpr` node (`IfExpr` in dumps) with children `condition`, `then` and `else`; `else` is another `IfExpr` for `else if`, and an arm that leaves is a `Fail` node. Its type is `SemanticModel::typeOf()` like any expression's; it isn't a send. Parse codes: `parse.ifNeedsElse`, `parse.armValue`, `parse.armStatements`, `parse.conditionalOperand` (fix-its insert the parentheses); analyzer codes: `sema.armValue`, plus `sema.typeMismatch`/`sema.cannotInfer` for the arms' type. A `case` used as a value is a `CaseExpr` node whose one child, `cases`, is an ordinary `Case` (`CaseStmt`): each entry's `body` is a `Block` whose only statement is the arm's value (its `param` a payload binding), and the `else` child is the else arm's value rather than a group. `model.caseRanges` and `exhaustiveCases` are keyed by those inner nodes, as for the statement. The `ifTrue:` family on a `bool` is `sema.oldIfTrue` and `b not` is `sema.oldNot` (P19-04c); their fix-its (given only when the analyzer has the source text, `AnalyzeOptions::source`) rewrite them to `if` statements, `if` expressions and `isFalse`. Such sends still get send kind `inlineIf` (and `boolNot` for `isFalse`), so a tool sees their blocks analysed, but no program containing one compiles.
+
+**Every block is a function (phase 19, D4, P19-01).** An inlined block's `return` leaves the block, and a block answers only through `return`. The codes, with fix-its when the analyzer has the source text (`AnalyzeOptions::source`): `sema.missingBlockValue` (a block that must give a value can reach its end; fix-it `return …;` when it ends in an expression), `sema.blockWithoutEffect` (E2: a block whose only statement just works out a value; fix-it `return …;` where its result is inferred), `sema.jumpLeavesBlock` (`break`/`continue` leaving a block; a statement-level loop send gets a `for` fix-it), `sema.returnInNilBlock` (a `return` in a block of a statement-level `ifNil:`/`ifNotNil:`; fix-it to `if x = nil` / `if x <> nil`, the parameter renamed to `x`), and `sema.failInBlock` (now for inlined blocks too). `sema.clauseValueAfterStatements` (design §3.5a E1) is an `ifFailed { }` clause with statements followed by a value. `x ifNil: default` has send kind `optionalOr`. The temporary migration codes `sema.blockLastValue` and `sema.leavesInlinedBlock` are gone.
+
+**Sends that answer their receiver (phase 19, D16, P19-07).** When a message has no result and the send's value is used, `SendInfo::answers` is the type of that value (the receiver's, or `Class` for a class-side message) and `typeOf()` gives the same; `SendInfo::resultType` stays `void`, as the message declares. It's null for a send used as a statement. `sema::sendReceiver()` gives a send's receiver node. `--explain-dispatch` adds "answers its receiver", and Python has `Send.answers_receiver`. `sema.noInstance` reports a used value where there's no instance to answer.
+
+**A bare `fail;` (phase 20, P20-03).** A `Fail` node without a `value` child. When it's valid, `FailStmt::lowered` is a synthetic `Identifier` that reads the caught error (its node lives in the model, not in the tree), and `FailStmt::error()` gives whichever the statement fails with. Codes: `sema.failValue` (replacing `parse.failValue`), and `sema.declaredFailure` for a message that breaks its `@[fails: T]`.
+
+**Several error types in one section (phase 20, D9, P20-01b).** `MessageInfo::sectionErrors` lists the types that reach a message's `error` section (Python `Message.section_errors`). With more than one, `[e]` has a hidden payload enum type named `A or B` (`sema::isErrorUnion()`), kept in `SemanticModel::errorUnions` and never in `enums`. A `case` whose entries name types is an ordinary `Case` node; each entry's own `e` is a local in its block's `BlockInfo::params`, though the block declares no parameter. `model.singleErrorCases` marks such a `case` over only one possible type. Codes: `sema.errorTypes`, `sema.caseLabelNotType`, `sema.neverFailsWith`.
+
+**Running blocks (phase 19, D18).** `b run`, `b run: x` and `b run: [x, y]` are ordinary `Unary`/`Keyword` nodes whose send kind is `blockInvoke` (or `cFunctionInvoke`), with op `run`. For a list, the AST keeps the `Array` (or `TupleLiteral`) node as the send's one argument, but no send info or type is recorded for it: `SendInfo::arguments` holds the nodes the block actually receives (the list's elements), and code generation and the escape analysis read those. `sema.blockValue` reports the old `value…` spellings on a block or C function pointer, with a fix-it to `run` / `run:` / `run: [x, y]`; wrong argument counts are `sema.blockArity`. A labelled block type (`{ width: int32, height: int32 -> int32 }`) is a `BlockType` with a `labels` property (comma-joined); a mix of labelled and unlabelled parameters is `parse.blockTypeLabels`, and a label the analyzer refuses (`run`, a repeat, any label on a `cFunction`) is `sema.blockLabel`. The shorthand send `area width: 3 height: 4` is a `Keyword` node with send kind `blockInvoke`; its arguments are passed as they are. `{ … } context: [count: 0]` is a `Keyword` node (selector `context:`, the `Block` as its receiver, a `TupleLiteral` as its argument) with send kind `blockContext`; `SemanticModel::blockContexts` maps its id to the entries' names, hidden locals (named `" context<id>.<name>"`, so they never clash with a written name) and initializers. Its errors are `sema.blockContext`. `sema::capturedName()` gives such a local's entry name. For a block literal (`SemanticModel::blockOf`), `sema::blockRepresentation()`, `blockEscapes()` and `captureHolding()` answer what `b meta representation`, `escapes`/`escapeReason` and `context` answer in source; `query::Session::blocks()` lists the unit's block literals in source order (Python `Unit.blocks`, `Block`).
+
+**Tuples (phase 17).** The codes are:
+- `sema.invalidTuple`: a type mixing named and unnamed elements, or repeating a label;
+- `sema.wrongElementCount`: a literal or pattern with the wrong number of elements;
+- `sema.notATuple`: destructuring something that isn't a tuple;
+- `sema.severalResults`: `return a, b;`.
+
+Label order and named-from-unnamed conversion use `sema.typeMismatch`. A tuple literal's send kind is `tupleLiteral`. Python's `Type.kind` is `"tuple"`, and `Type.elements` gives `(label, Type)` pairs.
+
+**Scoped cleanup (phase 18).** `destroy`: `sema.invalidDestroy`, `sema.destroyNotSendable`, `sema.destroyKeepsSelf`, `sema.noCopy` (copying a class with a `destroy`). `defer`: `sema.deferLeaves` (`return`, `fail`, `break` or `continue` out of its body), `sema.deferNeverFails` (warning: a `defer ifFailed` where nothing can fail). Each `LocalInfo` has `scope`, the statement list (or `for` loop) whose end releases it; `SemanticModel::scopeParents` nests them. `MessageInfo::isDestroy` and `ClassInfo::destroyMessage` mark the message.
 
 ## Node kinds
-`Unit Import Use Namespace Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String Char Bool Nil Self Super Ident FieldAccess Array Block BlockParam Unary Binary Keyword AttributedExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).
+`Unit Import Use Namespace Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return Defer ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String Char Bool Nil Self Super Ident FieldAccess Array TupleLiteral Destructuring PatternElement Block BlockParam Unary Binary Keyword AttributedExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. A `TupleLiteral` has a `labels` property (comma-joined) and its elements as children. A `Defer` has a `when` property (`always` or `ifFailed`) and its `block` child. A `Destructuring` has children `pattern` (`PatternElement`s, each with `label` and `name`) and `value`. A `For` over a pattern has `pattern` children and no `variable`. After analysis, a `For` over a class's `do:` (D19) has its `ForStmt::lowered` field set to the `Keyword` send `subject do: { [x] body }` that the loop runs as; its children are then `type` (when written), `iterable` and `lowered` (the body's statements are under the send's `Block`), instead of `type`, `iterable` and `body`. The send and its nodes belong to `SemanticModel::syntheticNodes`, with ids from `0x40000000` up, so they aren't in the unit's arena; a parse-only tree never has `lowered`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).

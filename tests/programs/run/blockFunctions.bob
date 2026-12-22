@@ -1,0 +1,150 @@
+# expect-exit: 0
+# Every block is a function (D4): an inlined block's `return` leaves the block, running its
+# defers and releasing its locals on the way, and a loop send's `return;` ends one pass.
+program blockFunctions, 0.1.0
+{
+    class Log {
+        public { text: string := ""; }
+        msg add: (s: string) { text := text + s; }
+    }
+
+    class Guarded {
+        private { @[mutex] items: array of: int64; }
+        msg push: (n: int64) { items use: { [a] a add: n; }; }
+        # Leaving the block early still unlocks and runs its defer.
+        msg firstOver: (limit: int64) log: (log: Log) -> int64 {
+            return items use: { [a]
+                defer { log add: "u"; }
+                for v in a {
+                    if v > limit {
+                        return v;
+                    }
+                }
+                return -1;
+            };
+        }
+    }
+
+    class Bag {
+        public { items: array of: int32; }
+        msg do: (action: { int32 -> bool }) {
+            for x in items {
+                if (action run: x) isFalse {
+                    return;
+                }
+            }
+        }
+    }
+
+    msg sumSkipping: (xs: array of: int64) -> int64 {
+        total: int64 := 0;
+        xs do: { [x] if x < 0 { return; } total := total + x; };
+        return total;
+    }
+
+    msg countTo: (n: int32) -> int32 {
+        hits := 0;
+        1 to: n do: { [i] if i % 2 = 0 { return; } hits := hits + 1; };
+        n timesRepeat: { if hits > 100 { return; } hits := hits + 1; };
+        return hits;
+    }
+
+    # The value block leaves early; its string local is released on the way.
+    msg label: (o: int32?) -> string {
+        return o ifNil: { return "none"; } ifNotNil: { [v]
+            prefix := "n" + v printString;
+            if v > 9 {
+                return prefix + "+";
+            }
+            return prefix;
+        };
+    }
+
+    # The inner loop block's `return;` ends one of its passes, not the outer block.
+    msg nested: (o: int32?) -> int32 {
+        r := o ifNil: { return 0; } ifNotNil: { [v]
+            inner := [1, 2, 3];
+            s := 0;
+            inner do: { [x] if x = 2 { return; } s := s + x; };
+            return s + v;
+        };
+        return r * 10;
+    }
+
+    msg risky: (n: int32) -> int32 {
+        if n < 0 {
+            fail 1;
+        }
+        return n;
+    }
+
+    # A `return` in an ifFailed clause leaves the block the clause is in.
+    msg guarded: (o: int32?) -> int32 {
+        return o ifNil: { return -1; } ifNotNil: { [v]
+            k := self risky: v ifFailed { [e] return -2; };
+            return k + 1;
+        };
+    }
+
+    # A `return` in a for-do body leaves the loop, then the block around it.
+    msg firstBig: (bag: Bag) -> int32 {
+        some: int32? := 1;
+        found := some ifNil: { return 0; } ifNotNil: { [v]
+            for x in bag {
+                if x > 5 {
+                    return x;
+                }
+            }
+            return -1;
+        };
+        return found + 100;
+    }
+
+    # Leaving `Tasks run:` early still waits for the group's tasks.
+    msg tasksEarly: (n: int64) -> int64 {
+        return Tasks run: { [group]
+            t := group start: { return n * 2; };
+            if n > 10 {
+                return 0;
+            }
+            return t wait;
+        };
+    }
+
+    msg lookup: (key: string) -> int64 {
+        d: dictionary of: int64;
+        d at: "a" put: 1;
+        return d at: key ifAbsent: {
+            if key isEmpty {
+                return -1;
+            }
+            return 0;
+        };
+    }
+
+    msg main -> int32 {
+        check that: (self sumSkipping: [1, -5, 2, 3]) = 6;
+        check that: (self countTo: 6) = 9;
+        check that: (self label: nil) = "none";
+        check that: (self label: 5) = "n5";
+        check that: (self label: 12) = "n12+";
+        check that: (self nested: 4) = 80;
+        check that: (self guarded: -3) = -2;
+        check that: (self guarded: 3) = 4;
+        check that: (self guarded: nil) = -1;
+        g: Guarded;
+        g push: 3;
+        g push: 8;
+        g push: 9;
+        log: Log;
+        check that: (g firstOver: 5 log: log) = 8;
+        check that: (g firstOver: 50 log: log) = -1;
+        check that: log text = "uu";
+        check that: (self firstBig: (Bag items: [1, 7, 9])) = 107;
+        check that: (self firstBig: (Bag items: [1, 2])) = 99;
+        check that: (self tasksEarly: 3) = 6;
+        check that: (self tasksEarly: 30) = 0;
+        check that: (self lookup: "a") = 1 and (self lookup: "b") = 0 and (self lookup: "") = -1;
+        return 0;
+    }
+}

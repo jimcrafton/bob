@@ -7,15 +7,13 @@ program stackRefcount, 0.1.0
         public { x: int32; y: int32; }
         msg sum -> int32 { return x + y; }
     }
-    extends stackRefcount {
-        @[static] msg main: args:array -> int32 {
-            p := Point x: 3 y: 4;
-            q := p;
-            maybe: Point? := nil;
-            maybe := q;
-            total := 0;
-            maybe ifNotNil: { [m] total := m sum; };
-            return total + q sum - 14;
-        }
+    msg main: (args: array) -> int32 {
+        p := Point x: 3 y: 4;
+        q := p;
+        maybe: Point? := nil;
+        maybe := q;
+        total := 0;
+        maybe ifNotNil: { [m] total := m sum; };
+        return total + q sum - 14;
     }
 }

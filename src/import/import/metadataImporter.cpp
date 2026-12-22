@@ -883,7 +883,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' isn't bound: " + why);
             continue;
         }
-        body += " " + slot + ": [" + function + "]?;";
+        body += " " + slot + ": " + function + "?;";
 
         MethodDefSig signature = method.Signature();
         std::vector<MethodParam> params = paramsOf(method, signature);
@@ -927,7 +927,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         for (int n = 2; !selectors.insert(head + (taken == 0 ? "" : ":")).second; ++n) {
             head = selector + std::to_string(n);
         }
-        std::string declaration = "@[unsafe] msg " + head;
+        std::string declaration = "unsafe msg " + head;
         std::string prelude;
         std::vector<std::string> arguments = {"self"};
         bool ok = true;
@@ -947,26 +947,41 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
                 ok = spell(*param.sig, Spot{Use::param, param.flags, param.isConst, 24}, spelled, why);
                 arguments.push_back(labels[i]);
             }
-            declaration += (i == 0 ? ": " : " " + labels[i] + ": ") + labels[i] + ":" + grouped(spelled);
+            declaration += (i == 0 ? ": (" + labels[i] + ": " : " " + labels[i] + ": (") + spelled + ")";
         }
         if (!ok) {
             result_.notes.push_back("method '" + methodName + "' of '" + self.name + "' has no wrapper: " + why);
             continue;
         }
-        std::string call = "comTable." + slot;
-        for (size_t i = 0; i < arguments.size(); ++i) {
-            call += " value: " + arguments[i];
-        }
+        std::string slotFunction = "comTable." + slot;
+        auto runWith = [&](const std::vector<std::string>& passed) {
+            if (passed.empty()) {
+                return slotFunction + " run";
+            }
+            if (passed.size() == 1) {
+                return slotFunction + " run: " + passed[0];
+            }
+            std::string list = slotFunction + " run: [";
+            for (size_t i = 0; i < passed.size(); ++i) {
+                list += (i == 0 ? "" : ", ") + passed[i];
+            }
+            return list + "]";
+        };
+        std::vector<std::string> withResult = arguments;
+        withResult.push_back("comResult address");
+        std::string call = runWith(arguments);
+        std::string callWithResult = runWith(withResult);
         std::string text;
         if (answers) {
             std::string answered = answerIsHandle ? answerType.substr(0, answerType.size() - 1) : answerType;
             declaration += " -> " + answered;
             text += prelude;
             text += answerIsHandle ? "        comResult: uint64 := 0;\n" : "        comResult: " + answerType + ";\n";
-            text += "        comStatus := " + call + " value: comResult address;\n";
+            text += "        comStatus := " + callWithResult + ";\n";
             text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
             if (answerIsHandle) {
-                text += "        (" + answered + " fromValue: comResult) ifNotNil: { [made] return made; };\n";
+                text += "        made := " + answered + " fromValue: comResult;\n";
+                text += "        if made <> nil {\n            return made;\n        }\n";
                 text += "        fail " + std::string(pointerError) + ";\n";
             }
             else {
@@ -978,7 +993,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             declaration += " -> " + value;
             text += prelude;
             text += "        comResult: " + value + ";\n";
-            text += "        " + call + " value: comResult address;\n";
+            text += "        " + callWithResult + ";\n";
             text += "        return comResult;\n";
         }
         else if (!resultType.empty()) {
@@ -1145,7 +1160,7 @@ bool Importer::spellElement(const TypeSig::value_type& type, int pointers, const
         out = bound.textUnits == 16 ? "[pointer to: uint16]?" : "[pointer to: uint8]?";
         return true;
     case Kind::delegate:
-        out = "[" + bound.name + "]?";
+        out = bound.name + "?";
         return true;
     case Kind::record:
         if (!bound.done && spot.use != Use::pointee) {
@@ -1224,7 +1239,7 @@ void Importer::bindFunctions()
                 std::vector<std::string> labels = parameterLabels(names);
                 std::string message = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg " + name;
                 for (size_t i = 0; i < types.size(); ++i) {
-                    message += i == 0 ? ": " + labels[i] + ":" + grouped(types[i]) : " " + labels[i] + ": " + labels[i] + ":" + grouped(types[i]);
+                    message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
                 }
                 if (!resultType.empty()) {
                     message += " -> " + resultType;

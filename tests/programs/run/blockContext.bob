@@ -1,0 +1,58 @@
+# expect-exit: 0
+# Explicit context entries (design §5.5, D18): `{ … } context: [count: 0]` gives a block
+# state of its own, kept between runs, or a snapshot of a value taken when it's made.
+program blockContext, 0.1.0
+{
+    class Log {
+        public { text: string; }
+        msg add: (s: string) { text := text + s; }
+    }
+
+    # Each block this makes has its own count, which outlives the message.
+    msg counter -> { -> int32 } {
+        return { count := count + 1; return count; } context: [count: 0];
+    }
+
+    msg main -> int32 {
+        tick := { count := count + 1; return count; } context: [count: 10];
+        tick run;
+        tick run;
+        check that: tick run = 13;
+
+        c := self counter;
+        d := self counter;
+        c run;
+        c run;
+        check that: c run = 3;
+        check that: d run = 1;
+
+        # A snapshot against a captured variable.
+        n := 1;
+        snapshot := { return n; } context: [n: n];
+        live := { return n; };
+        n := 2;
+        check that: snapshot run = 1;
+        check that: live run = 2;
+
+        # Each pass of a loop makes a new context.
+        blocks: array of: { -> int32 };
+        for i in 1 to: 3 {
+            blocks add: ({ total := total + i; return total; } context: [total: 100]);
+        }
+        (blocks at: 0) run;
+        check that: (blocks at: 0) run = 102;
+        check that: (blocks at: 2) run = 103;
+
+        # Reference-counted entries are kept by the block and released with it.
+        greet := { [name: string] text := text + name; return text; } context: [text: "hi "];
+        greet run: "a";
+        check that: (greet run: "b") = "hi ab";
+
+        log: Log;
+        note := { [s: string] sink add: s; } context: [sink: log];
+        note run: "x";
+        note run: "y";
+        check that: log text = "xy";
+        return 0;
+    }
+}

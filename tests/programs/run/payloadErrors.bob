@@ -1,0 +1,156 @@
+# expect-exit: 0
+program payloadErrors, 0.1.0
+{
+    class Source {
+        public { name: string; }
+    }
+
+    # A reason with its details: nothing, plain data, a string, an object.
+    enum LoadError { missing; status: int32; text: string; origin: Source; }
+
+    # Plain data only, so it can cross tasks and allocates nothing.
+    enum DeviceError { offline; code: int32; }
+
+    @[protocol] class Sink {
+        @[fails: LoadError] msg take: (n: int32) -> int32;
+    }
+
+    class PickySink implements Sink {
+        msg take: (n: int32) -> int32 {
+            if n > 5 { fail LoadError text: "too big: \(n)"; }
+            return n;
+        }
+    }
+
+    class Loader {
+        public { closed: int32 := 0; undone: int32 := 0; }
+
+        # One failure type, whichever member it fails with.
+        msg load: (n: int32) -> string {
+            if n = 0 { fail LoadError missing; }
+            if n = 1 { fail LoadError status: n * 40; }
+            if n = 2 { fail LoadError text: "bad header \(n)"; }
+            if n = 3 { fail LoadError origin: (Source name: "disk \(n)"); }
+            return "loaded \(n)";
+        }
+
+        msg describe: (e: LoadError) -> string {
+            case e of {
+                LoadError missing: { return "missing"; }
+                LoadError status: { [s] return "status \(s)"; }
+                LoadError text: { [t] return t; }
+                LoadError origin: { [o] return "from " + o name; }
+            }
+        }
+
+        msg atSend: (n: int32) -> string {
+            return self load: n ifFailed { [e] self describe: e };
+        }
+
+        # Nobody binds the error, so its payload is released here.
+        msg ignored: (n: int32) -> string {
+            return self load: n ifFailed { "ignored" };
+        }
+
+        msg inSection: (n: int32) -> string {
+            return "ok " + (self load: n);
+            error { [e] return "caught " + (self describe: e); }
+        }
+
+        msg unboundSection: (n: int32) -> string {
+            return self load: n;
+            error { return "some error"; }
+        }
+
+        # Passed on, with owned values and defers in the scopes the failure leaves.
+        msg passedOn: (n: int32) -> string {
+            prefix := "part \(n) ";
+            defer { closed := closed + 1; }
+            defer ifFailed { [e] if e is: LoadError missing { undone := undone + 100; } else { undone := undone + 1; } }
+            return prefix + (self load: n);
+            error { fail; }
+        }
+
+        # A different failure replaces the one being handled.
+        msg converted: (n: int32) -> string {
+            return self load: n;
+            error { [e] fail LoadError text: "again: " + (self describe: e); }
+        }
+    }
+
+    class QuietLoader inherits Loader {
+        msg load: (n: int32) -> string {
+            if n = 9 { fail LoadError text: "quiet \(n)"; }
+            return "quiet";
+        }
+    }
+
+    @[async] msg probe: (n: int32) -> int32 {
+        if n = 0 { fail DeviceError offline; }
+        if n < 0 { fail DeviceError code: n; }
+        return n;
+    }
+
+    enum NameError { empty; taken: string; }
+
+    # The task keeps the string, and each wait gets its own reference.
+    @[async] msg claim: (name: string) {
+        if name = "" { fail NameError empty; }
+        fail NameError taken: name + " is taken";
+    }
+
+    msg probed: (n: int32) -> int32 {
+        t := async self probe: n;
+        return t wait;
+        error { [e]
+            case e of {
+                DeviceError offline: { return 1000; }
+                DeviceError code: { [c] return c * 10; }
+            }
+        }
+    }
+
+    msg claimed: (name: string) -> string {
+        t := async self claim: name;
+        first := "";
+        t wait ifFailed { [e] first := e printString; };
+        t wait ifFailed { [e] return first + "/" + e name; };
+        return "free";
+    }
+
+    msg main -> int32 {
+        l: Loader;
+        if (l atSend: 0) <> "missing" { return 1; }
+        if (l atSend: 1) <> "status 40" { return 2; }
+        if (l atSend: 2) <> "bad header 2" { return 3; }
+        if (l atSend: 3) <> "from disk 3" { return 4; }
+        if (l atSend: 4) <> "loaded 4" { return 5; }
+        for n in 0 to: 3 {
+            if (l ignored: n) <> "ignored" { return 6; }
+            if (l unboundSection: n) <> "some error" { return 7; }
+        }
+        if (l inSection: 3) <> "caught from disk 3" { return 8; }
+        if (l inSection: 7) <> "ok loaded 7" { return 9; }
+
+        for n in 0 to: 4 {
+            got := l passedOn: n ifFailed { [e] l describe: e };
+            if n = 2 and got <> "bad header 2" { return 10; }
+            if n = 4 and got <> "part 4 loaded 4" { return 11; }
+        }
+        if l closed <> 5 or l undone <> 103 { return 12; }
+        if (l converted: 3 ifFailed { [e] l describe: e }) <> "again: from disk 3" { return 13; }
+
+        quiet: QuietLoader;
+        q: Loader := quiet;
+        if (q atSend: 9) <> "quiet 9" { return 14; }
+        picky: PickySink;
+        s: Sink := picky;
+        if (s take: 6 ifFailed { [e] (if e is: LoadError missing { 0 } else { 66 }) }) <> 66 { return 15; }
+        if (s take: 5 ifFailed { -1 }) <> 5 { return 16; }
+
+        if (self probed: 0) <> 1000 or (self probed: -4) <> -40 or (self probed: 8) <> 8 { return 17; }
+        if (self claimed: "bob") <> "NameError taken: \"bob is taken\"/taken" { return 18; }
+        if (self claimed: "") <> "NameError empty/empty" { return 19; }
+        return 0;
+    }
+}

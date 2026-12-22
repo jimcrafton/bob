@@ -6,12 +6,12 @@ program shareable, 0.1.0
         public { total: int64 := 0; }
         private {
             log: array of: int64;
-            msg add: n:int64 { total := total + n; }
+            msg add: (n: int64) { total := total + n; }
         }
         msg bump { self add: 1; }
-        msg bumpBy: n:int64 { self add: n; }
+        msg bumpBy: (n: int64) { self add: n; }
         # Queued on the object, run in the order they were sent.
-        @[async] msg record: n:int64 { log add: n; }
+        @[async] msg record: (n: int64) { log add: n; }
         msg inOrder -> bool {
             for i in 1 to: log count - 1 {
                 if (log at: i - 1) > (log at: i) {
@@ -22,76 +22,79 @@ program shareable, 0.1.0
         }
         msg logged -> int64 { return log count; }
         # An @[async] send to self is queued behind this message.
-        msg later -> Task of: int64 { return self doubled; }
+        msg later -> Task of: int64 { return async self doubled; }
         @[async] msg doubled -> int64 { return total * 2; }
     }
 
     # A subclass of a shareable class is shareable too.
     @[shareable] class Tally inherits Counter {
-        msg bumpBy: n:int64 { super bumpBy: n * 10; }
+        msg bumpBy: (n: int64) { super bumpBy: n * 10; }
     }
 
-    @[protocol] class Sink { msg take: n:int64; }
+    @[protocol] class Sink { msg take: (n: int64); }
 
     @[shareable] class Box implements Sink {
         public { sum: int64 := 0; }
-        msg take: n:int64 { sum := sum + n; }
+        msg take: (n: int64) { sum := sum + n; }
     }
 
-    extends shareable {
-        @[static] msg hammer: c:Counter times:int64 {
-            for i in 1 to: times {
-                c bump;
-            }
+    msg hammer: (c: Counter) times: (int64) {
+        for i in 1 to: times {
+            c bump;
         }
+    }
 
-        @[static] msg main: args:array -> int32 {
-            c: Counter;
-            Tasks run: { [group]
-                for i in 1 to: 8 {
-                    group start: { self hammer: c times: 20000; };
-                }
-            };
-            check that: c total = 160000;
-
-            # Plain and @[async] sends share one order on the object.
-            for i in 1 to: 200 {
-                c record: i;
+    msg main: (args: array) -> int32 {
+        c: Counter;
+        workers: int64 := 8;
+        bumpsEach: int64 := 20000;
+        Tasks run: { [group]
+            for i in 1 to: workers {
+                group start: { self hammer: c times: bumpsEach; };
             }
-            check that: c logged = 200;
-            check that: c inOrder;
+        };
+        check that: c total = workers * bumpsEach;
 
-            t := c later;
-            check that: t wait = 320000;
-
-            # Overrides and inherited messages all take the turn.
-            tally := Tally total: 0;
-            Tasks run: { [group]
-                for i in 1 to: 4 {
-                    group start: { for j in 1 to: 1000 { tally bumpBy: 1; tally bump; } };
-                }
-            };
-            check that: tally total = 44000;
-
-            # Through a protocol the object still takes its turn.
-            box := Box sum: 0;
-            sink: Sink := box;
-            Tasks run: { [group]
-                for i in 1 to: 4 {
-                    group start: { for j in 1 to: 5000 { box take: 1; } };
-                }
-                for j in 1 to: 5000 {
-                    sink take: 1;
-                }
-            };
-            check that: box sum = 25000;
-
-            # A copy is a new object, with a turn of its own.
-            other := c copy;
-            other bump;
-            check that: other total = 160001;
-            check that: c total = 160000;
-            return 0;
+        # Plain and @[async] sends share one order on the object.
+        for i in 1 to: 200 {
+            async c record: i;
         }
+        check that: c logged = 200;
+        check that: c inOrder;
+
+        t := c later;
+        check that: t wait = workers * bumpsEach * 2;
+
+        # Overrides and inherited messages all take the turn. Tally's bumpBy: adds ten times n.
+        tally := Tally total: 0;
+        tallyWorkers: int64 := 4;
+        roundsEach: int64 := 1000;
+        Tasks run: { [group]
+            for i in 1 to: tallyWorkers {
+                group start: { for j in 1 to: roundsEach { tally bumpBy: 1; tally bump; } };
+            }
+        };
+        check that: tally total = tallyWorkers * roundsEach * (10 + 1);
+
+        # Through a protocol the object still takes its turn.
+        box := Box sum: 0;
+        sink: Sink := box;
+        takesEach: int64 := 5000;
+        Tasks run: { [group]
+            for i in 1 to: tallyWorkers {
+                group start: { for j in 1 to: takesEach { box take: 1; } };
+            }
+            for j in 1 to: takesEach {
+                sink take: 1;
+            }
+        };
+        check that: box sum = (tallyWorkers + 1) * takesEach;
+
+        # A copy is a new object, with a turn of its own.
+        other := c copy;
+        other bump;
+        check that: other total = workers * bumpsEach + 1;
+        check that: c total = workers * bumpsEach;
+        return 0;
     }
 }

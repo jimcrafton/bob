@@ -35,3 +35,4 @@ constant WS_VISIBLE
 constant CW_USEDEFAULT
 constant WM_PAINT
 constant WM_DESTROY
+constant E_POINTER

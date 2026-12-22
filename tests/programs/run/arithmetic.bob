@@ -1,51 +1,49 @@
 # expect-exit: 0
 program arithmetic, 0.1.0
 {
-    extends arithmetic {
-        @[static] msg main: args:array -> int32 {
-            check that: 2 + 3 * 4 = 14;
-            check that: (2 + 3) * 4 = 20;
-            check that: 7 / 2 = 3;
-            check that: -7 / 2 = -3;
-            check that: -7 % 3 = -1;
-            check that: (6 and 3) = 2 and (6 or 3) = 7 and (6 xor 3) = 5 and (true xor false);
-            check that: 1 shl 10 = 1024;
-            check that: -16 shr 2 = -4;
-            check that: 200u8 shr 3 = 25u8;
-            check that: 1 + 1 shl 3 = 9;
-            check that: 3 <> 4 and (3 <> 3) not and true <> false;
-            check that: (3 max: 9) = 9 and (3 min: 9) = 3;
-            check that: -5 abs = 5 and 5 negated = -5;
-            root := 2.0;
-            check that: 16.0 sqrt = 4.0 and (root sqrt * root sqrt - root) abs < 1.0e-15 and 2.25r32 sqrt = 1.5r32;
+    msg main: (args: array) -> int32 {
+        check that: 2 + 3 * 4 = 14;
+        check that: (2 + 3) * 4 = 20;
+        check that: 7 / 2 = 3;
+        check that: -7 / 2 = -3;
+        check that: -7 % 3 = -1;
+        check that: (6 and 3) = 2 and (6 or 3) = 7 and (6 xor 3) = 5 and (true xor false);
+        check that: 1 shl 10 = 1024;
+        check that: -16 shr 2 = -4;
+        check that: 200u8 shr 3 = 25u8;
+        check that: 1 + 1 shl 3 = 9;
+        check that: 3 <> 4 and (3 <> 3) isFalse and true <> false;
+        check that: (3 max: 9) = 9 and (3 min: 9) = 3;
+        check that: -5 abs = 5 and 5 negated = -5;
+        root := 2.0;
+        check that: 16.0 sqrt = 4.0 and (root sqrt * root sqrt - root) abs < 1.0e-15 and 2.25r32 sqrt = 1.5r32;
 
-            small: int8 := 100;
-            big: int64 := small;
-            big := big * 1000000000;
-            check that: big = 100000000000;
+        small: int8 := 100;
+        big: int64 := small;
+        big := big * 1000000000;
+        check that: big = 100000000000;
 
-            u: uint32 := 4000000000;
-            check that: u > 3000000000;
-            w: uint64 := u;
-            check that: w + 1 = 4000000001;
+        u: uint32 := 4000000000;
+        check that: u > 3000000000;
+        w: uint64 := u;
+        check that: w + 1 = 4000000001;
 
-            half := 7.5;
-            check that: half asInt32 = 7;
-            check that: (half * 2.0) = 15.0;
-            f: real32 := 1.5;
-            d: real64 := f;
-            check that: d + 0.5 = 2.0;
-            check that: (-2.75) asInt32 = -2;
-            check that: 3 asReal64 / 2.0 = 1.5;
-            check that: 255 asUInt8 = 255u8;
-            check that: (1 < 2) = true and (true = false) not;
-            check that: 1.5 <> 2.5;
+        half := 7.5;
+        check that: half asInt32 = 7;
+        check that: (half * 2.0) = 15.0;
+        f: real32 := 1.5;
+        d: real64 := f;
+        check that: d + 0.5 = 2.0;
+        check that: (-2.75) asInt32 = -2;
+        check that: 3 asReal64 / 2.0 = 1.5;
+        check that: 255 asUInt8 = 255u8;
+        check that: (1 < 2) = true and (true = false) isFalse;
+        check that: 1.5 <> 2.5;
 
-            check that: (100i8 wrapAdd: 100i8) = -56i8;
-            check that: (100i8 satAdd: 100i8) = 127i8;
-            check that: (-100i8 satMul: 2i8) = -128i8;
-            check that: (10u8 satSub: 20u8) = 0u8;
-            return 0;
-        }
+        check that: (100i8 wrapAdd: 100i8) = -56i8;
+        check that: (100i8 satAdd: 100i8) = 127i8;
+        check that: (-100i8 satMul: 2i8) = -128i8;
+        check that: (10u8 satSub: 20u8) = 0u8;
+        return 0;
     }
 }

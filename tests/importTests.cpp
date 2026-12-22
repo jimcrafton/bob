@@ -137,10 +137,10 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "@[alias] type DWORD := uint32;")) << bob;
     EXPECT_TRUE(has(bob, "@[alias] type WNDPROC := cFunction { HWND?, uint32, uint64, int64 -> int64 };")) << bob;
     EXPECT_FALSE(has(bob, "HWND__")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleModule: instance:[HINSTANCE?] file: file:[HANDLE?] -> HMODULE?;")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleModule: (instance: HINSTANCE?) file: (HANDLE?) -> HMODULE?;")) << bob;
     // Records keep their typedef names, fixed arrays and nullable pointers; packing is detected.
     EXPECT_TRUE(has(bob, "record POINT { x: int32; y: int32; }")) << bob;
-    EXPECT_TRUE(has(bob, "record WINDOW_INFO { cbSize: DWORD; hwnd: HWND?; origin: POINT; lpfnProc: [WNDPROC]?; "
+    EXPECT_TRUE(has(bob, "record WINDOW_INFO { cbSize: DWORD; hwnd: HWND?; origin: POINT; lpfnProc: WNDPROC?; "
                          "title: array of: WCHAR by: [0 to: 31]; lpszName: [pointer to: WCHAR]?; }"))
         << bob;
     EXPECT_TRUE(has(bob, "@[packed] record PACKED { tag: uint8; value: DWORD; }")) << bob;
@@ -149,7 +149,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "@[union] record VALUE { integer: int64; real: real64; }")) << bob;
     EXPECT_TRUE(has(bob, "@[union] record QUAD { u: QUAD_u; quadPart: int64; }")) << bob;
     EXPECT_TRUE(has(bob, "record QUAD_u { lowPart: DWORD; highPart: int32; }")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleStore: value:VALUE -> int64;")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleStore: (value: VALUE) -> int64;")) << bob;
     // Constants: clang's values, untyped so they adapt where used as C's do; pointers as
     // addresses; function-like macros aren't constants.
     EXPECT_TRUE(has(bob, "@[constant] SAMPLE_COUNT := 42;")) << bob;
@@ -161,20 +161,20 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_FALSE(has(bob, "SAMPLE_MACRO")) << bob;
     // Functions: one class per DLL, labels without Hungarian prefixes.
     EXPECT_TRUE(has(bob, "class Sample {")) << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: wnd:[HWND?] point: point:[[pointer to: POINT]?] flags: flags:DWORD -> BOOL;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: (wnd: HWND?) point: ([pointer to: POINT]?) flags: (DWORD) -> BOOL;"))
         << bob;
     // Strings: const wchar_t* parameters take strings converted to UTF-16 at the call, const
     // char* ones UTF-8; byte and WORD pointers are data; rawStrings keeps the pointers.
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg SampleCreate: className:[string?] wndProc: "
-                         "wndProc:[[WNDPROC]?] param: param:uint64 -> HWND?;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg SampleCreate: (className: string?) wndProc: "
+                         "(WNDPROC?) param: (uint64) -> HWND?;"))
         << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg SampleLog: text:[string?] data: data:[[pointer to: uint8]?] "
-                         "words: words:[[pointer to: uint16]?] -> int32;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg SampleLog: (text: string?) data: ([pointer to: uint8]?) "
+                         "words: ([pointer to: uint16]?) -> int32;"))
         << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: instance:[HINSTANCE?] name: name:[[pointer to: WCHAR]?] -> HANDLE?;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: (instance: HINSTANCE?) name: ([pointer to: WCHAR]?) -> HANDLE?;"))
         << bob;
     EXPECT_TRUE(has(bob, "msg SampleCount -> DWORD;")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleColor: color:COLOR -> COLOR;")) << bob;
+    EXPECT_TRUE(has(bob, "msg SampleColor: (color: COLOR) -> COLOR;")) << bob;
     // What's left out, and why.
     std::string notes = joined(result.notes);
     EXPECT_TRUE(has(notes, "function 'SamplePrint' takes a variable number of arguments")) << notes;
@@ -233,7 +233,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     EXPECT_TRUE(has(result.moduleSource, "@[alias] type HMODULE := HINSTANCE;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[constant] SM_CXSCREEN := 0;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[union] record LARGE_INTEGER { u: LARGE_INTEGER_u; quadPart: LONGLONG; }")) << result.moduleSource;
-    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: name:[string?] value: value:[string?] -> BOOL;"))
+    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: (name: string?) value: (string?) -> BOOL;"))
         << result.moduleSource;
 
     // The module says what it links; bobc makes each import library from the .def beside it,
@@ -246,24 +246,24 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     std::string output;
     ASSERT_EQ(build("win32.bob", output), 0) << output << result.moduleSource;
     EXPECT_TRUE(llvm::sys::fs::exists(path("user32.lib")));
-    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    extends caller {\n        @[static] msg main: args:array -> int32 {\n"
-                        "            @[unsafe] {\n"
-                        "                width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
-                        "                process := Kernel32 GetCurrentProcessId;\n"
-                        "                ticks := Kernel32 GetTickCount64;\n"
-                        "                module := Kernel32 GetModuleHandleW: nil;\n"
-                        "                text := \"h\\u{E9}llo \\u{1F642}\";\n"
-                        "                stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
-                        "                buffer: array of: uint16 by: [0 to: 63];\n"
-                        "                units: pointer to: uint16 := (buffer address) asPointer;\n"
-                        "                n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
-                        "                back := string fromUtf16: units count: n;\n"
-                        "                same := stored <> 0 and n = text utf16Count and back = text;\n"
-                        "                frequency: LARGE_INTEGER;\n"
-                        "                counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
-                        "                same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
-                        "                return (width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same) ifTrue: { 0 } ifFalse: { 1 };\n"
-                        "            }\n        }\n    }\n}\n");
+    write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    msg main: (args: array) -> int32 {\n"
+                        "        unsafe {\n"
+                        "            width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
+                        "            process := Kernel32 GetCurrentProcessId;\n"
+                        "            ticks := Kernel32 GetTickCount64;\n"
+                        "            module := Kernel32 GetModuleHandleW: nil;\n"
+                        "            text := \"h\\u{E9}llo \\u{1F642}\";\n"
+                        "            stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
+                        "            buffer: array of: uint16 by: [0 to: 63];\n"
+                        "            units: pointer to: uint16 := (buffer address) asPointer;\n"
+                        "            n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
+                        "            back := string fromUtf16: units count: n;\n"
+                        "            same := stored <> 0 and n = text utf16Count and back = text;\n"
+                        "            frequency: LARGE_INTEGER;\n"
+                        "            counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
+                        "            same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
+                        "            return if width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same { 0 } else { 1 };\n"
+                        "        }\n    }\n}\n");
     ASSERT_EQ(build("caller.bob", output), 0) << output;
     std::string exe = path("caller.exe");
     llvm::StringRef runArgs[] = {exe};
@@ -358,7 +358,7 @@ TEST_F(Import, MetadataBindsComInterfaces)
     const std::string& text = result.moduleSource;
     EXPECT_TRUE(has(text, "type HGDIOBJ := opaque;")) << text;
     EXPECT_TRUE(has(text, "type HBRUSH := opaque inherits HGDIOBJ;")) << text;
-    EXPECT_TRUE(has(text, "msg CreateSolidBrush: color:COLORREF -> HBRUSH?;")) << text;
+    EXPECT_TRUE(has(text, "msg CreateSolidBrush: (color: COLORREF) -> HBRUSH?;")) << text;
     EXPECT_TRUE(has(text, "type ID2D1SolidColorBrush := opaque inherits ID2D1Brush;")) << text;
     EXPECT_TRUE(has(text, "type ID2D1Brush := opaque inherits ID2D1Resource;")) << text;
     EXPECT_TRUE(has(text, "type IUnknown := opaque;")) << text;
@@ -367,10 +367,10 @@ TEST_F(Import, MetadataBindsComInterfaces)
     // IUnknown is 00000000-0000-0000-C000-000000000046.
     EXPECT_TRUE(has(text, "@[static] msg iid -> GUID { return GUID data1: 0 data2: 0 data3: 0 data4: 192 data5: 1174405120; }")) << text;
     // A struct answer comes back through a pointer after `this`, as MSVC's member ABI has it.
-    EXPECT_TRUE(has(text, "getColor: [cFunction { ID2D1SolidColorBrush, [pointer to: D2D1_COLOR_F]? -> [pointer to: D2D1_COLOR_F]? }]?;")) << text;
-    EXPECT_TRUE(has(text, "@[unsafe] msg getColor -> D2D1_COLOR_F {")) << text;
+    EXPECT_TRUE(has(text, "getColor: cFunction { ID2D1SolidColorBrush, [pointer to: D2D1_COLOR_F]? -> [pointer to: D2D1_COLOR_F]? }?;")) << text;
+    EXPECT_TRUE(has(text, "unsafe msg getColor -> D2D1_COLOR_F {")) << text;
     // A const struct pointer is taken by value; the object C hands back is the answer.
-    EXPECT_TRUE(has(text, "@[unsafe] msg setColor: color:D2D1_COLOR_F {")) << text;
+    EXPECT_TRUE(has(text, "unsafe msg setColor: (color: D2D1_COLOR_F) {")) << text;
     EXPECT_TRUE(has(text, "@[constant] D2D1_FACTORY_TYPE_MULTI_THREADED := 1;")) << text;
     EXPECT_TRUE(has(text, "@[links: \"gdi32, kernel32, d2d1\"]")) << text;
     // C's HMODULE and HINSTANCE are one type and name each other: the second bound is an alias.

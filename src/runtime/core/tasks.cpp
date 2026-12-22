@@ -91,6 +91,11 @@ void taskMain(void* argument)
     else {
         task->run(task);
     }
+    // Let go of what the block captured before reporting done, so a `wait` that returns
+    // finds them released (docs/semantics.md "Scope exit").
+    void* environment = task->environment;
+    task->environment = nullptr;
+    bobRelease(environment);
     atomic::fetchAdd(&tasksFinishing, 1);
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);
@@ -682,6 +687,17 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     writeError(fieldName);
     writeError("' isn't shareable, and a copy would share it with the original\n");
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::shareableCopy));
+}
+
+// The generated `copy` of a class with a `destroy`, reached through a base class without one.
+[[noreturn]] void bobDestroyCopyTrap(const char* className, const char* destroyingClass)
+{
+    writeError("bob: '");
+    writeError(className);
+    writeError("' can't be copied: '");
+    writeError(destroyingClass);
+    writeError("' has a 'destroy', and two copies would both release what it holds\n");
+    bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::destroyCopy));
 }
 
 bool bobTaskIsDone(void* object)

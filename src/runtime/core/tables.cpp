@@ -183,10 +183,24 @@ void releasePointer(void* element)
     bobRelease(*static_cast<void**>(element));
 }
 
+// MurmurHash3's fmix64.
+uint64_t mixHash(uint64_t hash)
+{
+    hash ^= hash >> 33;
+    hash *= 0xFF51AFD7ED558CCDull;
+    hash ^= hash >> 33;
+    hash *= 0xC4CEB9FE1A85EC53ull;
+    hash ^= hash >> 33;
+    return hash;
+}
+
 bool elementsEqual(const BobElementType* type, const void* a, const void* b)
 {
     if (type->kind == 1) {
         return bobStringEquals(static_cast<const BobStr*>(a), static_cast<const BobStr*>(b));
+    }
+    if (type->kind == 2) {
+        return type->equals(a, b);
     }
     return sameBytes(a, b, type->size);
 }
@@ -198,6 +212,9 @@ uint64_t elementHash(const BobElementType* type, const void* element)
 {
     const uint8_t* bytes = static_cast<const uint8_t*>(element);
     uint64_t count = type->size;
+    if (type->kind == 2) {
+        return mixHash(type->hash(element));
+    }
     if (type->kind == 1) {
         const auto* s = static_cast<const BobStr*>(element);
         bytes = stringBytes(s);
@@ -222,12 +239,7 @@ uint64_t elementHash(const BobElementType* type, const void* element)
         hash = (hash ^ word) * multiplier;
         hash ^= hash >> 29;
     }
-    hash ^= hash >> 33;
-    hash *= 0xFF51AFD7ED558CCDull;
-    hash ^= hash >> 33;
-    hash *= 0xC4CEB9FE1A85EC53ull;
-    hash ^= hash >> 33;
-    return hash;
+    return mixHash(hash);
 }
 
 }

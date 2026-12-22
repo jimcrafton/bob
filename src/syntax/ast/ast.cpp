@@ -51,6 +51,8 @@ const char* messageKindName(MessageKind kind)
         return "binary";
     case MessageKind::keyword:
         return "keyword";
+    case MessageKind::setter:
+        return "setter";
     }
     return "unary";
 }
@@ -108,6 +110,8 @@ const char* nodeKindName(NodeKind kind)
         return "Return";
     case NodeKind::failStmt:
         return "Fail";
+    case NodeKind::deferStmt:
+        return "Defer";
     case NodeKind::errorSection:
         return "ErrorSection";
     case NodeKind::contractSection:
@@ -154,6 +158,12 @@ const char* nodeKindName(NodeKind kind)
         return "FieldAccess";
     case NodeKind::arrayLiteral:
         return "Array";
+    case NodeKind::tupleLiteral:
+        return "TupleLiteral";
+    case NodeKind::destructuring:
+        return "Destructuring";
+    case NodeKind::patternElement:
+        return "PatternElement";
     case NodeKind::blockLiteral:
         return "Block";
     case NodeKind::blockParam:
@@ -168,6 +178,10 @@ const char* nodeKindName(NodeKind kind)
         return "CaseEntry";
     case NodeKind::attributedExpr:
         return "AttributedExpr";
+    case NodeKind::ifExpr:
+        return "IfExpr";
+    case NodeKind::caseExpr:
+        return "CaseExpr";
     case NodeKind::typeName:
         return "Type";
     case NodeKind::optionalType:
@@ -294,6 +308,9 @@ std::vector<ChildRef> childrenOf(const Node* node)
     case NodeKind::failStmt:
         addOne(out, "value", static_cast<const FailStmt*>(node)->value);
         break;
+    case NodeKind::deferStmt:
+        addOne(out, "block", static_cast<const DeferStmt*>(node)->block);
+        break;
     case NodeKind::errorSection:
         addOne(out, "block", static_cast<const ErrorSection*>(node)->block);
         break;
@@ -321,6 +338,14 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::forStmt: {
         auto n = static_cast<const ForStmt*>(node);
+        addAll(out, "pattern", n->pattern);
+        if (n->lowered != nullptr) {
+            // The body's statements live in the lowered send's block.
+            addOne(out, "type", n->variableType);
+            addOne(out, "iterable", n->iterable);
+            addOne(out, "lowered", n->lowered);
+            break;
+        }
         addOne(out, "type", n->variableType);
         addOne(out, "iterable", n->iterable);
         addOne(out, "body", n->body);
@@ -342,6 +367,15 @@ std::vector<ChildRef> childrenOf(const Node* node)
     case NodeKind::arrayLiteral:
         addAll(out, "element", static_cast<const ArrayLiteral*>(node)->elements);
         break;
+    case NodeKind::tupleLiteral:
+        addAll(out, "element", static_cast<const TupleLiteral*>(node)->elements);
+        break;
+    case NodeKind::destructuring: {
+        auto n = static_cast<const Destructuring*>(node);
+        addAll(out, "pattern", n->elements);
+        addOne(out, "value", n->value);
+        break;
+    }
     case NodeKind::blockParam:
         addOne(out, "type", static_cast<const BlockParam*>(node)->type);
         break;
@@ -374,6 +408,16 @@ std::vector<ChildRef> childrenOf(const Node* node)
     }
     case NodeKind::attributedExpr:
         addOne(out, "expression", static_cast<const AttributedExpr*>(node)->expression);
+        break;
+    case NodeKind::ifExpr: {
+        auto n = static_cast<const IfExpr*>(node);
+        addOne(out, "condition", n->condition);
+        addOne(out, "then", n->thenValue);
+        addOne(out, "else", n->elseValue);
+        break;
+    }
+    case NodeKind::caseExpr:
+        addOne(out, "cases", static_cast<const CaseExpr*>(node)->cases);
         break;
     case NodeKind::optionalType:
         addOne(out, "inner", static_cast<const OptionalType*>(node)->inner);
@@ -494,6 +538,9 @@ std::vector<Property> propertiesOf(const Node* node)
         if (n->body == nullptr) {
             out.push_back({"required", "true"});
         }
+        if (n->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
         break;
     }
     case NodeKind::messageParam: {
@@ -555,6 +602,9 @@ std::vector<Property> propertiesOf(const Node* node)
         break;
     case NodeKind::keywordSend:
         out.push_back({"selector", static_cast<const KeywordSend*>(node)->selector});
+        if (static_cast<const KeywordSend*>(node)->failureHandler) {
+            out.push_back({"failureHandler", "true"});
+        }
         break;
     case NodeKind::typeName:
         out.push_back({"name", static_cast<const TypeName*>(node)->name});
@@ -569,18 +619,63 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::typeMessage:
         out.push_back({"selector", static_cast<const TypeMessage*>(node)->selector});
         break;
-    case NodeKind::blockType:
-        if (static_cast<const BlockType*>(node)->cFunction) {
+    case NodeKind::blockType: {
+        auto n = static_cast<const BlockType*>(node);
+        if (n->cFunction) {
             out.push_back({"cFunction", "true"});
         }
+        if (!n->labels.empty()) {
+            std::string labels;
+            for (size_t i = 0; i < n->labels.size(); ++i) {
+                labels += (i == 0 ? "" : ",") + n->labels[i];
+            }
+            out.push_back({"labels", labels});
+        }
         break;
+    }
     case NodeKind::forStmt:
-        out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
+        if (!static_cast<const ForStmt*>(node)->variable.empty()) {
+            out.push_back({"variable", static_cast<const ForStmt*>(node)->variable});
+        }
         break;
+    case NodeKind::tupleLiteral: {
+        std::string labels;
+        for (const std::string& label : static_cast<const TupleLiteral*>(node)->labels) {
+            labels += (labels.empty() ? "" : ",") + label;
+        }
+        out.push_back({"labels", labels});
+        break;
+    }
+    case NodeKind::patternElement: {
+        auto n = static_cast<const PatternElement*>(node);
+        if (!n->label.empty()) {
+            out.push_back({"label", n->label});
+        }
+        out.push_back({"name", n->name});
+        break;
+    }
     case NodeKind::contractSection:
         out.push_back({"part", static_cast<const ContractSection*>(node)->isPost ? "post" : "pre"});
         break;
+    case NodeKind::deferStmt:
+        out.push_back({"when", static_cast<const DeferStmt*>(node)->onFailure ? "ifFailed" : "always"});
+        break;
+    case NodeKind::statementGroup:
+        if (static_cast<const StatementGroup*>(node)->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
+        break;
+    case NodeKind::attributedExpr:
+        if (static_cast<const AttributedExpr*>(node)->unsafe) {
+            out.push_back({"unsafe", "true"});
+        }
+        if (static_cast<const AttributedExpr*>(node)->async) {
+            out.push_back({"async", "true"});
+        }
+        break;
     case NodeKind::ifStmt:
+    case NodeKind::ifExpr:
+    case NodeKind::caseExpr:
     case NodeKind::whileStmt:
     case NodeKind::loopStmt:
     case NodeKind::breakStmt:
@@ -592,15 +687,14 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::failStmt:
     case NodeKind::errorSection:
     case NodeKind::expressionStmt:
-    case NodeKind::statementGroup:
     case NodeKind::nilLiteral:
     case NodeKind::selfExpr:
     case NodeKind::superExpr:
     case NodeKind::arrayLiteral:
+    case NodeKind::destructuring:
     case NodeKind::interpolatedString:
     case NodeKind::blockLiteral:
     case NodeKind::caseEntry:
-    case NodeKind::attributedExpr:
     case NodeKind::optionalType:
     case NodeKind::tupleType:
     case NodeKind::error:

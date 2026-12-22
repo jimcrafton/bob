@@ -24,42 +24,40 @@ program fixedArrayPaths, 0.1.0
         }
     }
 
-    extends fixedArrayPaths {
-        @[static] msg sum: v:[array of: int32 by: [0 to: 3]] -> int32 { return (v at: 0) + (v at: 3); }
+    msg sum: (v: array of: int32 by: [0 to: 3]) -> int32 { return (v at: 0) + (v at: 3); }
 
-        @[static] msg main: args:array -> int32 {
-            failures := 0;
-            a: array of: P by: Slot;
-            (a at: Slot b).x := 5;
-            (a at: Slot b).inner.v := 7;
-            if (a at: Slot b).x <> 5 or (a at: Slot b).inner.v <> 7 or (a at: Slot a).x <> 0 {
-                failures := failures + 1;
-            }
-            h: Holder;
-            (h.items at: Slot c).x := 11;
-            if (h.items at: Slot c).x <> 11 {
-                failures := failures + 2;
-            }
-            m: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
-            (m at: 1) at: 2 put: 13;
-            i := 1;
-            (m at: i) at: 0 put: 2;
-            if ((m at: 1) at: 2) <> 13 or ((m at: 1) at: 0) <> 2 or ((m at: 0) at: 2) <> 0 {
-                failures := failures + 4;
-            }
-            box: Box;
-            if box fill <> 30 {
-                failures := failures + 8;
-            }
-            q: array of: int32 by: [0 to: 3];
-            q at: 0 put: 2;
-            q at: 3 put: 5;
-            r: array of: int32 by: [0 to: 3];
-            r := q;
-            if (self sum: r) <> 7 {
-                failures := failures + 16;
-            }
-            return failures;
+    msg main: (args: array) -> int32 {
+        failures := 0;
+        a: array of: P by: Slot;
+        (a at: Slot b).x := 5;
+        (a at: Slot b).inner.v := 7;
+        if (a at: Slot b).x <> 5 or (a at: Slot b).inner.v <> 7 or (a at: Slot a).x <> 0 {
+            failures := failures + 1;
         }
+        h: Holder;
+        (h.items at: Slot c).x := 11;
+        if (h.items at: Slot c).x <> 11 {
+            failures := failures + 2;
+        }
+        m: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
+        (m at: 1) at: 2 put: 13;
+        i := 1;
+        (m at: i) at: 0 put: 2;
+        if ((m at: 1) at: 2) <> 13 or ((m at: 1) at: 0) <> 2 or ((m at: 0) at: 2) <> 0 {
+            failures := failures + 4;
+        }
+        box: Box;
+        if box fill <> 30 {
+            failures := failures + 8;
+        }
+        q: array of: int32 by: [0 to: 3];
+        q at: 0 put: 2;
+        q at: 3 put: 5;
+        r: array of: int32 by: [0 to: 3];
+        r := q;
+        if (self sum: r) <> 7 {
+            failures := failures + 16;
+        }
+        return failures;
     }
 }

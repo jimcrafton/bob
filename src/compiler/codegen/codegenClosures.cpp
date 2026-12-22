@@ -27,8 +27,7 @@ bool Generator::isHeapBlock(const sema::BlockInfo* info) const
 
 bool Generator::capturedByValue(const sema::BlockInfo* info, const sema::LocalInfo* local) const
 {
-    // A started block (design §10.4) gets copies: its task never shares a variable.
-    return isHeapBlock(info) && (local->readOnly || model_.startedBlocks.count(info) != 0);
+    return isHeapBlock(info) && sema::captureHolding(model_, info, local) == sema::CaptureHolding::copy;
 }
 
 bool Generator::isBoxed(const sema::LocalInfo* local) const

@@ -21,7 +21,7 @@ void fail(int32_t* error, IoError code)
     *error = static_cast<int32_t>(code);
 }
 
-const BobElementType byteElement = {1, nullptr, nullptr, 0, 0};
+const BobElementType byteElement = {1, nullptr, nullptr, 0, 0, nullptr, nullptr};
 
 uint8_t* arrayData(void* array)
 {

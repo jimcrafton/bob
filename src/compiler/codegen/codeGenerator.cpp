@@ -443,6 +443,12 @@ void Generator::emitClass(const sema::ClassInfo* info)
     // destroy: release the object's reference fields
     function_ = destroyFunctions_.at(info);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
+    // Each class's own `destroy`, subclass first, while every field is still set.
+    for (const sema::ClassInfo* c = info; c != nullptr; c = c->superclass) {
+        if (c->destroyMessage != nullptr) {
+            builder_.CreateCall(functions_.at(c->destroyMessage), {function_->getArg(0)});
+        }
+    }
     if (info == model_.fileClass) {
         // The built-in File closes its handle when its last owner lets go (design §10.3).
         llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
@@ -583,6 +589,7 @@ void Generator::allocateStackObjects(const sema::MessageInfo* message, const sem
         slot.object->setAlignment(llvm::Align(16));
         slot.built = entryAlloca(builder_.getInt1Ty(), object.local->name + ".built");
         slot.classInfo = object.classInfo;
+        slot.local = object.local;
         builder_.CreateStore(builder_.getFalse(), slot.built);
         stackSlots_[id] = slot;
     }
@@ -644,6 +651,44 @@ void Generator::destroyStackObjects()
 
 // The generated `copy`: a new object of the same class with the same field
 // values (references shared, so each one is retained), then `init`.
+// A field's getter or setter as a function, for a protocol's witness table:
+// parameters arrive borrowed, a result leaves owned.
+void Generator::emitFieldAccessor(const sema::MessageInfo* message)
+{
+    const sema::FieldInfo* field = message->accessorField;
+    function_ = functions_.at(message);
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
+    llvm::Value* address = fieldAddress(function_->getArg(0), field);
+    if (message->params.empty()) {
+        llvm::Value* value = nullptr;
+        if (field->ownership != sema::Ownership::strong) {
+            value = loadHeld(address, field->type, field->ownership, field->name);
+        }
+        else if (field->isAtomic) {
+            value = atomicLoad(address, field->type);
+        }
+        else {
+            value = builder_.CreateLoad(llvmType(field->type), address);
+            if (sema::needsCleanup(field->type)) {
+                retainValue(value, field->type);
+            }
+        }
+        builder_.CreateRet(value);
+        return;
+    }
+    llvm::Value* value = function_->getArg(1);
+    if (sema::needsCleanup(field->type)) {
+        retainValue(value, field->type);
+    }
+    if (field->isAtomic) {
+        atomicStore(value, address);
+    }
+    else {
+        storeHeld(address, value, field->type, field->ownership);
+    }
+    builder_.CreateRetVoid();
+}
+
 void Generator::emitCopy(const sema::MessageInfo* message)
 {
     const sema::ClassInfo* info = message->owner;
@@ -655,6 +700,13 @@ void Generator::emitCopy(const sema::MessageInfo* message)
         llvm::Type* ptr = builder_.getPtrTy();
         builder_.CreateCall(runtimeFunction("bobShareableCopyTrap", builder_.getVoidTy(), {ptr, ptr}),
                             {builder_.CreateGlobalString(info->name, "copy.class"), builder_.CreateGlobalString(message->copyShares->name, "copy.field")});
+        builder_.CreateUnreachable();
+        return;
+    }
+    if (message->copyDestroys != nullptr) {
+        llvm::Type* ptr = builder_.getPtrTy();
+        builder_.CreateCall(runtimeFunction("bobDestroyCopyTrap", builder_.getVoidTy(), {ptr, ptr}),
+                            {builder_.CreateGlobalString(info->name, "copy.class"), builder_.CreateGlobalString(message->copyDestroys->name, "copy.destroys")});
         builder_.CreateUnreachable();
         return;
     }
@@ -713,7 +765,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 
 bool Generator::producesOwned(const Node* node) const
 {
-    if (!sema::needsCleanup(model_.typeOf(node))) {
+    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0) {
         return false;
     }
     // Embedded compile-time values are immortal constants or built fresh (+1).
@@ -731,7 +783,8 @@ bool Generator::producesOwned(const Node* node) const
         const sema::LocalInfo* self = model_.localOf(node);
         return self != nullptr && self->captured;
     }
-    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString) {
+    if (node->kind == NodeKind::fieldAccess || node->kind == NodeKind::blockLiteral || node->kind == NodeKind::interpolatedString ||
+        node->kind == NodeKind::ifExpr || node->kind == NodeKind::caseExpr) {
         return true;
     }
     if (node->kind == NodeKind::attributedExpr) {
@@ -818,11 +871,104 @@ void Generator::releaseLocals()
     destroyStackObjects();
 }
 
-// Every exit from a function: release pending temporaries (they stay listed for
-// other paths) and owned locals, then return.
+void Generator::openScope(const void* key)
+{
+    scopes_.push_back({key, {}});
+}
+
+void Generator::closeScope()
+{
+    if (!blockTerminated()) {
+        cleanScope(scopes_.size() - 1, nullptr);
+    }
+    scopes_.pop_back();
+}
+
+void Generator::pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget)
+{
+    loops_.push_back({breakTarget, continueTarget, scopes_.size()});
+}
+
+// A scope's variables are zero again once it's cleaned, so a later exit (or the
+// function's own release of its variables) finds nothing left to release.
+void Generator::cleanScope(size_t index, const FailingExit* failing)
+{
+    const void* key = scopes_[index].key;
+    std::vector<const DeferStmt*> defers = scopes_[index].defers;
+    for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
+        emitDefer(*it, failing);
+    }
+    if (key == nullptr) {
+        return;
+    }
+    for (auto it = functionLocals_.rbegin(); it != functionLocals_.rend(); ++it) {
+        const sema::LocalInfo* local = *it;
+        if (local->scope != key) {
+            continue;
+        }
+        for (auto& [id, slot] : stackSlots_) {
+            if (slot.local != local) {
+                continue;
+            }
+            llvm::BasicBlock* drop = llvm::BasicBlock::Create(context_, "scope.destroy", function_);
+            llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "scope.destroyed", function_);
+            builder_.CreateCondBr(builder_.CreateLoad(builder_.getInt1Ty(), slot.built), drop, done);
+            builder_.SetInsertPoint(drop);
+            builder_.CreateCall(destroyFunctions_.at(slot.classInfo), {slot.object});
+            builder_.CreateStore(builder_.getFalse(), slot.built);
+            builder_.CreateBr(done);
+            builder_.SetInsertPoint(done);
+        }
+        auto slot = slots_.find(local);
+        if (slot == slots_.end() || local->isParameter || frameLocals_.count(local) != 0) {
+            continue;
+        }
+        // A boxed variable: the frame lets go of its box (closures keep their own reference);
+        // a scope that can run again gets a fresh one.
+        if (isBoxed(local)) {
+            if (!sema::needsCleanup(local->type)) {
+                continue;
+            }
+            if (index == 0) {
+                builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot->second)});
+                builder_.CreateStore(llvm::ConstantPointerNull::get(builder_.getPtrTy()), slot->second);
+            }
+            else {
+                allocateBox(local);
+            }
+            continue;
+        }
+        // A block on the stack reads it in place, possibly later: it lives until the function returns.
+        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || !sema::needsCleanup(local->type)) {
+            continue;
+        }
+        llvm::Type* type = llvmType(local->type);
+        dropHeld(builder_.CreateLoad(type, slot->second), local->type, local->ownership);
+        builder_.CreateStore(llvm::Constant::getNullValue(type), slot->second);
+    }
+}
+
+void Generator::leaveScopes(size_t depth, const FailingExit* failing)
+{
+    size_t group = groups_.size();
+    for (size_t i = scopes_.size(); i-- > depth;) {
+        cleanScope(i, failing);
+        while (group > 0 && groups_[group - 1].scopes >= i) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+    if (depth == 0) {
+        while (group > 0) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+}
+
+// Every exit from a function: leave its open scopes, release pending temporaries
+// (they stay listed for other paths) and owned locals, then return.
 void Generator::emitReturn(llvm::Value* value, bool runPost)
 {
-    waitForGroups(0, true);
+    leaveScopes(0, failingExit_);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
         releaseValue(it->value, it->type);
     }
@@ -860,6 +1006,10 @@ void Generator::beginFunction(llvm::Function* function, const sema::MessageInfo*
     environment_ = nullptr;
     slots_.clear();
     loops_.clear();
+    inlinedExits_.clear();
+    scopes_.clear();
+    failingExit_ = nullptr;
+    functionLocals_.assign(locals.begin(), locals.end());
     groups_.clear();
     temporaries_.clear();
     contractFrames_.clear();
@@ -951,6 +1101,18 @@ llvm::StructType* Generator::structType(const sema::RecordInfo* record)
     auto it = structs_.find(record);
     if (it != structs_.end()) {
         return it->second;
+    }
+    if (record->isTuple) {
+        std::vector<llvm::Type*> elements;
+        std::vector<unsigned> slots;
+        for (const sema::FieldInfo& field : record->fields) {
+            slots.push_back(static_cast<unsigned>(elements.size()));
+            elements.push_back(llvmType(field.type));
+        }
+        llvm::StructType* tuple = llvm::StructType::get(context_, elements);
+        structs_[record] = tuple;
+        recordSlots_[record] = std::move(slots);
+        return tuple;
     }
     llvm::StructType* type = llvm::StructType::create(context_, "record." + record->name);
     structs_[record] = type;
@@ -1142,11 +1304,18 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitCopy(message);
         return;
     }
+    if (message->accessorField != nullptr) {
+        emitFieldAccessor(message);
+        return;
+    }
     if (message->externImport) {
         emitExternImport(message);
         return;
     }
     beginFunction(functions_.at(message), message, message->locals);
+    if (model_.borrowedMessages.count(message) != 0) {
+        borrowedFunctions_.insert(function_);
+    }
     unsigned offset = 0;
     if (message->isInstance) {
         builder_.CreateStore(function_->getArg(0), slots_.at(message->self));
@@ -1253,9 +1422,11 @@ void Generator::ensureLiveBlock()
 
 void Generator::emitStatements(const std::vector<Node*>& statements)
 {
+    openScope(&statements);
     for (const Node* statement : statements) {
         emitStatement(statement);
     }
+    closeScope();
 }
 
 void Generator::emitGroup(const Node* group)
@@ -1378,12 +1549,32 @@ void Generator::emitStatement(const Node* statement)
     }
     case NodeKind::returnStmt: {
         auto ret = static_cast<const ReturnStmt*>(statement);
+        if (!inlinedExits_.empty()) {
+            const Type* result = inlinedExits_.back().result;
+            llvm::Value* owned = nullptr;
+            if (!ret->values.empty() && inlinedExits_.back().slot != nullptr) {
+                owned = emitOwnedAs(ret->values[0], result);
+            }
+            else if (!ret->values.empty()) {
+                // A value the send doesn't use (`Clock nanosecondsToRun:`) is still worked out.
+                emitAs(ret->values[0], model_.typeOf(ret->values[0]));
+            }
+            emitInlinedLeave(owned);
+            break;
+        }
+        if (forDoBlock_ != nullptr) {
+            emitLeave(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], forDoBlock_->result->type));
+            break;
+        }
         const Type* resultType = block_ != nullptr ? block_->type->result : message_->returnType;
         emitReturn(ret->values.empty() ? nullptr : emitOwnedAs(ret->values[0], resultType));
         break;
     }
     case NodeKind::failStmt:
         emitFail(static_cast<const FailStmt*>(statement));
+        break;
+    case NodeKind::deferStmt:
+        scopes_.back().defers.push_back(static_cast<const DeferStmt*>(statement));
         break;
     case NodeKind::ifStmt:
         emitIf(static_cast<const IfStmt*>(statement));
@@ -1399,7 +1590,7 @@ void Generator::emitStatement(const Node* statement)
         flushTemporaries(mark);
         builder_.CreateCondBr(test, body, exit);
         builder_.SetInsertPoint(body);
-        loops_.push_back({exit, condition});
+        pushLoop(exit, condition);
         emitGroup(loop->body);
         loops_.pop_back();
         if (!blockTerminated()) {
@@ -1414,7 +1605,7 @@ void Generator::emitStatement(const Node* statement)
         llvm::BasicBlock* exit = llvm::BasicBlock::Create(context_, "loop.end", function_);
         builder_.CreateBr(body);
         builder_.SetInsertPoint(body);
-        loops_.push_back({exit, body});
+        pushLoop(exit, body);
         emitGroup(loop->body);
         loops_.pop_back();
         if (!blockTerminated()) {
@@ -1424,14 +1615,19 @@ void Generator::emitStatement(const Node* statement)
         break;
     }
     case NodeKind::forStmt:
+        openScope(statement);
         emitFor(static_cast<const ForStmt*>(statement));
+        closeScope();
+        break;
+    case NodeKind::destructuring:
+        emitDestructuring(static_cast<const Destructuring*>(statement));
         break;
     case NodeKind::breakStmt:
-        waitForGroups(loops_.size(), false);
+        leaveScopes(loops_.back().scopes, nullptr);
         builder_.CreateBr(loops_.back().breakTarget);
         break;
     case NodeKind::continueStmt:
-        waitForGroups(loops_.size(), false);
+        leaveScopes(loops_.back().scopes, nullptr);
         builder_.CreateBr(loops_.back().continueTarget);
         break;
     case NodeKind::caseStmt:
@@ -1481,9 +1677,14 @@ void Generator::emitIf(const IfStmt* statement)
 
 void Generator::emitFor(const ForStmt* statement)
 {
+    if (auto forDo = model_.forDoLoops.find(statement->id); forDo != model_.forDoLoops.end()) {
+        emitForDo(forDo->second);
+        return;
+    }
     const sema::LocalInfo* local = model_.localOf(statement);
     const auto& statements = static_cast<const StatementGroup*>(statement->body)->statements;
     if (const sema::SendInfo* each = model_.sendOf(statement); each != nullptr && each->kind == SendKind::collectionRange) {
+        loopPattern_ = statement->pattern.empty() ? nullptr : statement;
         emitCollectionLoop(statement->iterable, each->operandType, {local}, statements, "for");
         return;
     }
@@ -1508,6 +1709,80 @@ void Generator::emitFor(const ForStmt* statement)
     emitCountingLoop(model_.localOf(statement), interval->receiver, interval->arguments[0], body->statements);
 }
 
+// `for x in obj` through obj's `do:` (D19): send `do:` with the body's block, then act on
+// how the loop stopped. The state is 0 while running; the body sets 1 on `break` and 2
+// on `return`; 3 marks the loop ended, so a `do:` that runs the block later traps.
+void Generator::emitForDo(const sema::ForDoInfo* forDo)
+{
+    storeLocal(forDo->subject, emitOwnedAs(forDo->loop->iterable, forDo->subject->type));
+    store(forDo->state, builder_.getInt32(0));
+    size_t mark = temporaries_.size();
+    emitAs(forDo->send, model_.typeOf(forDo->send));
+    flushTemporaries(mark);
+    if (blockTerminated()) {
+        return;
+    }
+    llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
+    store(forDo->state, builder_.getInt32(3));
+    if (!forDo->returns) {
+        return;
+    }
+    llvm::BasicBlock* leave = llvm::BasicBlock::Create(context_, "for.return", function_);
+    llvm::BasicBlock* after = llvm::BasicBlock::Create(context_, "for.after", function_);
+    builder_.CreateCondBr(builder_.CreateICmpEQ(state, builder_.getInt32(2)), leave, after);
+    builder_.SetInsertPoint(leave);
+    llvm::Value* owned = nullptr;
+    const Type* result = forDo->result->type;
+    if (sema::isValueType(result) && result->kind != TypeKind::voidType) {
+        // Moved out of the variable, so leaving its scope doesn't release it.
+        llvm::Value* address = addressOf(forDo->result);
+        owned = builder_.CreateLoad(llvmType(result), address, "for.result");
+        builder_.CreateStore(llvm::Constant::getNullValue(llvmType(result)), address);
+    }
+    if (!inlinedExits_.empty()) {
+        emitInlinedLeave(owned);
+    }
+    else {
+        emitLeave(owned);
+    }
+    builder_.SetInsertPoint(after);
+}
+
+void Generator::emitLeave(llvm::Value* owned)
+{
+    if (forDoBlock_ == nullptr) {
+        emitReturn(owned);
+        return;
+    }
+    if (owned != nullptr) {
+        builder_.CreateStore(owned, addressOf(forDoBlock_->result));
+    }
+    store(forDoBlock_->state, builder_.getInt32(2));
+    emitReturn(builder_.getFalse());
+}
+
+// The block of a for-do loop: trap if `do:` runs it after the loop stopped; `continue`
+// and the end answer true, `break` answers false.
+void Generator::emitForDoBody(const sema::BlockInfo* info)
+{
+    const sema::ForDoInfo* forDo = forDoBlock_;
+    llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
+    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop);
+    llvm::BasicBlock* broke = llvm::BasicBlock::Create(context_, "for.break", function_);
+    llvm::BasicBlock* next = llvm::BasicBlock::Create(context_, "for.next", function_);
+    pushLoop(broke, next);
+    emitStatements(info->node->statements);
+    loops_.pop_back();
+    if (!blockTerminated()) {
+        builder_.CreateBr(next);
+    }
+    builder_.SetInsertPoint(next);
+    emitReturn(builder_.getTrue());
+    builder_.SetInsertPoint(broke);
+    store(forDo->state, builder_.getInt32(1));
+    emitReturn(builder_.getFalse());
+}
+
 // Visits low..high inclusive (`for i in a to: b`, `a to: b do: { [i] }`). The
 // exit test happens before the increment, so `high` may be the type's maximum.
 void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& statements)
@@ -1525,8 +1800,8 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     builder_.CreateCondBr(nonEmpty, body, exit);
 
     builder_.SetInsertPoint(body);
-    loops_.push_back({exit, step});
-    emitStatements(statements);
+    pushLoop(exit, step);
+    emitLoopBody(statements);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(step);
@@ -1545,12 +1820,14 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
 void Generator::emitCase(const CaseStmt* statement)
 {
     const Type* type = model_.typeOf(statement->subject);
-    llvm::Value* subject = emitAs(statement->subject, type);
-    bool isSigned = type->isSigned;
+    // Entries that name types, over an error that can only have one.
+    bool singleError = model_.singleErrorCases.count(statement->id) != 0;
+    llvm::Value* subject = singleError ? builder_.getInt8(0) : emitAs(statement->subject, type);
+    bool isSigned = !singleError && type->isSigned;
     // A payload enum is matched on its tag; the payload is read from a copy when an entry binds it.
     llvm::StructType* payloadLayout = nullptr;
     llvm::Value* payloadSlot = nullptr;
-    if (sema::isPayloadEnum(sema::canonical(type))) {
+    if (!singleError && sema::isPayloadEnum(sema::canonical(type))) {
         payloadLayout = llvm::cast<llvm::StructType>(subject->getType());
         payloadSlot = spill(subject, "case.subject");
         subject = builder_.CreateExtractValue(subject, {0});
@@ -1593,19 +1870,17 @@ void Generator::emitCase(const CaseStmt* statement)
             storeLocal(bound, payload);
         }
         size_t mark = temporaries_.size();
-        emitStatements(body->statements);
+        emitCaseBody(statement, body->statements);
         flushTemporaries(mark);
-        if (bound != nullptr && !bound->captured && !isStackOnly(bound) && sema::needsCleanup(bound->type) && !blockTerminated()) {
-            llvm::Value* slot = addressOf(bound);
-            releaseValue(builder_.CreateLoad(llvmType(bound->type), slot), bound->type);
-            builder_.CreateStore(llvm::Constant::getNullValue(llvmType(bound->type)), slot);
-        }
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
         builder_.SetInsertPoint(next);
     }
-    if (statement->elseBody != nullptr) {
+    if (statement->elseBody != nullptr && caseValue_ != nullptr && caseValue_->statement == statement) {
+        emitCaseValue(statement->elseBody);
+    }
+    else if (statement->elseBody != nullptr) {
         emitGroup(statement->elseBody);
     }
     else if (model_.exhaustiveCases.count(statement->id) != 0) {
@@ -1701,6 +1976,9 @@ llvm::Value* Generator::insertBits(llvm::Value* unit, const sema::FieldInfo* fie
 
 llvm::Value* Generator::emitAddress(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.address != nullptr) {
+        return held->second.address;
+    }
     if (expression->kind == NodeKind::identifier) {
         auto field = model_.selfFieldRefs.find(expression->id);
         if (field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
@@ -1800,6 +2078,9 @@ llvm::Value* Generator::constantValue(const Node* use, const sema::ConstantInfo*
 
 llvm::Value* Generator::emit(const Node* expression)
 {
+    if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.value != nullptr) {
+        return held->second.value;
+    }
     switch (expression->kind) {
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
@@ -1809,7 +2090,8 @@ llvm::Value* Generator::emit(const Node* expression)
         return emitLiteral(expression);
     case NodeKind::interpolatedString:
         return emitInterpolatedString(static_cast<const InterpolatedString*>(expression));
-    case NodeKind::arrayLiteral: {
+    case NodeKind::arrayLiteral:
+    case NodeKind::tupleLiteral: {
         const sema::SendInfo* send = model_.sendOf(expression);
         return send != nullptr ? emitSend(expression, *send) : nullptr;
     }
@@ -1856,6 +2138,10 @@ llvm::Value* Generator::emit(const Node* expression)
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     case NodeKind::blockLiteral:
         return emitBlockLiteral(static_cast<const BlockLiteral*>(expression));
+    case NodeKind::ifExpr:
+        return emitIfExpression(static_cast<const IfExpr*>(expression));
+    case NodeKind::caseExpr:
+        return emitCaseExpression(static_cast<const CaseExpr*>(expression));
     case NodeKind::fieldAccess: {
         auto access = static_cast<const FieldAccess*>(expression);
         if (auto constant = model_.constantRefs.find(access->id); constant != model_.constantRefs.end()) {
@@ -1888,6 +2174,13 @@ llvm::Value* Generator::emit(const Node* expression)
             return builder_.CreateLoad(llvmType(model_.fieldOf(access)->type), spill, access->field);
         }
         const sema::FieldInfo* field = model_.fieldOf(access);
+        if (record->isTuple) {
+            // An element of a tuple value (a result, say): the tuple lives to the statement's end, the element is retained.
+            llvm::Value* tuple = emitAs(access->receiver, model_.typeOf(access->receiver));
+            llvm::Value* element = builder_.CreateExtractValue(tuple, {recordSlot(record, field->index)}, access->field);
+            retainValue(element, field->type);
+            return element;
+        }
         llvm::Value* member = builder_.CreateExtractValue(emit(access->receiver), {recordSlot(record, field->index)}, access->field);
         return field->bitWidth != 0 ? extractBits(member, field) : member;
     }
@@ -1903,15 +2196,75 @@ llvm::Value* Generator::emit(const Node* expression)
         if (send == nullptr) {
             return nullptr;
         }
-        const sema::Failure* failure = model_.failureOf(expression);
-        if (failure != nullptr && send->target != nullptr && send->target->slotFailureType != nullptr) {
-            return emitFailingSend(expression, *send, *failure);
-        }
-        return emitSend(expression, *send);
+        return send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
     }
     default:
         return nullptr;
     }
+}
+
+llvm::Value* Generator::emitSendOrFail(const Node* node, const sema::SendInfo& send)
+{
+    const sema::Failure* failure = model_.failureOf(node);
+    if (failure != nullptr && send.target != nullptr && send.target->slotFailureType != nullptr) {
+        return emitFailingSend(node, send, *failure);
+    }
+    return emitSend(node, send);
+}
+
+llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo& send)
+{
+    const Node* receiver = sema::sendReceiver(node);
+    HeldReceiver held;
+    held.type = model_.typeOf(receiver);
+    switch (send.kind) {
+    case SendKind::containerAdd:
+    case SendKind::containerAtPut:
+    case SendKind::containerRemove:
+    case SendKind::bitSetMutate:
+        held.address = emitAddress(receiver);
+        break;
+    default:
+        if (held.type->kind == TypeKind::meta) {
+            held.value = classGlobals_.at(held.type->instance->classInfo);
+            held.type = send.answers;
+            break;
+        }
+        if (send.kind == SendKind::superCall) {
+            held.value = selfValue();
+            held.type = send.answers;
+            break;
+        }
+        held.value = emit(receiver);
+        // An inlined loop's body may assign the variable, so the loop's receiver is kept too.
+        bool loops = send.kind == SendKind::inlineDo || send.kind == SendKind::inlineEnumDo;
+        if (producesOwned(receiver)) {
+            addTemporary(held.value, held.type);
+        }
+        else if (loops && sema::needsCleanup(held.type)) {
+            retainValue(held.value, held.type);
+            addTemporary(held.value, held.type);
+        }
+        break;
+    }
+    heldReceivers_[receiver] = held;
+    llvm::Value* value = emitSendOrFail(node, send);
+    // A send that can fail has answered already, on the path where it succeeded.
+    if (!heldReceivers_.at(receiver).answered) {
+        ensureLiveBlock();
+        value = answerReceiver(node);
+    }
+    heldReceivers_.erase(receiver);
+    return value;
+}
+
+llvm::Value* Generator::answerReceiver(const Node* node)
+{
+    HeldReceiver& held = heldReceivers_.at(sema::sendReceiver(node));
+    held.answered = true;
+    llvm::Value* value = held.address != nullptr ? builder_.CreateLoad(llvmType(held.type), held.address, "answer") : held.value;
+    retainValue(value, held.type);
+    return value;
 }
 
 llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
@@ -1939,7 +2292,11 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         if (mode != OverflowMode::wrap && sema::cannotOverflow(node, model_)) {
             mode = OverflowMode::wrap;
         }
-        return arithmetic(send.op[0], emitAs(lhs, type), emitAs(rhs, type), type, mode);
+        // Operands are emitted in separate statements: C++ leaves the order of call arguments
+        // unspecified (MSVC goes right to left), and bob evaluates left to right.
+        llvm::Value* left = emitAs(lhs, type);
+        llvm::Value* right = emitAs(rhs, type);
+        return arithmetic(send.op[0], left, right, type, mode);
     }
     case SendKind::bitwise: {
         auto binary = static_cast<const BinarySend*>(node);
@@ -1949,7 +2306,13 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::comparison: {
         auto binary = static_cast<const BinarySend*>(node);
-        return compare(send.op, emitAs(binary->receiver, type), emitAs(binary->argument, type), type);
+        llvm::Value* left = emitAs(binary->receiver, type);
+        llvm::Value* right = emitAs(binary->argument, type);
+        if (sema::isPayloadEnum(type) || sema::isTuple(type)) {
+            llvm::Value* equal = valuesEqual(left, right, type);
+            return send.op == "=" ? equal : builder_.CreateNot(equal);
+        }
+        return compare(send.op, left, right, type);
     }
     case SendKind::logicalAnd:
     case SendKind::logicalOr: {
@@ -2018,7 +2381,9 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
     }
     case SendKind::shift: {
         auto binary = static_cast<const BinarySend*>(node);
-        return shift(send.op == "shl", emitAs(binary->receiver, type), emit(binary->argument), type, model_.typeOf(binary->argument),
+        llvm::Value* value = emitAs(binary->receiver, type);
+        llvm::Value* amount = emit(binary->argument);
+        return shift(send.op == "shl", value, amount, type, model_.typeOf(binary->argument),
                      send.overflow);
     }
     case SendKind::staticCall: {
@@ -2071,18 +2436,30 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         }
         return value;
     }
+    case SendKind::blockContext: {
+        const sema::BlockContextInfo& context = model_.blockContexts.at(node->id);
+        for (size_t i = 0; i < context.locals.size(); ++i) {
+            const sema::LocalInfo* local = context.locals[i];
+            llvm::Value* value = emitOwnedAs(context.initializers[i], local->type);
+            // As for a declaration: each pass of a loop makes the block a new context.
+            if (isBoxed(local) && !loops_.empty()) {
+                allocateBox(local);
+            }
+            storeLocal(local, value);
+        }
+        return emit(static_cast<const KeywordSend*>(node)->receiver);
+    }
     case SendKind::blockInvoke: {
         if (auto unary = nodeCast<UnarySend>(node)) {
             return emitInvoke(unary->receiver, {}, send.operandType);
         }
         auto keyword = static_cast<const KeywordSend*>(node);
-        return emitInvoke(keyword->receiver, keyword->arguments, send.operandType);
+        return emitInvoke(keyword->receiver, send.arguments, send.operandType);
     }
-    case SendKind::inlineIf:
-        return emitInlinedIf(static_cast<const KeywordSend*>(node), send);
     case SendKind::inlineToDo: {
         auto keyword = static_cast<const KeywordSend*>(node);
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
+        inlinedLoopBodies_.insert(&literal->statements);
         emitCountingLoop(model_.blockOf(literal)->params[0], keyword->receiver, keyword->arguments[0], literal->statements);
         return nullptr;
     }
@@ -2219,6 +2596,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitOptionalCompare(static_cast<const BinarySend*>(node), send);
     case SendKind::inlineIfNil:
         return emitInlinedIfNil(static_cast<const KeywordSend*>(node), send);
+    case SendKind::optionalOr:
+        return emitOptionalOr(static_cast<const KeywordSend*>(node), send);
     case SendKind::cFunctionInvoke:
         return emitCFunctionInvoke(node, send);
     case SendKind::portFromInteger:
@@ -2268,6 +2647,14 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     llvm::Value* savedEnvironment = environment_;
     auto savedSlots = std::move(slots_);
     auto savedLoops = std::move(loops_);
+    auto savedExits = std::move(inlinedExits_);
+    inlinedExits_.clear();
+    auto savedScopes = std::move(scopes_);
+    scopes_.clear();
+    auto savedFunctionLocals = std::move(functionLocals_);
+    functionLocals_.assign(info->locals.begin(), info->locals.end());
+    const FailingExit* savedFailingExit = failingExit_;
+    failingExit_ = nullptr;
     auto savedGroups = std::move(groups_);
     groups_.clear();
     auto savedTemporaries = std::move(temporaries_);
@@ -2284,6 +2671,9 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
 
     const Type* blockType = info->type;
     function_ = llvm::Function::Create(blockFunctionType(blockType), llvm::GlobalValue::InternalLinkage, info->symbolName, module_.get());
+    if (model_.borrowedBlocks.count(info) != 0) {
+        borrowedFunctions_.insert(function_);
+    }
     block_ = info;
     environment_ = function_->getArg(0);
     environment_->setName("env");
@@ -2297,7 +2687,17 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     }
     allocateStackObjects(message_, info);
 
-    llvm::Value* result = emitInlinedBody(info->node, blockType->result);
+    const sema::ForDoInfo* savedForDo = forDoBlock_;
+    auto forDo = model_.forDoBlocks.find(info);
+    forDoBlock_ = forDo != model_.forDoBlocks.end() ? forDo->second : nullptr;
+    llvm::Value* result = nullptr;
+    if (forDoBlock_ != nullptr) {
+        emitForDoBody(info);
+    }
+    else {
+        emitStatements(info->node->statements);
+    }
+    forDoBlock_ = savedForDo;
     if (!blockTerminated()) {
         if (blockType->result->kind == TypeKind::voidType) {
             emitReturn(nullptr);
@@ -2317,6 +2717,10 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_ = savedEnvironment;
     slots_ = std::move(savedSlots);
     loops_ = std::move(savedLoops);
+    inlinedExits_ = std::move(savedExits);
+    scopes_ = std::move(savedScopes);
+    functionLocals_ = std::move(savedFunctionLocals);
+    failingExit_ = savedFailingExit;
     groups_ = std::move(savedGroups);
     temporaries_ = std::move(savedTemporaries);
     stackSlots_ = std::move(savedStack);
@@ -2338,14 +2742,78 @@ llvm::Value* Generator::emitInlinedBody(const BlockLiteral* literal, const Type*
         emitStatements(statements);
         return nullptr;
     }
+    openScope(&statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         emitStatement(statements[i]);
     }
     ensureLiveBlock();
-    if (sema::needsCleanup(resultType)) {
-        return emitOwnedAs(last->expression, resultType);
+    // The value is computed (owned) before the scope's variables go.
+    llvm::Value* value = sema::needsCleanup(resultType) ? emitOwnedAs(last->expression, resultType) : emitAs(last->expression, resultType);
+    closeScope();
+    return value;
+}
+
+llvm::Value* Generator::emitInlinedBlock(const BlockLiteral* literal, const Type* resultType)
+{
+    return emitInlinedStatements(literal->statements, resultType);
+}
+
+llvm::Value* Generator::emitInlinedStatements(const std::vector<Node*>& statements, const Type* resultType)
+{
+    bool hasValue = resultType != nullptr && sema::canonical(resultType)->kind != TypeKind::voidType;
+    InlinedExit target;
+    target.exit = llvm::BasicBlock::Create(context_, "block.end", function_);
+    target.slot = hasValue ? entryAlloca(llvmType(resultType), "block.value") : nullptr;
+    target.result = resultType;
+    target.scopes = scopes_.size();
+    target.groups = groups_.size();
+    target.temporaries = temporaries_.size();
+    inlinedExits_.push_back(target);
+    emitStatements(statements);
+    inlinedExits_.pop_back();
+    if (!blockTerminated()) {
+        if (hasValue) {
+            // Every path returns (the analyzer checked), so this end can't be reached.
+            builder_.CreateUnreachable();
+        }
+        else {
+            builder_.CreateBr(target.exit);
+        }
     }
-    return emitAs(last->expression, resultType);
+    builder_.SetInsertPoint(target.exit);
+    return hasValue ? builder_.CreateLoad(llvmType(resultType), target.slot, "block.result") : nullptr;
+}
+
+void Generator::emitInlinedLeave(llvm::Value* owned)
+{
+    const InlinedExit& target = inlinedExits_.back();
+    if (owned != nullptr && target.slot != nullptr) {
+        builder_.CreateStore(owned, target.slot);
+    }
+    // Only what the block opened is left; the groups and temporaries around it stay for its end.
+    size_t group = groups_.size();
+    for (size_t i = scopes_.size(); i-- > target.scopes;) {
+        cleanScope(i, nullptr);
+        while (group > target.groups && groups_[group - 1].scopes >= i) {
+            leaveGroup(groups_[--group]);
+        }
+    }
+    while (group > target.groups) {
+        leaveGroup(groups_[--group]);
+    }
+    for (size_t i = temporaries_.size(); i-- > target.temporaries;) {
+        releaseValue(temporaries_[i].value, temporaries_[i].type);
+    }
+    builder_.CreateBr(target.exit);
+}
+
+void Generator::emitLoopBody(const std::vector<Node*>& body)
+{
+    if (inlinedLoopBodies_.erase(&body) == 0) {
+        emitStatements(body);
+        return;
+    }
+    emitInlinedStatements(body, nullptr);
 }
 
 llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*>& arguments, const Type* blockType)
@@ -2359,52 +2827,81 @@ llvm::Value* Generator::emitInvoke(const Node* receiver, const std::vector<Node*
     return builder_.CreateCall(blockFunctionType(blockType), function, args);
 }
 
-llvm::Value* Generator::emitInlinedIf(const KeywordSend* send, const sema::SendInfo& info)
+// The case statement's code, each arm storing its owned value in one slot.
+llvm::Value* Generator::emitCaseExpression(const CaseExpr* expression)
 {
-    const BlockLiteral* whenTrue = nullptr;
-    const BlockLiteral* whenFalse = nullptr;
-    const std::string& selector = send->selector;
-    if (selector == "ifTrue:" || selector == "ifTrue:ifFalse:") {
-        whenTrue = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenFalse = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
+    const Type* type = model_.typeOf(expression);
+    CaseValueSlot value{expression->cases, type, entryAlloca(llvmType(type), "casex")};
+    CaseValueSlot* saved = caseValue_;
+    caseValue_ = &value;
+    emitCase(expression->cases);
+    caseValue_ = saved;
+    return builder_.CreateLoad(llvmType(type), value.slot, "casex.value");
+}
+
+void Generator::emitCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        emitStatements(statements);
+        return;
+    }
+    emitCaseValue(statements.front());
+}
+
+void Generator::emitCaseValue(const Node* arm)
+{
+    CaseValueSlot* value = caseValue_;
+    caseValue_ = nullptr;
+    if (arm->kind == NodeKind::failStmt) {
+        emitStatement(arm);
     }
     else {
-        whenFalse = static_cast<const BlockLiteral*>(send->arguments[0]);
-        whenTrue = send->arguments.size() > 1 ? static_cast<const BlockLiteral*>(send->arguments[1]) : nullptr;
+        size_t mark = temporaries_.size();
+        llvm::Value* result = emitOwnedAs(arm, value->type);
+        flushTemporaries(mark);
+        builder_.CreateStore(result, value->slot);
     }
-    const Type* resultType = info.resultType;
-    bool wantsValue = resultType->kind != TypeKind::voidType;
+    caseValue_ = value;
+}
 
-    llvm::Value* condition = emitAs(send->receiver, model_.types.boolType());
-    llvm::BasicBlock* trueBlock = llvm::BasicBlock::Create(context_, "iftrue", function_);
-    llvm::BasicBlock* falseBlock = llvm::BasicBlock::Create(context_, "iffalse", function_);
-    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifend", function_);
-    builder_.CreateCondBr(condition, trueBlock, falseBlock);
+// Each arm's value is owned and converted to the expression's type, so the result is owned.
+llvm::Value* Generator::emitIfExpression(const IfExpr* expression)
+{
+    const Type* resultType = model_.typeOf(expression);
+    llvm::Value* condition = emitAs(expression->condition, model_.types.boolType());
+    llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(context_, "ifx.then", function_);
+    llvm::BasicBlock* elseBlock = llvm::BasicBlock::Create(context_, "ifx.else", function_);
+    llvm::BasicBlock* merge = llvm::BasicBlock::Create(context_, "ifx.end", function_);
+    builder_.CreateCondBr(condition, thenBlock, elseBlock);
 
     std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
-    auto branch = [&](llvm::BasicBlock* start, const BlockLiteral* literal) {
+    auto arm = [&](llvm::BasicBlock* start, const Node* value) {
         builder_.SetInsertPoint(start);
         size_t mark = temporaries_.size();
-        llvm::Value* value = literal != nullptr ? emitInlinedBody(literal, resultType) : nullptr;
+        llvm::Value* result = nullptr;
+        if (value->kind == NodeKind::failStmt) {
+            emitStatement(value);
+        }
+        else {
+            result = emitOwnedAs(value, resultType);
+        }
         flushTemporaries(mark);
         if (!blockTerminated()) {
-            if (wantsValue) {
-                incoming.push_back({value, builder_.GetInsertBlock()});
-            }
+            incoming.push_back({result, builder_.GetInsertBlock()});
             builder_.CreateBr(merge);
         }
     };
-    branch(trueBlock, whenTrue);
-    branch(falseBlock, whenFalse);
+    arm(thenBlock, expression->thenValue);
+    arm(elseBlock, expression->elseValue);
 
     builder_.SetInsertPoint(merge);
-    if (!wantsValue) {
-        return nullptr;
-    }
     if (incoming.empty()) {
+        builder_.CreateUnreachable();
+        llvm::BasicBlock* dead = llvm::BasicBlock::Create(context_, "ifx.dead", function_);
+        builder_.SetInsertPoint(dead);
         return llvm::UndefValue::get(llvmType(resultType));
     }
-    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()));
+    llvm::PHINode* phi = builder_.CreatePHI(llvmType(resultType), static_cast<unsigned>(incoming.size()), "ifx");
     for (const auto& [value, from] : incoming) {
         phi->addIncoming(value, from);
     }
@@ -2431,8 +2928,8 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
     builder_.CreateCondBr(more, body, exit);
 
     builder_.SetInsertPoint(body);
-    loops_.push_back({exit, increment});
-    emitStatements(literal->statements);
+    pushLoop(exit, increment);
+    emitInlinedStatements(literal->statements, nullptr);
     loops_.pop_back();
     if (!blockTerminated()) {
         builder_.CreateBr(increment);

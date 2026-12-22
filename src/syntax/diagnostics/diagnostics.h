@@ -13,6 +13,12 @@ enum class Severity {
     note,
 };
 
+// Replace the text at `range` with `replacement` (an empty range inserts it).
+struct FixIt {
+    SourceRange range;
+    std::string replacement;
+};
+
 // `code` is a stable, machine-readable id ("lex.unterminatedString", "parse.expected")
 // so tools can filter diagnostics or offer fixes without matching message text.
 struct Diagnostic {
@@ -20,12 +26,14 @@ struct Diagnostic {
     SourceRange range;
     std::string code;
     std::string message;
+    std::vector<FixIt> fixIts;
 };
 
 class DiagnosticEngine {
 public:
     void report(Severity severity, SourceRange range, std::string code, std::string message);
     void error(SourceRange range, std::string code, std::string message);
+    void error(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts);
     void warning(SourceRange range, std::string code, std::string message);
 
     const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }

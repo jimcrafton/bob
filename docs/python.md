@@ -42,15 +42,15 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 - `bob.analyze_source(text, path="<source>", module_paths=[], freestanding=False, entry="")` → `Unit`.
 - `bob.__version__`.
 
-**`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `class_named(name)`.
+**`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `blocks` (every block literal, in source order), `class_named(name)`.
 - Only what the unit itself declares is listed: not imported declarations, and not built-ins like `File`, `IoError` or the reflection meta classes.
 
-**`Class`:** `name`, `namespace` (its namespace path, `""` at unit level), `line`, `column`, `is_protocol`, `is_shareable`, `is_synchronized` (shareable because every field is `@[atomic]`/`@[mutex]`/`@[spinLock]`), `superclass`, `protocols`, `subclasses`, `fields` (inherited ones first), `messages` (its own instance messages), `class_messages` (its own `@[static]` ones), `message(selector)` (inherited too, either side).
+**`Class`:** `name`, `namespace` (its namespace path, `""` at unit level), `line`, `column`, `is_protocol`, `is_shareable`, `is_synchronized` (shareable because every field is `@[atomic]`/`@[mutex]`/`@[spinLock]`), `superclass`, `protocols`, `subclasses`, `fields` (inherited ones first), `messages` (its own instance messages), `class_messages` (its own `@[static]` ones), `init` and `destroy` (its own, or `None`; not in `messages`, since nothing sends them), `message(selector)` (inherited too, either side).
 - Classes and messages compare equal when they're the same declaration and can be dictionary keys.
 
 **`Field`:** `name`, `type`, `owner`, `is_public`, `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
-**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_extern`, `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `sends` (the send sites in its body, blocks included), `line`, `column`.
+**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `line`, `column`.
 
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.
@@ -58,12 +58,15 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 - `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call of 'hit'`.
 - `target`: the `Message` it calls, when it calls one.
 - `result`, `operand`: types, or `None`.
+- `answers_receiver`: true when the message has no result and the send's value is used, so the value is the receiver (or the class, for a class-side message); `result` is then its type.
 
-**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names). `str(t)` is the name, and two types compare equal when they're the same type.
+**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). `str(t)` is the name, and two types compare equal when they're the same type.
+
+**`Block`:** a block literal, with the same answers as `b meta …` (design §5.5, D18). `type`, `representation` (`"inlined"`, `"function"`, `"stackFunction"`, `"heapClosure"`, `"cFunction"`), `escapes`, `escape_reason` (`""` when it doesn't), `context` (what it captures, as `(name, held)` pairs, held `"reference"`, `"box"` or `"copy"`; a `context:` entry under its own name), `line`, `column`. `Unit.blocks` lists them in source order.
 
 **`Record`:** `name`, `namespace`, `fields` (name and type pairs, in layout order), `line`. **`Enum`:** `name`, `namespace`, `members` (names), `has_payloads` (a payload enum, phase 13), `payloads` (name and type pairs of the members that carry one), `line`.
 
-**`Diagnostic`:** `severity`, `code` (stable, see `docs/tooling.md`), `message`, `path`, `line`, `column`. `str(d)` is the compiler's own format.
+**`Diagnostic`:** `severity`, `code` (stable, see `docs/tooling.md`), `message`, `path`, `line`, `column`, `fix_its` (a list of `(begin, end, replacement)`: byte offsets into the source and the text to put there). `str(d)` is the compiler's own format.
 
 ## Under the hood
 - `src/semantic/query.h` is the query API the bindings wrap, usable from C++ tools too.

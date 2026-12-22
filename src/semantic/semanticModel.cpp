@@ -97,6 +97,16 @@ const FieldInfo* ClassInfo::field(std::string_view fieldName) const
     return nullptr;
 }
 
+const ClassInfo* ClassInfo::destroyingClass() const
+{
+    for (const ClassInfo* c = this; c != nullptr; c = c->superclass) {
+        if (c->destroyMessage != nullptr) {
+            return c;
+        }
+    }
+    return nullptr;
+}
+
 bool ClassInfo::isKindOf(const ClassInfo* other) const
 {
     if (other == this) {
@@ -199,6 +209,21 @@ EnumInfo* SemanticModel::enumNamed(std::string_view name) const
     return findNamed(enums, name);
 }
 
+bool SemanticModel::scopeWithin(const void* scope, const void* outer) const
+{
+    while (scope != outer) {
+        if (scope == nullptr) {
+            return false;
+        }
+        auto found = scopeParents.find(scope);
+        if (found == scopeParents.end()) {
+            return false;
+        }
+        scope = found->second;
+    }
+    return true;
+}
+
 const NamedTypeInfo* SemanticModel::namedType(std::string_view name) const
 {
     return findNamed(namedTypes, name);
@@ -253,6 +278,11 @@ const SendInfo* SemanticModel::sendOf(const ast::Node* node) const
     return it == sends.end() ? nullptr : &it->second;
 }
 
+bool MessageInfo::declaresFailure() const
+{
+    return failureFixed && !imported && (owner == nullptr || !owner->isProtocol);
+}
+
 bool joinFailure(const Type*& into, const Type* other)
 {
     if (other == nullptr) {
@@ -287,6 +317,61 @@ bool failureConforms(const Type* type, const Type* declared)
     return isClass(type) && isClass(declared) && canonical(type)->classInfo->isKindOf(canonical(declared)->classInfo);
 }
 
+namespace {
+
+bool widensTo(const Type* from, const Type* to)
+{
+    return !isClass(from) && !isClass(to) && commonType(from, to) == canonical(to);
+}
+
+bool joinSectionErrors(const Type*& into, const Type* other)
+{
+    if (joinFailure(into, other) || widensTo(other, into)) {
+        return true;
+    }
+    if (widensTo(into, other)) {
+        into = other;
+        return true;
+    }
+    return false;
+}
+
+}
+
+void addSectionError(std::vector<const Type*>& types, const Type* type)
+{
+    // A join can make two earlier types join too, so what's left doesn't depend on the order.
+    types.push_back(type);
+    for (size_t i = 0; i < types.size(); ++i) {
+        for (size_t j = i + 1; j < types.size(); ++j) {
+            if (joinSectionErrors(types[i], types[j])) {
+                types.erase(types.begin() + static_cast<ptrdiff_t>(j));
+                i = static_cast<size_t>(-1);
+                break;
+            }
+        }
+    }
+}
+
+bool isErrorUnion(const Type* type)
+{
+    return isPayloadEnum(type) && type->enumInfo->isErrorUnion;
+}
+
+const EnumMemberInfo* errorUnionMember(const Type* errorUnion, const Type* type)
+{
+    const EnumMemberInfo* found = nullptr;
+    for (const EnumMemberInfo& member : errorUnion->enumInfo->members) {
+        if (canonical(member.payload) == canonical(type)) {
+            return &member;
+        }
+        if (found == nullptr && (failureConforms(type, member.payload) || widensTo(type, member.payload))) {
+            found = &member;
+        }
+    }
+    return found;
+}
+
 const Failure* SemanticModel::failureOf(const ast::Node* node) const
 {
     auto it = node != nullptr ? failures.find(node->id) : failures.end();
@@ -318,6 +403,98 @@ ModuleInfo* SemanticModel::moduleNamed(std::string_view name) const
         }
     }
     return nullptr;
+}
+
+BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block)
+{
+    if (block->inlined) {
+        return BlockRepresentation::inlined;
+    }
+    if (model.cFunctionBlocks.count(block) != 0) {
+        return BlockRepresentation::cFunction;
+    }
+    if (block->captures.empty()) {
+        return BlockRepresentation::function;
+    }
+    return model.stackBlocks.count(block) != 0 ? BlockRepresentation::stackFunction : BlockRepresentation::heapClosure;
+}
+
+const char* blockRepresentationName(BlockRepresentation representation)
+{
+    switch (representation) {
+    case BlockRepresentation::inlined:
+        return "inlined";
+    case BlockRepresentation::function:
+        return "function";
+    case BlockRepresentation::stackFunction:
+        return "stackFunction";
+    case BlockRepresentation::heapClosure:
+        return "heapClosure";
+    case BlockRepresentation::cFunction:
+        return "cFunction";
+    }
+    return "";
+}
+
+bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::string* reason)
+{
+    if (block->inlined || model.cFunctionBlocks.count(block) != 0 || model.stackBlocks.count(block) != 0) {
+        return false;
+    }
+    if (reason != nullptr) {
+        auto why = model.blockEscapes.find(block);
+        *reason = why != model.blockEscapes.end() ? why->second : "made where escape analysis doesn't look (a field's initializer or compile-time code)";
+    }
+    return true;
+}
+
+CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local)
+{
+    if (block->inlined || model.stackBlocks.count(block) != 0) {
+        return CaptureHolding::reference;
+    }
+    // As code generation does: a started block (design §10.4) always gets copies.
+    if (local->readOnly || model.startedBlocks.count(block) != 0) {
+        return CaptureHolding::copy;
+    }
+    return CaptureHolding::box;
+}
+
+const char* captureHoldingName(CaptureHolding holding)
+{
+    switch (holding) {
+    case CaptureHolding::reference:
+        return "reference";
+    case CaptureHolding::box:
+        return "box";
+    case CaptureHolding::copy:
+        return "copy";
+    }
+    return "";
+}
+
+const ast::Node* sendReceiver(const ast::Node* send)
+{
+    if (auto unary = ast::nodeCast<ast::UnarySend>(send)) {
+        return unary->receiver;
+    }
+    if (auto binary = ast::nodeCast<ast::BinarySend>(send)) {
+        return binary->receiver;
+    }
+    if (auto keyword = ast::nodeCast<ast::KeywordSend>(send)) {
+        return keyword->receiver;
+    }
+    return nullptr;
+}
+
+std::string capturedName(const LocalInfo* local)
+{
+    // `" context<send id>.<entry>"`, so it never clashes with a name that can be written.
+    if (local->name.rfind(" context", 0) == 0) {
+        size_t dot = local->name.find('.');
+        return dot != std::string::npos ? local->name.substr(dot + 1) : local->name;
+    }
+    return local->name;
 }
 
 }

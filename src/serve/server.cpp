@@ -1,0 +1,470 @@
+#include "server.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <fcntl.h>
+#include <io.h>
+#include <iostream>
+#include <mutex>
+#include <thread>
+
+namespace bob::serve {
+
+namespace {
+
+struct RequestError {
+    std::string code;
+    std::string message;
+};
+
+const json::Value& member(const json::Value& params, const char* name)
+{
+    const json::Value* value = params.find(name);
+    if (value == nullptr) {
+        throw RequestError{"serve.request", std::string("missing '") + name + "'"};
+    }
+    return *value;
+}
+
+std::string stringParam(const json::Value& params, const char* name)
+{
+    const json::Value& value = member(params, name);
+    if (!value.isString()) {
+        throw RequestError{"serve.request", std::string("'") + name + "' must be a string"};
+    }
+    return value.asString();
+}
+
+double numberParam(const json::Value& params, const char* name)
+{
+    const json::Value& value = member(params, name);
+    if (!value.isNumber()) {
+        throw RequestError{"serve.request", std::string("'") + name + "' must be a number"};
+    }
+    return value.asNumber();
+}
+
+int64_t versionParam(const json::Value& params)
+{
+    const json::Value* value = params.find("version");
+    return value != nullptr && value->isNumber() ? static_cast<int64_t>(value->asNumber()) : 0;
+}
+
+Position positionParam(const json::Value& params)
+{
+    double line = numberParam(params, "line");
+    double column = numberParam(params, "column");
+    if (line < 1 || column < 1) {
+        throw RequestError{"serve.request", "'line' and 'column' start at 1"};
+    }
+    return Position{static_cast<uint32_t>(line), static_cast<uint32_t>(column)};
+}
+
+json::Value toJson(const Range& range)
+{
+    json::Value result = json::Value::object();
+    result.set("line", range.start.line);
+    result.set("column", range.start.column);
+    result.set("endLine", range.end.line);
+    result.set("endColumn", range.end.column);
+    result.set("offset", range.offset);
+    result.set("endOffset", range.endOffset);
+    return result;
+}
+
+json::Value toJson(const Problem& problem)
+{
+    json::Value result = json::Value::object();
+    result.set("range", toJson(problem.range));
+    result.set("severity", severityName(problem.severity));
+    result.set("code", problem.code);
+    result.set("message", problem.message);
+    json::Value& fixes = result.set("fixes", json::Value::array());
+    for (const Fix& fix : problem.fixes) {
+        json::Value& entry = fixes.push(json::Value::object());
+        entry.set("range", toJson(fix.range));
+        entry.set("text", fix.text);
+    }
+    return result;
+}
+
+json::Value toJson(const Completions& completions)
+{
+    json::Value result = json::Value::object();
+    result.set("range", toJson(completions.range));
+    result.set("receiver", completions.receiver);
+    json::Value& items = result.set("items", json::Value::array());
+    for (const Completion& completion : completions.items) {
+        json::Value& entry = items.push(json::Value::object());
+        entry.set("name", completion.name);
+        entry.set("kind", completion.kind);
+        entry.set("detail", completion.detail);
+    }
+    return result;
+}
+
+json::Value toJson(const OutlineItem& item)
+{
+    json::Value result = json::Value::object();
+    result.set("kind", item.kind);
+    result.set("name", item.name);
+    result.set("detail", item.detail);
+    result.set("range", toJson(item.range));
+    result.set("nameRange", toJson(item.nameRange));
+    json::Value& children = result.set("children", json::Value::array());
+    for (const OutlineItem& child : item.children) {
+        children.push(toJson(child));
+    }
+    return result;
+}
+
+json::Value notification(const char* method, json::Value params)
+{
+    json::Value result = json::Value::object();
+    result.set("method", method);
+    result.set("params", std::move(params));
+    return result;
+}
+
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "definition", "hover", "complete", "shutdown", "exit"};
+
+// The document a queued message changes, if it changes one.
+std::optional<std::string> changedPath(const json::Value& message)
+{
+    const json::Value* method = message.find("method");
+    const json::Value* params = message.find("params");
+    if (method == nullptr || !method->isString() || params == nullptr) {
+        return std::nullopt;
+    }
+    const std::string& name = method->asString();
+    if (name != "open" && name != "change" && name != "close") {
+        return std::nullopt;
+    }
+    const json::Value* path = params->find("path");
+    if (path == nullptr || !path->isString()) {
+        return std::nullopt;
+    }
+    return Workspace::keyOf(path->asString());
+}
+
+}
+
+Options optionsFrom(const json::Value& value, Options base)
+{
+    if (!value.isObject()) {
+        throw RequestError{"serve.request", "'options' must be an object"};
+    }
+    if (const json::Value* paths = value.find("modulePaths")) {
+        if (!paths->isArray()) {
+            throw RequestError{"serve.request", "'modulePaths' must be an array of strings"};
+        }
+        base.modulePaths.clear();
+        for (const json::Value& path : paths->items()) {
+            if (!path.isString()) {
+                throw RequestError{"serve.request", "'modulePaths' must be an array of strings"};
+            }
+            base.modulePaths.push_back(path.asString());
+        }
+    }
+    if (value.find("profile") != nullptr) {
+        base.profile = stringParam(value, "profile");
+        if (base.profile != "hosted" && base.profile != "freestanding" && base.profile != "uefi") {
+            throw RequestError{"serve.request", "'profile' is hosted, freestanding or uefi, not '" + base.profile + "'"};
+        }
+    }
+    if (value.find("entry") != nullptr) {
+        base.entry = stringParam(value, "entry");
+    }
+    if (value.find("reflectMax") != nullptr) {
+        base.reflectMax = stringParam(value, "reflectMax");
+    }
+    if (value.find("contracts") != nullptr) {
+        base.contractsOff = stringParam(value, "contracts") == "off";
+    }
+    return base;
+}
+
+std::string diagnosticLines(const std::string& path, const std::vector<Problem>& problems)
+{
+    std::string out;
+    for (const Problem& problem : problems) {
+        json::Value line = json::Value::object();
+        line.set("path", path);
+        json::Value body = toJson(problem);
+        for (const auto& [key, value] : body.members()) {
+            line.set(key, value);
+        }
+        out += json::write(line) + "\n";
+    }
+    return out;
+}
+
+json::Value Server::diagnosticsOf(const std::string& path)
+{
+    json::Value result = json::Value::object();
+    result.set("path", path);
+    result.set("version", workspace_.version(path));
+    json::Value& list = result.set("diagnostics", json::Value::array());
+    for (const Problem& problem : workspace_.diagnostics(path)) {
+        list.push(toJson(problem));
+    }
+    return result;
+}
+
+json::Value Server::dispatch(const std::string& method, const json::Value& params, std::vector<json::Value>& out, bool laterChange)
+{
+    if (method == "initialize") {
+        if (const json::Value* options = params.find("options")) {
+            workspace_.setDefaults(optionsFrom(*options, workspace_.defaults()));
+        }
+        json::Value result = json::Value::object();
+        result.set("name", "bobc");
+        result.set("version", "0.1.0");
+        json::Value& methods = result.set("methods", json::Value::array());
+        for (const char* name : kMethods) {
+            methods.push(name);
+        }
+        return result;
+    }
+    if (method == "shutdown") {
+        return json::Value();
+    }
+    if (method == "exit") {
+        exit_ = true;
+        return json::Value();
+    }
+    if (std::find(std::begin(kMethods), std::end(kMethods), method) == std::end(kMethods)) {
+        throw RequestError{"serve.unknownMethod", "unknown method '" + method + "'"};
+    }
+    std::string path = stringParam(params, "path");
+    if (method == "open") {
+        std::optional<Options> options;
+        if (const json::Value* given = params.find("options")) {
+            options = optionsFrom(*given, workspace_.defaults());
+        }
+        workspace_.open(path, stringParam(params, "text"), versionParam(params), std::move(options));
+        const std::vector<std::string> importers = workspace_.importersOf(path);
+        if (!laterChange) {
+            out.push_back(notification("diagnostics", diagnosticsOf(path)));
+            for (const std::string& importer : importers) {
+                out.push_back(notification("diagnostics", diagnosticsOf(importer)));
+            }
+        }
+        return json::Value();
+    }
+    if (!workspace_.isOpen(path)) {
+        throw RequestError{"serve.unknownDocument", "'" + path + "' isn't open"};
+    }
+    if (method == "change") {
+        workspace_.change(path, stringParam(params, "text"), versionParam(params));
+        // A later change re-analyzes them anyway; their diagnostics follow the last one.
+        const std::vector<std::string> importers = workspace_.importersOf(path);
+        if (!laterChange) {
+            out.push_back(notification("diagnostics", diagnosticsOf(path)));
+            for (const std::string& importer : importers) {
+                out.push_back(notification("diagnostics", diagnosticsOf(importer)));
+            }
+        }
+        return json::Value();
+    }
+    if (method == "close") {
+        const std::vector<std::string> importers = workspace_.importersOf(path);
+        workspace_.close(path);
+        for (const std::string& importer : importers) {
+            out.push_back(notification("diagnostics", diagnosticsOf(importer)));   // back to its .bobi
+        }
+        return json::Value();
+    }
+    if (method == "diagnostics") {
+        return diagnosticsOf(path);
+    }
+    if (method == "outline") {
+        json::Value result = json::Value::object();
+        result.set("version", workspace_.version(path));   // the text it describes
+        json::Value& items = result.set("items", json::Value::array());
+        for (const OutlineItem& item : workspace_.outline(path)) {
+            items.push(toJson(item));
+        }
+        return result;
+    }
+    if (method == "definition") {
+        json::Value result = json::Value::object();
+        json::Value& locations = result.set("locations", json::Value::array());
+        for (const Location& location : workspace_.definition(path, positionParam(params))) {
+            json::Value& entry = locations.push(json::Value::object());
+            entry.set("path", location.path);
+            entry.set("range", toJson(location.range));
+            if (location.interfaceRange) {
+                json::Value& inInterface = entry.set("interface", json::Value::object());
+                inInterface.set("path", location.interfacePath);
+                inInterface.set("range", toJson(*location.interfaceRange));
+            }
+        }
+        return result;
+    }
+    if (method == "hover") {
+        std::optional<Hover> hover = workspace_.hover(path, positionParam(params));
+        if (!hover) {
+            return json::Value();
+        }
+        json::Value result = json::Value::object();
+        result.set("range", toJson(hover->range));
+        result.set("text", hover->text);
+        return result;
+    }
+    if (method == "complete") {
+        json::Value result = toJson(workspace_.complete(path, positionParam(params)));
+        result.set("version", workspace_.version(path));
+        return result;
+    }
+    throw RequestError{"serve.unknownMethod", "unknown method '" + method + "'"};
+}
+
+std::vector<json::Value> Server::handle(const json::Value& message, bool laterChange)
+{
+    std::vector<json::Value> out;
+    const json::Value* id = message.isObject() ? message.find("id") : nullptr;
+    json::Value result;
+    std::optional<RequestError> error;
+    try {
+        if (!message.isObject()) {
+            throw RequestError{"serve.request", "a message is a JSON object"};
+        }
+        const json::Value* method = message.find("method");
+        if (method == nullptr || !method->isString()) {
+            throw RequestError{"serve.request", "missing 'method'"};
+        }
+        const json::Value* params = message.find("params");
+        static const json::Value noParams = json::Value::object();
+        if (params != nullptr && !params->isObject()) {
+            throw RequestError{"serve.request", "'params' must be an object"};
+        }
+        result = dispatch(method->asString(), params != nullptr ? *params : noParams, out, laterChange);
+    }
+    catch (const RequestError& requestError) {
+        error = requestError;
+    }
+    catch (const std::exception& exception) {
+        error = RequestError{"serve.internal", exception.what()};
+    }
+    if (id != nullptr) {
+        json::Value answer = json::Value::object();
+        answer.set("id", *id);
+        if (error) {
+            json::Value& body = answer.set("error", json::Value::object());
+            body.set("code", error->code);
+            body.set("message", error->message);
+        }
+        else {
+            answer.set("result", std::move(result));
+        }
+        out.insert(out.begin(), std::move(answer));
+    }
+    else if (error) {
+        json::Value params = json::Value::object();
+        params.set("code", error->code);
+        params.set("message", error->message);
+        out.push_back(notification("error", std::move(params)));
+    }
+    return out;
+}
+
+int Server::run(std::istream& in, std::ostream& out)
+{
+    struct Entry {
+        std::optional<json::Value> message;
+        std::string parseError;
+    };
+    struct Queue {
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::deque<Entry> entries;
+        bool ended = false;
+    };
+    auto queue = std::make_shared<Queue>();
+    std::thread reader([queue, &in] {
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.find_first_not_of(" \t") == std::string::npos) {
+                continue;
+            }
+            Entry entry;
+            entry.message = json::parse(line, entry.parseError);
+            std::lock_guard lock(queue->mutex);
+            queue->entries.push_back(std::move(entry));
+            queue->ready.notify_one();
+        }
+        std::lock_guard lock(queue->mutex);
+        queue->ended = true;
+        queue->ready.notify_one();
+    });
+
+    auto write = [&out](const json::Value& value) {
+        out << json::write(value) << '\n';
+        out.flush();
+    };
+    while (!exit_) {
+        Entry entry;
+        bool laterChange = false;
+        {
+            std::unique_lock lock(queue->mutex);
+            queue->ready.wait(lock, [&] { return !queue->entries.empty() || queue->ended; });
+            if (queue->entries.empty()) {
+                break;
+            }
+            entry = std::move(queue->entries.front());
+            queue->entries.pop_front();
+            if (entry.message) {
+                if (std::optional<std::string> path = changedPath(*entry.message)) {
+                    for (const Entry& later : queue->entries) {
+                        if (later.message && changedPath(*later.message) == path) {
+                            laterChange = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!entry.message) {
+            json::Value params = json::Value::object();
+            params.set("code", "serve.parse");
+            params.set("message", entry.parseError);
+            write(notification("error", std::move(params)));
+            continue;
+        }
+        for (const json::Value& line : handle(*entry.message, laterChange)) {
+            write(line);
+        }
+    }
+
+    bool ended = false;
+    {
+        std::lock_guard lock(queue->mutex);
+        ended = queue->ended;
+    }
+    if (ended) {
+        reader.join();
+    }
+    else {
+        // `exit` while stdin is still open: the reader is blocked in getline and owns only the queue.
+        reader.detach();
+    }
+    return 0;
+}
+
+int runStdio(Options defaults)
+{
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    Workspace workspace;
+    workspace.setDefaults(std::move(defaults));
+    Server server(workspace);
+    return server.run(std::cin, std::cout);
+}
+
+}

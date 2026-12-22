@@ -9,7 +9,7 @@ program collections, 0.1.0
 
     class Inventory {
         private { items: array; }
-        msg add: p:Part { items add: p; }
+        msg add: (p: Part) { items add: p; }
         msg totalWeight -> int32 {
             total := 0;
             for p in items {
@@ -19,97 +19,95 @@ program collections, 0.1.0
         }
     }
 
-    extends collections {
-        @[static] msg sum: nums:[array of: int32] -> int32 {
-            total := 0;
-            nums do: { [n] total := total + n; };
-            return total;
+    msg sum: (nums: array of: int32) -> int32 {
+        total := 0;
+        nums do: { [n] total := total + n; };
+        return total;
+    }
+
+    msg names -> array {
+        n := [];
+        n add: "a";
+        n add: "b";
+        return n;
+    }
+
+    msg main: (args: array) -> int32 {
+        a := [1, 2, 3];
+        check that: a count = 3 and (a at: 0) = 1 and a last = 3;
+        a add: 4;
+        a at: 0 put: 10;
+        check that: (self sum: a) = 19 and (a includes: 4);
+
+        # value semantics: copies don't see later changes
+        b := a;
+        b add: 5;
+        check that: a count = 4 and b count = 5;
+        popped := b removeLast;
+        check that: popped = 5 and b count = 4;
+
+        # element type from first use
+        words: array;
+        words add: "x";
+        words add: "yz";
+        letters := 0;
+        for w in words {
+            letters := letters + w bytes count asInt32;
         }
+        check that: letters = 3 and (self names) count = 2;
+        check that: args count = 0;
 
-        @[static] msg names -> array {
-            n := [];
-            n add: "a";
-            n add: "b";
-            return n;
+        inventory: Inventory;
+        p := Part weight: 7;
+        inventory add: p;
+        inventory add: p;
+        check that: inventory totalWeight = 14;
+
+        # dictionary: string keys
+        ages: dictionary;
+        ages at: "ann" put: 31;
+        ages at: "bob" put: 42;
+        ages at: "ann" put: 32;
+        check that: ages count = 2 and (ages includesKey: "bob");
+        (ages at: "ann") ifNil: { check that: false because: "ann is in the dictionary"; } ifNotNil: { [v] check that: v = 32; };
+        check that: (ages at: "zed") = nil and (ages at: "zed" ifAbsent: { return -1; }) = -1;
+        older := 0;
+        ages keysAndValuesDo: { [k, v] older := older + v; };
+        check that: older = 74 and ages keys count = 2;
+        ages removeKey: "ann";
+        check that: ages count = 1;
+
+        # hashtable with inferred integer keys, set of strings
+        squares: hashtable;
+        for i in 1 to: 100 {
+            squares at: i put: i * i;
         }
+        check that: squares count = 100 and (squares at: 12 ifAbsent: { return 0; }) = 144;
+        seen: set of: string := ["a", "b"];
+        seen add: "a";
+        seen add: "c";
+        check that: seen count = 3 and (seen includes: "c") and (seen includes: "d") isFalse;
+        seen remove: "a";
+        check that: seen count = 2;
 
-        @[static] msg main: args:array -> int32 {
-            a := [1, 2, 3];
-            check that: a count = 3 and (a at: 0) = 1 and a last = 3;
-            a add: 4;
-            a at: 0 put: 10;
-            check that: (self sum: a) = 19 and (a includes: 4);
-
-            # value semantics: copies don't see later changes
-            b := a;
-            b add: 5;
-            check that: a count = 4 and b count = 5;
-            popped := b removeLast;
-            check that: popped = 5 and b count = 4;
-
-            # element type from first use
-            words: array;
-            words add: "x";
-            words add: "yz";
-            letters := 0;
-            for w in words {
-                letters := letters + w bytes count asInt32;
-            }
-            check that: letters = 3 and (self names) count = 2;
-            check that: args count = 0;
-
-            inventory: Inventory;
-            p := Part weight: 7;
-            inventory add: p;
-            inventory add: p;
-            check that: inventory totalWeight = 14;
-
-            # dictionary: string keys
-            ages: dictionary;
-            ages at: "ann" put: 31;
-            ages at: "bob" put: 42;
-            ages at: "ann" put: 32;
-            check that: ages count = 2 and (ages includesKey: "bob");
-            (ages at: "ann") ifNil: { check that: false because: "ann is in the dictionary"; } ifNotNil: { [v] check that: v = 32; };
-            check that: (ages at: "zed") = nil and (ages at: "zed" ifAbsent: { -1 }) = -1;
-            older := 0;
-            ages keysAndValuesDo: { [k, v] older := older + v; };
-            check that: older = 74 and ages keys count = 2;
-            ages removeKey: "ann";
-            check that: ages count = 1;
-
-            # hashtable with inferred integer keys, set of strings
-            squares: hashtable;
-            for i in 1 to: 100 {
-                squares at: i put: i * i;
-            }
-            check that: squares count = 100 and (squares at: 12 ifAbsent: { 0 }) = 144;
-            seen: set of: string := ["a", "b"];
-            seen add: "a";
-            seen add: "c";
-            check that: seen count = 3 and (seen includes: "c") and (seen includes: "d") not;
-            seen remove: "a";
-            check that: seen count = 2;
-
-            # fixed arrays indexed by an enum and by a subrange
-            costs: array of: int32 by: Opcode;
-            costs at: Opcode jump put: 3;
-            costs at: Opcode load put: 1;
-            check that: (costs at: Opcode jump) = 3 and costs count = 3;
-            names: array of: string by: Opcode := ["ld", "st", "jmp"];
-            check that: (names at: Opcode store) = "st";
-            sector: array of: uint8 by: [0 to: 511];
-            sector at: 511 put: 9u8;
-            checksum := 0;
-            for value in sector {
-                checksum := checksum + value asInt32;
-            }
-            check that: checksum = 9;
-
-            # nested containers
-            grid := [[1, 2], [3]];
-            check that: (grid at: 1) count = 1 and ((grid at: 0) at: 1) = 2;
-            return 0;
+        # fixed arrays indexed by an enum and by a subrange
+        costs: array of: int32 by: Opcode;
+        costs at: Opcode jump put: 3;
+        costs at: Opcode load put: 1;
+        check that: (costs at: Opcode jump) = 3 and costs count = 3;
+        names: array of: string by: Opcode := ["ld", "st", "jmp"];
+        check that: (names at: Opcode store) = "st";
+        sector: array of: uint8 by: [0 to: 511];
+        sector at: 511 put: 9u8;
+        checksum := 0;
+        for value in sector {
+            checksum := checksum + value asInt32;
         }
+        check that: checksum = 9;
+
+        # nested containers
+        grid := [[1, 2], [3]];
+        check that: (grid at: 1) count = 1 and ((grid at: 0) at: 1) = 2;
+        return 0;
     }
 }

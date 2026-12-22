@@ -63,7 +63,9 @@ void Generator::leaveLockScope(const OpenGroup& open)
     llvm::Type* ptr = builder_.getPtrTy();
     if (open.kind == OpenGroup::Kind::semaphore) {
         builder_.CreateCall(runtimeFunction("bobSemaphoreRelease", builder_.getVoidTy(), {ptr}), {open.lock});
-        builder_.CreateCall(releaseFunction_, {open.lock});
+        if (!borrowing()) {
+            builder_.CreateCall(releaseFunction_, {open.lock});
+        }
         return;
     }
     llvm::Type* type = llvmType(open.valueType);
@@ -77,7 +79,9 @@ void Generator::leaveLockScope(const OpenGroup& open)
     else {
         builder_.CreateCall(runtimeFunction("bobMutexUnlock", builder_.getVoidTy(), {ptr}), {open.lock});
     }
-    builder_.CreateCall(releaseFunction_, {open.group});
+    if (!borrowing()) {
+        builder_.CreateCall(releaseFunction_, {open.group});
+    }
 }
 
 llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& send)
@@ -95,13 +99,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     auto body = [&](const BlockLiteral* literal) -> llvm::Value* {
         const Type* answer = sema::canonical(send.resultType);
         size_t mark = temporaries_.size();
-        llvm::Value* value = nullptr;
-        if (answer->kind == TypeKind::voidType) {
-            emitStatements(literal->statements);
-        }
-        else {
-            value = emitInlinedBody(literal, answer);
-        }
+        llvm::Value* value = emitInlinedBlock(literal, answer);
         flushTemporaries(mark);
         return value;
     };
@@ -126,12 +124,14 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     if (op == "semaphore use:") {
         // Held for the block, which could reassign the variable it came from.
         llvm::Value* held = emitAs(receiver, semaphore);
-        builder_.CreateCall(retainFunction_, {held});
+        if (!borrowing()) {
+            builder_.CreateCall(retainFunction_, {held});
+        }
         builder_.CreateCall(runtimeFunction("bobSemaphoreAcquire", none, {ptr}), {held});
         OpenGroup open{nullptr, nullptr, nullptr, loops_.size()};
         open.kind = OpenGroup::Kind::semaphore;
         open.lock = held;
-        groups_.push_back(open);
+        pushGroup(open);
         llvm::Value* value = body(static_cast<const BlockLiteral*>(keyword->arguments[0]));
         groups_.pop_back();
         if (!blockTerminated()) {
@@ -180,7 +180,9 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     }
 
     // A @[mutex] or @[spinLock] field: the object is held until the lock is let go.
-    builder_.CreateCall(retainFunction_, {object});
+    if (!borrowing()) {
+        builder_.CreateCall(retainFunction_, {object});
+    }
     llvm::Value* lock = mutexAddress(object, field);
     llvm::Value* value = fieldAddress(object, field);
     llvm::Value* name = builder_.CreateGlobalString(field->name, "lock.name");
@@ -204,7 +206,7 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
 
     if (op == "mutex use:" || op == "spinLock use:") {
         moveIn(open.local);
-        groups_.push_back(open);
+        pushGroup(open);
         llvm::Value* answer = body(static_cast<const BlockLiteral*>(keyword->arguments[0]));
         groups_.pop_back();
         if (!blockTerminated()) {
@@ -218,12 +220,12 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
     llvm::BasicBlock* test = llvm::BasicBlock::Create(context_, "mutex.test", function_);
     llvm::BasicBlock* park = llvm::BasicBlock::Create(context_, "mutex.park", function_);
     llvm::BasicBlock* run = llvm::BasicBlock::Create(context_, "mutex.run", function_);
-    groups_.push_back(open);
+    pushGroup(open);
     builder_.CreateBr(test);
     builder_.SetInsertPoint(test);
     moveIn(open.local);
     size_t mark = temporaries_.size();
-    llvm::Value* ready = emitInlinedBody(condition, model_.types.boolType());
+    llvm::Value* ready = emitInlinedBlock(condition, model_.types.boolType());
     flushTemporaries(mark);
     if (blockTerminated()) {
         // The condition always leaves (return): nothing parks or runs.

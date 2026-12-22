@@ -260,9 +260,14 @@ std::vector<Attribute*> Parser::parseAttributes()
 {
     std::vector<Attribute*> out;
     while (at(TokenKind::attributeOpen)) {
-        advance();
+        uint32_t groupBegin = advance().range.begin;
+        size_t groupFirst = out.size();
+        std::vector<SourceRange> commas;
         if (!at(TokenKind::rightBracket)) {
             do {
+                if (out.size() > groupFirst) {
+                    commas.push_back(tokens_[pos_ - 1].range);
+                }
                 uint32_t begin = current().range.begin;
                 Attribute* attribute = make<Attribute>(begin);
                 while (true) {
@@ -286,9 +291,168 @@ std::vector<Attribute*> Parser::parseAttributes()
                 out.push_back(attribute);
             } while (accept(TokenKind::comma));
         }
-        expect(TokenKind::rightBracket, "']' to close the attribute list");
+        const Token& close = expect(TokenKind::rightBracket, "']' to close the attribute list");
+        for (size_t i = groupFirst; i < out.size(); ++i) {
+            size_t index = i - groupFirst;
+            AttributeRemoval removal;
+            if (out.size() - groupFirst == 1) {
+                removal.removal = {groupBegin, close.range.end};
+                removal.wholeGroup = true;
+            }
+            else if (index > 0) {
+                removal.removal = {commas[index - 1].begin, out[i]->range.end};
+            }
+            else {
+                removal.removal = {out[i]->range.begin, out[i + 1]->range.begin};
+            }
+            attributeRemovals_[out[i]] = removal;
+        }
     }
     return out;
+}
+
+// `@[unsafe]` became the keyword `unsafe` (design §6.4 item 6, D5): report it with the
+// fix-it, drop it from `attributes`, and tell the caller to treat the construct as unsafe.
+bool Parser::takeOldUnsafe(std::vector<Attribute*>& attributes)
+{
+    bool found = false;
+    for (auto it = attributes.begin(); it != attributes.end();) {
+        auto old = attributeRemovals_.find(*it);
+        if ((*it)->name != "unsafe" || (*it)->value != nullptr || old == attributeRemovals_.end()) {
+            ++it;
+            continue;
+        }
+        found = true;
+        const Token& construct = current();
+        bool placeable = construct.kind == TokenKind::leftBrace || construct.kind == TokenKind::leftParen || atWord("msg");
+        std::vector<FixIt> fixIts;
+        if (placeable && old->second.wholeGroup && old->second.removal.end == lastEnd_) {
+            fixIts.push_back({old->second.removal, "unsafe"});
+        }
+        else if (placeable) {
+            SourceRange removal = old->second.removal;
+            while (removal.end < text_.size() && (text_[removal.end] == ' ' || text_[removal.end] == '\t')) {
+                ++removal.end;
+            }
+            fixIts.push_back({removal, ""});
+            fixIts.push_back({{construct.range.begin, construct.range.begin}, "unsafe "});
+        }
+        diagnostics_.error((*it)->range, "parse.unsafeAttribute",
+                           "'@[unsafe]' is now the keyword 'unsafe', written just before what it marks: 'unsafe { … }', 'unsafe ( … )' or 'unsafe msg …'",
+                           std::move(fixIts));
+        attributeRemovals_.erase(old);
+        it = attributes.erase(it);
+    }
+    return found;
+}
+
+// A unit's own messages are class-side by nature (design §3.6, D6), so `@[static]` on one
+// is a migration error; the fix-it removes it, and the line it stood on if it stood alone.
+void Parser::takeOldStatic(std::vector<Attribute*>& attributes)
+{
+    for (auto it = attributes.begin(); it != attributes.end();) {
+        auto old = attributeRemovals_.find(*it);
+        if ((*it)->name != "static" || (*it)->value != nullptr || old == attributeRemovals_.end()) {
+            ++it;
+            continue;
+        }
+        SourceRange removal = old->second.removal;
+        if (old->second.wholeGroup) {
+            while (removal.end < text_.size() &&
+                   (text_[removal.end] == ' ' || text_[removal.end] == '\t' || text_[removal.end] == '\r' || text_[removal.end] == '\n')) {
+                ++removal.end;
+            }
+        }
+        diagnostics_.error((*it)->range, "parse.unitMessageStatic",
+                           "a unit's own messages are class-side already: drop '@[static]' and write 'msg …' at unit level",
+                           {FixIt{removal, ""}});
+        attributeRemovals_.erase(old);
+        it = attributes.erase(it);
+    }
+}
+
+// `range` widened to its whole lines when nothing else stands on them.
+SourceRange Parser::lineRemoval(SourceRange range) const
+{
+    uint32_t begin = range.begin;
+    while (begin > 0 && (text_[begin - 1] == ' ' || text_[begin - 1] == '\t')) {
+        --begin;
+    }
+    uint32_t end = range.end;
+    while (end < text_.size() && (text_[end] == ' ' || text_[end] == '\t')) {
+        ++end;
+    }
+    bool lineStart = begin == 0 || text_[begin - 1] == '\n';
+    bool lineEnd = end == text_.size() || text_[end] == '\r' || text_[end] == '\n';
+    if (!lineStart || !lineEnd) {
+        return {range.begin, end};
+    }
+    if (end < text_.size() && text_[end] == '\r') {
+        ++end;
+    }
+    if (end < text_.size() && text_[end] == '\n') {
+        ++end;
+    }
+    return {begin, end};
+}
+
+// `extends <unit> { … }` is gone (D6): the fix-it removes the wrapper's first and last
+// lines and moves the lines between out by the wrapper's indentation.
+void Parser::reportUnitExtends(const ExtendsDecl* decl, uint32_t headerEnd, uint32_t closeBegin)
+{
+    std::vector<FixIt> fixIts;
+    SourceRange header = lineRemoval({decl->range.begin, headerEnd});
+    SourceRange footer = lineRemoval({closeBegin, closeBegin + 1});
+    fixIts.push_back({header, ""});
+    fixIts.push_back({footer, ""});
+    auto indentAt = [this](uint32_t position) {
+        uint32_t lineBegin = position;
+        while (lineBegin > 0 && text_[lineBegin - 1] != '\n') {
+            --lineBegin;
+        }
+        uint32_t end = lineBegin;
+        while (end < text_.size() && (text_[end] == ' ' || text_[end] == '\t')) {
+            ++end;
+        }
+        return end - lineBegin;
+    };
+    uint32_t inner = 0;
+    if (!decl->members.empty()) {
+        uint32_t outer = indentAt(decl->range.begin);
+        uint32_t first = indentAt(decl->members.front()->range.begin);
+        inner = first > outer ? first - outer : 0;
+    }
+    std::vector<SourceRange> multiLine;
+    for (const Token& token : tokens_) {
+        if (token.range.begin >= header.end && token.range.end <= footer.begin &&
+            std::string_view(text_).substr(token.range.begin, token.range.end - token.range.begin).find('\n') != std::string_view::npos) {
+            multiLine.push_back(token.range);
+        }
+    }
+    bool headerAlone = header.end > 0 && text_[header.end - 1] == '\n';
+    for (uint32_t line = header.end; inner > 0 && headerAlone && line < footer.begin;) {
+        bool insideToken = false;
+        for (SourceRange range : multiLine) {
+            if (range.begin < line && line < range.end) {
+                insideToken = true;
+                break;
+            }
+        }
+        uint32_t spaces = 0;
+        while (spaces < inner && line + spaces < footer.begin && text_[line + spaces] == ' ') {
+            ++spaces;
+        }
+        if (!insideToken && spaces > 0) {
+            fixIts.push_back({{line, line + spaces}, ""});
+        }
+        while (line < footer.begin && text_[line] != '\n') {
+            ++line;
+        }
+        ++line;
+    }
+    diagnostics_.error(decl->target->range, "parse.unitExtends",
+                       "a unit's own messages are written at unit level now: drop 'extends " + unitName_ + " { … }' and write 'msg …' directly in the unit",
+                       std::move(fixIts));
 }
 
 Node* Parser::parseAttributeValue()
@@ -370,6 +534,7 @@ Unit* Parser::parseUnit()
             std::string_view word = advance().text;
             unit->unitKind = word == "program" ? UnitKind::program : word == "lib" ? UnitKind::library : UnitKind::module;
             unit->name = parseQualifiedName(&unit->nameRange);
+            unitName_ = unit->name;
             if (accept(TokenKind::comma)) {
                 unit->version = parseVersion();
             }
@@ -414,6 +579,7 @@ Node* Parser::parseUnitItem()
     }
 
     Node* item = nullptr;
+    bool oldUnsafe = (atWord("msg") || atUnsafeMessage()) && takeOldUnsafe(attributes);
     if ((atWord("interface") || atWord("implementation")) && at(TokenKind::leftBrace, 1)) {
         item = parseUnitSection();
     }
@@ -436,10 +602,16 @@ Node* Parser::parseUnitItem()
     else if (atWord("extends") && at(TokenKind::identifier, 1)) {
         item = parseExtends();
     }
-    else if (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1))) {
-        item = parseMessage();
-        diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageOutsideClass",
-                           "messages must be declared inside a class or an 'extends' block");
+    else if (atUnsafeMessage() ||
+             (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1)))) {
+        if (!unitName_.empty()) {
+            takeOldStatic(attributes);
+        }
+        item = parseMessage(oldUnsafe);
+        if (unitName_.empty()) {
+            diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageOutsideClass",
+                               "a message belongs to a class, an 'extends' block or a 'program'/'module' unit, and this source has no unit header");
+        }
     }
     else {
         return parseStatement(std::move(attributes));
@@ -530,8 +702,8 @@ Node* Parser::parseClassMember()
         group->range = rangeFrom(begin);
         member = group;
     }
-    else if (atWord("msg")) {
-        member = parseMessage();
+    else if (atWord("msg") || atUnsafeMessage()) {
+        member = parseMessage(takeOldUnsafe(attributes));
     }
     else {
         failExpected("'public {', 'private {' or 'msg' in the class body");
@@ -544,7 +716,7 @@ Node* Parser::parseClassMember()
 // A `private { }` group holds fields and private messages; a `public { }` one only fields.
 Node* Parser::parseGroupMember(Visibility visibility)
 {
-    if (!atWord("msg") && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
+    if (!atWord("msg") && !atUnsafeMessage() && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
         return parseField();
     }
     uint32_t begin = current().range.begin;
@@ -556,7 +728,7 @@ Node* Parser::parseGroupMember(Visibility visibility)
         diagnostics_.error(current().range, "parse.messageInPublic",
                            "messages are public already; write 'msg' outside 'public { }', or in 'private { }' to make it private");
     }
-    Node* member = parseMessage();
+    Node* member = parseMessage(takeOldUnsafe(attributes));
     member->attributes = std::move(attributes);
     member->range.begin = begin;
     return member;
@@ -580,7 +752,7 @@ bool Parser::attributedMessageAhead() const
             --depth;
             if (depth == 0) {
                 const Token& next = peek(offset + 1);
-                return next.kind == TokenKind::identifier && next.text == "msg";
+                return (next.kind == TokenKind::identifier && next.text == "msg") || atUnsafeMessage(offset + 1);
             }
         }
     }
@@ -635,23 +807,30 @@ Node* Parser::parseExtends()
         advance();
         parseTypeNameList(decl->protocols);
     }
-    expect(TokenKind::leftBrace, "'{' to open the extends body");
-    parseList(decl->members, [this]() {
+    bool unitWrapper = !unitName_.empty() && static_cast<TypeName*>(decl->target)->name == unitName_ && decl->protocols.empty();
+    uint32_t headerEnd = expect(TokenKind::leftBrace, "'{' to open the extends body").range.end;
+    parseList(decl->members, [this, unitWrapper]() {
         uint32_t memberBegin = current().range.begin;
         std::vector<Attribute*> attributes;
         if (at(TokenKind::attributeOpen)) {
             attributes = parseAttributes();
         }
-        if (!atWord("msg")) {
+        if (!atWord("msg") && !atUnsafeMessage()) {
             failExpected("'msg' in the extends body");
         }
-        Node* member = parseMessage();
+        if (unitWrapper) {
+            takeOldStatic(attributes);
+        }
+        Node* member = parseMessage(takeOldUnsafe(attributes));
         member->attributes = std::move(attributes);
         member->range.begin = memberBegin;
         return member;
     });
-    expect(TokenKind::rightBrace, "'}' to close the extends body");
+    uint32_t closeBegin = expect(TokenKind::rightBrace, "'}' to close the extends body").range.begin;
     decl->range = rangeFrom(begin);
+    if (unitWrapper) {
+        reportUnitExtends(decl, headerEnd, closeBegin);
+    }
     return decl;
 }
 
@@ -721,12 +900,25 @@ Node* Parser::parseTypeAlias()
     return decl;
 }
 
-Node* Parser::parseMessage()
+bool Parser::atUnsafeMessage(size_t ahead) const
 {
-    uint32_t begin = advance().range.begin;
+    return atWord("unsafe", ahead) && atWord("msg", ahead + 1);
+}
+
+Node* Parser::parseMessage(bool unsafe)
+{
+    uint32_t begin = current().range.begin;
+    if (atWord("unsafe")) {
+        advance();
+        unsafe = true;
+    }
+    advance();
     MessageDecl* decl = make<MessageDecl>(begin);
+    decl->unsafe = unsafe;
     std::vector<std::string> names;
-    auto addParam = [&](std::string label, SourceRange labelRange, std::string name, SourceRange nameRange, uint32_t paramBegin) {
+    std::vector<FixIt> oldParts;
+    SourceRange firstOld;
+    auto addParam = [&](std::string label, SourceRange labelRange, std::string name, SourceRange nameRange, uint32_t paramBegin, Node* type) {
         if (std::find(names.begin(), names.end(), name) != names.end()) {
             diagnostics_.error(nameRange, "parse.duplicateParameter", "duplicate parameter name '" + name + "'");
         }
@@ -736,9 +928,51 @@ Node* Parser::parseMessage()
         param->labelRange = labelRange;
         param->name = std::move(name);
         param->nameRange = nameRange;
-        param->type = parseType(false);
+        param->type = type;
         param->range = rangeFrom(paramBegin);
         decl->params.push_back(param);
+    };
+    // `label: (name: Type)`, or `label: (Type)` when the name is the label (design §3.6, D7).
+    auto parseBinding = [&](const std::string& label, SourceRange labelRange, uint32_t paramBegin) {
+        advance();
+        std::string name = label;
+        SourceRange nameRange = labelRange;
+        if (atKeywordPart()) {
+            name = takeKeywordPart(&nameRange);
+        }
+        else if (label.empty()) {
+            failExpected("a parameter name, as in '(other: Point)'");
+        }
+        Node* type = parseType(true);
+        expect(TokenKind::rightParen, "')' to close the parameter, as in '(name: Type)'");
+        addParam(label, labelRange, name, nameRange, paramBegin, type);
+    };
+    // The pre-phase-19 `name:Type` forms: parsed as before, reported once per message with
+    // fix-its that write each part the new way (brackets that only grouped the type go).
+    auto parseOldBinding = [&](const std::string& label, SourceRange labelRange, uint32_t paramBegin, bool named) {
+        std::string name = label;
+        SourceRange nameRange = labelRange;
+        uint32_t replaceBegin = lastEnd_;
+        if (named) {
+            replaceBegin = current().range.begin;
+            name = takeKeywordPart(&nameRange);
+        }
+        uint32_t typeBegin = current().range.begin;
+        Node* type = nullptr;
+        {
+            ValueRestorer<bool> old(oldParameter_, true);
+            type = parseType(false);
+        }
+        std::string typeText(sourceText({typeBegin, lastEnd_}));
+        if (type->kind != NodeKind::tupleType && typeText.size() >= 2 && typeText.front() == '[' && typeText.back() == ']') {
+            typeText = typeText.substr(1, typeText.size() - 2);
+        }
+        std::string binding = "(" + (name == label ? std::string() : name + ": ") + typeText + ")";
+        oldParts.push_back({{replaceBegin, lastEnd_}, named ? binding : " " + binding});
+        if (firstOld.begin == firstOld.end) {
+            firstOld = {paramBegin, lastEnd_};
+        }
+        addParam(label, labelRange, name, nameRange, paramBegin, type);
     };
 
     if (at(TokenKind::binaryOperator)) {
@@ -746,13 +980,16 @@ Node* Parser::parseMessage()
         decl->messageKind = MessageKind::binary;
         decl->selector = std::string(op.text);
         decl->selectorRange = op.range;
-        if (!atKeywordPart()) {
-            failExpected("a parameter 'name:Type' after the binary selector");
-        }
         uint32_t paramBegin = current().range.begin;
-        SourceRange nameRange;
-        std::string name = takeKeywordPart(&nameRange);
-        addParam("", {}, name, nameRange, paramBegin);
+        if (at(TokenKind::leftParen)) {
+            parseBinding("", {}, paramBegin);
+        }
+        else if (atKeywordPart()) {
+            parseOldBinding("", {}, paramBegin, true);
+        }
+        else {
+            failExpected("a parameter '(name: Type)' after the binary selector");
+        }
     }
     else if (atKeywordPart()) {
         decl->messageKind = MessageKind::keyword;
@@ -762,25 +999,39 @@ Node* Parser::parseMessage()
             uint32_t paramBegin = current().range.begin;
             SourceRange labelRange;
             std::string label = takeKeywordPart(&labelRange);
-            SourceRange nameRange = labelRange;
-            std::string name;
-            if (first) {
-                if (!atKeywordPart()) {
-                    failExpected("a parameter 'name:Type'");
-                }
-                name = takeKeywordPart(&nameRange);
+            decl->selector += label + ":";
+            if (at(TokenKind::leftParen)) {
+                parseBinding(label, labelRange, paramBegin);
             }
             else if (atKeywordPart()) {
-                name = takeKeywordPart(&nameRange);
+                parseOldBinding(label, labelRange, paramBegin, true);
+            }
+            else if (!first) {
+                parseOldBinding(label, labelRange, paramBegin, false);
             }
             else {
-                name = label;
+                failExpected("a parameter '(name: Type)' or '(Type)'");
             }
-            decl->selector += label + ":";
-            addParam(label, labelRange, name, nameRange, paramBegin);
             first = false;
         }
         decl->selectorRange = rangeFrom(selectorBegin);
+    }
+    else if (at(TokenKind::identifier) && at(TokenKind::assign, 1)) {
+        const Token& name = advance();
+        const Token& assign = advance();
+        decl->messageKind = MessageKind::setter;
+        decl->selector = std::string(name.text) + ":=";
+        decl->selectorRange = {name.range.begin, assign.range.end};
+        uint32_t paramBegin = current().range.begin;
+        if (at(TokenKind::leftParen)) {
+            parseBinding("", {}, paramBegin);
+        }
+        else if (atKeywordPart()) {
+            parseOldBinding("", {}, paramBegin, true);
+        }
+        else {
+            failExpected("the setter's parameter '(name: Type)'");
+        }
     }
     else if (at(TokenKind::identifier)) {
         const Token& name = advance();
@@ -790,6 +1041,11 @@ Node* Parser::parseMessage()
     }
     else {
         failExpected("a message pattern (unary, binary or keyword)");
+    }
+    if (!oldParts.empty()) {
+        diagnostics_.error(firstOld, "parse.oldParameter",
+                           "a parameter is written in parentheses after its label: 'put: (value: T)', or 'isFat: (bool)' when the name is the label",
+                           std::move(oldParts));
     }
 
     if (accept(TokenKind::arrow)) {
@@ -883,12 +1139,36 @@ Node* Parser::parseFail(uint32_t begin)
     if (at(TokenKind::colon)) {
         fail(current().range, "parse.failColon", "'fail' takes its value like 'return', without a colon: 'fail ParseError empty;'");
     }
-    if (at(TokenKind::semicolon) || at(TokenKind::rightBrace)) {
-        fail(current().range, "parse.failValue", "'fail' needs the error value: 'fail ParseError empty;'");
-    }
     FailStmt* statement = make<FailStmt>(begin);
-    statement->value = parseExpression();
+    if (!at(TokenKind::semicolon) && !at(TokenKind::rightBrace)) {
+        statement->value = parseExpression();
+    }
     expectTerminator();
+    statement->range = rangeFrom(begin);
+    return statement;
+}
+
+Node* Parser::parseDefer(uint32_t begin)
+{
+    advance();
+    DeferStmt* statement = make<DeferStmt>(begin);
+    if (atWord("ifFailed") && at(TokenKind::leftBrace, 1)) {
+        advance();
+        statement->onFailure = true;
+    }
+    if (!at(TokenKind::leftBrace)) {
+        fail(current().range, "parse.deferBody", "'defer' needs a body in braces: 'defer { file close; }' or 'defer ifFailed { [e] … }'");
+    }
+    auto block = static_cast<BlockLiteral*>(parseBlockLiteral());
+    if (!statement->onFailure && !block->params.empty()) {
+        diagnostics_.error(block->params[0]->range, "parse.deferParameters",
+                           "a plain 'defer' has no parameters; 'defer ifFailed { [e] … }' sees the error");
+    }
+    else if (block->params.size() > 1) {
+        diagnostics_.error(block->params[1]->range, "parse.deferParameters", "'defer ifFailed' has one parameter, the error: 'defer ifFailed { [e] … }'");
+    }
+    statement->block = block;
+    accept(TokenKind::semicolon);
     statement->range = rangeFrom(begin);
     return statement;
 }
@@ -909,6 +1189,7 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
         }
         attributes.insert(attributes.end(), more.begin(), more.end());
     }
+    bool oldUnsafe = takeOldUnsafe(attributes);
 
     Node* statement = nullptr;
     if (at(TokenKind::kwReturn)) {
@@ -935,6 +1216,9 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
     else if (at(TokenKind::kwFail)) {
         statement = parseFail(begin);
     }
+    else if (at(TokenKind::kwDefer)) {
+        statement = parseDefer(begin);
+    }
     else if (atErrorSection()) {
         statement = parseErrorSection(begin);
         diagnostics_.error(statement->range, "parse.misplacedSection",
@@ -946,11 +1230,20 @@ Node* Parser::parseStatement(std::vector<Attribute*> attributes)
         diagnostics_.error(statement->range, "parse.misplacedSection",
                            "a 'pre { }' or 'post { }' section goes at the top level of a message body, not inside a block or statement");
     }
+    else if (atWord("unsafe") && at(TokenKind::leftBrace, 1)) {
+        statement = parseUnsafeGroup(begin);
+    }
     else if (atKeywordPart()) {
         statement = parseVariableDecl(begin);
     }
     else if (at(TokenKind::leftBrace)) {
         statement = parseBlockStatement(begin);
+        if (oldUnsafe && statement->kind == NodeKind::statementGroup) {
+            static_cast<StatementGroup*>(statement)->unsafe = true;
+        }
+    }
+    else if (atDestructuring()) {
+        statement = parseDestructuring(begin);
     }
     else {
         statement = parseExpressionStatement(begin);
@@ -1029,12 +1322,43 @@ Node* Parser::parseBlockStatement(uint32_t begin)
     return group;
 }
 
+// `unsafe { … }` (design §6.4 item 6): a statement group whose code may use raw memory.
+Node* Parser::parseUnsafeGroup(uint32_t begin)
+{
+    advance();
+    Node* statement = parseBlockStatement(begin);
+    if (statement->kind != NodeKind::statementGroup) {
+        diagnostics_.error(statement->range, "parse.unsafeBlockValue",
+                           "'unsafe { … }' is a statement group, not a block value; for a value write 'unsafe ( … )'");
+        return statement;
+    }
+    static_cast<StatementGroup*>(statement)->unsafe = true;
+    return statement;
+}
+
 Node* Parser::parseExpressionStatement(uint32_t begin)
 {
     Node* expression = parseExpression();
     if (at(TokenKind::assign)) {
+        if (auto unary = nodeCast<UnarySend>(expression)) {
+            const Token& assign = advance();
+            KeywordSend* setter = make<KeywordSend>(begin);
+            setter->receiver = unary->receiver;
+            setter->selector = unary->selector + ":=";
+            setter->partRanges.push_back({unary->selectorRange.begin, assign.range.end});
+            setter->arguments.push_back(parseExpression());
+            setter->range = rangeFrom(begin);
+            ExpressionStmt* statement = make<ExpressionStmt>(begin);
+            statement->expression = setter;
+            expectTerminator();
+            statement->range = rangeFrom(begin);
+            return statement;
+        }
+        if (expression->kind == NodeKind::arrayLiteral || expression->kind == NodeKind::tupleLiteral) {
+            fail(expression->range, "parse.invalidPattern", "a destructuring pattern holds only names: '[x, y] := …', '[count: n, name: _] := …'");
+        }
         if (expression->kind != NodeKind::identifier && expression->kind != NodeKind::fieldAccess) {
-            fail(expression->range, "parse.invalidAssignmentTarget", "only a variable or a field can be assigned to");
+            fail(expression->range, "parse.invalidAssignmentTarget", "only a variable, a field or a unary send (a setter) can be assigned to");
         }
         advance();
         Assignment* assignment = make<Assignment>(begin);
@@ -1099,6 +1423,75 @@ Node* Parser::parseIf(uint32_t begin)
     return statement;
 }
 
+// `if c { a } else { b }` where a value is expected (D17): one expression per arm.
+Node* Parser::parseIfExpression(uint32_t begin)
+{
+    if (conditionMode_) {
+        fail(current().range, "parse.blockInCondition",
+             "an 'if' expression can't appear unparenthesised in an if/while/for/case condition; wrap it in '( )'");
+    }
+    advance();
+    IfExpr* expression = make<IfExpr>(begin);
+    expression->condition = parseCondition();
+    expression->thenValue = parseValueArm("if");
+    if (!at(TokenKind::kwElse)) {
+        fail({lastEnd_, lastEnd_}, "parse.ifNeedsElse",
+             "an 'if' that gives a value needs an 'else', so every path gives one: 'if c { a } else { b }'");
+    }
+    advance();
+    expression->elseValue = at(TokenKind::kwIf) ? parseIfExpression(current().range.begin) : parseValueArm("else");
+    expression->range = rangeFrom(begin);
+    return expression;
+}
+
+Node* Parser::parseValueArm(const char* what, BlockLiteral* bindings)
+{
+    if (!at(TokenKind::leftBrace)) {
+        fail(current().range, "parse.expectedBraces",
+             std::string("expected '{' to start the '") + what + "' arm; arms always need braces, as in 'if c { a } else { b }'");
+    }
+    advance();
+    ValueRestorer<bool> caseMode(caseLabelMode_, false);
+    ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    if (bindings != nullptr) {
+        parseBlockParams(bindings);
+    }
+    if (at(TokenKind::rightBrace)) {
+        fail(current().range, "parse.armValue", std::string("the '") + what + "' arm needs its value: one expression, as in '{ a }'");
+    }
+    Node* value = at(TokenKind::kwFail) ? parseFail(current().range.begin) : parseExpression();
+    if (!at(TokenKind::rightBrace)) {
+        diagnostics_.error(current().range, "parse.armStatements",
+                           "an arm that gives a value is one expression, with no ';'; for statements use the statement form: assign "
+                           "in each arm, or 'return'");
+        // Skip to the arm's own '}', so the rest of the expression still parses.
+        int depth = 0;
+        while (!at(TokenKind::endOfFile) && !(depth == 0 && at(TokenKind::rightBrace))) {
+            if (at(TokenKind::leftBrace) || at(TokenKind::leftParen) || at(TokenKind::leftBracket)) {
+                ++depth;
+            }
+            else if (at(TokenKind::rightBrace) || at(TokenKind::rightParen) || at(TokenKind::rightBracket)) {
+                --depth;
+            }
+            advance();
+        }
+    }
+    expect(TokenKind::rightBrace, "'}' to close the arm");
+    return value;
+}
+
+void Parser::requireParenthesized(const Node* operand)
+{
+    if (operand != nullptr && (operand->kind == NodeKind::ifExpr || operand->kind == NodeKind::caseExpr) && !operand->parenthesized) {
+        diagnostics_.error(operand->range, "parse.conditionalOperand",
+                           operand->kind == NodeKind::ifExpr ? "an 'if' expression used as an operand needs parentheses: '(if c { a } else { b })'"
+                                                             : "a 'case' expression used as an operand needs parentheses: '(case s of { … })'",
+                           {FixIt{{operand->range.begin, operand->range.begin}, "("}, FixIt{{operand->range.end, operand->range.end}, ")"}});
+    }
+}
+
 Node* Parser::parseWhile(uint32_t begin)
 {
     advance();
@@ -1114,7 +1507,10 @@ Node* Parser::parseFor(uint32_t begin)
 {
     advance();
     ForStmt* statement = make<ForStmt>(begin);
-    if (at(TokenKind::keywordSelector)) {
+    if (at(TokenKind::leftBracket)) {
+        statement->pattern = parsePattern();
+    }
+    else if (at(TokenKind::keywordSelector)) {
         statement->variable = takeKeywordPart(&statement->variableRange);
         statement->variableType = parseType(false);
     }
@@ -1130,6 +1526,50 @@ Node* Parser::parseFor(uint32_t begin)
     statement->iterable = parseCondition();
     statement->body = parseControlBody("for");
     accept(TokenKind::semicolon);
+    statement->range = rangeFrom(begin);
+    return statement;
+}
+
+bool Parser::atDestructuring() const
+{
+    if (!at(TokenKind::leftBracket)) {
+        return false;
+    }
+    size_t ahead = 1;
+    while (at(TokenKind::identifier, ahead) || at(TokenKind::keywordSelector, ahead) || at(TokenKind::colon, ahead) ||
+           at(TokenKind::comma, ahead)) {
+        ++ahead;
+    }
+    return ahead > 1 && at(TokenKind::rightBracket, ahead) && at(TokenKind::assign, ahead + 1);
+}
+
+std::vector<Node*> Parser::parsePattern()
+{
+    expect(TokenKind::leftBracket, "'['");
+    std::vector<Node*> elements;
+    do {
+        uint32_t elementBegin = current().range.begin;
+        PatternElement* element = make<PatternElement>(elementBegin);
+        if (atKeywordPart()) {
+            element->label = takeKeywordPart(&element->labelRange);
+        }
+        const Token& name = expect(TokenKind::identifier, "a name in the pattern (or '_' to skip the element)");
+        element->name = std::string(name.text);
+        element->nameRange = name.range;
+        element->range = rangeFrom(elementBegin);
+        elements.push_back(element);
+    } while (accept(TokenKind::comma));
+    expect(TokenKind::rightBracket, "']' to close the pattern");
+    return elements;
+}
+
+Node* Parser::parseDestructuring(uint32_t begin)
+{
+    Destructuring* statement = make<Destructuring>(begin);
+    statement->elements = parsePattern();
+    expect(TokenKind::assign, "':='");
+    statement->value = parseExpression();
+    expectTerminator();
     statement->range = rangeFrom(begin);
     return statement;
 }
@@ -1180,6 +1620,15 @@ Node* Parser::parseCaseEntry()
 {
     uint32_t begin = current().range.begin;
     CaseEntry* entry = make<CaseEntry>(begin);
+    parseCaseLabels(entry);
+    entry->body = parseBlockLiteral();
+    accept(TokenKind::semicolon);
+    entry->range = rangeFrom(begin);
+    return entry;
+}
+
+void Parser::parseCaseLabels(CaseEntry* entry)
+{
     {
         ValueRestorer<bool> caseMode(caseLabelMode_, true);
         ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
@@ -1199,10 +1648,48 @@ Node* Parser::parseCaseEntry()
     if (!at(TokenKind::leftBrace)) {
         fail(current().range, "parse.expectedBraces", "expected '{' after the case labels; case bodies always need braces");
     }
-    entry->body = parseBlockLiteral();
-    accept(TokenKind::semicolon);
-    entry->range = rangeFrom(begin);
-    return entry;
+}
+
+// `case s of { label: { a } … } else { b }` where a value is expected (D17). The entries'
+// bodies are BlockLiterals (for a payload's `[n]`) holding the one value.
+Node* Parser::parseCaseExpression(uint32_t begin)
+{
+    if (conditionMode_) {
+        fail(current().range, "parse.blockInCondition",
+             "a 'case' expression can't appear unparenthesised in an if/while/for/case condition; wrap it in '( )'");
+    }
+    advance();
+    CaseExpr* expression = make<CaseExpr>(begin);
+    CaseStmt* cases = make<CaseStmt>(begin);
+    expression->cases = cases;
+    {
+        ValueRestorer<bool> caseSubject(caseSubjectMode_, true);
+        cases->subject = parseCondition();
+    }
+    if (!atWord("of")) {
+        failExpected("'of' after the case subject");
+    }
+    advance();
+    expect(TokenKind::leftBrace, "'{' to open the case entries");
+    parseList(cases->entries, [this]() {
+        uint32_t entryBegin = current().range.begin;
+        CaseEntry* entry = make<CaseEntry>(entryBegin);
+        parseCaseLabels(entry);
+        BlockLiteral* body = make<BlockLiteral>(current().range.begin);
+        body->statements.push_back(parseValueArm("case entry", body));
+        body->range = rangeFrom(body->range.begin);
+        entry->body = body;
+        accept(TokenKind::semicolon);
+        entry->range = rangeFrom(entryBegin);
+        return entry;
+    });
+    expect(TokenKind::rightBrace, "'}' to close the case entries");
+    if (accept(TokenKind::kwElse)) {
+        cases->elseBody = parseValueArm("else");
+    }
+    cases->range = rangeFrom(begin);
+    expression->range = cases->range;
+    return expression;
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,24 +1697,110 @@ Node* Parser::parseCaseEntry()
 
 Node* Parser::parseExpression()
 {
+    if (atAsyncMark()) {
+        return parseAsyncMark(true);
+    }
+    uint32_t begin = expressionBegin();
     Node* receiver = parseBinaryExpression(1);
-    if (caseLabelMode_ || !at(TokenKind::keywordSelector)) {
+    if (caseLabelMode_) {
         return receiver;
     }
-    KeywordSend* send = make<KeywordSend>(receiver->range.begin);
-    send->receiver = receiver;
-    while (at(TokenKind::keywordSelector)) {
-        const Token& part = advance();
-        send->selector += part.text;
-        send->partRanges.push_back(part.range);
-        send->arguments.push_back(parseBinaryExpression(1));
+    Node* expression = receiver;
+    if (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
+        requireParenthesized(receiver);
+        KeywordSend* send = make<KeywordSend>(begin);
+        send->receiver = receiver;
+        while (at(TokenKind::keywordSelector) && !atOldFailureHandler()) {
+            const Token& part = advance();
+            send->selector += part.text;
+            send->partRanges.push_back(part.range);
+            send->arguments.push_back(atAsyncMark() ? parseAsyncMark(false) : parseBinaryExpression(1));
+        }
+        send->range = rangeFrom(begin);
+        expression = send;
     }
-    send->range = rangeFrom(receiver->range.begin);
-    return send;
+    return parseFailureHandler(expression, begin);
+}
+
+// Where the expression about to be parsed starts, so a send's range covers its whole
+// receiver, parentheses included: `(a + b) max: c` starts at the '('.
+uint32_t Parser::expressionBegin() const
+{
+    return pendingPrimary_ != nullptr ? pendingPrimary_->range.begin : current().range.begin;
+}
+
+// `async` before a send (design §10.4 decision 2): a contextual word, so a name `async`
+// still works where no expression can follow it (`async := 1`, `async foo: 2`).
+bool Parser::atAsyncMark() const
+{
+    if (!atWord("async")) {
+        return false;
+    }
+    switch (peek(1).kind) {
+    case TokenKind::identifier:
+    case TokenKind::kwSelf:
+    case TokenKind::kwSuper:
+    case TokenKind::leftParen:
+    case TokenKind::leftBracket:
+    case TokenKind::integerLiteral:
+    case TokenKind::realLiteral:
+    case TokenKind::stringLiteral:
+    case TokenKind::stringHead:
+    case TokenKind::charLiteral:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Node* Parser::parseAsyncMark(bool wholeExpression)
+{
+    uint32_t begin = advance().range.begin;
+    AttributedExpr* mark = make<AttributedExpr>(begin);
+    mark->async = true;
+    mark->expression = wholeExpression ? parseExpression() : parseBinaryExpression(1);
+    mark->range = rangeFrom(begin);
+    return mark;
+}
+
+bool Parser::atOldFailureHandler() const
+{
+    return at(TokenKind::keywordSelector) && current().text == "ifFailed:" && at(TokenKind::leftBrace, 1);
+}
+
+// `send ifFailed { [e] … }` (design §5.6 item 4, D8.2): a clause on the whole send in
+// front of it. The old `ifFailed: { … }` gives the same tree, with a fix-it.
+Node* Parser::parseFailureHandler(Node* failing, uint32_t begin)
+{
+    bool old = atOldFailureHandler();
+    if (!old && !(atWord("ifFailed") && at(TokenKind::leftBrace, 1))) {
+        return failing;
+    }
+    const Token& word = advance();
+    SourceRange wordRange = word.range;
+    if (old) {
+        wordRange.end = wordRange.begin + 8;
+        diagnostics_.error(word.range, "parse.oldFailureHandler",
+                           "a failure handler is written without a colon: 'ifFailed { [e] … }' (with a colon it would be part of the message)",
+                           {FixIt{word.range, "ifFailed"}});
+    }
+    if (conditionMode_) {
+        fail(wordRange, "parse.blockInCondition",
+             "a failure handler can't appear unparenthesised in an if/while/for/case condition; wrap the send and its 'ifFailed { }' in '( )'");
+    }
+    KeywordSend* handler = make<KeywordSend>(begin);
+    handler->receiver = failing;
+    handler->selector = "ifFailed";
+    handler->partRanges.push_back(wordRange);
+    handler->failureHandler = true;
+    handler->arguments.push_back(parseBlockLiteral());
+    handler->range = rangeFrom(begin);
+    return handler;
 }
 
 Node* Parser::parseBinaryExpression(int minPrecedence)
 {
+    uint32_t begin = expressionBegin();
     Node* left = parseUnaryExpression();
     while (!caseLabelEnded_) {
         std::string_view op;
@@ -1266,12 +1839,14 @@ Node* Parser::parseBinaryExpression(int minPrecedence)
         }
         const Token& opToken = advance();
         Node* right = parseBinaryExpression(precedence + 1);
-        BinarySend* send = make<BinarySend>(left->range.begin);
+        requireParenthesized(left);
+        requireParenthesized(right);
+        BinarySend* send = make<BinarySend>(begin);
         send->receiver = left;
         send->selector = std::string(op);
         send->selectorRange = opToken.range;
         send->argument = right;
-        send->range = rangeFrom(left->range.begin);
+        send->range = rangeFrom(begin);
         left = send;
     }
     return left;
@@ -1279,29 +1854,35 @@ Node* Parser::parseBinaryExpression(int minPrecedence)
 
 Node* Parser::parseUnaryExpression()
 {
+    uint32_t begin = expressionBegin();
     Node* receiver = parsePostfixExpression();
     while (!caseLabelEnded_) {
         if (caseSubjectMode_ && atWord("of") && at(TokenKind::leftBrace, 1)) {
             break;
         }
-        // `name :=` starts the next statement (a forgotten ';'), never a unary send.
-        if (at(TokenKind::identifier) && !at(TokenKind::assign, 1)) {
+        if (atWord("ifFailed") && at(TokenKind::leftBrace, 1)) {
+            break;
+        }
+        // `name :=` on a new line starts the next statement (a forgotten ';'); on
+        // the same line it's a setter's selector (`p count := v`).
+        if (at(TokenKind::identifier) && (!at(TokenKind::assign, 1) || !newlineBefore(current()))) {
+            requireParenthesized(receiver);
             const Token& selector = advance();
-            UnarySend* send = make<UnarySend>(receiver->range.begin);
+            UnarySend* send = make<UnarySend>(begin);
             send->receiver = receiver;
             send->selector = std::string(selector.text);
             send->selectorRange = selector.range;
-            send->range = rangeFrom(receiver->range.begin);
+            send->range = rangeFrom(begin);
             receiver = send;
         }
         else if (caseLabelMode_ && at(TokenKind::keywordSelector) && at(TokenKind::leftBrace, 1)) {
             SourceRange selectorRange;
             std::string selector = takeKeywordPart(&selectorRange);
-            UnarySend* send = make<UnarySend>(receiver->range.begin);
+            UnarySend* send = make<UnarySend>(begin);
             send->receiver = receiver;
             send->selector = selector;
             send->selectorRange = selectorRange;
-            send->range = {receiver->range.begin, selectorRange.end};
+            send->range = {begin, selectorRange.end};
             receiver = send;
             caseLabelEnded_ = true;
         }
@@ -1314,15 +1895,17 @@ Node* Parser::parseUnaryExpression()
 
 Node* Parser::parsePostfixExpression()
 {
+    uint32_t begin = expressionBegin();
     Node* expression = parsePrimary();
     while (at(TokenKind::dot) && at(TokenKind::identifier, 1) && !caseLabelEnded_) {
+        requireParenthesized(expression);
         advance();
         const Token& field = advance();
-        FieldAccess* access = make<FieldAccess>(expression->range.begin);
+        FieldAccess* access = make<FieldAccess>(begin);
         access->receiver = expression;
         access->field = std::string(field.text);
         access->fieldRange = field.range;
-        access->range = rangeFrom(expression->range.begin);
+        access->range = rangeFrom(begin);
         expression = access;
     }
     return expression;
@@ -1356,6 +1939,10 @@ Node* Parser::parsePrimary()
     }
     case TokenKind::stringHead:
         return parseInterpolatedString(begin);
+    case TokenKind::kwIf:
+        return parseIfExpression(begin);
+    case TokenKind::kwCase:
+        return parseCaseExpression(begin);
     case TokenKind::charLiteral: {
         advance();
         CharLiteral* literal = make<CharLiteral>(begin);
@@ -1390,6 +1977,10 @@ Node* Parser::parsePrimary()
         return node;
     }
     case TokenKind::identifier: {
+        if (token.text == "unsafe" && at(TokenKind::leftParen, 1)) {
+            advance();
+            return parseAttributedExpr(begin, {}, true);
+        }
         advance();
         Identifier* identifier = make<Identifier>(begin);
         identifier->name = std::string(token.text);
@@ -1414,6 +2005,7 @@ Node* Parser::parsePrimary()
         ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
         Node* inner = parseExpression();
         expect(TokenKind::rightParen, "')'");
+        inner->parenthesized = true;
         return inner;
     }
     case TokenKind::leftBrace:
@@ -1426,22 +2018,33 @@ Node* Parser::parsePrimary()
         return parseArrayLiteral();
     case TokenKind::attributeOpen: {
         std::vector<Attribute*> attributes = parseAttributes();
-        expect(TokenKind::leftParen, "'(' after expression attributes, as in '@[overflow: wrap] (a + b)'");
-        ValueRestorer<bool> caseMode(caseLabelMode_, false);
-        ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
-        ValueRestorer<bool> condition(conditionMode_, false);
-        ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
-        AttributedExpr* expression = make<AttributedExpr>(begin);
-        expression->attributes = std::move(attributes);
-        expression->expression = parseExpression();
-        expect(TokenKind::rightParen, "')'");
-        expression->range = rangeFrom(begin);
-        return expression;
+        bool unsafe = takeOldUnsafe(attributes);
+        if (atWord("unsafe") && at(TokenKind::leftParen, 1)) {
+            advance();
+            unsafe = true;
+        }
+        return parseAttributedExpr(begin, std::move(attributes), unsafe);
     }
     default:
         break;
     }
     failExpected("an expression");
+}
+
+Node* Parser::parseAttributedExpr(uint32_t begin, std::vector<Attribute*> attributes, bool unsafe)
+{
+    expect(TokenKind::leftParen, "'(' after expression attributes, as in '@[overflow: wrap] (a + b)'");
+    ValueRestorer<bool> caseMode(caseLabelMode_, false);
+    ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
+    ValueRestorer<bool> condition(conditionMode_, false);
+    ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    AttributedExpr* expression = make<AttributedExpr>(begin);
+    expression->attributes = std::move(attributes);
+    expression->unsafe = unsafe;
+    expression->expression = parseExpression();
+    expect(TokenKind::rightParen, "')'");
+    expression->range = rangeFrom(begin);
+    return expression;
 }
 
 Node* Parser::parseNumber(bool negative, uint32_t begin)
@@ -1475,25 +2078,7 @@ Node* Parser::parseBlockLiteral(bool allowErrorSection)
     if (at(TokenKind::colon)) {
         fail(current().range, "parse.oldBlockParameters", "block parameters are written in brackets: '{ [a, b] a < b }', '{ [i: int32] i * i }'");
     }
-    if (accept(TokenKind::leftBracket)) {
-        if (at(TokenKind::rightBracket)) {
-            fail(current().range, "parse.emptyBlockParameters", "a block without parameters has no brackets: '{ x := 1; }'");
-        }
-        do {
-            uint32_t paramBegin = current().range.begin;
-            BlockParam* param = make<BlockParam>(paramBegin);
-            if (atKeywordPart()) {
-                param->name = takeKeywordPart(nullptr);
-                param->type = parseType(true);
-            }
-            else {
-                param->name = std::string(expect(TokenKind::identifier, "a block parameter name").text);
-            }
-            param->range = rangeFrom(paramBegin);
-            block->params.push_back(param);
-        } while (accept(TokenKind::comma));
-        expect(TokenKind::rightBracket, "']' after the block parameters");
-    }
+    parseBlockParams(block);
     const Node* guard = nullptr;
     parseList(block->statements, [this, allowErrorSection, &guard]() {
         if (!allowErrorSection || !atErrorSection()) {
@@ -1511,6 +2096,30 @@ Node* Parser::parseBlockLiteral(bool allowErrorSection)
     return block;
 }
 
+void Parser::parseBlockParams(BlockLiteral* block)
+{
+    if (atDestructuring() || !accept(TokenKind::leftBracket)) {
+        return;
+    }
+    if (at(TokenKind::rightBracket)) {
+        fail(current().range, "parse.emptyBlockParameters", "a block without parameters has no brackets: '{ x := 1; }'");
+    }
+    do {
+        uint32_t paramBegin = current().range.begin;
+        BlockParam* param = make<BlockParam>(paramBegin);
+        if (atKeywordPart()) {
+            param->name = takeKeywordPart(nullptr);
+            param->type = parseType(true);
+        }
+        else {
+            param->name = std::string(expect(TokenKind::identifier, "a block parameter name").text);
+        }
+        param->range = rangeFrom(paramBegin);
+        block->params.push_back(param);
+    } while (accept(TokenKind::comma));
+    expect(TokenKind::rightBracket, "']' after the block parameters");
+}
+
 Node* Parser::parseArrayLiteral()
 {
     const Token& open = advance();
@@ -1518,6 +2127,21 @@ Node* Parser::parseArrayLiteral()
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
     ValueRestorer<bool> condition(conditionMode_, false);
     ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
+    if (atKeywordPart()) {
+        TupleLiteral* tuple = make<TupleLiteral>(open.range.begin);
+        do {
+            SourceRange labelRange;
+            if (!atKeywordPart()) {
+                fail(current().range, "parse.unnamedTupleElement", "every element of a named tuple has a name: '[count: 3, name: \"x\"]'");
+            }
+            tuple->labels.push_back(takeKeywordPart(&labelRange));
+            tuple->labelRanges.push_back(labelRange);
+            tuple->elements.push_back(parseExpression());
+        } while (accept(TokenKind::comma));
+        expect(TokenKind::rightBracket, "']' to close the tuple");
+        tuple->range = rangeFrom(open.range.begin);
+        return tuple;
+    }
     ArrayLiteral* array = make<ArrayLiteral>(open.range.begin);
     while (!at(TokenKind::rightBracket) && !at(TokenKind::endOfFile)) {
         array->elements.push_back(parseExpression());
@@ -1563,12 +2187,14 @@ Node* Parser::parseInterpolatedString(uint32_t begin)
 Node* Parser::parseType(bool allowTypeMessage)
 {
     uint32_t begin = current().range.begin;
+    ValueRestorer<bool> notArgument(typeArgument_, false);
     Node* term = parseTypeTerm();
     if (allowTypeMessage && at(TokenKind::keywordSelector)) {
         TypeMessage* message = make<TypeMessage>(begin);
         message->receiver = term;
         while (at(TokenKind::keywordSelector)) {
             message->selector += advance().text;
+            ValueRestorer<bool> argument(typeArgument_, true);
             message->arguments.push_back(parseTypeTerm());
         }
         message->range = rangeFrom(begin);
@@ -1585,10 +2211,24 @@ Node* Parser::parseTypeTerm()
 {
     uint32_t begin = current().range.begin;
     if (at(TokenKind::leftBracket)) {
-        return parseOptionalSuffix(parseBracketType(), begin);
+        bool argument = typeArgument_;
+        Node* inner = parseBracketType();
+        checkTypeBrackets(inner, begin, argument);
+        return parseOptionalSuffix(inner, begin);
     }
     if (at(TokenKind::leftBrace)) {
         return parseOptionalSuffix(parseBlockType(), begin);
+    }
+    // `@[noalloc] { uint8 }`: attributes of a block type.
+    if (at(TokenKind::attributeOpen)) {
+        std::vector<Attribute*> attributes = parseAttributes();
+        if (!at(TokenKind::leftBrace)) {
+            failExpected("a block type after the attributes, as in '@[noalloc] { uint8 }'");
+        }
+        Node* block = parseBlockType();
+        block->attributes = std::move(attributes);
+        block->range = rangeFrom(begin);
+        return parseOptionalSuffix(block, begin);
     }
     if (at(TokenKind::integerLiteral) || at(TokenKind::realLiteral) || at(TokenKind::charLiteral) ||
         (atOperator("-") && (at(TokenKind::integerLiteral, 1) || at(TokenKind::realLiteral, 1)))) {
@@ -1657,6 +2297,34 @@ Node* Parser::parseBracketType()
     return tuple;
 }
 
+// One bracket rule (design §3.6, D7): brackets group a type message that is an argument of
+// another type (`array of: [Task of: int32]`) or comes before `?`, and nowhere else.
+void Parser::checkTypeBrackets(const Node* inner, uint32_t open, bool argument)
+{
+    bool group = inner->range.begin != open;
+    if (!group || oldParameter_) {
+        return;
+    }
+    bool needed = inner->kind == NodeKind::typeMessage && (argument || atOperator("?"));
+    bool plain = inner->kind == NodeKind::typeName || inner->kind == NodeKind::optionalType || inner->kind == NodeKind::blockType ||
+                 inner->kind == NodeKind::tupleType || inner->kind == NodeKind::typeMessage;
+    if (needed || !plain) {
+        return;
+    }
+    uint32_t openEnd = open + 1;
+    while (openEnd < text_.size() && (text_[openEnd] == ' ' || text_[openEnd] == '\t')) {
+        ++openEnd;
+    }
+    uint32_t closeBegin = lastEnd_ - 1;
+    while (closeBegin > openEnd && (text_[closeBegin - 1] == ' ' || text_[closeBegin - 1] == '\t')) {
+        --closeBegin;
+    }
+    diagnostics_.error({open, lastEnd_}, "parse.typeBrackets",
+                       "brackets only group a type message inside another type ('array of: [Task of: int32]') or before '?' "
+                       "('[array of: int32]?'); write '" + std::string(sourceText({openEnd, closeBegin})) + "' without them",
+                       {FixIt{{open, openEnd}, ""}, FixIt{{closeBegin, lastEnd_}, ""}});
+}
+
 // `{ [R] }` and `{ T [R] }` are the old spellings of `{ -> R }` and `{ T -> R }`.
 // A lone bracketed entry without `?` is read as the old result: as a parameter
 // its brackets would be redundant.
@@ -1688,9 +2356,24 @@ Node* Parser::parseBlockType()
     }
     else {
         if (!at(TokenKind::rightBrace) && !at(TokenKind::arrow)) {
+            bool unlabelled = false;
             do {
+                if (at(TokenKind::keywordSelector)) {
+                    SourceRange labelRange;
+                    block->labels.push_back(takeKeywordPart(&labelRange));
+                    block->labelRanges.push_back(labelRange);
+                }
+                else {
+                    unlabelled = true;
+                }
                 block->params.push_back(parseType(true));
             } while (accept(TokenKind::comma));
+            if (unlabelled && !block->labels.empty()) {
+                diagnostics_.error(block->labelRanges.front(), "parse.blockTypeLabels",
+                                   "label every parameter of a block type or none, as in '{ width: int32, height: int32 -> int32 }'");
+                block->labels.clear();
+                block->labelRanges.clear();
+            }
         }
         if (accept(TokenKind::arrow)) {
             block->result = parseType(true);

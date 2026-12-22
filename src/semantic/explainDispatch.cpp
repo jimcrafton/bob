@@ -89,12 +89,16 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic payload enum tag test (no call)";
     case SendKind::blockInvoke:
         return "block call, indirect through the block's function pointer";
+    case SendKind::blockContext:
+        return "tier 0, sets the block's context entries (no call)";
     case SendKind::inlineIf:
     case SendKind::inlineToDo:
     case SendKind::inlineTimesRepeat:
         return "tier 0, inlined control flow (no closure created)";
     case SendKind::inlineIfNil:
         return "tier 0, inlined nil test (no closure created)";
+    case SendKind::optionalOr:
+        return "tier 0, inlined nil test choosing the value or the default";
     case SendKind::referenceCompare:
         return "tier 0, intrinsic reference identity";
     case SendKind::newObject:
@@ -200,7 +204,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::cpuInstruction:
         return "tier 0, the processor instruction for 'Cpu " + send.op + "'";
     case SendKind::failureHandler:
-        return "inlined: the receiver's failure flag is tested and the 'ifFailed:' block runs in place";
+        return "inlined: the receiver's failure flag is tested and the 'ifFailed { }' block runs in place";
     default:
         return "tier 0, intrinsic";
     }
@@ -210,7 +214,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
 
 std::string describeDispatch(const SendInfo& send, const SemanticModel& model)
 {
-    return describe(send, model);
+    std::string text = describe(send, model);
+    return !text.empty() && send.answers != nullptr ? text + ", answers its receiver" : text;
 }
 
 std::string explainDispatch(const SemanticModel& model, const ast::AstArena& arena, const SourceFile& file)
@@ -227,7 +232,7 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
 
     for (const auto& [id, send] : model.sends) {
         const Node* node = arena.byId(id);
-        std::string description = describe(send, model);
+        std::string description = describeDispatch(send, model);
         if (node == nullptr || description.empty()) {
             continue;
         }
@@ -260,7 +265,7 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
         else if (model.stackBlocks.count(block) != 0) {
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
-                text += (i == 0 ? "" : ", ") + block->captures[i]->name;
+                text += (i == 0 ? "" : ", ") + capturedName(block->captures[i]);
             }
             text += " by reference (stack environment, no allocation)";
         }
@@ -268,14 +273,61 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
             text += ", captures ";
             for (size_t i = 0; i < block->captures.size(); ++i) {
                 const LocalInfo* captured = block->captures[i];
-                text += (i == 0 ? "" : ", ") + captured->name + (captured->readOnly ? " (copied)" : " (boxed)");
+                bool copied = captureHolding(model, block, captured) == CaptureHolding::copy;
+                text += (i == 0 ? "" : ", ") + capturedName(captured) + (copied ? " (copied)" : " (boxed)");
             }
             auto why = model.blockEscapes.find(block);
             text += " -> heap closure" + (why != model.blockEscapes.end() ? " (" + why->second + ")" : std::string());
         }
+        text += std::string(" [") + blockRepresentationName(blockRepresentation(model, block)) + "]";
         lines.push_back({node->range.begin, text});
     }
 
+    std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.offset < b.offset; });
+    std::string out;
+    for (const Line& line : lines) {
+        out += line.text + "\n";
+    }
+    return out;
+}
+
+std::string explainEffects(const SemanticModel& model, const SourceFile& file)
+{
+    struct Line {
+        uint32_t offset;
+        std::string text;
+    };
+    std::vector<Line> lines;
+    for (const auto& message : model.messages) {
+        const MessageDecl* decl = message->decl;
+        if (decl == nullptr || message->imported || message->compileTimeOnly || message->isRequired) {
+            continue;
+        }
+        LineColumn at = file.lineColumn(decl->selectorRange.begin);
+        std::string name = message->owner != nullptr ? message->owner->name + " " + message->selector
+                           : message->extension != nullptr ? message->extension->type->name + " " + message->selector
+                                                           : message->selector;
+        std::string text = file.path() + ":" + std::to_string(at.line) + ":" + std::to_string(at.column) + ": '" + name + "' -> ";
+        std::string runs;
+        for (size_t i = 0; i < message->runsBlockParam.size() && i < message->params.size(); ++i) {
+            if (message->runsBlockParam[i]) {
+                runs += (runs.empty() ? "'" : ", '") + message->params[i]->name + "'";
+            }
+        }
+        if (message->mayAllocate) {
+            text += "may allocate: " + message->allocationReason;
+        }
+        else {
+            text += std::string("noalloc (") + (message->noalloc ? "declared" : "inferred") + ")";
+            if (!runs.empty()) {
+                text += ", if the blocks it runs are: " + runs;
+            }
+            else if (model.borrowedMessages.count(message.get()) != 0) {
+                text += ", borrows its references (no retain or release)";
+            }
+        }
+        lines.push_back({decl->selectorRange.begin, text});
+    }
     std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.offset < b.offset; });
     std::string out;
     for (const Line& line : lines) {

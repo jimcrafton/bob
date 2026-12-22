@@ -132,7 +132,7 @@ NarrowFacts Analyzer::narrowFacts(const Node* condition) const
     condition = unwrapAttributes(condition);
     if (auto send = nodeCast<UnarySend>(condition)) {
         const SendInfo* info = model_.sendOf(send);
-        if (send->selector == "not" && model_.typeOf(send->receiver) == types_.boolType() && info != nullptr) {
+        if ((send->selector == "isFalse" || send->selector == "not") && model_.typeOf(send->receiver) == types_.boolType() && info != nullptr) {
             NarrowFacts inner = narrowFacts(send->receiver);
             facts.whenTrue = std::move(inner.whenFalse);
             facts.whenFalse = std::move(inner.whenTrue);
@@ -241,6 +241,132 @@ void Analyzer::checkIfStatement(const IfStmt* statement)
     else {
         context_.narrowed = intersect(afterThen, afterElse);
     }
+}
+
+// `if c { a } else { b }` as a value (D17): the condition narrows into each arm, as for the
+// statement; the arms give one type together.
+const Type* Analyzer::checkIfExpression(const IfExpr* expression, const Type* expected)
+{
+    killAssignedIn(expression);
+    checkCondition(expression->condition, "if");
+    NarrowFacts facts = narrowFacts(expression->condition);
+    NarrowSet before = context_.narrowed;
+    addFacts(facts.whenTrue);
+    const Type* thenType = checkValueArm(expression->thenValue, expected);
+    context_.narrowed = before;
+    addFacts(facts.whenFalse);
+    const Type* elseType = checkValueArm(expression->elseValue, expected);
+    context_.narrowed = before;
+    return armsType(expression, {{expression->thenValue, thenType}, {expression->elseValue, elseType}}, expected, "if");
+}
+
+// `case s of { … } else { … }` as a value (D17): checked by the case statement's rules, with
+// each entry's body (and the else) taken as one arm's value.
+const Type* Analyzer::checkCaseExpression(const CaseExpr* expression, const Type* expected)
+{
+    CaseValue value;
+    value.statement = expression->cases;
+    value.expected = expected;
+    CaseValue* saved = caseValue_;
+    caseValue_ = &value;
+    killAssignedIn(expression);
+    NarrowSet entry = context_.narrowed;
+    context_.branchStarts.push_back(entry);
+    checkCase(expression->cases);
+    context_.branchStarts.pop_back();
+    context_.narrowed = entry;
+    caseValue_ = saved;
+    return armsType(expression, value.arms, expected, "case");
+}
+
+void Analyzer::checkCaseBody(const CaseStmt* statement, const std::vector<Node*>& statements)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        checkStatements(statements);
+        return;
+    }
+    CaseValue* value = caseValue_;
+    caseValue_ = nullptr;
+    value->arms.push_back({statements.front(), checkValueArm(statements.front(), value->expected)});
+    caseValue_ = value;
+}
+
+void Analyzer::checkCaseElse(const CaseStmt* statement)
+{
+    if (caseValue_ == nullptr || caseValue_->statement != statement) {
+        checkGroup(statement->elseBody);
+        return;
+    }
+    CaseValue* value = caseValue_;
+    caseValue_ = nullptr;
+    value->arms.push_back({statement->elseBody, checkValueArm(statement->elseBody, value->expected)});
+    caseValue_ = value;
+}
+
+const Type* Analyzer::checkValueArm(const Node* arm, const Type* expected)
+{
+    if (arm->kind == NodeKind::failStmt) {
+        checkStatement(arm);
+        return nullptr;
+    }
+    return check(arm, expected);
+}
+
+const Type* Analyzer::armsType(const Node* at, const std::vector<std::pair<const Node*, const Type*>>& arms, const Type* expected,
+                               const char* what)
+{
+    std::vector<std::pair<const Node*, const Type*>> giving;
+    for (const auto& arm : arms) {
+        if (arm.second == types_.error()) {
+            return types_.error();
+        }
+        if (arm.second == nullptr) {
+            continue;
+        }
+        if (arm.second->kind != TypeKind::nilType && (!isValueType(arm.second) || arm.second->kind == TypeKind::voidType)) {
+            error(arm.first, "sema.armValue",
+                  std::string("this arm gives no value ('") + typeName(arm.second) + "'); every arm of an '" + what + "' expression gives one");
+            return types_.error();
+        }
+        giving.push_back(arm);
+    }
+    if (giving.empty()) {
+        error(at, "sema.armValue", std::string("every arm fails, so this '") + what + "' never gives a value; write the 'fail' as a statement");
+        return types_.error();
+    }
+    // Given a type to produce, the arms only have to fit it (`x: Node? := if c { nil } else { n }`).
+    if (expected != nullptr && isValueType(expected) && !expected->pending) {
+        bool fit = true;
+        for (const auto& arm : giving) {
+            fit = fit && canWiden(arm.second, expected);
+        }
+        if (fit) {
+            return canonical(expected);
+        }
+    }
+    const Type* result = giving.front().second;
+    for (size_t i = 1; i < giving.size() && result != nullptr; ++i) {
+        const Type* next = giving[i].second;
+        const Type* common = commonType(result, next);
+        if (common == nullptr && result->kind == TypeKind::nilType && isReference(canonical(next))) {
+            common = types_.optionalOf(next);
+        }
+        else if (common == nullptr && next->kind == TypeKind::nilType && isReference(canonical(result))) {
+            common = types_.optionalOf(result);
+        }
+        if (common == nullptr) {
+            error(giving[i].first, "sema.typeMismatch",
+                  std::string("the arms of this '") + what + "' give a '" + typeName(result) + "' and a '" + typeName(next) +
+                      "', which have no common type");
+            return types_.error();
+        }
+        result = common;
+    }
+    if (result->kind == TypeKind::nilType) {
+        error(at, "sema.cannotInfer", std::string("every arm of this '") + what + "' is 'nil', which alone has no type; give it a typed value");
+        return types_.error();
+    }
+    return result;
 }
 
 // A loop's body may run again after any of its statements, so nothing assigned anywhere

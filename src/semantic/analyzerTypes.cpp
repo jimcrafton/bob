@@ -38,7 +38,7 @@ void Analyzer::declareEnum(const EnumDecl* decl)
         return;
     }
     for (const Attribute* attribute : decl->attributes) {
-        unsupported(attribute, "the enum attribute '@[" + attribute->name + "]'", "a later phase");
+        misplacedAttribute(attribute, "the enum attribute '@[" + attribute->name + "]'");
     }
     auto info = std::make_unique<EnumInfo>();
     info->name = decl->name;
@@ -282,6 +282,9 @@ void Analyzer::declareNamedType(const TypeAliasDecl* decl)
         if (attribute->name == "alias" && attribute->value == nullptr) {
             info->isAlias = true;
         }
+        else if (attribute->name == "noalloc" && attribute->value == nullptr) {
+            info->noalloc = true;
+        }
         else {
             unsupported(attribute, "the attribute '@[" + attribute->name + "]' on a type", "a later phase");
         }
@@ -356,6 +359,14 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
         }
         else {
             unsupported(decl->type, "a distinct named type of '" + typeName(base) + "' (use '@[alias]', or a record)", "a later phase");
+        }
+    }
+    if (info->noalloc && type != types_.error()) {
+        if (isBlock(type) && !type->pending) {
+            type = types_.noallocBlock(type);
+        }
+        else {
+            error(decl->nameRange, "sema.invalidAttribute", "'@[noalloc]' on a type applies to a block type, such as '@[noalloc] type Handler := { uint8 };'");
         }
     }
     info->resolving = false;
@@ -487,9 +498,20 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
     auto hashable = [&](const Node* node, const Type* type) {
         const Type* base = decay(type);
         bool ok = type == types_.error() || isInteger(base) || isEnum(base) || isString(base) || base == types_.boolType() ||
-                  base->kind == TypeKind::character;
+                  base->kind == TypeKind::character || ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
         if (!ok) {
-            error(node, "sema.invalidKeyType", "'" + typeName(type) + "' can't be a key; use integers, enums, characters, bool or strings");
+            std::string why = "'" + typeName(type) +
+                              "' can't be a key; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
+            if (isTuple(base)) {
+                const FieldInfo* element = uncomparableElement(base);
+                why = "'" + typeName(type) + "' can't be a key: its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
+            }
+            else if (isPayloadEnum(base)) {
+                const EnumMemberInfo* member = uncomparablePayload(base);
+                why = "'" + typeName(type) + "' can't be a key: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                      "', which has no '='";
+            }
+            error(node, "sema.invalidKeyType", why);
         }
         return ok;
     };
@@ -800,7 +822,7 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
         return types_.error();
     }
     if (selector == "do:" && (isEnum(instance) || isSubrange(instance))) {
-        if (!checkInlinedEach(send->arguments[0], "do:", instance, 1)) {
+        if (!checkInlinedEach(send, send->arguments[0], "do:", instance, true)) {
             return types_.error();
         }
         addSend(send, SendKind::inlineEnumDo, selector, instance, types_.voidType());
@@ -837,6 +859,11 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
     if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred")) {
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();
+    }
+    if (isPayloadEnum(receiver) && selector == "name") {
+        addSend(send, SendKind::enumName, selector, receiver, types_.string());
+        model_.sends[send->id].enumInfo = receiver->enumInfo;
+        return types_.string();
     }
     if (isPayloadEnum(receiver)) {
         const EnumMemberInfo* member = receiver->enumInfo->member(selector);
@@ -996,6 +1023,33 @@ const Type* Analyzer::checkBitSetBinary(const BinarySend* send, const Type* left
     return types_.error();
 }
 
+// Same member and equal payloads (proposals §3.8); there's no ordering.
+const Type* Analyzer::checkPayloadEnumBinary(const BinarySend* send, const Type* left)
+{
+    const std::string& op = send->selector;
+    const Type* right = check(send->argument, left);
+    if (right == types_.error()) {
+        return types_.error();
+    }
+    if (op != "=" && op != "<>") {
+        error(send->selectorRange, "sema.unknownMessage",
+              "'" + typeName(left) + "' values compare only with '=' and '<>'; a payload enum has no ordering");
+        return types_.error();
+    }
+    if (canonical(right) != left) {
+        error(send, "sema.typeMismatch", "'" + op + "' needs two '" + typeName(left) + "' values, not '" + typeName(right) + "'");
+        return types_.error();
+    }
+    if (const EnumMemberInfo* member = uncomparablePayload(left)) {
+        error(send->selectorRange, "sema.notComparable",
+              "'" + typeName(left) + "' values can't be compared: its member '" + member->name + "' carries a '" + typeName(member->payload) +
+                  "', which has no '='");
+        return types_.error();
+    }
+    addSend(send, SendKind::comparison, op, left, types_.boolType());
+    return types_.boolType();
+}
+
 const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type* left)
 {
     return checkReferenceComparison(send, left);
@@ -1007,7 +1061,7 @@ const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type
 const Type* Analyzer::checkOrdinalIterable(const Node* iterable)
 {
     if (auto identifier = nodeCast<Identifier>(iterable)) {
-        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr) {
+        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || lookupName(identifier->name).constant != nullptr) {
             return nullptr;
         }
         const Type* meta = check(iterable, nullptr);
@@ -1136,8 +1190,8 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
                 error(body->params.front(), "sema.invalidCaseBinding", "a case entry doesn't bind a value; use the subject itself");
             }
             beginBranch();
-            pushScope();
-            checkStatements(body->statements);
+            pushScope(&body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1166,7 +1220,7 @@ void Analyzer::checkEnumCase(const CaseStmt* statement, const Type* subject)
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (!complete) {
         std::string list;
@@ -1252,11 +1306,11 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
         auto body = nodeCast<BlockLiteral>(entry->body);
         if (body != nullptr) {
             beginBranch();
-            pushScope();
+            pushScope(&body->statements);
             if (!body->params.empty()) {
                 bindCasePayload(body, labelFailed ? std::vector<const EnumMemberInfo*>() : labels, info);
             }
-            checkStatements(body->statements);
+            checkCaseBody(statement, body->statements);
             popScope();
         }
     }
@@ -1275,7 +1329,7 @@ void Analyzer::checkPayloadEnumCase(const CaseStmt* statement, const Type* subje
     }
     if (statement->elseBody != nullptr) {
         beginBranch();
-        checkGroup(statement->elseBody);
+        checkCaseElse(statement);
     }
     else if (missingCount != 0) {
         error(statement, "sema.caseNotExhaustive",
