@@ -163,8 +163,12 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         directories.push_back(directory);
     }
     directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
-    std::filesystem::path found;
+    const auto given = options_.interfaces.find(import->name);
+    std::filesystem::path found = given != options_.interfaces.end() ? std::filesystem::path(given->second.path) : std::filesystem::path();
     for (const std::string& dir : directories) {
+        if (!found.empty()) {
+            break;
+        }
         std::filesystem::path candidate = std::filesystem::path(dir) / (import->name + ".bobi");
         if (std::filesystem::exists(candidate)) {
             found = candidate;
@@ -189,7 +193,11 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     auto module = std::make_unique<ModuleInfo>();
     module->name = import->name;
     module->interfacePath = found.string();
-    {
+    if (given != options_.interfaces.end()) {
+        module->text = given->second.text;
+        module->sourcePath = given->second.source;
+    }
+    else {
         std::ifstream in(found, std::ios::binary);
         std::ostringstream text;
         text << in.rdbuf();
@@ -213,6 +221,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     module->needsReflector = attributeNamed(unit, "reflector") != nullptr;
     module->links = splitLinks(stringAttribute(unit, "links"));
     module->dll = stringAttribute(unit, "dll");
+    if (module->sourcePath.empty()) {
+        module->sourcePath = stringAttribute(unit, "source");
+    }
     std::stringstream depends(stringAttribute(unit, "depends"));
     std::string entry;
     while (std::getline(depends, entry, ';')) {

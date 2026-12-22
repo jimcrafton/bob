@@ -598,7 +598,7 @@ std::string hash(const std::string& text)
 
 }
 
-std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint)
+std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath)
 {
     InterfaceWriter writer(unit, model);
     std::string body = writer.body();
@@ -607,6 +607,11 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     for (const auto& module : model.modules) {
         depends += (depends.empty() ? "" : ";") + module->name + "=" + module->fingerprint;
     }
+    std::string escaped = "\"";
+    for (char c : sourcePath) {
+        escaped += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+    }
+    escaped += "\"";
     std::string header = "# The interface of " + std::string(unit->unitKind == ast::UnitKind::library ? "lib" : "module") + " '" + unit->name +
                          "', written by bobc. Don't edit it: recompile " + unit->name + " instead.\n";
     std::string links;
@@ -614,7 +619,7 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
         links += (links.empty() ? "" : " ") + name;
     }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
-              (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
+              (sourcePath.empty() ? "" : ", source: " + escaped) + (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
               (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";

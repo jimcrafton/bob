@@ -103,6 +103,12 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg == "--serve") {
             options.serve = true;
         }
+        else if (arg == "--diagnostics=json") {
+            options.diagnosticsJson = true;
+        }
+        else if (arg == "--diagnostics=text") {
+            options.diagnosticsJson = false;
+        }
         else if (arg == "-o") {
             if (i + 1 >= args.size()) {
                 return std::string("-o requires a path");
@@ -278,6 +284,8 @@ const char* driverUsage()
            "  --lint                  also warn about style: attribute groups and order, parentheses around conditions\n"
            "  --lint=fix              rewrite the .bob file with those fixes, then stop\n"
            "  --fix                   rewrite the .bob file with the fixes errors suggest (such as 'p count := v'), then stop\n"
+           "  --diagnostics=json      write errors and warnings as JSON lines (path, range, code, message, fixes;\n"
+           "                          docs/serve.md) instead of text; the error count line stays\n"
            "  --serve                 answer an editor's requests on stdin, JSON lines (docs/serve.md); takes\n"
            "                          --module-path, --profile, --entry, --reflect-max and --contracts as defaults\n"
            "  --dump-tokens           print the token stream of a .bob file\n"

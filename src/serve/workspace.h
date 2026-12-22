@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,19 @@ struct Problem {
     std::vector<Fix> fixes;
 };
 
+struct Completion {
+    std::string name;     // what to put in place of the word typed so far (a whole selector: at:put:)
+    std::string kind;     // message, local, parameter, field, class, protocol, record, enum, member, type, module
+    std::string detail;   // the type, or Class>>selector -> result
+};
+
+// `range` is the word being typed (empty at a space), which a chosen item replaces.
+struct Completions {
+    Range range;
+    std::string receiver;   // the receiver's type when the items are its selectors; empty for names in scope
+    std::vector<Completion> items;
+};
+
 struct OutlineItem {
     std::string kind;
     std::string name;
@@ -62,12 +76,19 @@ struct OutlineItem {
 struct Location {
     std::string path;
     Range range;
+    // Set when the declaration was found in an imported module's interface and `path` is the module's source: where
+    // it is in the interface, for a client that can't open the source.
+    std::string interfacePath;
+    std::optional<Range> interfaceRange;
 };
 
 struct Hover {
     Range range;
     std::string text;
 };
+
+// A front end's diagnostics as the server reports them (bobc --diagnostics=json uses it too).
+std::vector<Problem> problemsOf(const SourceFile& file, const DiagnosticEngine& diagnostics);
 
 class Workspace {
 public:
@@ -87,6 +108,15 @@ public:
     std::vector<OutlineItem> outline(const std::string& path);
     std::vector<Location> definition(const std::string& path, Position position);
     std::optional<Hover> hover(const std::string& path, Position position);
+    // After a receiver and a space (`item |`, `item co|`): the selectors of the receiver's static type (a class and
+    // its superclasses and protocols, extensions, an enum's members on the type); otherwise the names in scope.
+    // Filtered by the word typed so far.
+    Completions complete(const std::string& path, Position position);
+
+    // The open documents whose analysis took this one's interface (an open module or lib, its text as it is now),
+    // directly or through another open module. Their analyses are dropped, so they are analyzed again against its
+    // current text. Call after open and change, and before close.
+    std::vector<std::string> importersOf(const std::string& path);
 
     // The analysis behind the answers, for tools that want more.
     std::shared_ptr<const query::Session> session(const std::string& path);
@@ -103,14 +133,24 @@ private:
         std::shared_ptr<query::Session> session;
         // Imported interfaces' texts, for positions in them, by interface path.
         std::map<std::string, std::unique_ptr<SourceFile>> interfaces;
+        // From the last analysis: the module or lib it is (empty for a program), the modules it imports, and its
+        // interface as an importer sees it (made when one asks).
+        std::string moduleName;
+        std::set<std::string> imports;
+        std::optional<std::string> interfaceText;
     };
 
     Document& document(const std::string& path);
     const Document& document(const std::string& path) const;
     query::Session& analyzed(Document& document);
+    // Every other open module's interface, made from its text, for `document`'s imports.
+    std::map<std::string, sema::InterfaceText> openInterfaces(const Document& document);
+    // Where `decl` (in `module`'s interface `file`) is in the module's source, when the source can be found.
+    std::optional<Location> inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl);
 
     Options defaults_;
     std::map<std::string, Document> documents_;
+    std::set<std::string> analyzing_;   // keys of documents being analyzed (an import cycle stops there)
 };
 
 }

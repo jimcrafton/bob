@@ -47,6 +47,7 @@ private:
 
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
+    bool diagnosticsJson_ = false;
 };
 
 }

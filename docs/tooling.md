@@ -55,6 +55,7 @@ bobc --lint --syntax-only file.bob    # style findings as warnings (lint.* codes
 bobc --lint=fix file.bob              # rewrite the file with the fixes, then stop
 bobc --fix file.bob                   # analyze, rewrite the file with the diagnostics' fix-its, report the rest, then stop
 bobc --serve [--module-path=...]      # an editor's front end: JSON lines on stdin/stdout (docs/serve.md)
+bobc file.bob --diagnostics=json      # diagnostics as JSON lines on stderr, with ranges and fix-its (docs/serve.md)
 ```
 JSON node:
 ```json

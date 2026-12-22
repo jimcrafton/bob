@@ -61,6 +61,8 @@ struct DriverOptions {
     bool fix = false;
     // `--serve`: no input; answer an editor's requests on stdin (docs/serve.md).
     bool serve = false;
+    // `--diagnostics=json`: the front end's diagnostics as JSON lines on stderr, as --serve reports them.
+    bool diagnosticsJson = false;
     int optLevel = 0;
     // `--cpu=`: the processor whose instructions the code may use (objectEmitter.h).
     std::string cpu = "baseline";

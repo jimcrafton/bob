@@ -10,6 +10,9 @@
 // `bobc --serve` (docs/serve.md): JSON lines in, JSON lines out, around a Workspace.
 namespace bob::serve {
 
+// `bobc --diagnostics=json`: one object per line, as the server's diagnostics plus "path".
+std::string diagnosticLines(const std::string& path, const std::vector<Problem>& problems);
+
 class Server {
 public:
     explicit Server(Workspace& workspace) : workspace_(workspace) {}

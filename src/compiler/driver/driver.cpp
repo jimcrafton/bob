@@ -12,6 +12,7 @@
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
+#include "server.h"
 #include "source/sourceFile.h"
 
 #include <llvm/ADT/SmallString.h>
@@ -36,6 +37,14 @@ std::string directoryOf(const std::string& path)
     llvm::SmallString<260> directory(path);
     llvm::sys::path::remove_filename(directory);
     return directory.empty() ? "." : std::string(directory);
+}
+
+std::string absolutePath(const std::string& path)
+{
+    llvm::SmallString<260> absolute(path);
+    llvm::sys::fs::make_absolute(absolute);
+    llvm::sys::path::remove_dots(absolute, true);
+    return std::string(absolute);
 }
 
 std::string joined(const std::string& directory, const std::string& file)
@@ -150,6 +159,7 @@ int Driver::fail(const std::string& message)
 
 int Driver::run(const DriverOptions& options)
 {
+    diagnosticsJson_ = options.diagnosticsJson;
     if (options.showHelp) {
         out_ << driverUsage();
         return 0;
@@ -185,7 +195,12 @@ int Driver::run(const DriverOptions& options)
 
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
 {
-    err_ << diagnostics.format(file);
+    if (diagnosticsJson_) {
+        err_ << serve::diagnosticLines(file.path(), serve::problemsOf(file, diagnostics));
+    }
+    else {
+        err_ << diagnostics.format(file);
+    }
     if (diagnostics.errorCount() > 0) {
         err_ << diagnostics.errorCount() << (diagnostics.errorCount() == 1 ? " error" : " errors") << "\n";
         return 1;
@@ -412,7 +427,7 @@ int Driver::runBobSource(const DriverOptions& options)
         // Its interface, for bob code that imports it (design §6.9): it names the DLL.
         model.dllName = std::string(llvm::sys::path::filename(dllPath));
         std::string fingerprint;
-        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint);
+        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
         std::string interfacePath = replaceExtension(dllPath, ".bobi");
         std::error_code ec;
         llvm::raw_fd_ostream file(interfacePath, ec);
@@ -473,7 +488,7 @@ int Driver::buildModule(const DriverOptions& options, const ast::Unit* unit, con
         members.emplace_back(input, std::string(llvm::sys::path::filename(input)));
     }
     std::string fingerprint;
-    std::string interfaceText = sema::writeInterface(unit, model, fingerprint);
+    std::string interfaceText = sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath));
 
     if (options.compileOnly) {
         if (std::optional<std::string> error = emitObject(outputPath)) {

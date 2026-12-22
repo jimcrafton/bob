@@ -3,6 +3,10 @@
 #include "ast/ast.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
 #include <cctype>
 #include <stdexcept>
 #include <type_traits>
@@ -605,6 +609,23 @@ void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFi
 
 }
 
+std::vector<Problem> problemsOf(const SourceFile& file, const DiagnosticEngine& diagnostics)
+{
+    std::vector<Problem> result;
+    for (const Diagnostic& diagnostic : diagnostics.diagnostics()) {
+        Problem problem;
+        problem.range = rangeIn(file, diagnostic.range);
+        problem.severity = diagnostic.severity;
+        problem.code = diagnostic.code;
+        problem.message = diagnostic.message;
+        for (const FixIt& fix : diagnostic.fixIts) {
+            problem.fixes.push_back(Fix{rangeIn(file, fix.range), fix.replacement});
+        }
+        result.push_back(std::move(problem));
+    }
+    return result;
+}
+
 std::string Workspace::keyOf(const std::string& path)
 {
     std::string key = path;
@@ -690,10 +711,201 @@ query::Session& Workspace::analyzed(Document& document)
         }
         options.contractsOff = document.options.contractsOff;
         options.errorTraces = true;
+        const std::string key = keyOf(document.path);
+        analyzing_.insert(key);
+        options.interfaces = openInterfaces(document);
         document.session = query::Session::analyzeSource(document.text, document.path, std::move(options));
+        analyzing_.erase(key);
         document.interfaces.clear();
+        document.interfaceText.reset();
+        const Unit* unit = document.session->unit();
+        document.moduleName = unit != nullptr && (unit->unitKind == UnitKind::module || unit->unitKind == UnitKind::library) ? unit->name : "";
+        document.imports.clear();
+        if (unit != nullptr) {
+            for (const Import* import : unit->imports) {
+                document.imports.insert(import->name);   // found or not: opening it later changes this document
+            }
+        }
+        for (const auto& module : document.session->model().modules) {
+            document.imports.insert(module->name);
+        }
     }
     return *document.session;
+}
+
+std::map<std::string, sema::InterfaceText> Workspace::openInterfaces(const Document& document)
+{
+    std::map<std::string, sema::InterfaceText> result;
+    for (auto& [key, other] : documents_) {
+        if (&other == &document || analyzing_.count(key) > 0) {
+            continue;
+        }
+        query::Session& session = analyzed(other);
+        if (other.moduleName.empty() || session.unit() == nullptr) {
+            continue;
+        }
+        if (!other.interfaceText) {
+            try {
+                std::string fingerprint;
+                other.interfaceText = sema::writeInterface(session.unit(), session.model(), fingerprint, other.path);
+            }
+            catch (const std::exception&) {
+                other.interfaceText = std::string();   // a unit the writer can't take yet: importers use the .bobi
+            }
+        }
+        if (other.interfaceText->empty()) {
+            continue;
+        }
+        std::string interfacePath = other.path;
+        const size_t dot = interfacePath.find_last_of('.');
+        const size_t slash = interfacePath.find_last_of("/\\");
+        interfacePath = (dot != std::string::npos && (slash == std::string::npos || dot > slash) ? interfacePath.substr(0, dot) : interfacePath) + ".bobi";
+        result[other.moduleName] = sema::InterfaceText{interfacePath, *other.interfaceText, other.path};
+    }
+    return result;
+}
+
+std::vector<std::string> Workspace::importersOf(const std::string& path)
+{
+    std::set<std::string> names;
+    auto found = documents_.find(keyOf(path));
+    if (found != documents_.end()) {
+        if (!found->second.moduleName.empty()) {
+            names.insert(found->second.moduleName);   // what it was, in case an edit renamed it
+        }
+        analyzed(found->second);
+        if (!found->second.moduleName.empty()) {
+            names.insert(found->second.moduleName);
+        }
+    }
+    std::vector<std::string> result;
+    std::set<std::string> done{keyOf(path)};
+    bool more = !names.empty();
+    while (more) {
+        more = false;
+        for (auto& [key, other] : documents_) {
+            if (done.count(key) > 0) {
+                continue;
+            }
+            const bool imports = std::any_of(names.begin(), names.end(), [&other](const std::string& name) { return other.imports.count(name) > 0; });
+            if (!imports) {
+                continue;
+            }
+            done.insert(key);
+            result.push_back(other.path);
+            other.session.reset();
+            other.interfaces.clear();
+            other.interfaceText.reset();
+            if (!other.moduleName.empty() && names.insert(other.moduleName).second) {
+                more = true;   // its importers see it change too
+            }
+        }
+    }
+    return result;
+}
+
+std::optional<Location> Workspace::inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl)
+{
+    // The declaration's path of names in the interface (sections aside), then the same path in the source.
+    struct Step {
+        std::string kind;
+        std::string name;
+    };
+    std::vector<OutlineItem> interfaceItems;
+    for (const Node* child : module.parsed->unit->items) {
+        outlineInto(interfaceItems, child, file);
+    }
+    const uint32_t at = nameRangeOf(decl).begin;
+    std::vector<Step> steps;
+    std::function<bool(const std::vector<OutlineItem>&)> trace = [&](const std::vector<OutlineItem>& items) {
+        for (const OutlineItem& item : items) {
+            if (item.range.offset > at || at > item.range.endOffset) {
+                continue;
+            }
+            const bool named = item.kind != "section";
+            if (named) {
+                steps.push_back({item.kind, item.name});
+            }
+            if (item.nameRange.offset == at || trace(item.children)) {
+                return true;
+            }
+            if (named) {
+                steps.pop_back();
+            }
+        }
+        return false;
+    };
+    if (!trace(interfaceItems) || steps.empty()) {
+        return std::nullopt;
+    }
+
+    std::string sourcePath = module.sourcePath;
+    if (sourcePath.empty() || !std::filesystem::exists(sourcePath)) {
+        sourcePath.clear();
+        std::vector<std::string> folders;
+        const size_t slash = document.path.find_last_of("/\\");
+        folders.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
+        folders.insert(folders.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
+        for (const std::string& folder : folders) {
+            const std::filesystem::path candidate = std::filesystem::path(folder) / (module.name + ".bob");
+            if (std::filesystem::exists(candidate)) {
+                sourcePath = candidate.string();
+                break;
+            }
+        }
+    }
+    if (sourcePath.empty()) {
+        return std::nullopt;
+    }
+    std::string text;
+    const auto open = documents_.find(keyOf(sourcePath));
+    if (open != documents_.end()) {
+        text = open->second.text;
+        sourcePath = open->second.path;
+    }
+    else {
+        std::ifstream in(sourcePath, std::ios::binary);
+        std::ostringstream read;
+        read << in.rdbuf();
+        text = read.str();
+    }
+    DiagnosticEngine diagnostics;
+    parser::ParsedUnit parsed = parser::parseSource(text, diagnostics);
+    if (parsed.unit == nullptr || parsed.unit->name != module.name) {
+        return std::nullopt;   // not that module's source (any more)
+    }
+    SourceFile source(sourcePath, text);
+    std::vector<OutlineItem> sourceItems;
+    for (const Node* child : parsed.unit->items) {
+        outlineInto(sourceItems, child, source);
+    }
+    std::function<const OutlineItem*(const std::vector<OutlineItem>&, const Step&)> find = [&](const std::vector<OutlineItem>& items,
+                                                                                               const Step& step) -> const OutlineItem* {
+        for (const OutlineItem& item : items) {
+            if (item.kind == "section") {
+                if (const OutlineItem* inside = find(item.children, step)) {
+                    return inside;
+                }
+            }
+            else if (item.kind == step.kind && item.name == step.name) {
+                return &item;
+            }
+        }
+        return nullptr;
+    };
+    const std::vector<OutlineItem>* level = &sourceItems;
+    const OutlineItem* hit = nullptr;
+    for (const Step& step : steps) {
+        hit = find(*level, step);
+        if (hit == nullptr) {
+            return std::nullopt;
+        }
+        level = &hit->children;
+    }
+    Location location;
+    location.path = sourcePath;
+    location.range = hit->nameRange;
+    return location;
 }
 
 std::shared_ptr<const query::Session> Workspace::session(const std::string& path)
@@ -706,19 +918,7 @@ std::shared_ptr<const query::Session> Workspace::session(const std::string& path
 std::vector<Problem> Workspace::diagnostics(const std::string& path)
 {
     query::Session& session = analyzed(document(path));
-    std::vector<Problem> result;
-    for (const Diagnostic& diagnostic : session.diagnostics().diagnostics()) {
-        Problem problem;
-        problem.range = rangeIn(session.file(), diagnostic.range);
-        problem.severity = diagnostic.severity;
-        problem.code = diagnostic.code;
-        problem.message = diagnostic.message;
-        for (const FixIt& fix : diagnostic.fixIts) {
-            problem.fixes.push_back(Fix{rangeIn(session.file(), fix.range), fix.replacement});
-        }
-        result.push_back(std::move(problem));
-    }
-    return result;
+    return problemsOf(session.file(), session.diagnostics());
 }
 
 std::vector<OutlineItem> Workspace::outline(const std::string& path)
@@ -780,10 +980,227 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
             if (file == nullptr) {
                 file = std::make_unique<SourceFile>(module->interfacePath, module->text);
             }
-            result.push_back(Location{module->interfacePath, rangeIn(*file, nameRangeOf(target->decl))});
+            Location inInterface{module->interfacePath, rangeIn(*file, nameRangeOf(target->decl))};
+            std::optional<Location> mapped = inSource(doc, *module, *file, target->decl);
+            if (mapped) {
+                mapped->interfacePath = inInterface.path;
+                mapped->interfaceRange = inInterface.range;
+                result.push_back(std::move(*mapped));
+            }
+            else {
+                result.push_back(std::move(inInterface));
+            }
             break;
         }
     }
+    return result;
+}
+
+namespace {
+
+// The static type of the outermost expression ending at `end` (a receiver before a space); null when none. classSide:
+// the expression is a type's name.
+const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool& classSide)
+{
+    classSide = false;
+    Node* root = const_cast<Unit*>(session.unit());
+    if (root == nullptr || end == 0) {
+        return nullptr;
+    }
+    const sema::SemanticModel& model = session.model();
+    const sema::Type* found = nullptr;
+    for (const Node* node = findInnermostNode(root, end - 1); node != nullptr && node->range.end == end; node = node->parent) {
+        const sema::Type* type = nullptr;
+        if (auto typed = model.expressionTypes.find(node->id); typed != model.expressionTypes.end()) {
+            type = typed->second;
+        }
+        else if (auto local = model.localRefs.find(node->id); local != model.localRefs.end() && local->second != nullptr) {
+            type = local->second->type;
+        }
+        else if (auto field = model.fieldRefs.find(node->id); field != model.fieldRefs.end() && field->second != nullptr) {
+            type = field->second->type;
+        }
+        else if (auto own = model.selfFieldRefs.find(node->id); own != model.selfFieldRefs.end() && own->second != nullptr) {
+            type = own->second->type;
+        }
+        else if (auto name = nodeCast<Identifier>(node)) {
+            // A type's name: its class side (a class's static messages, an enum's members).
+            for (const auto& c : model.classes) {
+                if (c->name == name->name && c->type != nullptr) {
+                    type = c->type;
+                    classSide = true;
+                }
+            }
+            for (const auto& e : model.enums) {
+                if (e->name == name->name && e->type != nullptr) {
+                    type = e->type;
+                    classSide = true;
+                }
+            }
+        }
+        if (type != nullptr && type->kind != sema::TypeKind::error && type->kind != sema::TypeKind::voidType) {
+            found = type;
+        }
+    }
+    return found;
+}
+
+std::string messageDetail(const std::string& owner, const sema::MessageInfo* message)
+{
+    std::string detail = owner.empty() ? message->selector : owner + ">>" + message->selector;
+    if (message->returnType != nullptr && message->returnType->kind != sema::TypeKind::voidType) {
+        detail += " -> " + sema::typeName(message->returnType);
+    }
+    return detail;
+}
+
+}
+
+Completions Workspace::complete(const std::string& path, Position position)
+{
+    query::Session& session = analyzed(document(path));
+    const sema::SemanticModel& model = session.model();
+    Completions result;
+    std::optional<uint32_t> offset = offsetOf(session.file(), position);
+    if (!offset || session.unit() == nullptr) {
+        return result;
+    }
+    std::string_view text = session.file().text();
+    const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    uint32_t start = *offset;
+    while (start > 0 && isWord(text[start - 1])) {
+        --start;
+    }
+    result.range = rangeIn(session.file(), SourceRange{start, *offset});
+    const std::string prefix(text.substr(start, *offset - start));
+    std::set<std::string> seen;
+    const auto add = [&](const std::string& name, const char* kind, std::string detail) {
+        if (name.empty() || name.compare(0, prefix.size(), prefix) != 0 || !seen.insert(name).second) {
+            return;
+        }
+        result.items.push_back(Completion{name, kind, std::move(detail)});
+    };
+
+    uint32_t before = start;
+    while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) {
+        --before;
+    }
+    bool named = false;
+    const sema::Type* receiver = before < start ? typeEndingAt(session, before, named) : nullptr;
+    if (receiver != nullptr) {
+        const bool classSide = named || receiver->kind == sema::TypeKind::meta;
+        const sema::Type* type = receiver->kind == sema::TypeKind::meta && receiver->instance != nullptr ? receiver->instance : receiver;
+        result.receiver = sema::typeName(type);
+        if (type->classInfo != nullptr) {
+            std::vector<const sema::ClassInfo*> classes;
+            for (const sema::ClassInfo* c = type->classInfo; c != nullptr; c = c->superclass) {
+                classes.push_back(c);
+            }
+            for (const sema::ClassInfo* protocol : type->classInfo->conformedProtocols()) {
+                classes.push_back(protocol);
+            }
+            for (const sema::ClassInfo* c : classes) {
+                if (classSide) {
+                    for (const auto& [selector, message] : c->classMethods) {
+                        add(selector, "message", messageDetail(c->name, message));
+                    }
+                    continue;
+                }
+                for (const sema::MessageInfo* message : c->methodList) {
+                    if (!message->isPrivate) {
+                        add(message->selector, "message", messageDetail(c->name, message));
+                    }
+                }
+            }
+        }
+        if (classSide && type->enumInfo != nullptr) {
+            for (const sema::EnumMemberInfo& member : type->enumInfo->members) {
+                add(member.name, "member", type->enumInfo->name);
+            }
+        }
+        for (const auto& extension : model.extensions) {
+            if (extension->type != type) {
+                continue;
+            }
+            for (const sema::MessageInfo* message : extension->messageList) {
+                const bool instance = extension->methods.count(message->selector) > 0;
+                if (instance != classSide) {
+                    add(message->selector, "message", messageDetail(sema::typeName(type), message));
+                }
+            }
+        }
+    }
+    else {
+        // The message (and blocks) the position is in: its parameters and the locals declared before it.
+        const Node* inside = findInnermostNode(const_cast<Unit*>(session.unit()), start > 0 ? start - 1 : 0);
+        const sema::MessageInfo* message = nullptr;
+        for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
+            if (node->kind != NodeKind::messageDecl) {
+                continue;
+            }
+            for (const auto& candidate : model.messages) {
+                if (candidate->decl == node) {
+                    message = candidate.get();
+                }
+            }
+        }
+        const auto addLocal = [&](const sema::LocalInfo* local) {
+            if (local->decl == nullptr || local->decl->range.begin < start) {
+                add(local->name, local->isParameter ? "parameter" : "local", sema::typeName(local->type));
+            }
+        };
+        if (message != nullptr) {
+            for (const sema::LocalInfo* local : message->params) {
+                addLocal(local);
+            }
+            for (const sema::LocalInfo* local : message->locals) {
+                addLocal(local);
+            }
+            for (const auto& block : model.blockInfos) {
+                if (block->node != nullptr && contains(block->node->range, start)) {
+                    for (const sema::LocalInfo* local : block->params) {
+                        addLocal(local);
+                    }
+                    for (const sema::LocalInfo* local : block->locals) {
+                        addLocal(local);
+                    }
+                }
+            }
+            for (const sema::ClassInfo* c = message->owner; c != nullptr; c = c->superclass) {
+                for (const sema::FieldInfo& field : c->fields) {
+                    add(field.name, "field", sema::typeName(field.type));
+                }
+            }
+            if (message->owner != nullptr && message->isInstance) {
+                add("self", "local", message->owner->name);
+                if (message->owner->superclass != nullptr) {
+                    add("super", "local", message->owner->superclass->name);
+                }
+            }
+        }
+        for (const sema::MessageInfo* own : model.program.messages) {
+            add(own->selector, "message", messageDetail("", own));
+        }
+        for (const auto& c : model.classes) {
+            if (c->decl != nullptr) {
+                add(c->name, c->isProtocol ? "protocol" : "class", c->superclass != nullptr ? c->superclass->name : "");
+            }
+        }
+        for (const auto& record : model.records) {
+            if (!record->name.empty()) {
+                add(record->name, "record", "");
+            }
+        }
+        for (const auto& e : model.enums) {
+            if (e->decl != nullptr) {
+                add(e->name, "enum", "");
+            }
+        }
+        for (const auto& module : model.modules) {
+            add(module->name, "module", module->version);
+        }
+    }
+    std::sort(result.items.begin(), result.items.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
     return result;
 }
 

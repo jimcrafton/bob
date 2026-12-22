@@ -90,6 +90,21 @@ json::Value toJson(const Problem& problem)
     return result;
 }
 
+json::Value toJson(const Completions& completions)
+{
+    json::Value result = json::Value::object();
+    result.set("range", toJson(completions.range));
+    result.set("receiver", completions.receiver);
+    json::Value& items = result.set("items", json::Value::array());
+    for (const Completion& completion : completions.items) {
+        json::Value& entry = items.push(json::Value::object());
+        entry.set("name", completion.name);
+        entry.set("kind", completion.kind);
+        entry.set("detail", completion.detail);
+    }
+    return result;
+}
+
 json::Value toJson(const OutlineItem& item)
 {
     json::Value result = json::Value::object();
@@ -113,7 +128,7 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "definition", "hover", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "definition", "hover", "complete", "shutdown", "exit"};
 
 // The document a queued message changes, if it changes one.
 std::optional<std::string> changedPath(const json::Value& message)
@@ -171,6 +186,21 @@ Options optionsFrom(const json::Value& value, Options base)
     return base;
 }
 
+std::string diagnosticLines(const std::string& path, const std::vector<Problem>& problems)
+{
+    std::string out;
+    for (const Problem& problem : problems) {
+        json::Value line = json::Value::object();
+        line.set("path", path);
+        json::Value body = toJson(problem);
+        for (const auto& [key, value] : body.members()) {
+            line.set(key, value);
+        }
+        out += json::write(line) + "\n";
+    }
+    return out;
+}
+
 json::Value Server::diagnosticsOf(const std::string& path)
 {
     json::Value result = json::Value::object();
@@ -215,8 +245,12 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
             options = optionsFrom(*given, workspace_.defaults());
         }
         workspace_.open(path, stringParam(params, "text"), versionParam(params), std::move(options));
+        const std::vector<std::string> importers = workspace_.importersOf(path);
         if (!laterChange) {
             out.push_back(notification("diagnostics", diagnosticsOf(path)));
+            for (const std::string& importer : importers) {
+                out.push_back(notification("diagnostics", diagnosticsOf(importer)));
+            }
         }
         return json::Value();
     }
@@ -225,13 +259,22 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
     }
     if (method == "change") {
         workspace_.change(path, stringParam(params, "text"), versionParam(params));
+        // A later change re-analyzes them anyway; their diagnostics follow the last one.
+        const std::vector<std::string> importers = workspace_.importersOf(path);
         if (!laterChange) {
             out.push_back(notification("diagnostics", diagnosticsOf(path)));
+            for (const std::string& importer : importers) {
+                out.push_back(notification("diagnostics", diagnosticsOf(importer)));
+            }
         }
         return json::Value();
     }
     if (method == "close") {
+        const std::vector<std::string> importers = workspace_.importersOf(path);
         workspace_.close(path);
+        for (const std::string& importer : importers) {
+            out.push_back(notification("diagnostics", diagnosticsOf(importer)));   // back to its .bobi
+        }
         return json::Value();
     }
     if (method == "diagnostics") {
@@ -239,6 +282,7 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
     }
     if (method == "outline") {
         json::Value result = json::Value::object();
+        result.set("version", workspace_.version(path));   // the text it describes
         json::Value& items = result.set("items", json::Value::array());
         for (const OutlineItem& item : workspace_.outline(path)) {
             items.push(toJson(item));
@@ -252,6 +296,11 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
             json::Value& entry = locations.push(json::Value::object());
             entry.set("path", location.path);
             entry.set("range", toJson(location.range));
+            if (location.interfaceRange) {
+                json::Value& inInterface = entry.set("interface", json::Value::object());
+                inInterface.set("path", location.interfacePath);
+                inInterface.set("range", toJson(*location.interfaceRange));
+            }
         }
         return result;
     }
@@ -263,6 +312,11 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         json::Value result = json::Value::object();
         result.set("range", toJson(hover->range));
         result.set("text", hover->text);
+        return result;
+    }
+    if (method == "complete") {
+        json::Value result = toJson(workspace_.complete(path, positionParam(params)));
+        result.set("version", workspace_.version(path));
         return result;
     }
     throw RequestError{"serve.unknownMethod", "unknown method '" + method + "'"};

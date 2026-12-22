@@ -782,6 +782,8 @@ struct ModuleInfo {
     // which shares bobrt.dll, so an importer does too (design §6.9).
     std::string dll;
     std::string interfacePath;
+    // The module's source file: the interface's `source:`, or where an in-memory interface came from; may be empty.
+    std::string sourcePath;
     // The compiled code next to the interface (`.lib`, else `.obj`); empty if missing.
     std::string libraryPath;
     // The modules this one was compiled against, with their interfaces' fingerprints.
