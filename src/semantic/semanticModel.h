@@ -239,9 +239,11 @@ struct MessageInfo {
     // A failing message takes a hidden last parameter, the caller's failure slot.
     const Type* failureType = nullptr;
     const ast::Node* failureSite = nullptr;
-    // Written, not inferred: `@[fails: T]` on a protocol message (none written: it can't
-    // fail), or an imported message's interface.
+    // Written, not inferred: `@[fails: T]` on any message, a protocol message without one
+    // (it can't fail), or an imported message's interface.
     bool failureFixed = false;
+    // `@[fails: T]` on a message whose failure would otherwise be inferred.
+    bool declaresFailure() const;
     // What its calling convention carries: the hidden slot is there when this is set.
     // A message, its overrides and the protocol messages it implements share one, so a
     // non-failing override of a failing message still takes the slot.

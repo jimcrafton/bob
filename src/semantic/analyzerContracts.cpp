@@ -23,6 +23,20 @@ std::string contractMessageName(const MessageInfo* message)
     return message->selector;
 }
 
+bool hasBareFail(const Node* node)
+{
+    auto fail = nodeCast<FailStmt>(node);
+    if (fail != nullptr && fail->value == nullptr) {
+        return true;
+    }
+    for (const ast::ChildRef& child : ast::childrenOf(node)) {
+        if (hasBareFail(child.node)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string baseName(const std::string& path)
 {
     size_t slash = path.find_last_of("/\\");
@@ -136,6 +150,7 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
     context_.checksEnabled = active;
     context_.guardBlock = nullptr;
     context_.guardLocal = nullptr;
+    context_.caught = nullptr;
 
     if (section->isPost && !block->params.empty()) {
         auto param = static_cast<const BlockParam*>(block->params[0]);
@@ -178,6 +193,13 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
             guardInfo->params.push_back(bound);
             model_.localRefs[param->id] = bound;
         }
+        else if (hasBareFail(guardLiteral)) {
+            pushScope();
+            bound = declareLocal(" failure", contractFailureType(), guard, guard->range);
+            popScope();
+            bound->readOnly = true;
+            guardInfo->params.push_back(bound);
+        }
         context_.guardBlock = guardLiteral;
         context_.guardLocal = bound;
     }
@@ -189,6 +211,7 @@ void Analyzer::checkContractSection(MessageInfo* message, const ContractSection*
     }
     if (guardLiteral != nullptr) {
         context_.inGuard = true;
+        context_.caught = bound;
         pushScope();
         if (bound != nullptr) {
             scopes_.back()[bound->name] = bound;
@@ -260,6 +283,12 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
         }
         message->inheritedContracts.push_back(candidate);
         // A guard of the inherited contract fails out of this message too.
+        if (candidate->contractFails && candidate->failureType != nullptr && message->declaresFailure() &&
+            !failureConforms(candidate->failureType, message->failureType)) {
+            error(message->failureSite, "sema.declaredFailure",
+                  "'" + contractMessageName(message) + "' is declared '@[fails: " + typeName(message->failureType) + "]', but the contract it takes over from '" +
+                      contractMessageName(candidate) + "' fails with '" + typeName(candidate->failureType) + "'");
+        }
         if (candidate->contractFails && candidate->failureType != nullptr && !message->failureFixed) {
             mergeFailure(message->failureType, message->failureSite, candidate->failureType, message->decl,
                          "'" + contractMessageName(message) + "'");

@@ -927,7 +927,7 @@ private:
             }
             return;
         case NodeKind::failStmt:
-            walkExpression(static_cast<const FailStmt*>(statement)->value, escapeEffect("failed with"));
+            walkExpression(static_cast<const FailStmt*>(statement)->error(), escapeEffect("failed with"));
             return;
         case NodeKind::errorSection:
             walkInlined(static_cast<const ErrorSection*>(statement)->block, noEffect(), false, false);

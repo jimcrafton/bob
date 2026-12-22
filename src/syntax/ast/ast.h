@@ -260,9 +260,14 @@ struct ReturnStmt : NodeOf<NodeKind::returnStmt> {
     std::vector<Node*> values;
 };
 
-// `fail value;` (design §5.6 item 4).
+// `fail value;` (design §5.6 item 4), or a bare `fail;` in an error section, which passes
+// on the failure being handled (P20-03): `value` is null, and the analyzer sets `lowered`
+// to a read of the caught error, whose node lives in the semantic model.
 struct FailStmt : NodeOf<NodeKind::failStmt> {
     Node* value = nullptr;
+    Node* lowered = nullptr;
+
+    const Node* error() const { return value != nullptr ? value : lowered; }
 };
 
 // `defer { … }` / `defer ifFailed { [e] … }` (design §5.6 item 4.6): `block` is a

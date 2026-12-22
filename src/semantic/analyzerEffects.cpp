@@ -352,7 +352,7 @@ private:
             }
             break;
         case NodeKind::failStmt:
-            handOver(static_cast<const FailStmt*>(node)->value, "fails with a reference, which its caller then owns");
+            handOver(static_cast<const FailStmt*>(node)->error(), "fails with a reference, which its caller then owns");
             break;
         case NodeKind::destructuring:
             for (const Node* element : static_cast<const Destructuring*>(node)->elements) {

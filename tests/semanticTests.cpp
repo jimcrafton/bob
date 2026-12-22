@@ -2600,8 +2600,6 @@ TEST(Semantic, FailureRules)
          "sema.protocolFailure", "fails with 'string'; fail with a 'string'"},
         {"return 0;", "", "@[protocol] class P { @[fails: string] msg m -> int32 { fail 3; } }", "sema.protocolFailure",
          "is declared '@[fails: string]', so it fails with a 'string', not a 'int32'"},
-        {"return 0;", "", "class A { @[fails: int32] msg m -> int32 { return 1; } }", "sema.invalidAttribute",
-         "only protocol messages declare '@[fails: T]'"},
         {"return 0;", "", "@[protocol] class P { @[fails: [array of: int32]] msg m; }", "sema.invalidAttribute", "names the error type"},
         {"return self f: 1 ifFailed { [e: bool] 0 };", fails, "", "sema.typeMismatch", "the block's parameter is the error, a 'int32'"},
         {"for i in 1 to: 3 { x := self f: i ifFailed { [e] if e = 1 { break; } }; } return 0;", fails, "", "sema.typeMismatch",
@@ -3382,6 +3380,62 @@ TEST(Semantic, ErrorSectionTypes)
         EXPECT_TRUE(a->hasCode(c.code)) << c.section << "\n" << a->text();
         EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.section << "\n" << a->text();
     }
+}
+
+// P20-02: `@[fails: T]` on any message is a promise the body and the overrides are checked against.
+// P20-03: a bare `fail;` in an `error` section passes on the failure being handled.
+TEST(Semantic, DeclaredFailuresAndBareFail)
+{
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const std::string shared = "enum A { x; } enum B { y; }\n"
+                               "class Net { public { code: int32; } } class Slow inherits Net { }\n"
+                               "class T { @[fails: A] msg a: (n: int32) -> int32 { if n = 0 { fail A x; } return n; }\n"
+                               "msg b: (n: int32) -> int32 { if n = 0 { fail B y; } return n; } }\n";
+    const Case cases[] = {
+        // Declared: kept by the body and by overrides, handled by callers even if nothing fails yet.
+        {"class C { @[fails: Net] msg m { fail Slow code: 1; } }", "", ""},
+        {"class C { @[fails: Net] msg m { } } class D inherits C { msg m { fail Slow code: 1; } }", "", ""},
+        {"class C { @[fails: int64] msg m: (n: int32) { fail n; } }", "", ""},
+        {"class C { @[fails: A] msg m { fail B y; } }", "sema.declaredFailure", "is declared '@[fails: A]'"},
+        {"class C { @[fails: A] msg m { } } class D inherits C { msg m { fail B y; } }", "sema.declaredFailure", "'C m', which it overrides"},
+        {"class C { @[fails: Slow] msg m { } } class D inherits C { msg m { fail Net code: 1; } }", "sema.declaredFailure", "'D m' fails with 'Net'"},
+        {"class C { @[fails: A] msg m { } msg go { self m; } }", "sema.unhandledFailure", "'m' can fail with 'A'"},
+        {"class C { msg m { pre { check that: 1 > 2; error { fail; } } } } class D inherits C { @[fails: A] msg m { } }", "sema.declaredFailure",
+         "the contract it takes over from 'C m'"},
+        {"class C { @[fails: [array of: int32]] msg m { } }", "sema.invalidAttribute", "names the error type"},
+        {"class C { @[fails: Nope] msg m { } }", "sema.unknownType", "Nope"},
+        {"class C { @[fails: A] msg init { } }", "sema.unsupported", "'@[fails]'"},
+        // Messages that call each other: the declaration is what's known.
+        {"class C { msg p: (n: int32) { self q: n; if n = 0 { fail A x; } error { fail; } } msg q: (n: int32) { self p: n; error { fail; } } }",
+         "sema.failureCycle", "or declare '@[fails: A]' on it"},
+        {"class C { @[fails: A] msg p: (n: int32) { self q: n; if n = 0 { fail A x; } error { fail; } }\n"
+         "@[fails: A] msg q: (n: int32) { self p: n; error { fail; } } }", "", ""},
+        // Bare fail.
+        {"class C { public { t: T; } msg m { t a: 1; error { fail; } } msg n { self m ifFailed { [e: A] return; }; } }", "", ""},
+        {"class C { public { t: T; } msg m { t a: 1; t b: 1; error { [e] case e of { A: { fail; } B: { return; } } } }\n"
+         "msg n { self m ifFailed { [e: A] return; }; } }", "", ""},
+        {"class C { public { t: T; } msg m { t a: 1; t b: 1; error { fail; } } }", "sema.errorTypes", "a 'A' or a 'B' here"},
+        {"class C { public { t: T; } msg m { t a: 1; t b: 1; error { [e] case e of { A: { return; } } else { fail; } } } }", "sema.errorTypes", "one message fails with one type"},
+        {"class C { msg m { fail; } }", "sema.failValue", "'fail' needs the error value"},
+        {"class C { public { t: T; } msg m { t a: 1 ifFailed { fail; }; } }", "sema.failValue", "'fail' needs the error value"},
+        {"class C { public { t: T; } msg m { t a: 1; error { t b: 1 ifFailed { fail; }; } } }", "sema.failValue", "say which"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", "", shared + c.items);
+        if (*c.code == '\0') {
+            EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.items << "\n" << a->text();
+            continue;
+        }
+        EXPECT_TRUE(a->hasCode(c.code)) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+    }
+    // The attribute lands on `main`.
+    auto entry = analyzeMain("return 0;", "@[fails: A]", "enum A { x; }");
+    EXPECT_TRUE(entry->hasCode("sema.entryCantFail")) << entry->text();
 }
 
 // D16 (P19-07): a send whose message has no result answers the instance it operates on.

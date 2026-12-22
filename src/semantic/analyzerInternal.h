@@ -72,6 +72,9 @@ struct FunctionContext {
     bool compileTime = false;
     // Checking the message's `error { }` section (design §5.6 item 4).
     bool inErrorSection = false;
+    // The error an `error { }` section (or a guard's) is handling, as the code here sees it:
+    // in a `case` entry that names a type, the entry's own. A bare `fail;` passes it on.
+    const LocalInfo* caught = nullptr;
     // Checking a `pre` (1) or `post` (2) section (design §5.6 item 3), its guard's
     // `error { }` block (inGuard), whether its checks are compiled, and the guard.
     int contractPart = 0;
@@ -710,6 +713,8 @@ private:
     // Override families and protocol implementations share a calling convention (slotFailureType).
     void resolveFailureSlots();
     void checkFail(const FailStmt* statement);
+    // Gives a bare `fail;` its value, the caught error; false when it has none to pass on.
+    bool passOnCaught(const FailStmt* statement);
     void checkDefer(const DeferStmt* statement);
     void checkDeferBody(const DeferStmt* statement, const Type* errorType);
     // `defer ifFailed { [e] … }` is checked once its message's failure types are known

@@ -100,7 +100,7 @@ Before phase 19 a parameter was written `name:Type` after its label, with type m
 ```
 statementList = { statement }                 # ';' required between statements, optional before '}'
 statement   = [attributes] ( 'return' [expression {',' expression}] ';'
-                           | 'fail' expression ';'                          # design §5.6 item 4
+                           | 'fail' [expression] ';'                          # design §5.6 item 4
                            | 'defer' ['ifFailed'] block [';']              # DeferStmt, design §5.6 item 4.6
                            | ifStatement | whileStatement | forStatement | loopStatement | caseStatement
                            | ('break' | 'continue') ';'
@@ -128,7 +128,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **Conditions** are ordinary expressions without surrounding parentheses. A block literal in operand position inside a condition is `parse.blockInCondition`, because its `{` would be ambiguous with the body. Parenthesise that part: `if (items anySatisfy: { [e] e }) { … }`.
 - **`of`** is not reserved (`array of: Part` must keep working). After a `case` subject, the identifier `of` followed by `{` ends the subject instead of being read as a unary send.
 - **Case labels** are members, constants or parenthesised ranges: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
-- **`fail value;`** takes its value like `return`, and the value is required. `fail;` is `parse.failValue`. The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
+- **`fail value;`** takes its value like `return`. A bare `fail;` (P20-03) parses anywhere, with a null `value`; the analyzer allows it only in an `error { }` section, where it passes on the failure being handled (`sema.failValue` elsewhere). The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
 - **`defer { … }` and `defer ifFailed { [e] … }`** parse into a `DeferStmt` whose `block` is a `BlockLiteral` and whose `onFailure` says whether `ifFailed` was written. `defer` is reserved (phase 18); `ifFailed` is read as part of the statement only right after `defer` and before `{`, so it stays an ordinary name elsewhere. A `defer` without its braced body is `parse.deferBody`. A plain `defer` with a parameter, or a `defer ifFailed` with more than one, is `parse.deferParameters`. The analyzer checks the rest (docs/semantics.md, "defer").
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.
 - **Setter sends.** When the target is a unary send, `r count := v;` is the setter send. The parser makes it an `ExpressionStmt` holding a `KeywordSend` with receiver `r`, selector `count:=`, one part range covering `count :=`, and the argument `v`, so `r` is evaluated once. Any other target (`a + b := 3`, `p at: 1 := v`) is `parse.invalidAssignmentTarget`.

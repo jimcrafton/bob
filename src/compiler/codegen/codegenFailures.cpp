@@ -252,10 +252,10 @@ void Generator::emitFail(const FailStmt* statement)
     recordTrace(statement);
     if (failure->toSection) {
         const Type* type = sectionTypeFor(failure->errorType);
-        enterErrorSection(emitOwnedAs(statement->value, type), type);
+        enterErrorSection(emitOwnedAs(statement->error(), type), type);
         return;
     }
-    llvm::Value* value = emitOwnedAs(statement->value, message_->failureType);
+    llvm::Value* value = emitOwnedAs(statement->error(), message_->failureType);
     llvm::StructType* slotType = failureSlotType(message_->slotFailureType);
     builder_.CreateStore(value, builder_.CreateStructGEP(slotType, failureSlot_, 1));
     builder_.CreateStore(builder_.getTrue(), builder_.CreateStructGEP(slotType, failureSlot_, 0));

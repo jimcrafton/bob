@@ -1139,11 +1139,10 @@ Node* Parser::parseFail(uint32_t begin)
     if (at(TokenKind::colon)) {
         fail(current().range, "parse.failColon", "'fail' takes its value like 'return', without a colon: 'fail ParseError empty;'");
     }
-    if (at(TokenKind::semicolon) || at(TokenKind::rightBrace)) {
-        fail(current().range, "parse.failValue", "'fail' needs the error value: 'fail ParseError empty;'");
-    }
     FailStmt* statement = make<FailStmt>(begin);
-    statement->value = parseExpression();
+    if (!at(TokenKind::semicolon) && !at(TokenKind::rightBrace)) {
+        statement->value = parseExpression();
+    }
     expectTerminator();
     statement->range = rangeFrom(begin);
     return statement;

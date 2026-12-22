@@ -84,37 +84,67 @@ bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumula
     return false;
 }
 
+bool Analyzer::passOnCaught(const FailStmt* statement)
+{
+    if (context_.caught == nullptr || context_.inFailureHandler > 0) {
+        error(statement, "sema.failValue",
+              context_.caught != nullptr
+                  ? "a bare 'fail;' passes on the failure an 'error { }' section is handling; in 'ifFailed { [e] … }' say which: 'fail e;'"
+                  : "'fail' needs the error value, as in 'fail ParseError empty;' (only in an 'error { }' section does a bare 'fail;' pass on the "
+                    "failure being handled)");
+        return false;
+    }
+    if (isErrorUnion(context_.caught->type)) {
+        error(statement, "sema.errorTypes",
+              "the failure being handled can be " + errorTypeList(context_.caught->type) +
+                  " here, and one message fails with one type; tell them apart with 'error { [e] case e of { … } }' and fail with one");
+        return false;
+    }
+    auto read = model_.syntheticNodes.make<Identifier>(statement->range);
+    read->name = context_.caught->name;
+    read->parent = const_cast<FailStmt*>(statement);
+    model_.localRefs[read->id] = context_.caught;
+    remember(read, context_.caught->type);
+    const_cast<FailStmt*>(statement)->lowered = read;
+    return true;
+}
+
 void Analyzer::checkFail(const FailStmt* statement)
 {
+    if (statement->value == nullptr && !passOnCaught(statement)) {
+        return;
+    }
+    const Node* value = statement->error();
+    auto checkValue = [&](const Type* expected) { return statement->value != nullptr ? check(value, expected) : model_.typeOf(value); };
     MessageInfo* message = context_.message;
     if (context_.block != nullptr && model_.forDoBlocks.count(context_.block) != 0) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInBlock",
               "this 'for' runs its body through the collection's 'do:', so 'fail' can't leave the message from it yet; set a variable and "
               "'break', then fail after the loop");
         return;
     }
     if (innermostInlined() != nullptr) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInBlock",
               "a block runs as its own function, so 'fail' can't leave the message from it; set a variable and fail after the send, or "
               "handle the failure inside the block");
         return;
     }
     if (context_.block != nullptr || message == nullptr) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInBlock",
               "a block that isn't inlined runs as its own function, so 'fail' can't leave the message from it; answer a value the "
               "code around it can test, or handle the failure inside the block");
         return;
     }
     if (context_.inDefer > 0) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.deferLeaves", "a 'defer' body runs as its scope ends, so it can't 'fail'");
         return;
     }
     if (inPlainContract()) {
-        check(statement->value, nullptr);
+        checkValue(nullptr);
         error(statement, "sema.failInContract",
               "a plain 'pre' or 'post' only checks; to fail when a check is false, add an 'error { [e] … }' block to it (a guard)");
         return;
@@ -134,12 +164,12 @@ void Analyzer::checkFail(const FailStmt* statement)
         accumulated = types.size() == 1 ? types.front() : (number != types.end() ? *number : nullptr);
     }
     bool objectError = accumulated != nullptr && isClass(accumulated);
-    const Type* type = check(statement->value, accumulated);
+    const Type* type = checkValue(accumulated);
     if (type == types_.error()) {
         return;
     }
     if (!isErrorType(type)) {
-        error(statement->value, "sema.invalidFailure",
+        error(value, "sema.invalidFailure",
               "a '" + typeName(type) + "' can't be an error; fail with an integer, an enum, a record, a string or an object");
         return;
     }
@@ -155,7 +185,7 @@ void Analyzer::checkFail(const FailStmt* statement)
     }
     if (message->failureFixed) {
         if (!failureConforms(type, message->failureType)) {
-            error(statement->value, "sema.protocolFailure",
+            error(value, message->declaresFailure() ? "sema.declaredFailure" : "sema.protocolFailure",
                   "'" + messageName(message) + "' is declared " +
                       (message->failureType == nullptr ? std::string("without '@[fails: T]', so it can't fail")
                                                        : "'@[fails: " + typeName(message->failureType) + "]', so it fails with a '" +
@@ -166,7 +196,7 @@ void Analyzer::checkFail(const FailStmt* statement)
         noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
         return;
     }
-    if (!mergeFailure(message->failureType, message->failureSite, type, statement->value, "'" + messageName(message) + "'")) {
+    if (!mergeFailure(message->failureType, message->failureSite, type, value, "'" + messageName(message) + "'")) {
         return;
     }
     model_.failures[statement->id] = Failure{type, nullptr, nullptr, false};
@@ -228,14 +258,10 @@ void Analyzer::applyFailsAttribute(MessageInfo* message, const MessageDecl* decl
     message->failureFixed = isProtocol || importing();
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "fails") {
-            if (!message->failureFixed) {
-                error(attribute, "sema.invalidAttribute",
-                      "only protocol messages declare '@[fails: T]', since their implementations may live in modules that don't exist "
-                      "yet; this message's failure is inferred from its 'fail' statements");
-                continue;
-            }
             message->failureType = failsAttributeType(attribute);
             message->failureSite = attribute;
+            // A bad type was reported; what the body fails with is then inferred as usual.
+            message->failureFixed = message->failureFixed || message->failureType != nullptr;
         }
         else if (attribute->name == "abiFails") {
             if (!importing()) {
@@ -612,6 +638,7 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
         types.push_back(caught->type);
         model_.singleErrorCases.insert(statement->id);
     }
+    const LocalInfo* savedCaught = context_.caught;
     std::string choices = several ? errorTypeList(caught->type) : "a '" + typeName(caught->type) + "'";
     std::vector<bool> covered(types.size(), false);
     for (const Node* node : statement->entries) {
@@ -665,8 +692,10 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
             LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
             narrowed->readOnly = true;
             block->params.push_back(narrowed);
+            context_.caught = context_.caught == caught ? narrowed : context_.caught;
         }
         checkCaseBody(statement, body->statements);
+        context_.caught = savedCaught;
         popScope();
     }
 
@@ -728,8 +757,10 @@ void Analyzer::checkErrorSection(MessageInfo* message)
     }
     info->params.push_back(local);
     message->errorLocal = local;
+    context_.caught = local;
     checkStatements(literal->statements);
     popScope();
+    context_.caught = nullptr;
     context_.inErrorSection = false;
     if (message->returnType != types_.voidType() && message->returnType != types_.error() && !alwaysReturns(literal->statements)) {
         error(section->range, "sema.missingReturn",
@@ -744,7 +775,7 @@ void Analyzer::checkFailingMessages()
             error(recursive.send, "sema.failureCycle",
                   "'" + recursive.target->selector + "' fails with '" + typeName(recursive.target->failureType) +
                       "', which isn't known yet at this send because the messages call each other; put a 'fail' of '" +
-                      recursive.target->selector + "' before its first send in the cycle");
+                      recursive.target->selector + "' before its first send in the cycle, or declare '@[fails: " + typeName(recursive.target->failureType) + "]' on it");
         }
     }
     auto entry = [&](const MessageInfo* message, const std::string& what) {
@@ -780,7 +811,7 @@ void Analyzer::checkFailingMessages()
                 continue;
             }
             if (message->externC) {
-                entry(message, "is exported to C");
+                entry(message, message->decl->body != nullptr ? "is exported to C" : "is a C function");
                 continue;
             }
             if (message->isDeferred) {
@@ -868,7 +899,7 @@ void Analyzer::resolveFailureSlots()
         const std::vector<MessageInfo*>& family = families[root];
         const MessageInfo* declared = nullptr;
         for (const MessageInfo* member : family) {
-            if (!member->failureFixed) {
+            if (!member->failureFixed || member->declaresFailure()) {
                 continue;
             }
             if (declared == nullptr) {
@@ -883,11 +914,28 @@ void Analyzer::resolveFailureSlots()
                           "' are the same message, so they must declare the same '@[fails: T]' (or none)");
             }
         }
+        // `@[fails: T]` on an ordinary message binds its overrides too.
+        std::unordered_set<const MessageInfo*> violating;
+        for (const MessageInfo* member : family) {
+            for (const ClassInfo* base = member->owner->superclass; base != nullptr; base = base->superclass) {
+                auto own = base->methods.find(member->selector);
+                if (own == base->methods.end() || !own->second->declaresFailure()) {
+                    continue;
+                }
+                if (!failureConforms(member->failureType, own->second->failureType)) {
+                    violating.insert(member);
+                    error(site(member), "sema.declaredFailure",
+                          "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(own->second) +
+                              "', which it overrides, is declared '@[fails: " + typeName(own->second->failureType) + "]'");
+                }
+                break;
+            }
+        }
         const Type* slot = nullptr;
         if (declared != nullptr) {
             slot = declared->failureType;
             for (const MessageInfo* member : family) {
-                if (member->failureFixed || failureConforms(member->failureType, slot)) {
+                if (violating.count(member) != 0 || (member->failureFixed && !member->declaresFailure()) || failureConforms(member->failureType, slot)) {
                     continue;
                 }
                 std::string what = declared->owner->isProtocol ? "the protocol message it implements, '" + messageName(declared) + "'"
@@ -909,7 +957,7 @@ void Analyzer::resolveFailureSlots()
         else {
             const MessageInfo* first = nullptr;
             for (const MessageInfo* member : family) {
-                if (member->failureType == nullptr) {
+                if (member->failureType == nullptr || violating.count(member) != 0) {
                     continue;
                 }
                 if (first == nullptr) {

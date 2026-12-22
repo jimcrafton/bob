@@ -1452,6 +1452,9 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - `e` (optional) is read-only and has the body's failure type, when there's only one. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
   - A failing send inside the section must have `ifFailed { }`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
+- **A bare `fail;`** in an `error` section passes on the failure being handled (P20-03): `error { fail; }` is `error { [e] fail e; }`. In a `case` entry that names a type it passes on that type. It works in a contract's guard too (the `ContractFailure`), and is a "passes it on" step in the error trace.
+  - Where the failure can still be several types it's `sema.errorTypes`, since a message fails with one.
+  - Outside a section it's `sema.failValue`. That includes an `ifFailed { }` clause, even one inside a section, where it wouldn't be clear which failure is meant: write `fail e;`.
 - **Several types in one section** (D9, P20-01b). The section receives every type its body fails with (`MessageInfo::sectionErrors`), so sends that fail differently need no conversion.
   - **`case e of { ParseError: { … } LoadError: { … } }`** tells them apart. Each entry names a type, and `e` has that type inside it. Look at its value there with an ordinary nested `case`. Every type needs an entry, or the `case` an `else` (`sema.caseNotExhaustive`). It works as a statement and as an expression.
   - **That's the only use of `e` while it can be several types**: reading it any other way, `fail e` included, is `sema.errorTypes`. An entry naming two types (`ParseError, LoadError: { … }`) and the `else` leave it that way.
@@ -1469,7 +1472,12 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - A protocol message without the attribute can't fail. An implementation that fails is then `sema.protocolFailure`, which suggests the attribute.
   - Implementations, protocol defaults and refining protocols fail with the declared type, a subclass of a declared class, or not at all (`sema.protocolFailure`).
   - A send through a protocol type handles the declared type.
-  - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). On any other message it's `sema.invalidAttribute`, since their failure is inferred.
+  - `@[fails: T]` names the type, qualified across modules (`@[fails: errkit.Bad]`). 
+- **Any other message may declare it** (P20-02): `@[fails: LoadError] msg read: …`. It's optional, a promise to callers that the compiler checks (`MessageInfo::declaresFailure`). Without it the failure is inferred as before.
+  - The body and every override below it fail with that type, a subclass of a declared class, or not at all. Anything else is `sema.declaredFailure`, as is a contract the message inherits whose guard fails with another type.
+  - Callers must handle it even if nothing in the body fails yet, so a message can start failing later without breaking them.
+  - It's known before any body is checked, so messages that call each other need no particular order (`sema.failureCycle` suggests it).
+  - Entry points can't declare it (`sema.entryCantFail`; `init` and `destroy` take no such attribute at all). On an `@[async]` message it's the task's error type.
 - **Interfaces** write each message's failure as `@[fails: T]`. For an instance message it's what a send through that class must handle, so overrides below the class count, including those of the module's private subclasses. When the calling convention differs (a non-failing override in a failing family) they add `@[abiFails: T]`, which only the compiler writes (`sema.invalidAttribute` in source). The failure types must be in the interface section (`sema.privateInInterface`) or built in. Built-in types (`ContractFailure`, `ContractPart`, `IoError`, `FileMode`, `File`, `TraceStep`, `TraceKind`, `InterruptFrame`) belong to no module: interfaces write them bare, wherever they appear, and each importer makes its own on first mention, so `@[fails: ContractFailure]` works across modules. Since interfaces are fingerprinted, a message that starts failing tells dependents to recompile.
 - **The calling convention is the family's.** `MessageInfo::slotFailureType` is set on every member of a family that fails, including members that don't fail themselves, which ignore the slot. `@[deferred]` messages can't be members of such a family (`sema.entryCantFail`); an `@[async]` one passes the slot in its task.
 - **Recursion.** A message's failure is known once its first `fail` has been checked. A send in a cycle that runs before that is `sema.failureCycle`.

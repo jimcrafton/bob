@@ -278,6 +278,11 @@ const SendInfo* SemanticModel::sendOf(const ast::Node* node) const
     return it == sends.end() ? nullptr : &it->second;
 }
 
+bool MessageInfo::declaresFailure() const
+{
+    return failureFixed && !imported && (owner == nullptr || !owner->isProtocol);
+}
+
 bool joinFailure(const Type*& into, const Type* other)
 {
     if (other == nullptr) {

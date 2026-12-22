@@ -696,7 +696,7 @@ msg parse: (s: string) -> int32 {
     error { [bad] Console error: "not a digit: \(bad)\n"; return -1; }
 }
 ```
-The section returns a result, or passes the failure on with `fail e`.
+The section returns a result, or passes the failure on. A bare `fail;` passes on the failure being handled, so a message that only hands failures to its caller ends in `error { fail; }`.
 
 When the sends in the body fail with different types, the section gets them all. `case` tells them apart, and `e` has the named type inside each entry:
 ```
@@ -706,7 +706,7 @@ msg start: (path: string) -> int32 {
     error { [e]
         case e of {
             ParseError: { return -1; }
-            LoadError: { fail e; }        # e is a LoadError here
+            LoadError: { fail; }          # passed on; e is a LoadError here
         }
     }
 }
@@ -733,7 +733,7 @@ msg tryLoad: (n: int32) -> int32 {
 ```
 `load:` fails with a `LoadError`, whichever member it is, and the `case` must cover them all or have an `else`. Under the hood a failing message returns a flag and the error through a hidden slot, so a failure costs about as much as a return.
 
-`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
+`File` operations fail this way too (Part 11). Protocol messages that may fail declare it, `@[fails: SinkError] msg take: …`, because their implementations may not exist yet. Any other message may declare it too. Then the compiler checks that the body and any overrides fail only with that type, and callers handle it even before anything fails. That's worth doing on a library's public messages. An `@[async]` message's failure waits in its task until you `wait` (Part 12).
 
 Because nothing unwinds, a failure never jumps over code, and kernels, drivers and C callbacks can use the same mechanism. The flip side is that bob frames can't be unwound by someone else's exceptions either (Part 15, C functions).
 
@@ -783,7 +783,7 @@ msg pop -> int32 {
     return items removeLast;
 }
 ```
-The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { [e] fail e; }` passes the failed check itself to the caller. It works across modules like any other error type.
+The guard's `[e]` is a built-in `ContractFailure` record (`part`, `text`, `line`, `column`), so `error { fail; }` passes the failed check itself to the caller. It works across modules like any other error type.
 
 `check that: cond because: "…"` also works in ordinary code, as an assertion.
 
@@ -2005,7 +2005,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | block | `{ [a, b: T] statements }` |
 | block type | `{ T, U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
-| failure | `fail e;`, `error { [e] … }`, `send ifFailed { [e] … }` |
+| failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
 | attribute | `@[name, name: value]` before what it applies to |
 | comment | `# …`, `#{ … }#` |

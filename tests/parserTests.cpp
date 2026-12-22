@@ -1159,7 +1159,6 @@ TEST(Parser, ErrorSectionAndFail)
         const char* code;
     };
     const Case rejected[] = {
-        {"fail;", "parse.failValue"},
         {"fail: 1;", "parse.failColon"},
         {"fail := 3; return 0;", "parse."},
     };
@@ -1167,6 +1166,9 @@ TEST(Parser, ErrorSectionAndFail)
         auto bad = parse(std::string("{ class C { msg go -> int32 { ") + c.body + " } } }");
         EXPECT_NE(bad->diagnosticsText().find(c.code), std::string::npos) << c.body << "\n" << bad->diagnosticsText();
     }
+    // A bare `fail;` parses anywhere; the analyzer says where it means something.
+    auto bare = parse("{ class C { msg go { x; error { fail; } } } }");
+    EXPECT_EQ(bare->diagnostics.errorCount(), 0u) << bare->diagnosticsText();
     auto selector = parse("{ class C { msg fail: (n: int32) -> int32 { return n; } } }");
     EXPECT_GT(selector->diagnostics.errorCount(), 0u);
 
