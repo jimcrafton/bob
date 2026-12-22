@@ -696,7 +696,24 @@ msg parse: (s: string) -> int32 {
     error { [bad] Console error: "not a digit: \(bad)\n"; return -1; }
 }
 ```
-The section returns a result, or passes the failure on with `fail e`. A message fails with one type: an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. When the reason needs details, give its members payloads:
+The section returns a result, or passes the failure on with `fail e`.
+
+When the sends in the body fail with different types, the section gets them all. `case` tells them apart, and `e` has the named type inside each entry:
+```
+msg start: (path: string) -> int32 {
+    text := self load: path;              # can fail with a LoadError
+    return self parse: text;              # can fail with a ParseError
+    error { [e]
+        case e of {
+            ParseError: { return -1; }
+            LoadError: { fail e; }        # e is a LoadError here
+        }
+    }
+}
+```
+The compiler checks that every type is covered (or that there's an `else`). To look at the value itself, write another `case` inside the entry.
+
+What *leaves* a message always has one type, so its callers never have to sort them out. It can be an enum, a record, a string, an object and so on. An enum is the usual choice, since it allocates nothing. When the reason needs details, give its members payloads:
 ```
 enum LoadError { missing; status: int32; text: string; }
 

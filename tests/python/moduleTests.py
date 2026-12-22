@@ -97,6 +97,12 @@ check(area is not None and area.name == "{ width: int32, height: int32 -> int32 
 check(area is not None and [(label, t.name) for label, t in area.parameters] == [("width", "int32"), ("height", "int32")],
       "a labelled block's parameters")
 
+# What reaches an 'error' section (D9): every type its body fails with.
+sections = bob.analyze_source('program p, 1.0.0 { enum A { x; } class C { msg go: (n: int32) { if n = 0 { fail A x; } fail "no"; '
+                              'error { } } msg plain { } } msg main -> int32 { return 0; } }')
+reached = [[t.name for t in m.section_errors] for m in sections.classes[0].messages] if sections.ok else None
+check(reached == [["A", "string"], []], "section_errors: " + repr(reached))
+
 # A used send of a message with no result answers its receiver (D16).
 answers = bob.analyze_source('program p, 1.0.0 { class C { msg go { } } '
                              'msg main: (args: array) -> int32 { c: C; d := c go; c go; return 0; } }')

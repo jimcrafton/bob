@@ -119,6 +119,8 @@ struct LocalInfo {
     const ast::Node* decl = nullptr;
     bool isParameter = false;
     bool readOnly = false;
+    // The `[e]` of an `error` section or a `defer ifFailed`, whose `case` can name types.
+    bool isCaughtError = false;
     uint32_t index = 0;
     // The block function that owns this variable's storage; null = the message itself.
     const BlockInfo* owner = nullptr;
@@ -245,9 +247,11 @@ struct MessageInfo {
     // non-failing override of a failing message still takes the slot.
     const Type* slotFailureType = nullptr;
     // The `error { [e] … }` section: what reaches it, and the local holding it.
+    // The body can fail with several types (`sectionErrors`); with more than one,
+    // `sectionErrorType` is a hidden payload enum with a member for each (isErrorUnion).
     const ast::ErrorSection* errorSection = nullptr;
+    std::vector<const Type*> sectionErrors;
     const Type* sectionErrorType = nullptr;
-    const ast::Node* sectionErrorSite = nullptr;
     LocalInfo* errorLocal = nullptr;
     // Contracts (design §5.6 item 3): the `pre`/`post` sections, whether each is compiled
     // (a guard always is; a plain one unless contracts are off), and post's `[result]`.
@@ -365,6 +369,8 @@ struct EnumInfo {
     bool dense = true;
     // A member carries a payload: `type` is a payloadEnum, the value is the tag.
     bool hasPayloads = false;
+    // Made by the analyzer for an `error` section that several types reach; never written.
+    bool isErrorUnion = false;
 
     const EnumMemberInfo* member(std::string_view memberName) const;
     const EnumMemberInfo* memberWithValue(uint64_t value) const;
@@ -657,6 +663,12 @@ bool joinFailure(const Type*& into, const Type* other);
 // Whether failing with `type` keeps a message declared `@[fails: declared]`: the same
 // type, or a subclass of a declared class.
 bool failureConforms(const Type* type, const Type* declared);
+// Adds what a body can fail with: classes join to their common superclass and a narrower
+// number widens, as far as that goes; anything else is a type of its own.
+void addSectionError(std::vector<const Type*>& types, const Type* type);
+bool isErrorUnion(const Type* type);
+// The member of an error union that holds an error of `type`.
+const EnumMemberInfo* errorUnionMember(const Type* errorUnion, const Type* type);
 
 // A send that can fail, or a `fail` statement (design §5.6 item 4).
 struct Failure {
@@ -808,6 +820,7 @@ public:
     std::unordered_map<ast::NodeId, BlockContextInfo> blockContexts;
     std::vector<std::unique_ptr<ClassInfo>> classes;
     std::vector<std::unique_ptr<EnumInfo>> enums;
+    std::vector<std::unique_ptr<EnumInfo>> errorUnions;
     std::vector<std::unique_ptr<NamedTypeInfo>> namedTypes;
     // In declaration order (imported modules' first), so interfaces are written stably.
     std::vector<std::unique_ptr<ExtensionInfo>> extensions;
@@ -826,6 +839,9 @@ public:
     std::unordered_set<ast::NodeId> implicitDeclarations;
     // `case` statements that cover every value of their subject (no `else` needed).
     std::unordered_set<ast::NodeId> exhaustiveCases;
+    // A `case` whose arms name types over an error with only one possible type: its
+    // entries' ranges are 0, and nothing is tested.
+    std::unordered_set<ast::NodeId> singleErrorCases;
     // `x: C;` declarations of class type: construct a C with every field defaulted.
     std::unordered_map<ast::NodeId, const ClassInfo*> defaultObjects;
     // Allocation statements whose object goes on the stack, keyed by the statement.

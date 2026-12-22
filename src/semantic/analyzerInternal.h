@@ -341,6 +341,12 @@ private:
     bool isCheckedConversion(const Type* from, const Type* to) const;
     void checkEnumCase(const CaseStmt* statement, const Type* subject);
     void checkPayloadEnumCase(const CaseStmt* statement, const Type* subject);
+    // `case e of { IoError: { … } }` on a caught error: each arm names a type (analyzerFailures.cpp).
+    const LocalInfo* caughtErrorCase(const CaseStmt* statement);
+    void checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught);
+    // Fixes `sectionErrorType` once the body has been checked.
+    void settleSectionErrors(MessageInfo* message);
+    static std::string errorTypeList(const Type* errorUnion);
     void bindCasePayload(const BlockLiteral* body, const std::vector<const EnumMemberInfo*>& labels, const EnumInfo* info);
     const EnumMemberInfo* payloadEnumMember(const Node* node, const Type* enumType, bool caseLabel);
     bool isAssignableTarget(const Node* node) const;
@@ -737,6 +743,8 @@ private:
     // The operand of `x = nil` / `x <> nil` or the receiver of `x ifNil:` …: read with its
     // declared type even where it's narrowed.
     const Node* unnarrowedRead_ = nullptr;
+    // The subject of a `case` over error types, the only use of an error of several types.
+    const Node* errorCaseSubject_ = nullptr;
     const Type* handledFailure_ = nullptr;
     struct RecursiveSend {
         const Node* send;

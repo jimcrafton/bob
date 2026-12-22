@@ -3,7 +3,10 @@
 
 #include "analyzerInternal.h"
 
+#include "layout.h"
 #include "types.h"
+
+#include <algorithm>
 
 namespace bob::sema::detail {
 
@@ -77,7 +80,7 @@ bool Analyzer::mergeFailure(const Type*& accumulated, const ast::Node*& accumula
     }
     error(site, "sema.mixedFailure",
           "this fails with '" + typeName(type) + "', but " + what + " already fails with '" + typeName(accumulated) +
-              "'; one message fails with one type, so convert this one with 'ifFailed { [e] fail … }'");
+              "'; one message fails with one type, so convert this one to a '" + typeName(accumulated) + "'");
     return false;
 }
 
@@ -123,8 +126,13 @@ void Analyzer::checkFail(const FailStmt* statement)
     if (context_.contractPart != 0) {
         message->contractFails = true;
     }
-    const Type*& accumulated = toSection ? message->sectionErrorType : message->failureType;
-    const ast::Node*& site = toSection ? message->sectionErrorSite : message->failureSite;
+    const Type* accumulated = message->failureType;
+    if (toSection) {
+        // An untyped literal takes the number type already in use.
+        const std::vector<const Type*>& types = message->sectionErrors;
+        auto number = std::find_if(types.begin(), types.end(), [](const Type* each) { return isInteger(each); });
+        accumulated = types.size() == 1 ? types.front() : (number != types.end() ? *number : nullptr);
+    }
     bool objectError = accumulated != nullptr && isClass(accumulated);
     const Type* type = check(statement->value, accumulated);
     if (type == types_.error()) {
@@ -135,11 +143,17 @@ void Analyzer::checkFail(const FailStmt* statement)
               "a '" + typeName(type) + "' can't be an error; fail with an integer, an enum, a record, a string or an object");
         return;
     }
+    if (toSection) {
+        addSectionError(message->sectionErrors, type);
+        model_.failures[statement->id] = Failure{type, nullptr, nullptr, true};
+        noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
+        return;
+    }
     // A narrower number widens to what the message already fails with.
     if (accumulated != nullptr && !objectError && !isClass(type) && commonType(type, accumulated) == canonical(accumulated)) {
         type = accumulated;
     }
-    if (!toSection && message->failureFixed) {
+    if (message->failureFixed) {
         if (!failureConforms(type, message->failureType)) {
             error(statement->value, "sema.protocolFailure",
                   "'" + messageName(message) + "' is declared " +
@@ -152,11 +166,10 @@ void Analyzer::checkFail(const FailStmt* statement)
         noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
         return;
     }
-    std::string what = toSection ? "the body of '" + messageName(message) + "'" : "'" + messageName(message) + "'";
-    if (!mergeFailure(accumulated, site, type, statement->value, what)) {
+    if (!mergeFailure(message->failureType, message->failureSite, type, statement->value, "'" + messageName(message) + "'")) {
         return;
     }
-    model_.failures[statement->id] = Failure{type, nullptr, nullptr, toSection};
+    model_.failures[statement->id] = Failure{type, nullptr, nullptr, false};
     noteTraceSite(statement, passesOn ? abi::TraceKind::passesOn : abi::TraceKind::fails);
 }
 
@@ -313,10 +326,9 @@ void Analyzer::noteFailure(const Node* send, const std::string& selector, const 
         return;
     }
     if (message->errorSection != nullptr && !context_.inErrorSection && context_.contractPart == 0) {
-        if (mergeFailure(message->sectionErrorType, message->sectionErrorSite, failure, send, "the body of '" + messageName(message) + "'")) {
-            model_.failures[send->id] = Failure{failure, nullptr, nullptr, true};
-            noteTraceSite(send, abi::TraceKind::caught);
-        }
+        addSectionError(message->sectionErrors, failure);
+        model_.failures[send->id] = Failure{failure, nullptr, nullptr, true};
+        noteTraceSite(send, abi::TraceKind::caught);
         return;
     }
     if (context_.inErrorSection) {
@@ -461,6 +473,7 @@ void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
         }
         LocalInfo* bound = declareLocal(param->name, errorType, param, param->range);
         bound->readOnly = true;
+        bound->isCaughtError = true;
         info->params.push_back(bound);
         model_.localRefs[param->id] = bound;
     }
@@ -515,6 +528,167 @@ void Analyzer::resolvePendingDefers(const MessageInfo* message, bool inSection)
     unsafeDepth_ = savedUnsafe;
 }
 
+void Analyzer::settleSectionErrors(MessageInfo* message)
+{
+    const std::vector<const Type*>& types = message->sectionErrors;
+    if (types.size() < 2) {
+        message->sectionErrorType = types.empty() ? nullptr : types.front();
+        return;
+    }
+    auto info = std::make_unique<EnumInfo>();
+    info->hasPayloads = true;
+    info->isErrorUnion = true;
+    for (const Type* type : types) {
+        if (alignmentOf(type) > 16) {
+            unsupported(message->errorSection, "an 'error' section that several types reach, one of them ('" + typeName(type) +
+                                                   "') aligned to more than 16 bytes", "a later phase");
+            message->sectionErrorType = types_.error();
+            return;
+        }
+        EnumMemberInfo member;
+        member.name = typeName(type);
+        member.ordinal = static_cast<uint32_t>(info->members.size());
+        member.value = member.ordinal;
+        member.payload = type;
+        info->name += (info->members.empty() ? "" : " or ") + member.name;
+        info->members.push_back(member);
+    }
+    info->storage = types_.integer(info->members.size() <= 256 ? 8 : 16, false);
+    info->type = types_.addPayloadEnum(info.get(), info->storage);
+    message->sectionErrorType = info->type;
+    model_.errorUnions.push_back(std::move(info));
+}
+
+std::string Analyzer::errorTypeList(const Type* errorUnion)
+{
+    const std::vector<EnumMemberInfo>& members = errorUnion->enumInfo->members;
+    std::string list;
+    for (const EnumMemberInfo& member : members) {
+        const char* before = member.ordinal == 0 ? "a '" : (member.ordinal + 1 == members.size() ? " or a '" : ", a '");
+        list += before + member.name + "'";
+    }
+    return list;
+}
+
+// The caught error a `case` tells the types of apart, or null for an ordinary `case`.
+const LocalInfo* Analyzer::caughtErrorCase(const CaseStmt* statement)
+{
+    auto subject = nodeCast<Identifier>(statement->subject);
+    const LocalInfo* local = subject != nullptr ? lookupLocal(subject->name) : nullptr;
+    if (local == nullptr || !local->isCaughtError || local->type == types_.error()) {
+        return nullptr;
+    }
+    if (isErrorUnion(local->type)) {
+        return local;
+    }
+    for (const Node* node : statement->entries) {
+        if (auto entry = nodeCast<CaseEntry>(node)) {
+            for (const Node* label : entry->labels) {
+                std::string name = dottedName(label);
+                if (!name.empty() && isTypeName(name)) {
+                    return local;
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught)
+{
+    const Node* savedSubject = errorCaseSubject_;
+    errorCaseSubject_ = statement->subject;
+    check(statement->subject, nullptr);
+    errorCaseSubject_ = savedSubject;
+
+    bool several = isErrorUnion(caught->type);
+    std::vector<const Type*> types;
+    if (several) {
+        for (const EnumMemberInfo& member : caught->type->enumInfo->members) {
+            types.push_back(member.payload);
+        }
+    }
+    else {
+        types.push_back(caught->type);
+        model_.singleErrorCases.insert(statement->id);
+    }
+    std::string choices = several ? errorTypeList(caught->type) : "a '" + typeName(caught->type) + "'";
+    std::vector<bool> covered(types.size(), false);
+    for (const Node* node : statement->entries) {
+        auto entry = nodeCast<CaseEntry>(node);
+        if (entry == nullptr) {
+            continue;
+        }
+        std::vector<CaseRange> ranges;
+        for (const Node* label : entry->labels) {
+            std::string name = dottedName(label);
+            const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
+            if (meta == types_.error()) {
+                continue;
+            }
+            if (meta == nullptr || meta->kind != TypeKind::meta) {
+                error(label, "sema.caseLabelNotType",
+                      "'" + caught->name + "' can be " + choices + ", so each entry of this 'case' names a type; look at its value in a 'case' inside the entry");
+                continue;
+            }
+            auto found = std::find_if(types.begin(), types.end(), [&](const Type* type) { return canonical(type) == canonical(meta->instance); });
+            if (found == types.end()) {
+                auto wider = std::find_if(types.begin(), types.end(), [&](const Type* type) { return failureConforms(meta->instance, type); });
+                error(label, "sema.neverFailsWith",
+                      "'" + caught->name + "' is never a '" + typeName(meta->instance) + "' here; it can be " + choices +
+                          (wider != types.end() ? ", and telling a subclass from '" + typeName(*wider) + "' isn't supported yet" : std::string()));
+                continue;
+            }
+            size_t index = static_cast<size_t>(found - types.begin());
+            if (covered[index]) {
+                error(label, "sema.overlappingCaseLabels", "this case label overlaps an earlier one");
+                continue;
+            }
+            covered[index] = true;
+            ranges.push_back({index, index});
+        }
+        model_.caseRanges[entry->id] = ranges;
+        auto body = nodeCast<BlockLiteral>(entry->body);
+        if (body == nullptr) {
+            continue;
+        }
+        beginBranch();
+        pushScope(&body->statements);
+        if (!body->params.empty()) {
+            error(body->params.front(), "sema.invalidCaseBinding",
+                  "an entry that names a type binds nothing: '" + caught->name + "' itself has that type in it");
+        }
+        if (several && entry->labels.size() == 1) {
+            // The entry's own `e`, with the type it names, bound as a payload is.
+            const Type* type = ranges.empty() ? types_.error() : types[static_cast<size_t>(ranges.front().low)];
+            BlockInfo* block = newBlockInfo(body, true);
+            LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
+            narrowed->readOnly = true;
+            block->params.push_back(narrowed);
+        }
+        checkCaseBody(statement, body->statements);
+        popScope();
+    }
+
+    std::string missing;
+    for (size_t i = 0; i < types.size(); ++i) {
+        if (!covered[i]) {
+            missing += (missing.empty() ? "" : ", ") + typeName(types[i]);
+        }
+    }
+    if (missing.empty()) {
+        model_.exhaustiveCases.insert(statement->id);
+    }
+    if (statement->elseBody != nullptr) {
+        beginBranch();
+        checkCaseElse(statement);
+    }
+    else if (!missing.empty()) {
+        error(statement, "sema.caseNotExhaustive",
+              "this 'case' doesn't cover every type '" + caught->name + "' can be (missing: " + missing + "); add the missing entries or an 'else'");
+    }
+}
+
 void Analyzer::checkErrorSection(MessageInfo* message)
 {
     const ErrorSection* section = message->errorSection;
@@ -548,6 +722,7 @@ void Analyzer::checkErrorSection(MessageInfo* message)
     }
     LocalInfo* local = declareLocal(name, type, declaration, nameRange);
     local->readOnly = true;
+    local->isCaughtError = true;
     if (!literal->params.empty()) {
         model_.localRefs[literal->params[0]->id] = local;
     }

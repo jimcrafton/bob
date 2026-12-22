@@ -312,6 +312,61 @@ bool failureConforms(const Type* type, const Type* declared)
     return isClass(type) && isClass(declared) && canonical(type)->classInfo->isKindOf(canonical(declared)->classInfo);
 }
 
+namespace {
+
+bool widensTo(const Type* from, const Type* to)
+{
+    return !isClass(from) && !isClass(to) && commonType(from, to) == canonical(to);
+}
+
+bool joinSectionErrors(const Type*& into, const Type* other)
+{
+    if (joinFailure(into, other) || widensTo(other, into)) {
+        return true;
+    }
+    if (widensTo(into, other)) {
+        into = other;
+        return true;
+    }
+    return false;
+}
+
+}
+
+void addSectionError(std::vector<const Type*>& types, const Type* type)
+{
+    // A join can make two earlier types join too, so what's left doesn't depend on the order.
+    types.push_back(type);
+    for (size_t i = 0; i < types.size(); ++i) {
+        for (size_t j = i + 1; j < types.size(); ++j) {
+            if (joinSectionErrors(types[i], types[j])) {
+                types.erase(types.begin() + static_cast<ptrdiff_t>(j));
+                i = static_cast<size_t>(-1);
+                break;
+            }
+        }
+    }
+}
+
+bool isErrorUnion(const Type* type)
+{
+    return isPayloadEnum(type) && type->enumInfo->isErrorUnion;
+}
+
+const EnumMemberInfo* errorUnionMember(const Type* errorUnion, const Type* type)
+{
+    const EnumMemberInfo* found = nullptr;
+    for (const EnumMemberInfo& member : errorUnion->enumInfo->members) {
+        if (canonical(member.payload) == canonical(type)) {
+            return &member;
+        }
+        if (found == nullptr && (failureConforms(type, member.payload) || widensTo(type, member.payload))) {
+            found = &member;
+        }
+    }
+    return found;
+}
+
 const Failure* SemanticModel::failureOf(const ast::Node* node) const
 {
     auto it = node != nullptr ? failures.find(node->id) : failures.end();

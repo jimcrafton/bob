@@ -107,7 +107,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 20 — errors
 | ID | Task |
 |---|---|
-| P20-01 | **01a done 2026-12-21** (payload enums as error types); 01b next (the section's union). Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload; the `error` section receives a union of the body's failure types, narrowed by `case` (`sema.mixedFailure` only on what the message passes on) |
+| P20-01 ✅ | **Done 2026-12-21**: 01a payload enums as error types; 01b the section receives every type its body fails with, entries of a `case` on `[e]` name types. Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload; the `error` section receives a union of the body's failure types, narrowed by `case` (`sema.mixedFailure` only on what the message passes on) |
 | P20-02 | `@[fails: E]` on any message, not only protocol messages |
 | P20-03 | Pass-through sugar for `error { [e] fail e; }` (D10) |
 | P20-04 | The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |

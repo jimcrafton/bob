@@ -3313,6 +3313,77 @@ TEST(Semantic, PayloadEnumErrors)
     }
 }
 
+// D9 (P20-01b): the `error` section receives every type its body fails with, and `case` tells them apart.
+TEST(Semantic, ErrorSectionTypes)
+{
+    const std::string items = "enum A { x; } enum B { y; n: int32; }\n"
+                              "class Net { public { code: int32; } } class Slow inherits Net { } class Lost inherits Net { }\n";
+    const std::string messages = "msg a: (n: int32) -> int32 { if n = 0 { fail A x; } return n; }\n"
+                                 "msg b: (n: int32) -> int32 { if n = 0 { fail B y; } return n; }\n"
+                                 "msg small: (n: int32) -> int32 { if n = 0 { fail n; } return n; }\n"
+                                 "msg large: (n: int32) -> int32 { if n = 0 { fail 1i64; } return n; }\n"
+                                 "msg slow: (n: int32) -> int32 { if n = 0 { fail Slow code: 1; } return n; }\n"
+                                 "msg lost: (n: int32) -> int32 { if n = 0 { fail Lost code: 1; } return n; }\n";
+    auto typesOf = [](const Analyzed& analyzed) {
+        std::vector<std::string> names;
+        for (const bob::sema::Type* type : analyzed.model.program.bySelector.at("h:")->sectionErrors) {
+            names.push_back(bob::sema::typeName(type));
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    };
+    using Names = std::vector<std::string>;
+    // Related types join, whatever order the body fails in.
+    const std::pair<const char*, Names> joined[] = {
+        {"(self a: n) + (self b: n) + (self a: n)", {"A", "B"}},
+        {"(self small: n) + (self large: n)", {"int64"}},
+        {"(self large: n) + (self small: n)", {"int64"}},
+        {"(self slow: n) + (self a: n) + (self lost: n)", {"A", "Net"}},
+        {"(self a: n)", {"A"}},
+    };
+    for (const auto& [body, expected] : joined) {
+        auto a = analyzeMain("return 0;", messages + "msg h: (n: int32) -> int32 { return " + body + "; error { return 0; } }", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+        EXPECT_EQ(typesOf(*a), expected) << body;
+    }
+
+    struct Case {
+        const char* body;
+        const char* section;
+        const char* code;
+        const char* expected;
+    };
+    const char* both = "(self a: n) + (self b: n)";
+    const Case cases[] = {
+        {both, "[e] case e of { A: { return 1; } B: { case e of { B y: { return 2; } B n: { [v] return v; } } } }", "", ""},
+        {both, "[e] return case e of { A: { 1 } } else { 2 };", "", ""},
+        {both, "[e] case e of { A: { return 1; } B: { fail e; } }", "", ""},
+        {"self a: n", "[e] case e of { A: { return if e = A x { 1 } else { 2 }; } }", "", ""},
+        {both, "[e] y := e; return 1;", "sema.errorTypes", "'e' can be a 'A' or a 'B' here"},
+        {both, "[e] fail e;", "sema.errorTypes", "tell them apart with 'case e of"},
+        {both, "[e] case e of { A, B: { fail e; } }", "sema.errorTypes", "can be"},
+        {both, "[e] case e of { A: { return 1; } }", "sema.caseNotExhaustive", "(missing: B)"},
+        {both, "[e] case e of { A: { fail e; } B: { fail e; } }", "sema.mixedFailure", "one message fails with one type"},
+        {both, "[e] case e of { A x: { return 1; } } else { return 2; }", "sema.caseLabelNotType", "names a type"},
+        {both, "[e] case e of { A: { [v] return 1; } B: { return 2; } }", "sema.invalidCaseBinding", "binds nothing"},
+        {both, "[e] case e of { A: { return 1; } A, B: { return 2; } }", "sema.overlappingCaseLabels", "overlaps"},
+        {both, "[e: A] return 1;", "sema.typeMismatch", "'A or B'"},
+        {"self a: n", "[e] case e of { A: { return 1; } B: { return 2; } }", "sema.neverFailsWith", "never a 'B'"},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { Slow: { return 1; } } else { return 2; }", "sema.neverFailsWith",
+         "telling a subclass from 'Net'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;",
+                             messages + "msg h: (n: int32) -> int32 { return " + c.body + "; error { " + c.section + " } }", items);
+        if (*c.code == '\0') {
+            EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.section << "\n" << a->text();
+            continue;
+        }
+        EXPECT_TRUE(a->hasCode(c.code)) << c.section << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.section << "\n" << a->text();
+    }
+}
+
 // D16 (P19-07): a send whose message has no result answers the instance it operates on.
 TEST(Semantic, NoResultAnswersTheInstance)
 {

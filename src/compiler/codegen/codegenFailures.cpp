@@ -68,7 +68,7 @@ llvm::Value* Generator::emitFailingSend(const Node* node, const sema::SendInfo& 
         flushTemporaries(mark);
     }
     else {
-        enterErrorSection(error);
+        enterErrorSection(error, errorType);
     }
     llvm::BasicBlock* failEnd = builder_.GetInsertBlock();
     bool failLeaves = blockTerminated();
@@ -135,7 +135,7 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
         flushTemporaries(mark);
     }
     else if (failure != nullptr && failure->toSection) {
-        enterErrorSection(errorValue);
+        enterErrorSection(errorValue, errorType);
     }
     else {
         builder_.CreateUnreachable();
@@ -160,8 +160,25 @@ llvm::Value* Generator::emitOutcome(const Node* node, const sema::SendInfo& send
     return phi;
 }
 
-void Generator::enterErrorSection(llvm::Value* owned)
+const Type* Generator::sectionTypeFor(const Type* type) const
 {
+    const Type* section = message_->sectionErrorType;
+    return sema::isErrorUnion(section) ? sema::errorUnionMember(section, type)->payload : section;
+}
+
+void Generator::enterErrorSection(llvm::Value* owned, const Type* type)
+{
+    const Type* held = sectionTypeFor(type);
+    owned = widen(owned, type, held);
+    if (sema::isErrorUnion(message_->sectionErrorType)) {
+        auto layout = llvm::cast<llvm::StructType>(llvmType(message_->sectionErrorType));
+        llvm::Value* slot = entryAlloca(layout, "error.union");
+        builder_.CreateStore(llvm::Constant::getNullValue(layout), slot);
+        uint32_t tag = sema::errorUnionMember(message_->sectionErrorType, held)->ordinal;
+        builder_.CreateStore(llvm::ConstantInt::get(layout->getElementType(0), tag), builder_.CreateStructGEP(layout, slot, 0));
+        builder_.CreateStore(owned, builder_.CreateStructGEP(layout, slot, 1));
+        owned = builder_.CreateLoad(layout, slot);
+    }
     FailingExit failing{owned, message_->sectionErrorType};
     leaveScopes(0, &failing);
     for (auto it = temporaries_.rbegin(); it != temporaries_.rend(); ++it) {
@@ -234,8 +251,8 @@ void Generator::emitFail(const FailStmt* statement)
     }
     recordTrace(statement);
     if (failure->toSection) {
-        llvm::Value* value = emitOwnedAs(statement->value, message_->sectionErrorType);
-        enterErrorSection(value);
+        const Type* type = sectionTypeFor(failure->errorType);
+        enterErrorSection(emitOwnedAs(statement->value, type), type);
         return;
     }
     llvm::Value* value = emitOwnedAs(statement->value, message_->failureType);

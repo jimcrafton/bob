@@ -304,6 +304,13 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("result", [](const Message& x) { return typeOf(x.session, x.info->returnType); }, "Its result type, or None")
         .def_property_readonly("failure", [](const Message& x) { return typeOf(x.session, x.info->failureType); },
                                "What it fails with (inferred from its 'fail' statements), or None when it can't fail")
+        .def_property_readonly("section_errors", [](const Message& x) {
+            std::vector<Type> types;
+            for (const sema::Type* type : x.info->sectionErrors) {
+                types.push_back(Type{x.session, type});
+            }
+            return types;
+        }, "The types that reach its 'error' section, empty when it has none or nothing in the body fails")
         .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
         .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
         .def_property_readonly("column",

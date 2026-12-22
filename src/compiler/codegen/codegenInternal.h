@@ -504,7 +504,9 @@ private:
     // Its own post or an inherited one (a protocol's, an overridden message's) is compiled.
     bool runsPost(const sema::MessageInfo* message);
     // Leaves the body for the error section with `owned` (the error): what `return` releases, then a branch.
-    void enterErrorSection(llvm::Value* owned);
+    void enterErrorSection(llvm::Value* owned, const Type* type);
+    // What an error of `type` is held as when it reaches the section (one of its types).
+    const Type* sectionTypeFor(const Type* type) const;
     void emitErrorSection(const sema::MessageInfo* message);
     // ---- contracts (codegenFailures.cpp, design §5.6 item 3) ----
     // pre runs at entry; returns store the result and branch to the post block, which

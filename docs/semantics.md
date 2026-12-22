@@ -1429,7 +1429,7 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
 ```
 **`fail value;`** leaves the message with an error. A message fails if it has a `fail` that leaves it. What it fails with is the type of what it fails with. Nothing declares it.
 - **Error values** are integers, enums (with or without payloads), subranges, `char`, `bool`, records, strings or objects: named types, so interfaces can write them. Anything else (optionals, containers, blocks, pointers) is `sema.invalidFailure`.
-- **One type per message.** A second type is `sema.mixedFailure`, pointing to `ifFailed { }` to convert it, with these exceptions:
+- **One type per message.** What leaves a message has one type. A second one is `sema.mixedFailure`, which asks for it to be converted, with the exceptions below. (Inside, its `error` section can receive several: see "Several types in one section".)
   - an untyped literal takes the type already in use;
   - a narrower number widens to it (`int32` into `int64`);
   - two classes become their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`).
@@ -1449,9 +1449,16 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
   - Inside a block that runs as its own function this is the only way.
 - **The message's `error { [e] … }` section.** It takes every failure of the body, `fail` included, that isn't handled at the send.
   - Execution doesn't resume. The section stands in for the rest of the body: it returns the message's result or fails on (`fail e`, or a converted value). Falling off its end returns from a message without a result. A message with a result must return or fail on every path of the section (`sema.missingReturn`).
-  - `e` (optional) is read-only and has the body's failure type. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
+  - `e` (optional) is read-only and has the body's failure type, when there's only one. The section sees the parameters, `self` and fields, not the body's locals (`sema.undeclared`).
   - A failing send inside the section must have `ifFailed { }`, since nothing catches the section's own failures.
   - A section whose body can't fail is the warning `sema.nothingFails`.
+- **Several types in one section** (D9, P20-01b). The section receives every type its body fails with (`MessageInfo::sectionErrors`), so sends that fail differently need no conversion.
+  - **`case e of { ParseError: { … } LoadError: { … } }`** tells them apart. Each entry names a type, and `e` has that type inside it. Look at its value there with an ordinary nested `case`. Every type needs an entry, or the `case` an `else` (`sema.caseNotExhaustive`). It works as a statement and as an expression.
+  - **That's the only use of `e` while it can be several types**: reading it any other way, `fail e` included, is `sema.errorTypes`. An entry naming two types (`ParseError, LoadError: { … }`) and the `else` leave it that way.
+  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). A subclass can't be told apart from its joined superclass yet (P25-02).
+  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`); an entry with a parameter is `sema.invalidCaseBinding`.
+  - **`defer ifFailed { [e] … }`** in such a body sees the same error, with the same rules.
+  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general.
 - **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
 - **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed { }` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
@@ -1472,11 +1479,12 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
 **Code generation.** A message whose family fails (`slotFailureType`) takes a hidden last parameter, a pointer to the caller's slot `{ i1 failed, E error }`. Nothing unwinds. A send that can't fail (a non-failing member, called directly) still passes a slot but doesn't test it.
 - **The caller** clears `failed` before the call and tests it after.
   - On failure it moves the error into the handler's parameter (or releases an unused object error) and runs the handler inline, its value joining the result in a phi.
+  - With several types in the section, the error is first stored in a hidden payload enum with a member for each type (`EnumInfo::isErrorUnion`, `SemanticModel::errorUnions`), so `case` tests its tag and the enum's glue releases it. It never leaves the function and costs no allocation.
   - Or it does what `return` does (the scopes it leaves, with their defers, and the pending temporaries), stores the error in the section's local and branches to the section, which is emitted after the body in the same function.
 - **`fail` that leaves** stores the error (+1 for objects), sets `failed`, and returns a zero result through the normal exit, which releases the locals.
 - **`perform:`** of a failing message passes a slot of its own and traps (`unhandledFailure`, "a message sent through perform: failed"), since reflection has no caller to give the failure to.
 - **The model:**
-  - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrorType` and `errorLocal`;
+  - `MessageInfo::failureType` (null when the message can't fail), `failureSite`, `failureFixed` (declared: protocol messages, imported ones), `slotFailureType`, `errorSection`, `sectionErrors`, `sectionErrorType` and `errorLocal`;
   - `SemanticModel::failures`: one `Failure` per failing send or `fail`, with its error type, its `ifFailed { }` handler and bound local, and whether it goes to the section;
   - `SendKind::failureHandler` for the outer node of `send ifFailed { … }`;
   - in Python, `Message.failure`.

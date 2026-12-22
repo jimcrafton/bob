@@ -2261,6 +2261,7 @@ void Analyzer::checkMessage(MessageInfo* message)
         keyScope(&body->statements);
         checkStatements(body->statements);
         scopeOwners_.back() = nullptr;
+        settleSectionErrors(message);
         resolvePendingDefers(message, false);
         if (message->returnType != types_.voidType() && message->returnType != types_.error() && !message->contractOnly &&
             !alwaysReturns(body->statements)) {
@@ -3153,6 +3154,10 @@ void Analyzer::noteForDoReturn(bool hasValue)
 
 void Analyzer::checkCase(const CaseStmt* statement)
 {
+    if (const LocalInfo* caught = caughtErrorCase(statement)) {
+        checkErrorTypeCase(statement, caught);
+        return;
+    }
     const Type* subject = check(statement->subject, nullptr);
     if (isPayloadEnum(canonical(subject))) {
         checkPayloadEnumCase(statement, canonical(subject));
@@ -3676,6 +3681,12 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         model_.localRefs[identifier->id] = local;
         if (local->type->kind == TypeKind::placeholder) {
             unsupported(identifier, "using a value of type '" + local->type->name + "'", "phase 5");
+            return types_.error();
+        }
+        if (isErrorUnion(local->type) && identifier != errorCaseSubject_) {
+            error(identifier, "sema.errorTypes",
+                  "'" + identifier->name + "' can be " + errorTypeList(local->type) + " here; tell them apart with 'case " + identifier->name + " of { " +
+                      typeName(local->type->enumInfo->members.front().payload) + ": { … } … }'");
             return types_.error();
         }
         if (identifier != unnarrowedRead_ && context_.narrowed.count(local) != 0 && isOptional(local->type)) {

@@ -1820,12 +1820,14 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
 void Generator::emitCase(const CaseStmt* statement)
 {
     const Type* type = model_.typeOf(statement->subject);
-    llvm::Value* subject = emitAs(statement->subject, type);
-    bool isSigned = type->isSigned;
+    // Entries that name types, over an error that can only have one.
+    bool singleError = model_.singleErrorCases.count(statement->id) != 0;
+    llvm::Value* subject = singleError ? builder_.getInt8(0) : emitAs(statement->subject, type);
+    bool isSigned = !singleError && type->isSigned;
     // A payload enum is matched on its tag; the payload is read from a copy when an entry binds it.
     llvm::StructType* payloadLayout = nullptr;
     llvm::Value* payloadSlot = nullptr;
-    if (sema::isPayloadEnum(sema::canonical(type))) {
+    if (!singleError && sema::isPayloadEnum(sema::canonical(type))) {
         payloadLayout = llvm::cast<llvm::StructType>(subject->getType());
         payloadSlot = spill(subject, "case.subject");
         subject = builder_.CreateExtractValue(subject, {0});

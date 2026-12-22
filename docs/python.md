@@ -50,7 +50,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 
 **`Field`:** `name`, `type`, `owner`, `is_public`, `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
-**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `sends` (the send sites in its body, blocks included), `line`, `column`.
+**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `line`, `column`.
 
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.
