@@ -1606,6 +1606,7 @@ import core, 1.0;
     - the fingerprint of every interface it was compiled against.
 
   `.bobi` corresponds to Delphi's `.dcu`, except that it's text, and the code is in the `.lib`.
+- **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options (the interface's `built:` attribute, outside the fingerprint). Independent modules compile in parallel, each in its own `bobc` process (`-j`). `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
 - **Importing.** `import geometry, 1.4;` finds `geometry.bobi` in the importing file's directory, then in each `--module-path=` directory. `core.io` becomes `core.io.bobi`. Imports are transitive: an interface lists its own imports. Linking a program adds the `.lib` (or `.obj`) next to each interface it imported.
 - **Names.** Imported names are used unqualified (`p := Point x: 1 y: 2;`).
   - A unit's own declarations shadow imported ones, as in Pascal.

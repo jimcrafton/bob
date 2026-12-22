@@ -80,6 +80,32 @@ bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links e
 ```
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 
+### Make mode
+`--make` does those steps itself, like Delphi's compiler: one command builds the program and every module it imports, directly or not, in dependency order.
+```
+bobc --make app.bob                          # builds geometry, then shapes, then app
+bobc --make -j8 app.bob                      # up to 8 modules at once (default: one per processor)
+bobc --make --unit-output-dir=out app.bob    # modules' .lib and .bobi go to out\, not beside their source
+bobc --build-all app.bob                     # rebuild every module that has source
+bobc --make --depfile=app.d app.bob          # also write a Makefile rule naming every file read (Ninja, CMake)
+bobc --make -v app.bob                       # say what is compiled and why, and what is up to date
+```
+- **Finding modules.** `import geometry` looks in the importing file's directory, then in each `--module-path`, for `geometry.bob`, else `geometry.bobi`. A module with source can be rebuilt. One with only an interface (a shipped library, a `--dll=bob` lib) is used as it is.
+- **What is out of date.** A module is compiled again when:
+  - its `.lib` or `.bobi` is missing;
+  - its source, or a `.def` it links, is newer than its `.lib`;
+  - an interface it was compiled against now has another fingerprint, its imports' imports included (what would otherwise be `sema.staleModule`);
+  - it imports a module it didn't before;
+  - it was built with other options. The interface records them as `built: "O2 cpu=baseline profile=hosted …"`, outside the fingerprint.
+
+  Fingerprints decide, not file times. A change to a module's implementation only rebuilds that module, and its `.bobi` is left untouched (`bobc` never rewrites an interface with the same text), so nothing that imports it is rebuilt.
+- **Parallel.** A module compiles as soon as everything it imports is built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
+- **Options.** Modules are compiled with the program's `-O`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces` and toolchain options. `--subsystem`, `--dll` and `-c` apply only to the input.
+- **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
+- **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
+
+Without `--make`, `bobc` builds only its input, as before.
+
 The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runtime traps (overflow, division by zero…) print to stderr and exit with code 101. If objects are still allocated when `main` returns, the runtime prints `bob: leak: …` to stderr.
 
 ## Test programs

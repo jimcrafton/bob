@@ -14,6 +14,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -509,7 +510,164 @@ protected:
         bob::driver::Driver driver(out, err);
         return driver.run(options);
     }
+
+    // `bobc --make <name>`, in this process unless `configure` sets a compiler and jobs.
+    int make(const std::string& name, std::string& output, const std::function<void(bob::driver::DriverOptions&)>& configure = {})
+    {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.make = true;
+        options.verbose = true;
+        options.jobs = 1;
+        if (configure) {
+            configure(options);
+        }
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(output);
+        bob::driver::Driver driver(out, err);
+        return driver.run(options);
+    }
+
+    llvm::sys::TimePoint<> modified(const char* name)
+    {
+        llvm::sys::fs::file_status status;
+        EXPECT_FALSE(llvm::sys::fs::status(workPath(name), status)) << name;
+        return status.getLastModificationTime();
+    }
+
+    void writeModuleProgram()
+    {
+        for (const char* name : {"geometry.bob", "shapes.bob", "app.bob"}) {
+            write(name, readProgramFile(name));
+        }
+    }
 };
+
+// Delphi's make mode: one command builds the modules a program imports, in order, and
+// afterwards only what changed (docs/building.md "Make mode").
+TEST_F(Modules, MakeBuildsImportedModulesInOrder)
+{
+    writeModuleProgram();
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_LT(output.find("compiling 'geometry' (not built yet)"), output.find("compiling 'shapes' (not built yet)")) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("geometry.bobi"), false, false, true);
+    ASSERT_TRUE(static_cast<bool>(written));
+    std::string interface = std::string((*written)->getBuffer());
+    EXPECT_NE(interface.find("built: \"O0 cpu=baseline profile=hosted reflect=invoke contracts=on traces=on\""), std::string::npos) << interface;
+
+    // Nothing changed: nothing is compiled again.
+    auto geometryLib = modified("geometry.lib");
+    auto shapesLib = modified("shapes.lib");
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("'geometry' is up to date"), std::string::npos) << output;
+    EXPECT_NE(output.find("'shapes' is up to date"), std::string::npos) << output;
+    EXPECT_EQ(modified("geometry.lib"), geometryLib);
+    EXPECT_EQ(modified("shapes.lib"), shapesLib);
+
+    // Implementation only: geometry is compiled again, its interface stays as it was (same
+    // file time too), so shapes isn't.
+    auto geometryInterface = modified("geometry.bobi");
+    std::string changed = readProgramFile("geometry.bob");
+    changed.replace(changed.find("(a.x - b.x) abs"), 15, "((a.x - b.x) abs * 1)");
+    write("geometry.bob", changed);
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'geometry' (its source changed)"), std::string::npos) << output;
+    EXPECT_NE(output.find("'shapes' is up to date"), std::string::npos) << output;
+    EXPECT_EQ(modified("geometry.bobi"), geometryInterface);
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+
+    // The interface changes: shapes, compiled against the old one, is compiled again
+    // (without --make, this is sema.staleModule).
+    const std::string oldName = "@[constant] NAME := \"geometry\";";
+    changed.replace(changed.find(oldName), oldName.size(), "@[constant] NAME := \"geometry2\";");
+    write("geometry.bob", changed);
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'shapes' (the interface of 'geometry' changed)"), std::string::npos) << output;
+    // app checks NAME = "geometry" as its check 3: the new constant reached it.
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 3);
+
+    // Other options: the modules' code depends on them.
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) { options.optLevel = 2; }), 0) << output;
+    EXPECT_NE(output.find("compiling 'geometry' (it was built with other options"), std::string::npos) << output;
+    EXPECT_NE(output.find("compiling 'shapes' (it was built with other options"), std::string::npos) << output;
+
+    // --build-all compiles everything again.
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) {
+                  options.optLevel = 2;
+                  options.buildAll = true;
+              }),
+              0)
+        << output;
+    EXPECT_NE(output.find("compiling 'geometry' (--build-all)"), std::string::npos) << output;
+    EXPECT_NE(output.find("compiling 'shapes' (--build-all)"), std::string::npos) << output;
+}
+
+// In parallel: each module in its own bobc process, as soon as its imports are built; the
+// outputs in --unit-output-dir, and a depfile naming every source read.
+TEST_F(Modules, MakeCompilesModulesInParallel)
+{
+    // A diamond: left and right both import base, and can compile at the same time.
+    write("base.bob", "module base, 1.0.0\n{\n    interface {\n        extends base { @[static] msg one -> int32 { return 1; } }\n    }\n}\n");
+    for (const char* side : {"left", "right"}) {
+        write(std::string(side) + ".bob", "module " + std::string(side) + ", 1.0.0\nimport base;\n{\n    interface {\n        extends " + side +
+                                              " { @[static] msg two -> int32 { return base one + base one; } }\n    }\n}\n");
+    }
+    write("top.bob", "program top, 1.0.0\nimport left;\nimport right;\n{\n    extends top {\n"
+                     "        @[static] msg main: args:array -> int32 { return left two + right two - 4; }\n    }\n}\n");
+    std::string output;
+    auto parallel = [&](bob::driver::DriverOptions& options) {
+        options.jobs = 4;
+        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+        options.unitOutputDir = workPath("units");
+        options.depFile = workPath("top.d");
+    };
+    ASSERT_EQ(make("top.bob", output, parallel), 0) << output;
+    EXPECT_EQ(runExe(workPath("top.exe")).exitCode, 0);
+    for (const char* built : {"units/base.lib", "units/base.bobi", "units/left.lib", "units/left.bobi", "units/right.lib", "units/right.bobi"}) {
+        EXPECT_TRUE(llvm::sys::fs::exists(workPath(built))) << built;
+    }
+    EXPECT_FALSE(llvm::sys::fs::exists(workPath("base.bobi")));
+    // base before both sides, each child's output in one piece.
+    EXPECT_LT(output.find("compiling 'base'"), output.find("compiling 'left'")) << output;
+    EXPECT_LT(output.find("compiling 'base'"), output.find("compiling 'right'")) << output;
+
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> depFile = llvm::MemoryBuffer::getFile(workPath("top.d"));
+    ASSERT_TRUE(static_cast<bool>(depFile));
+    std::string rule = std::string((*depFile)->getBuffer());
+    EXPECT_EQ(rule.find("top.exe:"), rule.find("top.exe")) << rule;
+    for (const char* read : {"top.bob", "base.bob", "left.bob", "right.bob", "left.bobi"}) {
+        EXPECT_NE(rule.find(read), std::string::npos) << read << "\n" << rule;
+    }
+
+    // Again: all up to date, and the program is relinked.
+    ASSERT_EQ(make("top.bob", output, parallel), 0) << output;
+    EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
+
+    // A module that doesn't compile stops the build, and its errors are shown.
+    write("right.bob", "module right, 1.0.0\nimport base;\n{\n    interface {\n        extends right { @[static] msg two -> int32 { return nope; } }\n    }\n}\n");
+    EXPECT_NE(make("top.bob", output, parallel), 0);
+    EXPECT_NE(output.find("right.bob"), std::string::npos) << output;
+    EXPECT_NE(output.find("nope"), std::string::npos) << output;
+}
+
+TEST_F(Modules, MakeReportsImportCycles)
+{
+    write("a.bob", "module a, 1.0.0\nimport b;\n{\n}\n");
+    write("b.bob", "module b, 1.0.0\nimport a;\n{\n}\n");
+    write("cyclic.bob", "program cyclic, 1.0.0\nimport a;\n{\n    extends cyclic { @[static] msg main: args:array -> int32 { return 0; } }\n}\n");
+    std::string output;
+    EXPECT_NE(make("cyclic.bob", output), 0);
+    EXPECT_NE(output.find("modules can't import each other in a circle: 'a' imports 'b' imports 'a'"), std::string::npos) << output;
+
+    // A program in the place of a module.
+    write("b.bob", "program b, 1.0.0\n{\n}\n");
+    EXPECT_NE(make("cyclic.bob", output), 0);
+    EXPECT_NE(output.find("is a program, not a module or lib, so 'import b' can't use it"), std::string::npos) << output;
+}
 
 TEST_F(Modules, ProgramWithAModuleAndAStaticLibrary)
 {

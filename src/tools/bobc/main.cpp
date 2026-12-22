@@ -24,10 +24,12 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    std::string exe = llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&main));
     if (options.runtimeDir.empty()) {
-        std::string exe = llvm::sys::fs::getMainExecutable(argv[0], reinterpret_cast<void*>(&main));
         options.runtimeDir = std::string(llvm::sys::path::parent_path(exe));
     }
+    // --make starts this same bobc to compile modules in parallel.
+    options.compilerPath = exe;
 
     bob::driver::Driver driver(llvm::outs(), llvm::errs());
     return driver.run(options);

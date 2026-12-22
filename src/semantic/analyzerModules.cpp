@@ -144,7 +144,13 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     }
     directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
     std::filesystem::path found;
+    if (auto pinned = options_.interfaces.find(import->name); pinned != options_.interfaces.end() && std::filesystem::exists(pinned->second)) {
+        found = pinned->second;
+    }
     for (const std::string& dir : directories) {
+        if (!found.empty()) {
+            break;
+        }
         std::filesystem::path candidate = std::filesystem::path(dir) / (import->name + ".bobi");
         if (std::filesystem::exists(candidate)) {
             found = candidate;

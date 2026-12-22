@@ -2,6 +2,7 @@
 
 #include "driver/objectEmitter.h"
 
+#include <charconv>
 #include <string_view>
 
 namespace bob::driver {
@@ -15,6 +16,18 @@ bool takeValue(std::string_view arg, std::string_view prefix, std::string& out)
     }
     out = std::string(arg.substr(prefix.size()));
     return true;
+}
+
+// `-j 4`, `-j4`, `--jobs=4`: a count of at least 1.
+std::optional<std::string> parseJobs(std::string_view text, unsigned& jobs)
+{
+    unsigned value = 0;
+    auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc() || end != text.data() + text.size() || value == 0) {
+        return "-j takes how many modules to compile at once, at least 1, not '" + std::string(text) + "'";
+    }
+    jobs = value;
+    return std::nullopt;
 }
 
 }
@@ -109,6 +122,45 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.starts_with("--module-path=")) {
             options.modulePaths.push_back(std::string(arg.substr(14)));
         }
+        else if (arg.starts_with("--module-interface=")) {
+            std::string_view value = arg.substr(std::string_view("--module-interface=").size());
+            size_t equals = value.find('=');
+            if (equals == std::string_view::npos || equals == 0 || equals + 1 == value.size()) {
+                return "--module-interface takes a module and its interface, as in --module-interface=geometry=out/geometry.bobi, not '" +
+                       std::string(value) + "'";
+            }
+            options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
+        }
+        else if (arg == "--make") {
+            options.make = true;
+        }
+        else if (arg == "--build-all") {
+            options.make = true;
+            options.buildAll = true;
+        }
+        else if (arg == "-j") {
+            if (i + 1 >= args.size()) {
+                return std::string("-j requires how many modules to compile at once");
+            }
+            if (std::optional<std::string> error = parseJobs(args[++i], options.jobs)) {
+                return error;
+            }
+        }
+        else if (arg.starts_with("-j") || arg.starts_with("--jobs=")) {
+            if (std::optional<std::string> error = parseJobs(arg.substr(arg.starts_with("-j") ? 2 : 7), options.jobs)) {
+                return error;
+            }
+        }
+        else if (takeValue(arg, "--unit-output-dir=", options.unitOutputDir)) {
+            if (options.unitOutputDir.empty()) {
+                return std::string("--unit-output-dir needs a directory");
+            }
+        }
+        else if (takeValue(arg, "--depfile=", options.depFile)) {
+            if (options.depFile.empty()) {
+                return std::string("--depfile needs a file name");
+            }
+        }
         else if (arg.starts_with("--profile=")) {
             std::string_view name = arg.substr(10);
             if (name == "hosted") {
@@ -185,6 +237,12 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         return std::string(options.linkInputs.empty() && options.defInputs.empty() ? "no input file"
                                                                                  : "no .bob or .ll input file to go with the .obj/.lib/.def inputs");
     }
+    if (options.make && !hasExtension(options.inputPath, ".bob")) {
+        return "--make builds the modules a .bob file imports, so it needs a .bob input, not '" + options.inputPath + "'";
+    }
+    if (!options.unitOutputDir.empty() && !options.make) {
+        return std::string("--unit-output-dir is where --make writes the modules it builds; add --make");
+    }
     if (options.compileOnly && !options.linkInputs.empty()) {
         return "-c doesn't link, so it takes no .obj or .lib inputs (got '" + options.linkInputs.front() + "')";
     }
@@ -210,6 +268,14 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
 bool isFreestanding(const DriverOptions& options)
 {
     return options.profile != Profile::hosted;
+}
+
+std::string buildStamp(const DriverOptions& options)
+{
+    const char* profile = options.profile == Profile::hosted ? "hosted" : options.profile == Profile::uefi ? "uefi" : "freestanding";
+    bool traces = options.errorTraces.value_or(options.optLevel == 0);
+    return "O" + std::to_string(options.optLevel) + " cpu=" + options.cpu + " profile=" + profile + " reflect=" + options.reflectMax +
+           " contracts=" + (options.contractsOff ? "off" : "on") + " traces=" + (traces ? "on" : "off");
 }
 
 std::string defaultOutputPath(const DriverOptions& options)
@@ -248,7 +314,16 @@ const char* driverUsage()
            "                          uefi: freestanding, linked as an EFI application entered at efi_main\n"
            "  --entry=<symbol>        the C export a freestanding image starts at (uefi: efi_main)\n"
            "  --subsystem=<kind>      console (default) or windows: a GUI program, started without a console window\n"
-           "  --module-path=<dir>     also look for imported modules' interfaces (.bobi) here (repeatable)\n"
+           "  --module-path=<dir>     also look for imported modules here (repeatable): their interfaces (.bobi),\n"
+           "                          and with --make their source (.bob)\n"
+           "  --make                  first build the imported modules whose source is found and that are out of date\n"
+           "                          (source, interface they import, or build options changed), then the input\n"
+           "  --build-all             like --make, but rebuild every imported module that has source\n"
+           "  -j <n>, --jobs=<n>      compile up to n modules at once with --make (default: one per processor)\n"
+           "  --unit-output-dir=<dir> where --make writes modules' .lib and .bobi (default: beside their source)\n"
+           "  --depfile=<file>        write a Makefile rule naming every file the build read (for Ninja/CMake)\n"
+           "  --module-interface=<module>=<file>\n"
+           "                          the interface 'import <module>' reads, ahead of any search (--make passes these)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
            "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"

@@ -207,6 +207,7 @@ Anything outside an `interface { }` section is private. The interface can't depe
 bobc geometry.bob                     # → geometry.lib and geometry.bobi
 bobc app.bob                          # app imports geometry: finds geometry.bobi beside it
 bobc app.bob --module-path=libs       # also searches libs\
+bobc --make app.bob                   # or let bobc build the out-of-date modules first, in parallel
 ```
 In the importing unit, `import geometry, 1.4;` makes the module's declarations available unqualified: `p := Point x: 1 y: 2;`. A module's own messages are sent to the module by name: `geometry distanceSquared: a to: b`. The program links `geometry.lib` automatically.
 
@@ -218,6 +219,7 @@ The version in an import is a minimum with the same major version: `1.4` accepts
 Each interface carries a fingerprint, and records the fingerprints of the interfaces it was compiled against. So:
 - If you change only a module's implementation, its fingerprint doesn't change. Rebuild that module and relink; nothing else recompiles.
 - If its interface changes, importers built against the old one are stale, and `bobc` says which: `'shapes' was compiled against a different interface of 'geometry'`.
+- With `bobc --make`, you don't track any of this: it recompiles exactly the stale modules, using the same fingerprints (`docs/building.md` "Make mode").
 
 There are no initialization sections: a module never runs code when the program starts. Anything computed up front is a compile-time constant (Part 13).
 

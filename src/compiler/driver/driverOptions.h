@@ -4,6 +4,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace bob::driver {
@@ -65,6 +66,23 @@ struct DriverOptions {
     std::string sdkLibPath;
     // Where `import` looks for interfaces (after the source file's own directory).
     std::vector<std::string> modulePaths;
+    // `--module-interface=name=path`: the interface `import name` reads, ahead of any search.
+    // `--make` passes these so each compile reads exactly the interfaces it built.
+    std::vector<std::pair<std::string, std::string>> moduleInterfaces;
+    // `--make` (Delphi's make mode): first build the imported modules whose source is found
+    // and that are out of date (docs/building.md "Make mode"). `--build-all` rebuilds them all.
+    bool make = false;
+    bool buildAll = false;
+    // `-j N`, `--jobs=N`: how many modules `--make` compiles at once, each in its own bobc
+    // process (0: one per processor; 1: one after another, in this process).
+    unsigned jobs = 0;
+    // `--unit-output-dir=`: where `--make` writes modules' .lib and .bobi (default: beside their source).
+    std::string unitOutputDir;
+    // `--depfile=`: a Makefile rule naming the files the build read, for Ninja and CMake.
+    std::string depFile;
+    // The bobc that `--make` starts for modules it compiles in parallel; main sets it.
+    // Empty: modules are compiled one after another in this process.
+    std::string compilerPath;
     // `--reflect-max=`: none, identity, introspect or invoke (design §9).
     std::string reflectMax = "invoke";
     // `--contracts=off` (design §5.6 item 3): removes plain pre/post checks; guards stay.
@@ -82,6 +100,10 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
 std::string defaultOutputPath(const DriverOptions& options);
 
 bool isFreestanding(const DriverOptions& options);
+
+// The options a module's code depends on, as an interface records them (`built:`):
+// `--make` rebuilds a module built with others.
+std::string buildStamp(const DriverOptions& options);
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace llvm {
@@ -22,6 +23,51 @@ class SemanticModel;
 
 namespace bob::driver {
 
+// ---------------------------------------------------------------------------
+// Make mode (`bobc --make`, docs/building.md "Make mode")
+
+// What `bobc --make` did before the input's own compile.
+struct MakeResult {
+    bool ok = true;
+    // Each module found, and the interface `import` must read for it (--module-interface).
+    std::vector<std::pair<std::string, std::string>> interfaces;
+    // The files the modules' builds read: sources, .def files, prebuilt interfaces and libraries (--depfile).
+    std::vector<std::string> readFiles;
+};
+
+// Compiles one module in this process (the driver's own pipeline); answers its exit code.
+using CompileHere = std::function<int(const DriverOptions&)>;
+
+// Delphi's make mode: builds the modules `options.inputPath` imports, directly or not, whose
+// source is found and that are out of date (every one with `buildAll`), each after the
+// modules it imports. Up to `options.jobs` compile at once in child `bobc` processes
+// (`options.compilerPath`); with one job, or no compiler path, they compile one after
+// another through `compileHere`. Diagnostics go to `err`, each module's together.
+MakeResult makeModules(const DriverOptions& options, const CompileHere& compileHere, llvm::raw_ostream& err);
+
+// The options one module's compile gets in `options`' build: its source and library, the
+// interfaces it must read, the options its code depends on (buildStamp) and the toolchain's.
+DriverOptions moduleOptions(const DriverOptions& options, const std::string& source, const std::string& library,
+                            std::vector<std::pair<std::string, std::string>> interfaces);
+
+// The command line (without the program) that gives a child bobc those options.
+std::vector<std::string> moduleArguments(const DriverOptions& module);
+
+// An interface's header line (`@[interface: "…", depends: "…", …] module name, version`), as
+// sema::writeInterface writes it; `found` is false when the file can't be read or has none.
+struct InterfaceHeader {
+    bool found = false;
+    std::string fingerprint;
+    std::string built;
+    std::string dll;
+    std::vector<std::pair<std::string, std::string>> depends;
+    std::vector<std::string> links;
+};
+
+InterfaceHeader readInterfaceHeader(const std::string& path);
+
+// ---------------------------------------------------------------------------
+
 class Driver {
 public:
     Driver(llvm::raw_ostream& out, llvm::raw_ostream& err);
@@ -31,7 +77,12 @@ public:
 private:
     int fail(const std::string& message);
     int reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file);
+    // A .bob input: with --make, its modules first; then runBobSource.
+    int buildBobInput(const DriverOptions& options);
+    int runIrInput(const DriverOptions& options);
     int runBobSource(const DriverOptions& options);
+    // `--depfile`: `primaryOutput_` and every file in `readFiles_`.
+    int writeDepFile(const DriverOptions& options);
     int produceOutput(const DriverOptions& options, const std::function<std::optional<std::string>(const std::string&)>& emitObject,
                       const std::vector<std::string>& libraries = {}, const std::function<void(struct LinkJob&)>& configure = {});
     int buildModule(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
@@ -46,6 +97,9 @@ private:
 
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
+    // For --depfile: what this run wrote, and every file it read.
+    std::string primaryOutput_;
+    std::vector<std::string> readFiles_;
 };
 
 }

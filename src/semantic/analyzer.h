@@ -3,6 +3,10 @@
 #include "diagnostics/diagnostics.h"
 #include "semanticModel.h"
 
+#include <map>
+#include <string>
+#include <vector>
+
 namespace bob::sema {
 
 // Name resolution and type checking for a parsed unit. Fills `model` and
@@ -14,6 +18,9 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 struct AnalyzeOptions {
     // Where `import name;` looks for `name.bobi`, in order (design §11.5).
     std::vector<std::string> modulePaths;
+    // Module name -> the interface `import name;` reads, ahead of `modulePaths`
+    // (`bobc --module-interface=`, which `--make` passes).
+    std::map<std::string, std::string> interfaces;
     // `--reflect-max=`: the most reflection metadata the unit's classes emit (design §9).
     ReflectLevel reflectMax = ReflectLevel::invoke;
     // `--profile=freestanding|uefi` (design §6.4): no `main`, `extends Platform`

@@ -51,7 +51,8 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"
 )
-add_dependencies(bobTests bobrt bobrtShared bobrtImage bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
+# Modules.MakeCompilesModulesInParallel starts bobc for each module.
+add_dependencies(bobTests bobc bobrt bobrtShared bobrtImage bobrtFreestanding bobImportLibs bobTestAsm bobTestInterruptAsm)
 # Python.ModuleScriptPasses runs tests/python/moduleTests.py against the built module.
 if(BOB_BUILD_PYTHON)
     target_compile_definitions(bobTests PRIVATE

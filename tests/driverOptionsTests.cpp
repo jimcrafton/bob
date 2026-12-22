@@ -1,3 +1,4 @@
+#include "driver/driver.h"
 #include "driver/driverOptions.h"
 
 #include <gtest/gtest.h>
@@ -49,6 +50,69 @@ TEST(DriverOptions, Dll)
     EXPECT_EQ(bob::driver::defaultOutputPath(dll), "mathlib.dll");
     DriverOptions compileOnly;
     EXPECT_EQ(parse({"--dll", "-c", "mathlib.bob"}, compileOnly), "--dll links a DLL, so it can't be combined with -c");
+}
+
+TEST(DriverOptions, Make)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"app.bob"}, plain));
+    EXPECT_FALSE(plain.make);
+    EXPECT_EQ(plain.jobs, 0u);
+
+    DriverOptions make;
+    EXPECT_FALSE(parse({"--make", "-j", "3", "--unit-output-dir=out/units", "--depfile=app.d", "app.bob"}, make));
+    EXPECT_TRUE(make.make);
+    EXPECT_FALSE(make.buildAll);
+    EXPECT_EQ(make.jobs, 3u);
+    EXPECT_EQ(make.unitOutputDir, "out/units");
+    EXPECT_EQ(make.depFile, "app.d");
+
+    DriverOptions all;
+    EXPECT_FALSE(parse({"--build-all", "-j8", "app.bob"}, all));
+    EXPECT_TRUE(all.make);
+    EXPECT_TRUE(all.buildAll);
+    EXPECT_EQ(all.jobs, 8u);
+    DriverOptions jobs;
+    EXPECT_FALSE(parse({"--make", "--jobs=2", "app.bob"}, jobs));
+    EXPECT_EQ(jobs.jobs, 2u);
+
+    DriverOptions zero;
+    EXPECT_EQ(parse({"--make", "-j0", "app.bob"}, zero), "-j takes how many modules to compile at once, at least 1, not '0'");
+    DriverOptions missing;
+    EXPECT_EQ(parse({"app.bob", "-j"}, missing), "-j requires how many modules to compile at once");
+    DriverOptions ir;
+    EXPECT_EQ(parse({"--make", "app.ll"}, ir), "--make builds the modules a .bob file imports, so it needs a .bob input, not 'app.ll'");
+    DriverOptions outputOnly;
+    EXPECT_EQ(parse({"--unit-output-dir=units", "app.bob"}, outputOnly), "--unit-output-dir is where --make writes the modules it builds; add --make");
+
+    DriverOptions pinned;
+    EXPECT_FALSE(parse({"--module-interface=geometry=out/geometry.bobi", "app.bob"}, pinned));
+    ASSERT_EQ(pinned.moduleInterfaces.size(), 1u);
+    EXPECT_EQ(pinned.moduleInterfaces[0].first, "geometry");
+    EXPECT_EQ(pinned.moduleInterfaces[0].second, "out/geometry.bobi");
+    DriverOptions badPin;
+    EXPECT_TRUE(parse({"--module-interface=geometry", "app.bob"}, badPin).has_value());
+}
+
+// What a module compiled by --make gets: the options its code depends on, never --make itself.
+TEST(DriverOptions, ModuleArguments)
+{
+    DriverOptions options;
+    EXPECT_FALSE(parse({"--make", "-O2", "--cpu=v3", "--contracts=off", "--module-path=libs", "--subsystem=windows", "app.bob"}, options));
+    options.runtimeDir = "rt";
+    EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off");
+    DriverOptions module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {{"base", "units/base.bobi"}});
+    EXPECT_FALSE(module.make);
+    EXPECT_FALSE(module.windowsSubsystem);
+    EXPECT_EQ(bob::driver::buildStamp(module), bob::driver::buildStamp(options));
+    std::vector<std::string> expected = {"libs/geometry.bob", "-o", "units/geometry.lib", "-O2", "--cpu=v3", "--reflect-max=invoke", "--contracts=off",
+                                         "--runtime-dir=rt", "--module-path=libs", "--module-interface=base=units/base.bobi"};
+    EXPECT_EQ(bob::driver::moduleArguments(module), expected);
+    // The child parses them back into the same options.
+    DriverOptions child;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
+    EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
 }
 
 TEST(DriverOptions, Lint)
