@@ -90,7 +90,7 @@ program asyncFailures, 0.1.0
     msg strict: (n: int32) -> int32 {
         return (async self digit: n) wait;
 
-        error { [e] fail e; }
+        error { fail; }
     }
 
     msg main: (args: array) -> int32 {

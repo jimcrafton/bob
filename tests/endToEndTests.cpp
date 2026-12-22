@@ -2108,7 +2108,7 @@ TEST_F(EndToEnd, ErrorReturnTraces)
     const std::string onTrace = "bob: error trace, oldest first:\n"
                                 "  traces.bob:9:24 in 'Lexer next:': fails\n"
                                 "  traces.bob:17:20 in 'Parser term:': caught\n"
-                                "  traces.bob:18:25 in 'Parser term:': passes it on\n"
+                                "  traces.bob:18:21 in 'Parser term:': passes it on\n"
                                 "  traces.bob:25:9 in 'traces main:': caught\n"
                                 "bob: error trace, oldest first:\n"
                                 "  traces.bob:30:17 in 'File readText:': fails\n"

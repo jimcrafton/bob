@@ -1523,7 +1523,7 @@ steps := Console trace;          # array of: TraceStep, oldest first
 bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
-  traces.bob:18:25 in 'Parser term:': passes it on
+  traces.bob:18:21 in 'Parser term:': passes it on
   traces.bob:25:18 in 'traces main:': caught
 ```
 - **The steps.** Each step is recorded when the program reaches it:

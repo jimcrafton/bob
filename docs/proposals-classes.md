@@ -44,7 +44,7 @@ The roadmap's decisions D1–D16 were taken after this document was written. The
 2. **D4 (every block is a function; a block answers a value only through `return`):** `ifSupports:do:` is dropped from Part 3. `if a supports: Barker { a bark; }` narrows already, so one form is enough. In a class `case` (3.1), `return` in an arm leaves the message, as in any statement body.
 3. **D16 (a send with no declared result answers its receiver):** P23 must say what a no-result `@[mutating]` message answers. Recommended: the receiver's updated value, so `x := i incr` gives the new value. Alternatively, add `@[mutating]` to D16's exceptions next to `init` and `destroy`. Decide before P23.
 4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. Build it in P28-03.
-5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03.
+5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Revisit the class row in P25-03.
 6. **Phase 16 built `@[noalloc]`.** Core messages (Part 4) can carry it now, and `--explain-effects` (6.4) exists.
 7. **Phase 18 built more than 1.5 proposed:** every local is released and every stack object destroyed at scope exit, and `defer { }` / `defer ifFailed { }` exist.
 

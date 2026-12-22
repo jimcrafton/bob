@@ -34,7 +34,7 @@ program io, 0.1.0
     # And pass on from it with `fail e`.
     msg copy: (from: string) to:(target: string) {
         File write: (File readBytes: from) to: target;
-        error { [e] fail e; }
+        error { fail; }
     }
 
     msg main: (args: array) -> int32 {

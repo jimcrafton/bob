@@ -5,6 +5,10 @@ program errorHandling, 0.1.0
 
     record Where { line: int32; column: int32; }
 
+    # The reason for each way reading a setting goes wrong, with what caused it.
+    enum SettingError { file: IoError; syntax: ParseError; unknown: string; }
+
+    # An error that's an object: more to say, and room for subclasses.
     class Problem {
         public { text: string; code: int32; }
     }
@@ -87,6 +91,45 @@ program errorHandling, 0.1.0
         }
     }
 
+    # A message that calls into several parts fails with its own type. The section receives
+    # each part's error and wraps it, so callers see one type and lose nothing.
+    class Settings {
+        public { parser: Parser; }
+
+        @[fails: SettingError] msg value: (name: string) -> int32 {
+            if name = "file" {
+                return (File readText: "no/such/settings.txt") graphemes count asInt32;
+            }
+            if name = "bad" {
+                return parser digit: 500;
+            }
+            if name <> "good" {
+                fail SettingError unknown: name;
+            }
+            return 7;
+
+            error { [e]
+                case e of {
+                    IoError: { fail SettingError file: e; }
+                    ParseError: { fail SettingError syntax: e; }
+                    SettingError: { fail; }
+                }
+            }
+        }
+
+        msg describe: (name: string) -> string {
+            return "\(self value: name)";
+
+            error { [e]
+                case e of {
+                    SettingError file: { [cause] return if cause = IoError notFound { "no file" } else { "can't read" }; }
+                    SettingError syntax: { [cause] return "syntax: \(cause)"; }
+                    SettingError unknown: { [what] return "unknown: " + what; }
+                }
+            }
+        }
+    }
+
     class Connection {
         @[static] msg open: (port: int32) -> Connection {
             if port = 1 {
@@ -142,7 +185,7 @@ program errorHandling, 0.1.0
             b := self take;
             return a + b;
 
-            error { [e] fail e; }
+            error { fail; }
         }
     }
     class Countdown implements Source {
@@ -209,6 +252,10 @@ program errorHandling, 0.1.0
         check that: (p early: -1) = 99;
         check that: (p early: 4) = 5;
         check that: p countChecks = 3;
+
+        settings: Settings;
+        check that: (settings describe: "good") = "7" and (settings describe: "file") = "no file";
+        check that: (settings describe: "bad") = "syntax: tooBig" and (settings describe: "x") = "unknown: x";
 
         check that: (self tryOpen: 1) = 1;
         check that: (self tryOpen: 2) = 2;

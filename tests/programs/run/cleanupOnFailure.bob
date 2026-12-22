@@ -84,13 +84,13 @@ program cleanupOnFailure, 0.1.0
     msg middle: (n: int64) -> int64 {
         label := "middle \(n)";
         return self inner: n;
-        error { [e] fail e; }
+        error { fail; }
     }
 
     msg outer: (n: int64) -> int64 {
         box := Box value: n;
         return self middle: n;
-        error { [e] fail e; }
+        error { fail; }
     }
 
     # Leaving a case entry that holds a managed payload binding, by fail and by a

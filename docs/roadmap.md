@@ -19,7 +19,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 17 | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
 | 18 | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
 | 19 | Syntax revisions | SR §1, §2, §3 | D4–D8, D16 | — |
-| 20 | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
+| 20 ✅ | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
 | 23 | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
@@ -110,7 +110,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P20-01 ✅ | **Done 2026-12-21**: 01a payload enums as error types; 01b the section receives every type its body fails with, entries of a `case` on `[e]` name types. Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload; the `error` section receives a union of the body's failure types, narrowed by `case` (`sema.mixedFailure` only on what the message passes on) |
 | P20-02 ✅ | **Done 2026-12-21.** `@[fails: E]` on any message, not only protocol messages: optional, checked against the body and overrides (`sema.declaredFailure`) |
 | P20-03 ✅ | **Done 2026-12-21.** Pass-through sugar for `error { [e] fail e; }` (D10): a bare `fail;` |
-| P20-04 | The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |
+| P20-04 ✅ | **Done 2026-12-21.** The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |
 
 ### Phase 21 — bobimport ownership
 | ID | Task |

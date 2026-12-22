@@ -15,7 +15,7 @@ program traces, 0.1.0
         msg term: (n: int32) -> int32 {
             l: Lexer;
             return l next: n;
-            error { [e] fail e; }
+            error { fail; }
         }
     }
 

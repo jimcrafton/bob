@@ -737,6 +737,36 @@ msg tryLoad: (n: int32) -> int32 {
 
 Because nothing unwinds, a failure never jumps over code, and kernels, drivers and C callbacks can use the same mechanism. The flip side is that bob frames can't be unwound by someone else's exceptions either (Part 15, C functions).
 
+### What should a message fail with?
+Start with a plain enum and move down this list only when you need to:
+
+| The caller needs | Fail with | Example |
+|---|---|---|
+| the reason | an enum | `enum ParseError { empty; badDigit; }` |
+| the reason and its details | an enum with payloads | `enum SyntaxError { unexpected: string; endOfFile; }` |
+| a family of errors that shares fields and behaviour, handled as its base class | a class | `class TimeoutError inherits NetworkError { … }` |
+
+- **Enums** are the default. `case` makes the caller cover every reason, and adding a member shows you every place that has to deal with it. A plain enum allocates nothing, so it works in `@[noalloc]` code. So does one with payloads, as long as none of them can hold a reference (a string, a container or an object).
+- **A payload is one value.** Put several details in a record: `unclosed: Place;`. An enum with a record payload can't be printed with `\(e)`, though.
+- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` can't tell subclasses apart yet, so choose them when callers treat the whole family alike.
+- **Avoid a bare number or string** except in small programs. The caller can't check that it handled every case, and can only compare text.
+
+**Wrap errors where your module ends.** A message that uses files, a parser and a network can fail in all their ways, but its callers shouldn't have to know its parts. Give it an error type of its own, with the underlying error as the payload:
+```
+enum ConfigError { file: IoError; syntax: SyntaxError; }
+
+@[fails: ConfigError] msg loadConfig: (path: string) -> int32 {
+    return self parse: (File readText: path);
+    error { [e]
+        case e of {
+            IoError: { fail ConfigError file: e; }
+            SyntaxError: { fail ConfigError syntax: e; }
+        }
+    }
+}
+```
+Callers see one type and nothing is lost: `ConfigError file: { [cause] … }` gives them the `IoError` back. Inside a module, where the parts are yours, just let the failure through with `error { fail; }`.
+
 ### What is an error-return trace?
 At `-O0` (or with `--error-traces=on`), the runtime records where a failure started and each place it passed through. A handler can print it:
 ```
@@ -750,7 +780,7 @@ parser term: 0 ifFailed { [e]
 bob: error trace, oldest first:
   traces.bob:9:24 in 'Lexer next:': fails
   traces.bob:17:20 in 'Parser term:': caught
-  traces.bob:18:25 in 'Parser term:': passes it on
+  traces.bob:18:21 in 'Parser term:': passes it on
   traces.bob:25:18 in 'traces main:': caught
 ```
 `Console trace` gives the same steps as an array. Traces cost nothing on the success path, and they're off at `-O1` and above unless you ask.

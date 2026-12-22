@@ -68,7 +68,7 @@ program payloadErrors, 0.1.0
             defer { closed := closed + 1; }
             defer ifFailed { [e] if e is: LoadError missing { undone := undone + 100; } else { undone := undone + 1; } }
             return prefix + (self load: n);
-            error { [e] fail e; }
+            error { fail; }
         }
 
         # A different failure replaces the one being handled.
