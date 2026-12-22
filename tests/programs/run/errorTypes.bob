@@ -1,0 +1,178 @@
+# expect-exit: 0
+program errorTypes, 0.1.0
+{
+    enum ParseError { empty; tooBig; }
+    enum LoadError { missing; text: string; }
+
+    record Where { line: int32; }
+
+    class Problem {
+        public { text: string; }
+    }
+    class NetworkError {
+        public { code: int32; }
+    }
+    class TimeoutError inherits NetworkError { }
+    class RefusedError inherits NetworkError { }
+
+    class Steps {
+        public { log: string := ""; }
+
+        msg parse: (n: int32) -> int32 {
+            if n = 1 { fail ParseError empty; }
+            if n = 2 { fail ParseError tooBig; }
+            return n;
+        }
+        msg load: (n: int32) -> int32 {
+            if n = 3 { fail LoadError missing; }
+            if n = 4 { fail LoadError text: "bad block \(n)"; }
+            return n;
+        }
+        msg fetch: (n: int32) -> int32 {
+            if n = 5 { fail Problem text: "no route to host \(n)"; }
+            return n;
+        }
+        msg small: (n: int32) -> int32 {
+            if n = 6 { fail n * 100; }
+            return n;
+        }
+        msg large: (n: int32) -> int32 {
+            if n = 7 { fail 7000000000i64; }
+            return n;
+        }
+        msg slow: (n: int32) -> int32 {
+            if n = 8 { fail TimeoutError code: 80; }
+            return n;
+        }
+        msg refused: (n: int32) -> int32 {
+            if n = 9 { fail RefusedError code: 90; }
+            return n;
+        }
+
+        # Every type its body fails with reaches the section, and each entry's `e` has its type.
+        msg all: (n: int32) -> string {
+            total := (self parse: n) + (self load: n) + (self fetch: n) + (self small: n) + (self large: n);
+            total := total + (self slow: n) + (self refused: n);
+            if n = 10 { fail Where line: n; }
+            if n = 11 { fail "a plain string, number \(n)"; }
+            return "ok \(total)";
+
+            error { [e]
+                case e of {
+                    ParseError: { return if e = ParseError empty { "empty" } else { "too big" }; }
+                    LoadError: {
+                        case e of {
+                            LoadError missing: { return "missing"; }
+                            LoadError text: { [t] return t; }
+                        }
+                    }
+                    Problem: { return e text; }
+                    int64: { return "number \(e)"; }
+                    NetworkError: { return "network \(e code)"; }
+                    Where: { return "line \(e.line)"; }
+                    string: { return e; }
+                }
+            }
+        }
+
+        # As a value, with an entry for two types and an `else`.
+        msg brief: (n: int32) -> string {
+            x := (self parse: n) + (self load: n) + (self fetch: n) + (self small: n);
+            return "ok \(x)";
+            error { [e]
+                return case e of {
+                    ParseError, LoadError: { "input" }
+                    Problem: { "problem: " + e text }
+                } else { "other" };
+            }
+        }
+
+        # Passing one type on and handling the other; the message fails with one type.
+        msg passes: (n: int32) -> int32 {
+            return (self parse: n) + (self load: n);
+            error { [e]
+                case e of {
+                    ParseError: { return -1; }
+                    LoadError: { fail e; }
+                }
+            }
+        }
+        msg converts: (n: int32) -> int32 {
+            return (self parse: n) + (self fetch: n) + (self load: n);
+            error { [e]
+                case e of {
+                    ParseError: { fail LoadError text: "parse \(e)"; }
+                    Problem: { fail LoadError text: e text; }
+                    LoadError: { fail e; }
+                }
+            }
+        }
+
+        # Nothing reads the error: whichever it is gets released.
+        msg unbound: (n: int32) -> int32 {
+            return (self load: n) + (self fetch: n);
+            error { return -1; }
+        }
+
+        # Only one type can reach it: entries that name types still work.
+        msg single: (n: int32) -> string {
+            return "ok \(self fetch: n)";
+            error { [e] case e of { Problem: { return e text; } } }
+        }
+
+        # A defer sees the same error, and a block can keep the entry's `e`.
+        msg deferred: (n: int32) -> { -> string } {
+            defer ifFailed { [e]
+                case e of {
+                    LoadError: { log := log + "L"; }
+                    Problem: { log := log + e text; }
+                }
+            }
+            x := (self load: n) + (self fetch: n);
+            return { return "ok \(x)"; };
+            error { [e]
+                case e of {
+                    LoadError: { return { return e printString; }; }
+                    Problem: { return { return "kept " + e text; }; }
+                }
+            }
+        }
+    }
+
+    msg main -> int32 {
+        s: Steps;
+        expected := ["ok 0", "empty", "too big", "missing", "bad block 4", "no route to host 5", "number 600", "number 7000000000",
+                     "network 80", "network 90", "line 10", "a plain string, number 11", "ok 84"];
+        for n in 0 to: 12 {
+            got := s all: n;
+            if got <> (expected at: n) {
+                Console printLine: "all: \(n) gave \(got)";
+                return 1;
+            }
+        }
+        if (s brief: 2) <> "input" or (s brief: 4) <> "input" { return 2; }
+        if (s brief: 5) <> "problem: no route to host 5" or (s brief: 6) <> "other" or (s brief: 0) <> "ok 0" { return 3; }
+
+        if (s passes: 1 ifFailed { 0 }) <> -1 { return 4; }
+        if (s passes: 4 ifFailed { [e] (if e = (LoadError text: "bad block 4") { 44 } else { 0 }) }) <> 44 { return 5; }
+        why := "";
+        for n in [1, 4, 5] {
+            s converts: n ifFailed { [e] why := why + e printString + ";"; };
+        }
+        if why <> "LoadError text: \"parse empty\";LoadError text: \"bad block 4\";LoadError text: \"no route to host 5\";" {
+            Console printLine: why;
+            return 6;
+        }
+
+        if (s unbound: 4) <> -1 or (s unbound: 5) <> -1 or (s unbound: 1) <> 2 { return 7; }
+        if (s single: 5) <> "no route to host 5" or (s single: 1) <> "ok 1" { return 8; }
+
+        kept := s deferred: 4;
+        if (kept run) <> "LoadError text: \"bad block 4\"" { return 9; }
+        kept := s deferred: 5;
+        if (kept run) <> "kept no route to host 5" or s log <> "Lno route to host 5" { return 10; }
+        kept := s deferred: 1;
+        if (kept run) <> "ok 2" { return 11; }
+        return 0;
+    }
+}
