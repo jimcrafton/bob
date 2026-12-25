@@ -2003,7 +2003,7 @@ The code's prefix says which stage found it: `lex.` (characters), `parse.` (gram
 `bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
-The compiler's front end is two libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser) and `bobSemantic` (the analyzer and its model of types, names and sends). Formatters, linters, language servers and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
+The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover and completion, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
 
 ### Can I drive the compiler from Python?
 The `bob` Python module gives read-only access to the semantic model (`python.md`):

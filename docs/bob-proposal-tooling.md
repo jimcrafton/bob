@@ -1,6 +1,6 @@
 # bob: tooling libraries (one front end for bobc, codetools and other tools)
 
-Status: spec for implementation in the bob repo, written 2026-12-25 against bob `40ab20b`. Nothing in bob is changed yet.
+Status: spec for implementation in the bob repo, written 2026-12-25 against bob `40ab20b`. Built the same day, steps 1-9; section 11 has the result.
 Written for whoever implements it there; it needs no other context.
 
 The aim is clang's arrangement: `clang` is a thin program over `clangAST`, `clangSema` and `clangTooling`, and other
@@ -349,17 +349,17 @@ Follow bob's own `CLAUDE.md`. The user makes all commits. At the time of writing
 `src/semantic/analyzerEscape.cpp`, `tests/programs/io/io.bob` and `docs/project-tracker.xlsx`: don't revert or mix them in.
 
 ## 9. Done when
-- [ ] `bobTests` and `bobToolingTests` pass in Debug and Release.
-- [ ] A tooling-only configure and build works from a clean folder with no `BOB_LLVM_ROOT` set and no network
+- [x] `bobTests` and `bobToolingTests` pass in Debug and Release.
+- [x] A tooling-only configure and build works from a clean folder with no `BOB_LLVM_ROOT` set and no network
       (tests off).
-- [ ] A separate C++17 CMake project builds with the three lines in §5 and prints a file's classes.
-- [ ] `--serve` answers match the baseline, apart from listed differences.
-- [ ] `bobc` compiles an importer in a folder with a non-ASCII name.
-- [ ] Typing `Console ` on a new line offers `printLine:`, through the library and through `--serve`.
-- [ ] Opening all of bob's `.bob` files and asking diagnostics and classes for each stays under 100 ms in Release
+- [x] A separate C++17 CMake project builds with the three lines in §5 and prints a file's classes.
+- [x] `--serve` answers match the baseline, apart from listed differences.
+- [x] `bobc` compiles an importer in a folder with a non-ASCII name.
+- [x] Typing `Console ` on a new line offers `printLine:`, through the library and through `--serve`.
+- [x] Opening all of bob's `.bob` files and asking diagnostics and classes for each stays under 100 ms in Release
       (about 60 ms today).
-- [ ] The no-abort test passes.
-- [ ] The fuzz target ran 10 minutes with no open crash.
+- [x] The no-abort test passes.
+- [x] The fuzz target ran 10 minutes with no open crash.
 
 Tell codetools: the commit, `kApiVersion`, and any difference from this document.
 
@@ -374,3 +374,22 @@ For context, so the API fits its first client.
 - It compares `frontEndId()` with the project's `bobc --version` and says so when they differ.
 - **Accepted risk:** a crash in the front end ends the IDE, and an endless loop stops bob analysis until restart. That is
   why §4.2 and the half-typed text test matter.
+
+## 11. Result, for codetools
+- **Commit:** `8737eeb` or later (later ones may have another front end id). **`kApiVersion`:** 1. **`frontEndId()`:** `4ed81019bc3d5908`.
+- **Contract and linking:** [tooling.md](tooling.md). Link `bob::tooling` with the three lines of section 5.
+- **Give the calling thread 8 MB of stack.** A test program with Windows' default 1 MB overflowed on bob's own deeply nested
+  test files.
+
+Different from this document:
+- `definition`, `hover` and `complete` are as in section 3. `InternalError` and `BOB_INVARIANT` have their own header,
+  `bob/tooling/internalError.h`, used by all three libraries.
+- `frontEndId()` also covers `src/shared/abi.h`, which `bobSemantic` compiles in. Comments count, so another id means other
+  sources, not always other answers: warn, don't refuse.
+- To use `session()`, link `bob::semantic` in a source file that includes no Windows header: the Windows SDK has a `Query.h`.
+- `complete` on an enum's name gives only its members, not `first`, `count`, `fromValue:` or `do:`. It doesn't offer the
+  accessors of public fields (`canvas width`), as before.
+- In a text with a syntax error, `complete` gives nothing inside a string or a comment.
+- Since step 5, `diagnostics` gives some errors once that it used to repeat (in bob's own files: `bootLoader.bob` and
+  `modules/app.bob`). Nothing else in the saved `--serve` answers changed.
+- Very long chains are slow rather than fatal: thousands of constants that use each other, or classes that inherit each other.

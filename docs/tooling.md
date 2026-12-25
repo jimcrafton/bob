@@ -1,12 +1,101 @@
-# Writing tools against bobSyntax
+# Writing tools against bob's libraries
+Three libraries without LLVM, each built on the one before:
 
-`bobSyntax` (`src/syntax`) is the lexer, parser and AST as a standalone static library, with **no LLVM dependency**. The compiler (`bobCompiler`) is one client. Formatters, linters, syntax highlighters, language servers, documentation generators, refactoring tools and the planned Python bindings are meant to be others. Link `bobSyntax` and include from `src/syntax`.
+| Library | What it's for |
+|---|---|
+| `bob::syntax` (`src/syntax`) | lexer, parser, syntax tree, lint: formatters, highlighters, anything that needs no types |
+| `bob::semantic` (`src/semantic`) | names, types and sends on top of the tree: linters, documentation generators, refactoring |
+| `bob::tooling` (`src/tooling`) | the documents an editor has open and what the front end says about them: problems, outline, classes, definition, hover, completion |
+
+An editor or IDE wants [`bob::tooling`](#editors-and-ides-bobtooling). `bobc --serve` ([serve.md](serve.md)) is the same
+thing as a process that speaks JSON. The rest of this page is about the two libraries below it.
+
+# Editors and IDEs: bobTooling
+## Linking it
+```cmake
+set(BOB_TOOLING_ONLY ON)
+add_subdirectory("D:/code/bob" bob EXCLUDE_FROM_ALL)
+target_link_libraries(mytool PRIVATE bob::tooling)
+```
+No LLVM is needed and nothing is downloaded ([building.md](building.md#only-the-tooling-libraries)). The public headers are
+C++17 and all in `bob/tooling/`; bob's own folders and compiler options don't reach the tool.
+
+| Header | What |
+|---|---|
+| `workspace.h` | `Workspace` |
+| `types.h` | the answers: plain structs of strings, numbers and vectors |
+| `version.h` | `kApiVersion`, `bobVersion()`, `frontEndId()` |
+| `internalError.h` | `InternalError` and `BOB_INVARIANT` |
+
+```cpp
+#include "bob/tooling/workspace.h"
+
+bob::tooling::Workspace workspace;
+bob::tooling::Options options;
+options.modulePaths = {"D:/project/lib"};       // where imported modules' .bobi are, as for --module-path
+workspace.setDefaults(options);
+
+workspace.open("D:/project/app.bob", text, 1);
+for (const bob::tooling::Problem& problem : workspace.diagnostics("D:/project/app.bob")) {
+    // problem.severity, problem.range, problem.message, problem.fixes
+}
+for (const std::string& other : workspace.change("D:/project/shapes.bob", newText, 2)) {
+    // `other` imports shapes: its answers may differ now, so ask for its diagnostics again
+}
+```
+What each question answers is described in [serve.md](serve.md#methods), which has the same ones.
+
+## The contract
+- **Text and paths** are UTF-8, in and out. Lines and columns are 1-based and columns count code points; offsets are UTF-8
+  bytes. Ranges are end-exclusive. Two paths are the same document whatever the case of their ASCII letters or their
+  slashes (`Workspace::keyOf`).
+- **Order doesn't matter.** The same open documents give the same answers, in whatever order they were opened, changed or
+  asked about.
+- **Analysis is lazy.** `open` and `change` analyze nothing; the first question does, for that document and the open
+  modules it imports. An open module is imported as its text is now, not as its last built `.bobi`.
+- **Threads.** One thread at a time uses a `Workspace`; several threads can each have their own. The libraries have no
+  mutable global state.
+- **Stack: at least 8 MB, on the thread that calls.** Windows gives a thread 1 MB unless told otherwise, and deeply nested
+  source overflows that, which ends the process. With 8 MB no source does, in Debug or Release: nesting and declarations
+  that need each other have limits (`parse.tooDeep`, `sema.tooDeep`, `sema.typeTooLarge`). Pass the size to
+  `_beginthreadex` with `STACK_SIZE_PARAM_IS_A_RESERVATION`, or link with `/STACK:8388608`; `std::thread` can't be given
+  one and uses the program's.
+- **Bad source gives problems, never an exception.** A path that isn't open is `std::out_of_range`. A bug in bob that it
+  notices is `bob::tooling::InternalError`, with the file and line; out of memory is `std::bad_alloc`. The workspace is
+  usable after any of them, and the document concerned is analyzed anew after its next change.
+- **Nothing ends the process.** The three libraries never call `abort`, `exit` or `assert`, and write nothing to stdout or
+  stderr. A check uses `BOB_INVARIANT(condition, "what")`, which throws `InternalError`. An access violation or an endless
+  loop would still be fatal; [fuzzing](building.md#fuzzing) looks for those.
+- **Files.** It reads the `.bobi` files of modules that aren't open and, for `definition`, their sources. It writes none.
+- **Answers are copies** that hold no pointer into the workspace. A `session()` is immutable and stays readable after the
+  document changes or closes.
+- **Versions.** `kApiVersion` goes up when the public headers change incompatibly. `frontEndId()` is a hash of the
+  libraries' sources; `bobc --version` prints its own on the second line. When a tool's differs from a project's `bobc`,
+  the two may disagree about a program. It's a reason for a warning only: a changed comment changes the id too.
+
+## The analysis behind the answers
+`Workspace::session(path)` gives the `bob::query::Session`: the syntax tree and semantic model described below. To use it,
+also link `bob::semantic` and include its `query.h`. That brings `src/semantic` and `src/syntax` into the tool's include
+path, with names like `types.h` and `query.h`. The Windows SDK has a `Query.h` too, and Windows ignores case, so do it in a
+library or source file of its own that includes no Windows header.
+
+## Rules for the libraries' own code
+- No `assert`, `abort`, `exit` or `std::terminate` (`Tooling.FrontEndHasNothingThatEndsTheProcess` checks the sources):
+  use `BOB_INVARIANT`. No `noexcept` on anything that can throw.
+- Recursion over source or over declarations needs a depth limit or a list of what's in progress.
+- `bobTooling` links `bobSemantic` as `PRIVATE`, and only `src/tooling/include` is public.
+- The checked STL (`_MSVC_STL_HARDENING`) goes into the copies `bobToolingTests` and `bobFuzz` compile, never into these
+  libraries: a failed check ends the process and nothing can catch it.
+
+# bobSyntax and bobSemantic
+`bobSyntax` (`src/syntax`) is the lexer, parser and AST as a standalone static library, with **no LLVM dependency**. The compiler (`bobCompiler`) is one client. Formatters, linters, syntax highlighters, documentation generators and refactoring tools are others. Link `bob::syntax` and include from `src/syntax`.
 
 ## Where the libraries sit in the compiler
 ```
 source → lexer → parser → syntax tree                       (bobSyntax, no LLVM)
        → analyzer: names, types, inference, dispatch,
          escape analysis, checks          ⇄ compile-time JIT   (bobSemantic, no LLVM)
+       ⇒ open documents and what an editor asks                (bobTooling, no LLVM)
        → LLVM IR → LLVM optimiser → object file              (bobCompiler)
        → lld-link with bobrt.lib → .exe / .lib / .dll / .efi
 ```

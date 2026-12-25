@@ -1,7 +1,7 @@
 # `bobc --serve`: the front end as a server
 
 Status: built 2026-12-21 (documents, diagnostics, outline, definition into module sources, hover, open modules as
-importers' interfaces, complete); `classes` 2026-12-24. Asked for by the codetools++
+importers' interfaces, complete); `classes` 2026-12-24; on top of `bobTooling` since 2026-12-25. Asked for by the codetools++
 IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 
 `bobc --serve` reads requests on stdin and writes answers on stdout, one JSON object per line (UTF-8, `\n`; a
@@ -9,9 +9,9 @@ IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 compile-time evaluation, so diagnostics that come from running compile-time code (`compiletime::evaluate`) are not
 reported. It ends at the end of stdin, or after `exit`.
 
-The code is two libraries without LLVM. `src/tooling` (`bobTooling`): `tooling::Workspace` holds the documents and
-answers in plain structs (so Python can bind it later; `classes` is in `classes.cpp`). `src/serve` (`bobServe`):
-`serve::Server` is the JSON loop around it.
+The questions and answers are `bob::tooling::Workspace`'s (`src/tooling`, plain C++ structs). `src/serve` (`bobServe`) is only
+the JSON loop around it: `serve::Server`. Neither needs LLVM. A tool written in C++ can link `bob::tooling` instead of
+running a process ([tooling.md](tooling.md#editors-and-ides-bobtooling)); it gets the same answers.
 
 ## Messages
 - Request: `{"id": 7, "method": "definition", "params": {...}}`. `id` is any number or string, echoed back.
