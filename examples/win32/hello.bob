@@ -25,11 +25,11 @@ import win32;
     unsafe msg paint: (window: HWND?) -> int64 {
         paint: PAINTSTRUCT;
         text := "Hello, Win32, from bob! \u{1F642}";
-        dc := User32 BeginPaint: window paint: paint address;
-        Gdi32 SetBkMode: dc mode: TRANSPARENT;
-        Gdi32 TextOutW: dc x: 20 y: 20 string: text c: text utf16Count asInt32;
-        User32 EndPaint: window paint: paint address;
-        User32 DestroyWindow: window;
+        dc := User32 beginPaint: window paint: paint address;
+        Gdi32 setBkMode: dc mode: TRANSPARENT;
+        Gdi32 textOutW: dc x: 20 y: 20 string: text c: text utf16Count asInt32;
+        User32 endPaint: window paint: paint address;
+        User32 destroyWindow: window;
         return 0;
     }
 
@@ -39,7 +39,7 @@ import win32;
         unsafe {
             className: pointer to: uint16 := (nameBuffer address) asPointer;
             hello wide: "BobHello" into: (className slice: nameBuffer count);
-            instance := Kernel32 GetModuleHandleW: nil;
+            instance := Kernel32 getModuleHandleW: nil;
             windowClass: WNDCLASSEXW;
             windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
             windowClass.style := CS_HREDRAW or CS_VREDRAW;
@@ -49,32 +49,32 @@ import win32;
                     return hello paint: window;
                 }
                 if message = WM_DESTROY {
-                    User32 PostQuitMessage: 0;
+                    User32 postQuitMessage: 0;
                     return 0i64;
                 }
-                return User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam;
+                return User32 defWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
             windowClass.lpszClassName := className;
             # With no window there's no WM_DESTROY, so nothing would end the message loop.
-            if (User32 RegisterClassExW: windowClass address) = 0 {
+            if (User32 registerClassExW: windowClass address) = 0 {
                 return 2;
             }
-            window := User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello from bob"
+            window := User32 createWindowExW: 0 className: "BobHello" windowName: "Hello from bob"
                 style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 480 height: 200
                 wndParent: nil menu: nil instance: instance param: 0;
             if window = nil {
                 return 3;
             }
             message: MSG;
-            got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+            got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
             while got > 0 {
                 if message.message = WM_PAINT {
                     painted := true;
                 }
-                User32 TranslateMessage: message address;
-                User32 DispatchMessageW: message address;
-                got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                User32 translateMessage: message address;
+                User32 dispatchMessageW: message address;
+                got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
             }
             if got < 0 {
                 return 4;

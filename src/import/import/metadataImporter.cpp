@@ -395,7 +395,8 @@ private:
     std::map<std::string, std::set<std::string>> selectors_;  // the same for its class's selectors
     std::map<std::string, OwnerClass> owners_;            // interface key -> its class
     std::vector<std::string> ownerOrder_;                 // bases first
-    std::set<std::string> factorySelectors_;              // `library makeX`
+    std::set<std::string> messageNames_;                  // `library getMessageW`, `library makeX`
+    std::map<std::string, std::string> functionMessages_;  // C function -> its message's first keyword
     std::vector<std::string> agileMessages_;              // the class AgileReference, when it's written
     struct OwnedHandle {
         std::string name;
@@ -1064,11 +1065,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             names.push_back(params[i].name);
         }
         std::vector<std::string> labels = parameterLabels(names);
-        std::string selector = bobName(lowerFirst(methodName), 0);
-        static const std::set<std::string> builtin = {"value", "meta", "printString", "address", "iid", "class", "copy", "raw", "init", "destroy"};
-        if (builtin.count(selector) != 0) {
-            selector += "Method";
-        }
+        std::string selector = messageName(methodName);
         std::string otherKeywords;
         for (size_t i = 1; i < labels.size(); ++i) {
             otherKeywords += labels[i] + ":";
@@ -1197,7 +1194,7 @@ void Importer::addAgileReferences()
     agileMessages_ = {
         "private {\n        @[atomic] comAddress: uint64;\n    }",
         "@[static] unsafe msg to: (object: " + root.name + ") -> " + name + " {\n        comId := " + root.handle +
-            " iid;\n        comResult: uint64 := 0;\n        comStatus := " + library + " RoGetAgileReference: AGILEREFERENCE_DEFAULT " + labels[1] +
+            " iid;\n        comResult: uint64 := 0;\n        comStatus := " + library + " " + functionMessages_["RoGetAgileReference"] + ": AGILEREFERENCE_DEFAULT " + labels[1] +
             ": comId address " + labels[2] + ": object raw " + labels[3] +
             ": comResult address;\n        if comStatus < 0 {\n            fail comStatus;\n        }\n        if comResult = 0 {\n            fail " + pointerError +
             ";\n        }\n        made: " + name + ";\n        made.comAddress := comResult;\n        return made;\n    }",
@@ -1350,7 +1347,7 @@ void Importer::bindFactory(const ImportLibrary& library, const std::string& func
     std::vector<std::string> cLabels = parameterLabels(allNames);
     std::vector<std::string> labels = parameterLabels(takenNames);
     std::string body = idPlace != params.size() ? "        comId := " + owner.handle + " iid;\n" : "";
-    std::string call = capitalized(library.name) + " " + functionName;
+    std::string call = capitalized(library.name) + " " + functionMessages_[functionName];
     std::string head = "make" + owner.name;
     std::string parameters;
     size_t next = 0;
@@ -1371,7 +1368,7 @@ void Importer::bindFactory(const ImportLibrary& library, const std::string& func
         call += (i == 0 ? ": " : " " + cLabels[i] + ": ") + argument;
     }
     std::string unique = head;
-    for (int n = 2; !factorySelectors_.insert(library.name + " " + unique).second; ++n) {
+    for (int n = 2; !messageNames_.insert(library.name + " " + unique).second; ++n) {
         unique = head + std::to_string(n);
     }
     messages_[library.name].push_back("@[static] unsafe msg " + unique + parameters + " -> " + owner.name + " {\n" + body +
@@ -1706,7 +1703,7 @@ void Importer::addOwningFunction(const ImportLibrary& library, const std::string
     else {
         body += std::string("        fail ") + generalError + ";\n    }";
     }
-    messages_[library.name].push_back("@[static] unsafe msg " + name + parameters + " -> " + owner + " {\n" + body);
+    messages_[library.name].push_back("@[static] unsafe msg " + functionMessages_[name] + parameters + " -> " + owner + " {\n" + body);
 }
 
 void Importer::bindFunctions()
@@ -1759,6 +1756,11 @@ void Importer::bindFunctions()
                     continue;
                 }
                 std::vector<std::string> labels = parameterLabels(names);
+                std::string head = messageName(name);
+                for (int n = 2; !messageNames_.insert(library.name + " " + head).second; ++n) {
+                    head = messageName(name) + std::to_string(n);
+                }
+                functionMessages_[name] = head;
                 std::string parameters;
                 std::string arguments;
                 for (size_t i = 0; i < types.size(); ++i) {
@@ -1768,7 +1770,7 @@ void Importer::bindFunctions()
                 std::string import = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg ";
                 std::string result = resultType.empty() ? "" : " -> " + resultType;
                 if (std::find(library.owned.begin(), library.owned.end(), name) == library.owned.end()) {
-                    messages_[library.name].push_back(import + name + parameters + result + ";");
+                    messages_[library.name].push_back(import + head + parameters + result + ";");
                 }
                 else {
                     std::vector<int64_t> invalid;

@@ -45,7 +45,7 @@ module win32, 1.0.0
         record MSG { hwnd: HWND?; message: UINT; wParam: WPARAM; lParam: LPARAM; time: DWORD; pt: POINT; }
         @[constant] WM_PAINT := 15;
         class User32 {
-            @[extern: "C", symbol: "GetMessageW"] msg GetMessageW: (msg: [pointer to: MSG]?) wnd: (HWND?) msgFilterMin: (UINT) msgFilterMax: (UINT) -> BOOL;
+            @[extern: "C", symbol: "GetMessageW"] msg getMessageW: (msg: [pointer to: MSG]?) wnd: (HWND?) msgFilterMin: (UINT) msgFilterMax: (UINT) -> BOOL;
         }
     }
 }
@@ -58,7 +58,7 @@ module win32, 1.0.0
   - `HWND fromValue: 0xFFFF` (unsafe) makes one from a number, for values like `HWND_BROADCAST` and `INVALID_HANDLE_VALUE`, which are bound as numbers.
 - **Integer, real and enum typedefs** are `@[alias]` types (`DWORD` is `uint32`), so they mix freely with their base type. C's `long` is 32 bits on Windows; `wchar_t` is `uint16`.
 - **Function pointer typedefs** are `@[alias]` `cFunction` types, used as `WNDPROC?` (nullable). A capture-free bob block is one (design §6.6).
-- **Strings:** a function's `const wchar_t*` parameters (`LPCWSTR`, `PCWSTR`) are `string?`, and the message gets `strings: utf16`. So `User32 CreateWindowExW: 0 className: "BobHello" windowName: "Hello" …` converts at the call, and `nil` passes NULL.
+- **Strings:** a function's `const wchar_t*` parameters (`LPCWSTR`, `PCWSTR`) are `string?`, and the message gets `strings: utf16`. So `User32 createWindowExW: 0 className: "BobHello" windowName: "Hello" …` converts at the call, and `nil` passes NULL.
   - `const char*` parameters are `string?` (UTF-8) when the function has no wide ones.
   - Text is told apart from data by the typedef names: in C, `wchar_t` is `unsigned short`, so `const WORD*` and `const BYTE*` stay pointers.
   - Record fields and results stay pointers: a record can't own a temporary, and C owns what it returns. Read them with `string fromUtf16: p` (unsafe).
@@ -69,7 +69,8 @@ module win32, 1.0.0
 - **Constants** are evaluated by clang itself. Each selected macro is compiled as `static const __auto_type v = (NAME);`, so values are exact with no expression parser of bob's own; pointer values (`IDC_ARROW`) become their addresses. Enum constants come from their declarations. Function-like macros aren't constants.
   - They're written **untyped** (`@[constant] WM_PAINT := 15;`), so each use takes the type its context wants, as C's do: `message = WM_PAINT` with a `UINT`, `WS_OVERLAPPEDWINDOW or WS_VISIBLE` as a `DWORD`. The value is still checked against that type. Boolean ones stay `bool`.
 - **Functions** are class-side `@[extern: "C"]` messages of the DLL's class, called inside an unsafe region, `unsafe { … }` or `unsafe ( … )` (design §6.6).
-  - **Labels:** the first keyword is the C name. The others are the parameter names without their Hungarian prefix (`lpClassName` becomes `className:`; `wParam`/`lParam` stay), unless that makes two alike. Names that are bob reserved words get `Value` appended.
+  - **The first keyword** is the C name with its first word in lower case, as bob's own messages are: `getMessageW:`, `shCreateItemFromParsingName:`, `d2d1CreateFactory:`. A leading acronym counts as one word. The `symbol:` in the binding is the C name, which is also what the manifest uses. When two functions come out alike, the second gets a digit; a bob reserved word gets `Value`, and a message every object has gets `Method`.
+  - **The other keywords** are the parameter names without their Hungarian and pointer prefixes: `lpClassName` becomes `className:`, `pcbRead` `read:`, `ppIFactory` `factory:`. `wParam` and `lParam` stay, and so do prefixes that say something: `c` for a count, `rg` for an array. Parameters that would come out alike keep their C names. Reserved words get `Value` appended.
 - **`.def` files:** one per library, listing the bound functions. The module starts `@[links: "user32, gdi32, kernel32"] module win32, 1.0.0`, so `bobc win32.bob` makes `user32.lib` and the rest from the `.def` files beside it (in process, as `llvm-dlltool` would), and a program that imports `win32` links them without naming them:
   ```
   bobimport win32.bobimport
@@ -115,7 +116,7 @@ The directives mean what they mean for headers. A function is found in the metad
 | An `In` handle or interface parameter that isn't `Optional` | the handle itself; otherwise, and in fields and results, `T?`. A COM method's interface parameters are classes instead (below) |
 
 ### Owned handles
-`owned` after a function's name (P21-03) says that you must free the handle it answers. The message keeps its name and parameters, and answers an object whose `destroy` frees the handle:
+`owned` after a function's name (P21-03) says that you must free the handle it answers. The message has the same name and parameters, but answers an object whose `destroy` frees the handle:
 ```
 library gdi32
     function CreateFontW owned
@@ -123,8 +124,8 @@ library kernel32
     function CreateFileW owned
 ```
 ```
-file := Kernel32 CreateFileW: path desiredAccess: GENERIC_READ …;    # an OwnedHANDLE, or the HRESULT
-type := Kernel32 GetFileType: file raw;
+file := Kernel32 createFileW: path desiredAccess: GENERIC_READ …;    # an OwnedHANDLE, or the HRESULT
+type := Kernel32 getFileType: file raw;
 ```
 - **The class** is `Owned` and the handle's name: `OwnedHFONT`, `OwnedHANDLE`. `raw` is the handle, for other C functions. Keep the object as long as C uses the handle.
 - **What frees it** is what the metadata names (`RAIIFree`): `DeleteObject` for a font, `CloseHandle` for a `HANDLE`. Some functions name their own, and get their own class: `FindFirstFileW` answers an `OwnedHANDLE_FindClose`. It's linked without a line in the manifest.
@@ -152,7 +153,7 @@ A `type` line binds an interface fully, with its bases: its class has a message 
 - Any other method that returns `HRESULT` also fails when it's negative, and otherwise answers it, so `S_FALSE` isn't lost: `format setTextAlignment: DWRITE_TEXT_ALIGNMENT_CENTER;`.
 - Other methods answer what C does. One that returns a struct gets it through a pointer after `this`, as MSVC's member ABI has it, and the message answers the struct.
 - A `Const` pointer to a struct that's `In`, not `Optional` and not an array is taken by value (`setColor: (color: D2D1_COLOR_F)`).
-- Labels come from the parameter names, as for functions. A repeated selector gets a digit, and so does one an inherited method already has (`createBitmapBrush2:` on `D2D1DeviceContext`), because it would override that method. One that would hide a built-in gets `Method` (`valueMethod`).
+- Names follow the same rules as functions' (`OMSetRenderTargets` is `omSetRenderTargets:`). A repeated selector gets a digit, and so does one an inherited method already has (`createBitmapBrush2:` on `D2D1DeviceContext`), because it would override that method. One that would hide a built-in gets `Method` (`valueMethod`).
 - `QueryInterface`, `AddRef` and `Release` have no messages: `from:`, `sharing:` and `destroy` are what they're for.
 - What C writes through a pointer stays bits: a method like `getFactory: bits address` stores an owned pointer in a `uint64`. Wrap it with `owning:`, or it leaks. An interface a method returns directly is a bare handle, since the metadata doesn't say who owns it.
 

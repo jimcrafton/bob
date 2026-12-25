@@ -6,7 +6,7 @@ import shellItems;
 {
     # Answers the dialog's options as another thread sees them, 0 on failure.
     unsafe msg optionsFrom: (shared: AgileReference) coInit: (uint32) -> uint32 {
-        Ole32 CoInitializeEx: 0 coInit: coInit;
+        Ole32 coInitializeEx: 0 coInit: coInit;
         dialog := FileOpenDialog resolving: shared;
         got: uint32 := 0;
         dialog getOptions: got address;
@@ -29,7 +29,7 @@ import shellItems;
         unsafe {
             # COINIT_MULTITHREADED: a thread in a single-threaded apartment would have to
             # pump messages while it waits.
-            Ole32 CoInitializeEx: 0 coInit: 0;
+            Ole32 coInitializeEx: 0 coInit: 0;
             # The dialog's own reference is gone by now: the agile one keeps it alive.
             shared := agile share ifFailed { return 1; };
             here := FileOpenDialog resolving: shared ifFailed { return 2; };

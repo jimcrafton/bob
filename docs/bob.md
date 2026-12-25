@@ -1847,7 +1847,7 @@ type ID2D1SolidColorBrush
 ```
 What bobimport makes of it (`bobimport.md`):
 - **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. A COM interface's bare pointer is such a handle, `ID2D1Factory`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
-- **Handles that free themselves.** With `function CreateFontW owned` in the manifest, `Gdi32 CreateFontW: …` answers an `OwnedHFONT`. Its `destroy` calls `DeleteObject`, `raw` is the `HFONT`, and it fails when Windows gives no handle.
+- **Handles that free themselves.** With `function CreateFontW owned` in the manifest, `Gdi32 createFontW: …` answers an `OwnedHFONT`. Its `destroy` calls `DeleteObject`, `raw` is the `HFONT`, and it fails when Windows gives no handle.
 - **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object. Any method that returns an `HRESULT` **fails with it** when it's an error. Other methods answer what C does.
 - **A class that owns the object.** Each interface gets one, without the `I`: `D2D1Factory` for `ID2D1Factory`. Its `destroy` calls `Release`, so bob's reference counting does COM's too. `D2D1Factory owning: handle` takes over a pointer C handed you, and `ID2D1Factory borrowedFrom: x` gives C the pointer back.
 - **A message per factory function.** `makes` in the manifest says what a C function creates, and `D2d1 makeD2D1Factory: …` answers it as an owned object, or fails with the `HRESULT`.

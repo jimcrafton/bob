@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "import/headerImporter.h"
+#include "import/importNames.h"
 #include "import/metadataImporter.h"
 
 #include <gtest/gtest.h>
@@ -132,6 +133,32 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     EXPECT_TRUE(has(problems[0].message, "'owned' needs a 'metadata' manifest"));
 }
 
+TEST(ImportNames, MessagesStartWithALowerCaseWord)
+{
+    using bob::import::messageName;
+    EXPECT_EQ(messageName("GetMessageW"), "getMessageW");
+    EXPECT_EQ(messageName("SHCreateItemFromParsingName"), "shCreateItemFromParsingName");
+    EXPECT_EQ(messageName("D3D11CreateDevice"), "d3d11CreateDevice");
+    EXPECT_EQ(messageName("OMSetRenderTargets"), "omSetRenderTargets");
+    EXPECT_EQ(messageName("GetDC"), "getDC");
+    EXPECT_EQ(messageName("waveOutOpen"), "waveOutOpen");
+    EXPECT_EQ(messageName("_lopen"), "lopen");
+    EXPECT_EQ(messageName("Return"), "returnValue");
+    EXPECT_EQ(messageName("Copy"), "copyMethod");
+}
+
+TEST(ImportNames, LabelsDropPrefixes)
+{
+    using Names = std::vector<std::string>;
+    using bob::import::parameterLabels;
+    EXPECT_EQ(parameterLabels({"lpClassName", "dwFlags", "ppIFactory", "pcbRead", "ppvObject", "hWnd"}),
+              (Names{"className", "flags", "factory", "read", "object", "wnd"}));
+    EXPECT_EQ(parameterLabels({"wParam", "lParam", "cItems", "rgItems", "pID", "lpUNCServerName"}),
+              (Names{"wParam", "lParam", "cItems", "rgItems", "id", "uncServerName"}));
+    // Only the ones that would be alike keep their prefixes.
+    EXPECT_EQ(parameterLabels({"hFile", "lpBuffer", "cbBuffer"}), (Names{"file", "lpBuffer", "cbBuffer"}));
+}
+
 TEST(ImportManifest, PatternsMatchWithStars)
 {
     EXPECT_TRUE(bob::import::matchesPattern("WM_*", "WM_PAINT"));
@@ -167,7 +194,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "@[alias] type DWORD := uint32;")) << bob;
     EXPECT_TRUE(has(bob, "@[alias] type WNDPROC := cFunction { HWND?, uint32, uint64, int64 -> int64 };")) << bob;
     EXPECT_FALSE(has(bob, "HWND__")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleModule: (instance: HINSTANCE?) file: (HANDLE?) -> HMODULE?;")) << bob;
+    EXPECT_TRUE(has(bob, "msg sampleModule: (instance: HINSTANCE?) file: (HANDLE?) -> HMODULE?;")) << bob;
     // Records keep their typedef names, fixed arrays and nullable pointers; packing is detected.
     EXPECT_TRUE(has(bob, "record POINT { x: int32; y: int32; }")) << bob;
     EXPECT_TRUE(has(bob, "record WINDOW_INFO { cbSize: DWORD; hwnd: HWND?; origin: POINT; lpfnProc: WNDPROC?; "
@@ -179,7 +206,7 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_TRUE(has(bob, "@[union] record VALUE { integer: int64; real: real64; }")) << bob;
     EXPECT_TRUE(has(bob, "@[union] record QUAD { u: QUAD_u; quadPart: int64; }")) << bob;
     EXPECT_TRUE(has(bob, "record QUAD_u { lowPart: DWORD; highPart: int32; }")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleStore: (value: VALUE) -> int64;")) << bob;
+    EXPECT_TRUE(has(bob, "msg sampleStore: (value: VALUE) -> int64;")) << bob;
     // Constants: clang's values, untyped so they adapt where used as C's do; pointers as
     // addresses; function-like macros aren't constants.
     EXPECT_TRUE(has(bob, "@[constant] SAMPLE_COUNT := 42;")) << bob;
@@ -191,20 +218,20 @@ TEST_F(Import, SampleHeaderBecomesABobModule)
     EXPECT_FALSE(has(bob, "SAMPLE_MACRO")) << bob;
     // Functions: one class per DLL, labels without Hungarian prefixes.
     EXPECT_TRUE(has(bob, "class Sample {")) << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg SampleMove: (wnd: HWND?) point: ([pointer to: POINT]?) flags: (DWORD) -> BOOL;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleMove\"] msg sampleMove: (wnd: HWND?) point: ([pointer to: POINT]?) flags: (DWORD) -> BOOL;"))
         << bob;
     // Strings: const wchar_t* parameters take strings converted to UTF-16 at the call, const
     // char* ones UTF-8; byte and WORD pointers are data; rawStrings keeps the pointers.
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg SampleCreate: (className: string?) wndProc: "
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleCreate\", strings: utf16] msg sampleCreate: (className: string?) wndProc: "
                          "(WNDPROC?) param: (uint64) -> HWND?;"))
         << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg SampleLog: (text: string?) data: ([pointer to: uint8]?) "
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLog\"] msg sampleLog: (text: string?) data: ([pointer to: uint8]?) "
                          "words: ([pointer to: uint16]?) -> int32;"))
         << bob;
-    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg SampleLoad: (instance: HINSTANCE?) name: ([pointer to: WCHAR]?) -> HANDLE?;"))
+    EXPECT_TRUE(has(bob, "@[extern: \"C\", symbol: \"SampleLoad\"] msg sampleLoad: (instance: HINSTANCE?) name: ([pointer to: WCHAR]?) -> HANDLE?;"))
         << bob;
-    EXPECT_TRUE(has(bob, "msg SampleCount -> DWORD;")) << bob;
-    EXPECT_TRUE(has(bob, "msg SampleColor: (color: COLOR) -> COLOR;")) << bob;
+    EXPECT_TRUE(has(bob, "msg sampleCount -> DWORD;")) << bob;
+    EXPECT_TRUE(has(bob, "msg sampleColor: (color: COLOR) -> COLOR;")) << bob;
     // What's left out, and why.
     std::string notes = joined(result.notes);
     EXPECT_TRUE(has(notes, "function 'SamplePrint' takes a variable number of arguments")) << notes;
@@ -263,7 +290,7 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     EXPECT_TRUE(has(result.moduleSource, "@[alias] type HMODULE := HINSTANCE;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[constant] SM_CXSCREEN := 0;")) << result.moduleSource;
     EXPECT_TRUE(has(result.moduleSource, "@[union] record LARGE_INTEGER { u: LARGE_INTEGER_u; quadPart: LONGLONG; }")) << result.moduleSource;
-    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg SetEnvironmentVariableW: (name: string?) value: (string?) -> BOOL;"))
+    EXPECT_TRUE(has(result.moduleSource, "strings: utf16] msg setEnvironmentVariableW: (name: string?) value: (string?) -> BOOL;"))
         << result.moduleSource;
 
     // The module says what it links; bobc makes each import library from the .def beside it,
@@ -278,19 +305,19 @@ TEST_F(Import, WindowsHeadersEndToEnd)
     EXPECT_TRUE(llvm::sys::fs::exists(path("user32.lib")));
     write("caller.bob", "program caller, 1.0.0\nimport win32;\n{\n    msg main: (args: array) -> int32 {\n"
                         "        unsafe {\n"
-                        "            width := User32 GetSystemMetrics: SM_CXSCREEN;\n"
-                        "            process := Kernel32 GetCurrentProcessId;\n"
-                        "            ticks := Kernel32 GetTickCount64;\n"
-                        "            module := Kernel32 GetModuleHandleW: nil;\n"
+                        "            width := User32 getSystemMetrics: SM_CXSCREEN;\n"
+                        "            process := Kernel32 getCurrentProcessId;\n"
+                        "            ticks := Kernel32 getTickCount64;\n"
+                        "            module := Kernel32 getModuleHandleW: nil;\n"
                         "            text := \"h\\u{E9}llo \\u{1F642}\";\n"
-                        "            stored := Kernel32 SetEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
+                        "            stored := Kernel32 setEnvironmentVariableW: \"BOB_P12_03\" value: text;\n"
                         "            buffer: array of: uint16 by: [0 to: 63];\n"
                         "            units: pointer to: uint16 := (buffer address) asPointer;\n"
-                        "            n := Kernel32 GetEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
+                        "            n := Kernel32 getEnvironmentVariableW: \"BOB_P12_03\" buffer: units size: 64;\n"
                         "            back := string fromUtf16: units count: n;\n"
                         "            same := stored <> 0 and n = text utf16Count and back = text;\n"
                         "            frequency: LARGE_INTEGER;\n"
-                        "            counted := Kernel32 QueryPerformanceFrequency: frequency address;\n"
+                        "            counted := Kernel32 queryPerformanceFrequency: frequency address;\n"
                         "            same := same and counted <> 0 and frequency.quadPart > 0 and frequency.quadPart = (frequency.u.highPart asInt64 shl 32) + frequency.u.lowPart;\n"
                         "            return if width > 0 and process > SM_CYSCREEN and ticks > 0 and module <> nil and same { 0 } else { 1 };\n"
                         "        }\n    }\n}\n");
@@ -388,7 +415,7 @@ TEST_F(Import, MetadataBindsComInterfaces)
     const std::string& text = result.moduleSource;
     EXPECT_TRUE(has(text, "type HGDIOBJ := opaque;")) << text;
     EXPECT_TRUE(has(text, "type HBRUSH := opaque inherits HGDIOBJ;")) << text;
-    EXPECT_TRUE(has(text, "msg CreateSolidBrush: (color: COLORREF) -> HBRUSH?;")) << text;
+    EXPECT_TRUE(has(text, "msg createSolidBrush: (color: COLORREF) -> HBRUSH?;")) << text;
     EXPECT_TRUE(has(text, "type ID2D1SolidColorBrush := opaque inherits ID2D1Brush;")) << text;
     EXPECT_TRUE(has(text, "type ID2D1Brush := opaque inherits ID2D1Resource;")) << text;
     EXPECT_TRUE(has(text, "type IUnknown := opaque;")) << text;
@@ -597,9 +624,9 @@ TEST_F(Import, OwnedHandlesFreeThemselves)
     ImportResult result = bob::import::importMetadata(manifest, "ownedHandles.bobimport");
     ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
     const std::string& text = result.moduleSource;
-    EXPECT_TRUE(has(text, "@[static] unsafe msg CreateSolidBrush: (color: COLORREF) -> OwnedHBRUSH {")) << text;
+    EXPECT_TRUE(has(text, "@[static] unsafe msg createSolidBrush: (color: COLORREF) -> OwnedHBRUSH {")) << text;
     // A pattern beside it binds the others as they are.
-    EXPECT_TRUE(has(text, "symbol: \"CreateHatchBrush\"] msg CreateHatchBrush: ")) << text;
+    EXPECT_TRUE(has(text, "symbol: \"CreateHatchBrush\"] msg createHatchBrush: ")) << text;
     EXPECT_TRUE(has(text, "symbol: \"DeleteObject\"] msg winFree: (handle: HGDIOBJ) -> BOOL;")) << text;
     // Two handles of one type that are freed differently.
     EXPECT_TRUE(has(text, "-> OwnedHANDLE {")) << text;

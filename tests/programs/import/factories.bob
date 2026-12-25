@@ -21,7 +21,7 @@ import shellItems;
     msg main: (args: array) -> int32 {
         unsafe {
             # COINIT_APARTMENTTHREADED: the dialog needs it.
-            Ole32 CoInitializeEx: 0 coInit: 2;
+            Ole32 coInitializeEx: 0 coInit: 2;
             if factories make <> 0 {
                 return 1;
             }

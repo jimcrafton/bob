@@ -30,7 +30,7 @@ import direct2d;
         windowProperties: D2D1_HWND_RENDER_TARGET_PROPERTIES;
         windowProperties.hwnd := window;
         client: RECT;
-        User32 GetClientRect: window rect: client address;
+        User32 getClientRect: window rect: client address;
         windowProperties.pixelSize := D2D_SIZE_U width: (client.right - client.left) asUInt32 height: (client.bottom - client.top) asUInt32;
         target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties;
         ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil;
@@ -61,37 +61,37 @@ import direct2d;
         unsafe {
             className: pointer to: uint16 := (nameBuffer address) asPointer;
             text wide: "BobDirect2D" into: (className slice: nameBuffer count);
-            instance := Kernel32 GetModuleHandleW: nil;
+            instance := Kernel32 getModuleHandleW: nil;
             windowClass: WNDCLASSEXW;
             windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
             windowClass.lpfnWndProc := { [window, message, wParam, lParam]
                 if message = WM_DESTROY {
-                    User32 PostQuitMessage: 0;
+                    User32 postQuitMessage: 0;
                     return 0i64;
                 }
-                return User32 DefWindowProcW: window msg: message wParam: wParam lParam: lParam;
+                return User32 defWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
             windowClass.lpszClassName := className;
             # With no window there's no WM_DESTROY, so nothing would end the message loop.
-            if (User32 RegisterClassExW: windowClass address) = 0 {
+            if (User32 registerClassExW: windowClass address) = 0 {
                 return 2;
             }
-            window := User32 CreateWindowExW: 0 className: "BobDirect2D" windowName: "Direct2D from bob"
+            window := User32 createWindowExW: 0 className: "BobDirect2D" windowName: "Direct2D from bob"
                 style: WS_OVERLAPPEDWINDOW or WS_VISIBLE x: CW_USEDEFAULT y: CW_USEDEFAULT width: 560 height: 200
                 wndParent: nil menu: nil instance: instance param: 0;
             if window = nil {
                 return 3;
             }
             drawn := text draw: window;
-            User32 ValidateRect: window rect: nil;
-            User32 DestroyWindow: window;
+            User32 validateRect: window rect: nil;
+            User32 destroyWindow: window;
             message: MSG;
-            got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+            got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
             while got > 0 {
-                User32 TranslateMessage: message address;
-                User32 DispatchMessageW: message address;
-                got := User32 GetMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
+                User32 translateMessage: message address;
+                User32 dispatchMessageW: message address;
+                got := User32 getMessageW: message address wnd: nil msgFilterMin: 0 msgFilterMax: 0;
             }
             if got < 0 {
                 return 4;
