@@ -8,6 +8,7 @@
 | `bootLoader.bob`, `kernel.bob` | the two programs |
 | `bootInfo.bob` | the contract between them: `BootInfo`, `Module`, the magic number, the kernel heap's address and size |
 | `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` hook) |
+| `peLoader.bob` | the PE loader. `peLoaderCheck.bob` tests it as an ordinary Windows program, over damaged images |
 | `pluginApi.bob`, `tally.bob`, `doubler.bob` | the plugin protocol and the two bob DLLs the kernel loads |
 
 `extends Platform` can't be in a module, so each program has its own, with one-line hooks that call `pcBoot`. A hook may call another module's message only when that message is `@[noalloc]`, so `Serial`, `Qemu` and `PageHeap` are.
@@ -57,9 +58,10 @@ From a PowerShell prompt in the repository:
 ```powershell
 $bobc = "out\build\x64-release\bin\bobc.exe"
 New-Item -ItemType Directory -Force esp\EFI\BOOT, modules | Out-Null
-Copy-Item tests\programs\boot\pcBoot.bob, tests\programs\boot\bootInfo.bob, tests\programs\boot\pluginApi.bob, tests\programs\boot\tally.bob, tests\programs\boot\doubler.bob modules
+Copy-Item tests\programs\boot\pcBoot.bob, tests\programs\boot\bootInfo.bob, tests\programs\boot\peLoader.bob, tests\programs\boot\pluginApi.bob, tests\programs\boot\tally.bob, tests\programs\boot\doubler.bob modules
 & $bobc modules\pcBoot.bob
 & $bobc modules\bootInfo.bob
+& $bobc modules\peLoader.bob
 & $bobc modules\pluginApi.bob
 & $bobc --dll=bob modules\tally.bob
 & $bobc --dll=bob modules\doubler.bob
@@ -80,10 +82,13 @@ $LASTEXITCODE
 - **UEFI tables as records.** `SystemTable` and `BootServices` (up to `ExitBootServices`) in `pcBoot`, and the loader's own `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
 - **Protocols** come from `HandleProtocol` with the GUID as a two-word record. `Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b"` makes one from the usual text while compiling, and a malformed GUID is a compile error.
 - **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
-- **PE loading** reads header fields a byte at a time, because not all PE fields are aligned and `asPointer` traps on a misaligned address:
-  - `e_lfanew`, then `NumberOfSections`, `SizeOfOptionalHeader`, `AddressOfEntryPoint`, `ImageBase`, `SizeOfImage`, `SizeOfHeaders` and the base-relocation directory.
-  - The image is zeroed (for `.bss`), the headers and each section's raw data are copied to `base + VirtualAddress`, and every `IMAGE_REL_BASED_DIR64` entry gets `base - ImageBase` added.
-  - That arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
+- **PE loading** is `peLoader`, in two steps, so the loader can allocate in between:
+  - `PeLoader inspect: file size: n` checks the file and writes nothing. It answers a `PeImage` (size, entry, sections, relocations) or fails with a `BadImage`: `truncated`, `notPe`, `notX64`, `badHeaders`, `badSection`, `badRelocation` or `fixedAddress`.
+  - `PeLoader place: image at: base` zeroes the image (for `.bss`), copies the headers and each section's stored bytes, and adds `base - ImageBase` to every `IMAGE_REL_BASED_DIR64` entry. It answers the entry's address.
+  - The headers are `@[packed]` records (`DosHeader`, `FileHeader`, `OptionalHeader64`, `SectionHeader`, `BaseRelocationBlock`), since PE fields needn't be aligned. A compile-time check compares their sizes with the format's.
+  - Every offset and size is checked against the file or the image before it's used, so a damaged file can't make the loader write elsewhere.
+  - An image without relocations is placed at its preferred address. If that memory is taken, the loader stops.
+  - The relocation arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
 - **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The loader asks `GetMemoryMap` for the map's size and allocates room for it, plus 8 descriptors, before the final call.
 - **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries again, three times in all.
 - **The jump:** the entry address is written into a record with an optional `cFunction { uint64 -> uint64 }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.

@@ -1,0 +1,208 @@
+# peLoader over damaged images, as an ordinary Windows program (freestandingTests.cpp,
+# PeLoaderRefusesDamagedImages). The argument is a real UEFI image. The exit code is the
+# number of failed checks; a read or write out of bounds is a trap or a crash.
+program peLoaderCheck, 0.1.0
+import peLoader;
+{
+    @[constant] fileRoom: int64 := 262144;
+    @[constant] imageRoom: int64 := 262144;
+    @[constant] guard: int64 := 4096;
+
+    # Offsets in the file from its PE signature.
+    @[constant] machineAt: uint64 := 4;
+    @[constant] optionalSizeAt: uint64 := 20;
+    @[constant] optionalMagicAt: uint64 := 24;
+    @[constant] entryAt: uint64 := 40;
+    @[constant] preferredBaseAt: uint64 := 48;
+    @[constant] headerSizeAt: uint64 := 84;
+    @[constant] directoryCountAt: uint64 := 132;
+    @[constant] relocationSizeAt: uint64 := 180;
+
+    # One copy of the file to damage, and room to place it, with guard bytes after.
+    class Bench {
+        public {
+            bytes: array of: uint8;
+            file: uint64;
+            image: uint64;
+            failures: int32 := 0;
+            refused: int64 := 0;
+            placed: int64 := 0;
+        }
+
+        # The file as it was read.
+        unsafe msg restore {
+            index: uint64 := 0;
+            for b in bytes {
+                p: pointer to: uint8 := (file + index) asPointer;
+                p contents := b;
+                index := index + 1;
+            }
+        }
+
+        msg size -> uint64 { return bytes count asUInt64; }
+
+        unsafe msg pe -> uint64 {
+            p: pointer to: DosHeader := file asPointer;
+            return p.peOffset asUInt64;
+        }
+
+        # Where the raw bytes of the relocation table are in the file.
+        unsafe msg relocationsAt -> uint64 {
+            good := PeLoader inspect: file size: self size ifFailed { return 0; };
+            for i in 0 to: good.sectionCount asInt64 - 1 {
+                section := PeLoader section: i of: good;
+                if section.address = good.relocations.address {
+                    return section.rawOffset asUInt64;
+                }
+            }
+            return 0;
+        }
+
+        unsafe msg set16: (at: uint64) to: (value: uint16) {
+            p: pointer to: Unaligned16 := (file + at) asPointer;
+            p.value := value;
+        }
+
+        unsafe msg set32: (at: uint64) to: (value: uint32) {
+            self set16: at to: (value and 0xFFFF) asUInt16;
+            self set16: at + 2 to: (value shr 16) asUInt16;
+        }
+
+        unsafe msg set64: (at: uint64) to: (value: uint64) {
+            p: pointer to: Unaligned64 := (file + at) asPointer;
+            p.value := value;
+        }
+
+        # Inspects and places the file: "placed", or why not.
+        unsafe msg run: (size: uint64) -> string {
+            found := PeLoader inspect: file size: size ifFailed { [e] return e printString; };
+            if found.size > imageRoom asUInt64 {
+                return "too big";
+            }
+            end: pointer to: uint8 := (image + found.size) asPointer;
+            for i in 0 to: guard - 1 {
+                (end advancedBy: i) contents := 0xA5;
+            }
+            outcome := self place: found;
+            for i in 0 to: guard - 1 {
+                if (end advancedBy: i) contents <> 0xA5 {
+                    return "wrote past the image";
+                }
+            }
+            return outcome;
+        }
+
+        unsafe msg place: (found: PeImage) -> string {
+            entry := PeLoader place: found at: image ifFailed { [e] return e printString; };
+            return if entry = image + found.entry { "placed" } else { "wrong entry" };
+        }
+
+        # The damaged file must end as `wanted`; then it's repaired.
+        unsafe msg expect: (wanted: string) when: (what: string) {
+            self expect: wanted when: what size: self size;
+        }
+
+        unsafe msg expect: (wanted: string) when: (what: string) size: (uint64) {
+            got := self run: size;
+            if got <> wanted {
+                failures := failures + 1;
+                Console printLine: "\(what): got '\(got)', wanted '\(wanted)'";
+            }
+            self restore;
+        }
+
+        # Puts `value` in each byte of `count` from `start`, one at a time. Whatever the
+        # loader makes of it, it must stay inside the file and the image.
+        unsafe msg sweep: (start: uint64) count: (uint64) value: (uint8) {
+            for i in 0 to: count asInt64 - 1 {
+                p: pointer to: uint8 := (file + start + i asUInt64) asPointer;
+                old := p contents;
+                p contents := value;
+                outcome := self run: self size;
+                if outcome = "placed" {
+                    placed := placed + 1;
+                } else if outcome = "wrote past the image" or outcome = "wrong entry" {
+                    failures := failures + 1;
+                    Console printLine: "byte \(start + i asUInt64) as \(value): \(outcome)";
+                } else {
+                    refused := refused + 1;
+                }
+                p contents := old;
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        bytes := File readBytes: (args at: 0) ifFailed { return 100; };
+        if bytes count > fileRoom {
+            return 101;
+        }
+        file: array of: uint8 by: [0 to: 262143];
+        image: array of: uint8 by: [0 to: 266239];
+        unsafe {
+            imageBase := image address asUIntPtr;
+            bench := Bench bytes: bytes file: file address asUIntPtr image: imageBase;
+            bench restore;
+            pe := bench pe;
+            relocations := bench relocationsAt;
+            sections := pe + 24 + 240;
+            bench expect: "placed" when: "undamaged";
+
+            # Cut short: anywhere in the headers, and in the last section's bytes.
+            for size in 0 to: (sections + 39) asInt64 {
+                bench expect: "truncated" when: "cut to \(size)" size: size asUInt64;
+            }
+            bench expect: "badSection" when: "half the file" size: bench size / 2;
+
+            bench set16: 0 to: 0;
+            bench expect: "notPe" when: "no MZ";
+            bench set32: 0x3C to: 0xFFFFFFFFu32;
+            bench expect: "truncated" when: "PE offset past the end";
+            bench set32: pe to: 0;
+            bench expect: "notPe" when: "no PE signature";
+            bench set16: pe + machineAt to: 0xAA64;
+            bench expect: "notX64" when: "ARM64";
+            bench set16: pe + optionalMagicAt to: 0x10B;
+            bench expect: "notX64" when: "PE32";
+            bench set16: pe + optionalSizeAt to: 100;
+            bench expect: "badHeaders" when: "short optional header";
+            bench set32: pe + directoryCountAt to: 2;
+            bench expect: "badHeaders" when: "too few directories";
+            bench set32: pe + headerSizeAt to: 0xFFFFFFFFu32;
+            bench expect: "badHeaders" when: "headers past the file";
+            bench set32: pe + entryAt to: 0xFFFFFFF0u32;
+            bench expect: "badHeaders" when: "entry outside the image";
+
+            bench set32: sections + 12 to: 0xFFFFF000u32;
+            bench expect: "badSection" when: "section past the image";
+            bench set32: sections + 20 to: 0xFFFFF000u32;
+            bench expect: "badSection" when: "section's bytes past the file";
+
+            bench set32: relocations to: 0xFFFFF000u32;
+            bench expect: "badRelocation" when: "relocation outside the image";
+            bench set32: relocations + 4 to: 0;
+            bench expect: "badRelocation" when: "empty relocation block";
+            bench set32: relocations + 4 to: 0xFFFFFFFFu32;
+            bench expect: "badRelocation" when: "huge relocation block";
+            bench set16: relocations + 8 to: 0x3000;
+            bench expect: "badRelocation" when: "32-bit relocation";
+            bench set32: pe + relocationSizeAt to: 0xFFFFFFFFu32;
+            bench expect: "badRelocation" when: "relocation table past the image";
+
+            # Without relocations it fits only its preferred address.
+            bench set32: pe + relocationSizeAt to: 0;
+            bench expect: "fixedAddress" when: "no relocations";
+            bench set32: pe + relocationSizeAt to: 0;
+            bench set64: pe + preferredBaseAt to: imageBase;
+            bench expect: "placed" when: "no relocations, at its preferred address";
+
+            for value in [0, 0x7F, 0xFF] {
+                bench sweep: 0 count: 64 value: value asUInt8;
+                bench sweep: pe count: sections + 160 - pe value: value asUInt8;
+                bench sweep: relocations count: 64 value: value asUInt8;
+            }
+            Console printLine: "swept: \(bench refused) refused, \(bench placed) placed";
+            return bench failures;
+        }
+    }
+}

@@ -5,6 +5,7 @@
 program bootLoader, 0.1.0
 import pcBoot;
 import bootInfo;
+import peLoader;
 {
     # The loader's own heap, for its strings, at a fixed address.
     @[constant] loaderHeap: uint64 := 0x4000000;
@@ -47,40 +48,6 @@ import bootInfo;
 
     type KernelEntry := cFunction { uint64 -> uint64 };
     record EntrySlot { entry: KernelEntry?; }
-
-    # Little-endian fields of the kernel file, read a byte at a time (PE fields aren't all aligned).
-    class Bytes {
-        @[static] unsafe msg at: (address: uint64) width: (int64) -> uint64 {
-            value: uint64 := 0;
-            for i in 0 to: width - 1 {
-                p: pointer to: uint8 := (address + i asUInt64) asPointer;
-                value := value or (p contents asUInt64 shl (i asUInt64 * 8));
-            }
-            return value;
-        }
-
-        @[static] unsafe msg at: (address: uint64) put: (value: uint64) width: (int64) {
-            for i in 0 to: width - 1 {
-                p: pointer to: uint8 := (address + i asUInt64) asPointer;
-                p contents := ((value shr (i asUInt64 * 8)) and 0xFF) asUInt8;
-            }
-        }
-
-        @[static] unsafe msg copy: (count: uint64) from: (source: uint64) to: (target: uint64) {
-            for i in 0 to: count asInt64 - 1 {
-                s: pointer to: uint8 := (source + i asUInt64) asPointer;
-                t: pointer to: uint8 := (target + i asUInt64) asPointer;
-                t contents := s contents;
-            }
-        }
-
-        @[static] unsafe msg zero: (count: uint64) at: (target: uint64) {
-            for i in 0 to: count asInt64 - 1 {
-                t: pointer to: uint8 := (target + i asUInt64) asPointer;
-                t contents := 0;
-            }
-        }
-    }
 
     extends Platform {
         unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: loaderHeap; }
@@ -153,13 +120,13 @@ import bootInfo;
         if text = 0 {
             fail LoadError outOfMemory;
         }
-        index: uint64 := 0;
+        textPointer: pointer to: uint16 := text asPointer;
+        index := 0;
         for b in name bytes {
-            Bytes at: text + index * 2 put: b width: 2;
+            (textPointer advancedBy: index) contents := b asUInt16;
             index := index + 1;
         }
-        Bytes at: text + index * 2 put: 0 width: 2;
-        textPointer: pointer to: uint16 := text asPointer;
+        (textPointer advancedBy: index) contents := 0;
 
         handle: pointer to: FileProtocol := directory asPointer;
         file: uint64 := 0;
@@ -208,71 +175,6 @@ import bootInfo;
         return buffer;
     }
 
-    # Lays the PE image in `file` out in fresh pages and relocates it there: answers
-    # its base (0 on failure) and the entry point and size in `entry` and `size`.
-    unsafe msg load: (file: uint64) using: (pointer to: BootServices) entry: (pointer to: uint64) size: (pointer to: uint64) -> uint64 {
-        if (Bytes at: file width: 2) <> 0x5A4D {
-            return 0;
-        }
-        pe := file + (Bytes at: file + 0x3C width: 4);
-        if (Bytes at: pe width: 4) <> 0x4550 {
-            return 0;
-        }
-        sections := Bytes at: pe + 6 width: 2;
-        optionalSize := Bytes at: pe + 20 width: 2;
-        optional := pe + 24;
-        entryRva := Bytes at: optional + 16 width: 4;
-        preferred := Bytes at: optional + 24 width: 8;
-        imageSize := Bytes at: optional + 56 width: 4;
-        headerSize := Bytes at: optional + 60 width: 4;
-        relocRva := Bytes at: optional + 152 width: 4;
-        relocSize := Bytes at: optional + 156 width: 4;
-
-        base := Firmware pages: (imageSize + pageSize - 1) / pageSize at: 0 using: using;
-        if base = 0 {
-            return 0;
-        }
-        Bytes zero: imageSize at: base;
-        Bytes copy: headerSize from: file to: base;
-        table := optional + optionalSize;
-        for i in 0 to: sections asInt64 - 1 {
-            header := table + i asUInt64 * 40;
-            virtualAddress := Bytes at: header + 12 width: 4;
-            rawSize := Bytes at: header + 16 width: 4;
-            rawOffset := Bytes at: header + 20 width: 4;
-            Bytes copy: rawSize from: file + rawOffset to: base + virtualAddress;
-        }
-
-        # Base relocations: blocks of { page RVA, block size, 16-bit entries }.
-        # Relocation is arithmetic modulo 2^64: the image may land below its preferred base.
-        delta := @[overflow: wrap] (base - preferred);
-        offset: uint64 := 0;
-        while offset < relocSize {
-            chunk := base + relocRva + offset;
-            page := Bytes at: chunk width: 4;
-            blockSize := Bytes at: chunk + 4 width: 4;
-            if blockSize < 8 {
-                return 0;
-            }
-            count := (blockSize - 8) / 2;
-            for e in 0 to: count asInt64 - 1 {
-                item := Bytes at: chunk + 8 + e asUInt64 * 2 width: 2;
-                kind := item shr 12;
-                if kind = 10 {
-                    target := base + page + (item and 0xFFF);
-                    Bytes at: target put: @[overflow: wrap] ((Bytes at: target width: 8) + delta) width: 8;
-                }
-                if kind <> 0 and kind <> 10 {
-                    return 0;
-                }
-            }
-            offset := offset + blockSize;
-        }
-        entry contents := base + entryRva;
-        size contents := imageSize;
-        return base;
-    }
-
     @[extern: "C"] msg efi_main: (image: uintptr) table: (pointer to: SystemTable) -> uintptr {
         result: uintptr := 1;
         unsafe {
@@ -301,13 +203,22 @@ import bootInfo;
             };
             Serial send: "loader: read kernel.efi, " + fileSize printString + " bytes\n";
 
-            entry: uint64 := 0;
-            kernelSize: uint64 := 0;
-            base := self load: file using: boot entry: entry address size: kernelSize address;
-            if base = 0 {
-                return self abort: "kernel.efi isn't a PE image this loader can relocate" code: 4;
+            kernel := PeLoader inspect: file size: fileSize ifFailed { [e]
+                return self abort: "can't use kernel.efi: \(e)" code: 4;
+            };
+            # Without relocations it runs only at the address it was linked for.
+            wanted: uint64 := 0;
+            if kernel.relocations.size = 0 {
+                wanted := kernel.preferredBase;
             }
-            Serial send: "loader: kernel at " + base printString + ", " + kernelSize printString + " bytes\n";
+            base := Firmware pages: (kernel.size + pageSize - 1) / pageSize at: wanted using: boot;
+            if base = 0 {
+                return self abort: "no memory for kernel.efi" code: 6;
+            }
+            entry := PeLoader place: kernel at: base ifFailed { [e]
+                return self abort: "can't place kernel.efi: \(e)" code: 4;
+            };
+            Serial send: "loader: kernel at " + base printString + ", " + kernel.size printString + " bytes\n";
 
             if (Firmware pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
                 return self abort: "can't reserve the kernel's heap" code: 5;
@@ -356,7 +267,7 @@ import bootInfo;
 
             info: pointer to: BootInfo := infoPage asPointer;
             info contents := (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + pageSize
-                                     memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize
+                                     memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernel.size
                                      modules: modules moduleCount: moduleCount);
             Serial send: "loader: leaving boot services\n";
 

@@ -251,7 +251,7 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         std::string esp = workPath("boot" + std::to_string(optLevel));
         ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
         std::string output;
-        ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "pluginApi"}, {"tally", "doubler"}, optLevel, output), 0) << output;
+        ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "peLoader", "pluginApi"}, {"tally", "doubler"}, optLevel, output), 0) << output;
         for (const char* dll : {"tally.dll", "doubler.dll"}) {
             ASSERT_FALSE(llvm::sys::fs::copy_file(workPath("modules") + "/" + dll, esp + "/" + dll)) << dll;
         }
@@ -270,6 +270,70 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         EXPECT_NE(text.find("kernel: tick 5\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: boot ok\n"), std::string::npos) << text;
     }
+}
+
+// The loader's PE module (tests/programs/boot/peLoader.bob) over damaged copies of a real
+// image, as an ordinary program: each is refused for the right reason, and none makes it
+// read or write outside the file and the image.
+TEST_F(Freestanding, PeLoaderRefusesDamagedImages)
+{
+    for (int optLevel : {0, 2}) {
+        std::string output;
+        std::string image = workPath("damaged.efi");
+        ASSERT_EQ(build(image, optLevel, output), 0) << output;
+        ASSERT_EQ(buildModules({"peLoader"}, {}, optLevel, output), 0) << output;
+        std::string program = workPath("peLoaderCheck.exe");
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/peLoaderCheck.bob";
+        options.outputPath = program;
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+
+        std::string printed = workPath("peLoaderCheck.txt");
+        llvm::StringRef printedRef(printed);
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, printedRef, printedRef};
+        llvm::StringRef args[] = {program, image};
+        std::string error;
+        int exitCode = llvm::sys::ExecuteAndWait(program, args, std::nullopt, redirects, 60, 0, &error);
+        EXPECT_EQ(exitCode, 0) << "-O" << optLevel << " " << error << "\n" << readFile(printed);
+    }
+}
+
+// The boot loader says why it can't use a damaged kernel, and stops.
+TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
+{
+    std::optional<std::string> qemu = findQemu();
+    if (!qemu) {
+        GTEST_SKIP() << "qemu-system-x86_64 not found";
+    }
+    llvm::SmallString<260> firmware(llvm::sys::path::parent_path(*qemu));
+    llvm::sys::path::append(firmware, "share", "edk2-x86_64-code.fd");
+    if (!llvm::sys::fs::exists(firmware)) {
+        GTEST_SKIP() << "no UEFI firmware at " << std::string(firmware);
+    }
+    std::string esp = workPath("damaged");
+    ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
+    std::string output;
+    ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "peLoader"}, {}, 2, output), 0) << output;
+    ASSERT_EQ(buildBoot("bootLoader", false, esp + "/EFI/BOOT/BOOTX64.EFI", 2, output), 0) << output;
+    // The loader itself is an image like any other: half of it stands in for the kernel.
+    std::string kernel = readFile(esp + "/EFI/BOOT/BOOTX64.EFI");
+    std::error_code ec;
+    {
+        llvm::raw_fd_ostream file(esp + "/kernel.efi", ec);
+        ASSERT_FALSE(ec);
+        file << kernel.substr(0, kernel.size() / 2);
+    }
+    std::string serial = workPath("damagedSerial.txt");
+    std::string error;
+    int exitCode = boot(*qemu, std::string(firmware), esp, serial, error);
+    std::string text = readFile(serial);
+    EXPECT_EQ(exitCode, (4 << 1) | 1) << error << "\n" << text;
+    EXPECT_NE(text.find("loader: can't use kernel.efi: badSection\n"), std::string::npos) << text;
 }
 
 // Interrupt handlers that own their data (design §6.8 decision 8), in ring 0 under
