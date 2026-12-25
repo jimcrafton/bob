@@ -1,5 +1,8 @@
+#include "bob/tooling/version.h"
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+
+#include <llvm/Support/raw_ostream.h>
 
 #include <gtest/gtest.h>
 
@@ -17,6 +20,21 @@ std::optional<std::string> parse(std::vector<std::string> args, DriverOptions& o
     return parseDriverArguments(args, options);
 }
 
+}
+
+// Tools compare the second line with the front end they were built with.
+TEST(DriverOptions, VersionNamesTheFrontEnd)
+{
+    DriverOptions options;
+    ASSERT_FALSE(parse({"--version"}, options));
+    std::string output;
+    std::string errors;
+    llvm::raw_string_ostream out(output);
+    llvm::raw_string_ostream err(errors);
+    bob::driver::Driver driver(out, err);
+    EXPECT_EQ(driver.run(options), 0);
+    EXPECT_EQ(output, std::string("bobc ") + bob::tooling::bobVersion() + "\nfront end " + bob::tooling::frontEndId() + "\n");
+    EXPECT_EQ(errors, "");
 }
 
 TEST(DriverOptions, ParsesInputAndOutput)

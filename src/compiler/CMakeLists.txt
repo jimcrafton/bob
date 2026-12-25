@@ -39,10 +39,7 @@ target_include_directories(bobCompiler PRIVATE "${PROJECT_SOURCE_DIR}/src/toolin
 target_include_directories(bobCompiler SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
 
 separate_arguments(bobLlvmDefinitions NATIVE_COMMAND "${LLVM_DEFINITIONS}")
-target_compile_definitions(bobCompiler
-    PUBLIC ${bobLlvmDefinitions}
-    PRIVATE BOB_VERSION_STRING="${PROJECT_VERSION}"
-)
+target_compile_definitions(bobCompiler PUBLIC ${bobLlvmDefinitions})
 if(BOB_LLD_LINK)
     target_compile_definitions(bobCompiler PRIVATE BOB_DEFAULT_LINKER="${BOB_LLD_LINK}")
 endif()

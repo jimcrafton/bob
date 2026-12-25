@@ -3,6 +3,7 @@
 #include "abi.h"
 #include "analyzer.h"
 #include "ast/astDump.h"
+#include "bob/tooling/version.h"
 #include "codegen/codeGenerator.h"
 #include "compiletime/evaluator.h"
 #include "explainDispatch.h"
@@ -201,7 +202,7 @@ int Driver::run(const DriverOptions& options)
         return 0;
     }
     if (options.showVersion) {
-        out_ << "bobc " << BOB_VERSION_STRING << "\n";
+        out_ << "bobc " << tooling::bobVersion() << "\nfront end " << tooling::frontEndId() << "\n";
         return 0;
     }
     if (!llvm::sys::fs::exists(options.inputPath)) {

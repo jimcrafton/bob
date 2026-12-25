@@ -372,7 +372,7 @@ const char* driverUsage()
            "  --linker=<path>         lld-link to use (default: found at build time, then PATH)\n"
            "  --runtime-dir=<dir>     directory holding bobrt.lib and kernel32.lib (default: bobc's directory)\n"
            "  --sdk-lib-path=<dir>    fallback directory holding the Windows SDK kernel32.lib\n"
-           "  --version               print version\n"
+           "  --version               print version and front end id\n"
            "  -h, --help              print this help\n";
 }
 

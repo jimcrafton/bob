@@ -1,5 +1,7 @@
 #include "server.h"
 
+#include "bob/tooling/version.h"
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
@@ -328,7 +330,7 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         }
         json::Value result = json::Value::object();
         result.set("name", "bobc");
-        result.set("version", "0.1.0");
+        result.set("version", bobVersion());
         json::Value& methods = result.set("methods", json::Value::array());
         for (const char* name : kMethods) {
             methods.push(name);

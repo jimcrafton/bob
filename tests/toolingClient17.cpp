@@ -1,11 +1,14 @@
 #include "bob/tooling/internalError.h"
 #include "bob/tooling/types.h"
+#include "bob/tooling/version.h"
 #include "bob/tooling/workspace.h"
 
 #if _MSVC_LANG != 201703L
 #error "this file stands for a C++17 client"
 #endif
 // Not query.h: the Windows SDK has one too.
+static_assert(bob::tooling::kApiVersion == 1, "raised only when the public headers change incompatibly");
+
 #if __has_include("workspaceImpl.h") || __has_include("analyzer.h") || __has_include("ast/ast.h")
 #error "bob::tooling lets a client see bob's private headers"
 #endif

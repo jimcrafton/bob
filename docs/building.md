@@ -62,6 +62,10 @@ There the tests are off unless the project sets `BOB_BUILD_TESTS`. The project p
 the files go. It gets one include folder, `src/tooling/include` (C++17), and none of bob's compiler options. Nothing is
 written to bob's folder.
 
+`bob/tooling/version.h` tells whether a tool and a `bobc` were built from the same front end: `frontEndId()` is a hash of
+the sources of the three libraries (and `src/shared/abi.h`), and `bobc --version` prints it as `front end <id>`. The build
+makes it (`cmake/frontEndId.cmake`), again whenever one of those files changes. Line endings don't count; comments do.
+
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
 |---|---|
@@ -104,6 +108,7 @@ bobc --lint=fix prog.bob           # rewrite prog.bob with the style fixes
 bobc --dump-tokens prog.bob        # token stream
 bobc --dump-ast prog.bob           # syntax tree, text
 bobc --dump-ast=json prog.bob      # syntax tree, JSON (see docs/tooling.md)
+bobc --version                     # bobc's version, then the id of its front end
 ```
 A `module` or `lib` unit builds into a static library plus its interface. Build the modules first, then the program that imports them:
 ```

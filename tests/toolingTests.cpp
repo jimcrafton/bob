@@ -1,4 +1,5 @@
 #include "bob/tooling/internalError.h"
+#include "bob/tooling/version.h"
 #include "bob/tooling/workspace.h"
 #include "query.h"
 #include "toolingFixtures.h"
@@ -60,6 +61,14 @@ TEST(Tooling, Cpp17ClientSeesOnlyThePublicHeaders)
 {
     EXPECT_EQ(toolingClient17("C:/bobToolingNowhere/p.bob", kProgram), "class Item\n");
     EXPECT_EQ(toolingClient17("C:/bobToolingNowhere/p.bob", kWrongType).rfind("error sema.", 0), 0u);
+}
+
+TEST(Tooling, SaysWhichFrontEndItIs)
+{
+    const std::string id = bob::tooling::frontEndId();
+    EXPECT_EQ(id.size(), 16u);
+    EXPECT_EQ(id.find_first_not_of("0123456789abcdef"), std::string::npos) << id;
+    EXPECT_NE(std::string(bob::tooling::bobVersion()), "");
 }
 
 TEST(Tooling, WorkspaceMovesAndDoesNotCopy)
