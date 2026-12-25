@@ -1,0 +1,28 @@
+# expect-exit: 0
+program cFunctionFromValue, 1.0.0
+{
+    # A C function from its address, as a loader gets one.
+    type Op := cFunction { int32 -> int32 };
+    record Table { op: Op?; }
+
+    unsafe msg addressOf: (op: Op) -> uint64 {
+        word := op;
+        return (word address asPointer: uint64) contents;
+    }
+
+    msg main: (args: array) -> int32 {
+        double: Op := { [n] return n * 2; };
+        unsafe {
+            entry := cFunctionFromValue addressOf: double;
+            check that: entry <> 0;
+            again := Op fromValue: entry;
+            check that: again <> nil;
+            check that: (again run: 21) = 42;
+            table := Table op: (Op fromValue: entry);
+            check that: (table.op run: 4) = 8;
+            again ifNotNil: { [op] check that: op = double; };
+            check that: (Op fromValue: 0) = nil;
+        }
+        return 0;
+    }
+}

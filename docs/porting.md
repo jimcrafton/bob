@@ -84,7 +84,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 
 ### 3.2 Freestanding / UEFI (built)
 `platform/freestanding/freestandingPlatform.cpp`:
-- The pages come from the program's `allocatePages:`/`freePages:count:` hooks, under `pageHeap.cpp`. The platform zeroes them, since hooks needn't, and resizes a run by allocating, copying and freeing. There's no decommit hook, so the program keeps its pages, though empty chunks are still reused across size classes.
+- The pages come from the program's `allocatePages:`/`freePages:count:` hooks, under `pageHeap.cpp`. The platform zeroes them, since hooks needn't, and resizes a run by allocating, copying and freeing. There's no decommit hook, so the program keeps its pages, though empty chunks are still reused across size classes. A simple page source with a free list is `PageHeap` in `tests/programs/boot/pcBoot.bob`. Leave it room: small blocks come from regions of 1 MB, then 2 MB and up to 16 MB (or just what's needed, when that much isn't there), which the runtime keeps.
 - `bobRuntimeWrite` goes to its `write:stream:` hook.
 - `platformTrapExit` calls `halt:`, then `cli; hlt` forever.
 

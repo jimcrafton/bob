@@ -795,9 +795,9 @@ const Type* Analyzer::checkMetaKeyword(const KeywordSend* send, const Type* meta
             addSend(send, SendKind::subrangeFromValue, selector, decay(value), result);
             return result;
         }
-        if (isOpaque(instance)) {
-            // A handle made from a number (`HWND fromValue: 0xFFFF`): nil for 0.
-            requireUnsafe(send, "making '" + instance->name + "' from a number", "can forge a handle");
+        if (bool code = instance != nullptr && instance->kind == TypeKind::cFunction; code || isOpaque(instance)) {
+            // A handle or a C function from a number (`HWND fromValue: 0xFFFF`): nil for 0.
+            requireUnsafe(send, "making '" + typeName(instance) + "' from a number", code ? "can call any address" : "can forge a handle");
             checkArgument(argument, types_.integer(64, false));
             const Type* result = types_.optionalOf(instance);
             addSend(send, SendKind::opaqueFromValue, selector, types_.integer(64, false), result);

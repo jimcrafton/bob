@@ -146,18 +146,36 @@ lib pcBoot, 0.1.0
             }
         }
 
-        # Pages for the `allocatePages:` hook, from a run at a fixed address.
-        # Its first page holds this record.
-        record PageHeapState { next: uint64; limit: uint64; }
+        # Pages for the Platform hooks, from a run at a fixed address. Its first page holds
+        # this record; pages from `next` to `limit` were never handed out.
+        record PageHeapState { next: uint64; limit: uint64; firstFree: uint64; }
+
+        # At the start of each free run, in address order; no two runs touch.
+        record FreeRun { next: uint64; pages: uint64; }
 
         class PageHeap {
             @[static, noalloc] unsafe msg start: (base: uint64) pages: (uint64) {
                 state: pointer to: PageHeapState := base asPointer;
-                state contents := (PageHeapState next: base + pageSize limit: base + pages * pageSize);
+                state contents := (PageHeapState next: base + pageSize limit: base + pages * pageSize firstFree: 0);
             }
 
+            # First fit among the free runs, else fresh pages. Nil when neither is enough.
             @[static, noalloc] unsafe msg take: (count: uint64) from: (base: uint64) -> [pointer to: uint8]? {
                 state: pointer to: PageHeapState := base asPointer;
+                link: pointer to: uint64 := state.firstFree address;
+                while link contents <> 0 {
+                    at := link contents;
+                    run: pointer to: FreeRun := at asPointer;
+                    if run.pages >= count {
+                        # The run's end goes, so what's left keeps its place in the list.
+                        run.pages := run.pages - count;
+                        if run.pages = 0 {
+                            link contents := run.next;
+                        }
+                        return (at + run.pages * pageSize) asPointer;
+                    }
+                    link := run.next address;
+                }
                 start := state.next;
                 if count > (state.limit - start) / pageSize {
                     return nil;
@@ -165,19 +183,55 @@ lib pcBoot, 0.1.0
                 state.next := start + count * pageSize;
                 return start asPointer;
             }
+
+            # Gives back `count` pages, joined with the free runs on either side.
+            @[static, noalloc] unsafe msg give: (pages: pointer to: uint8) count: (uint64) to: (base: uint64) {
+                state: pointer to: PageHeapState := base asPointer;
+                at := pages asUIntPtr;
+                before: uint64 := 0;
+                after := state.firstFree;
+                while after <> 0 and after < at {
+                    before := after;
+                    r: pointer to: FreeRun := after asPointer;
+                    after := r.next;
+                }
+                run: pointer to: FreeRun := at asPointer;
+                run contents := (FreeRun next: after pages: count);
+                if after <> 0 and at + count * pageSize = after {
+                    following: pointer to: FreeRun := after asPointer;
+                    run contents := (FreeRun next: following.next pages: count + following.pages);
+                }
+                if before = 0 {
+                    state.firstFree := at;
+                    return;
+                }
+                previous: pointer to: FreeRun := before asPointer;
+                if before + previous.pages * pageSize = at {
+                    previous contents := (FreeRun next: run.next pages: previous.pages + run.pages);
+                } else {
+                    previous.next := at;
+                }
+            }
         }
 
         # The firmware's allocator, until ExitBootServices.
         class Firmware {
+            # An EFI_STATUS's error number, as the UEFI specification lists them: 14 is EFI_NOT_FOUND.
+            @[static] msg code: (status: uint64) -> uint64 { return status and 0xFFFF; }
+
             # `count` pages at `at`, or anywhere when it's 0: their address, 0 on failure.
             @[static] unsafe msg pages: (count: uint64) at: (uint64) using: (pointer to: BootServices) -> uint64 {
                 found: uint64 := at;
-                status: uint64 := 1;
-                using.allocatePages ifNotNil: { [allocate]
-                    status := allocate run: [(if at = 0 { anyPages } else { atAddress }), loaderData, count, found address];
-                };
+                status := using.allocatePages run: [(if at = 0 { anyPages } else { atAddress }), loaderData, count, found address];
                 return if status = 0 { found } else { 0 };
             }
+
+            @[static] unsafe msg free: (pages: uint64) count: (uint64) using: (pointer to: BootServices) {
+                using.freePages run: [pages, count];
+            }
+
+            # How many pages hold `bytes`.
+            @[static] msg pagesFor: (bytes: uint64) -> uint64 { return (bytes + pageSize - 1) / pageSize; }
 
             # Reserves `pages` at `base` and starts a PageHeap there.
             @[static] unsafe msg startHeap: (base: uint64) pages: (uint64) using: (pointer to: BootServices) -> bool {

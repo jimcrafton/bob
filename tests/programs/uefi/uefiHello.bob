@@ -10,6 +10,7 @@ import pcBoot;
 
     extends Platform {
         unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: heapBase; }
+        unsafe msg freePages: (pages: pointer to: uint8) count: (uint64) { PageHeap give: pages count: count to: heapBase; }
         unsafe msg write: (bytes: slice of: uint8) stream: (int32) { Serial write: bytes; }
         unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }

@@ -508,7 +508,7 @@ enum class SendKind : uint8_t {
     distinctValue,     // `p value` on a distinct type: same bits, base type
     distinctFromValue, // `PhysAddr fromValue: n`
     opaqueValue,       // `h value` on an opaque handle: its bits as a uint64
-    opaqueFromValue,   // `HWND fromValue: n` -> HWND? (nil for 0), unsafe
+    opaqueFromValue,   // `HWND fromValue: n` -> HWND? (nil for 0), or a cFunction from its address; unsafe
     subrangeFromValue, // `Percent fromValue: n` -> Percent?
     optionalCompare,   // `x = nil`, `x <> nil` on an optional of a plain value
     bitSetLiteral,     // `[Perm read, Perm write]` as a `set of: Perm`

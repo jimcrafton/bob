@@ -20,6 +20,12 @@
 
 namespace {
 
+std::string readFile(const std::string& path)
+{
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
+    return buffer ? std::string((*buffer)->getBuffer()) : std::string();
+}
+
 class Freestanding : public ::testing::Test {
 protected:
     void SetUp() override
@@ -106,14 +112,38 @@ protected:
         return 0;
     }
 
+    // Builds tests/programs/boot/<program>.bob as a Windows program over `module` and runs it:
+    // its exit code, and what it printed (or why it didn't build) in `output`.
+    int runHosted(const std::string& program, const std::string& module, const std::vector<std::string>& arguments, int optLevel, std::string& output)
+    {
+        if (int result = buildModules({module}, {}, optLevel, output); result != 0) {
+            return result;
+        }
+        std::string exe = workPath(program + ".exe");
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + program + ".bob";
+        options.outputPath = exe;
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        if (int result = driver.run(options); result != 0) {
+            return result;
+        }
+        std::string printed = workPath(program + ".txt");
+        llvm::StringRef printedRef(printed);
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, printedRef, printedRef};
+        std::vector<llvm::StringRef> args = {exe};
+        args.insert(args.end(), arguments.begin(), arguments.end());
+        std::string error;
+        int exitCode = llvm::sys::ExecuteAndWait(exe, args, std::nullopt, redirects, 60, 0, &error);
+        output += error + readFile(printed);
+        return exitCode;
+    }
+
     llvm::SmallString<260> workDir_;
 };
-
-std::string readFile(const std::string& path)
-{
-    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
-    return buffer ? std::string((*buffer)->getBuffer()) : std::string();
-}
 
 uint32_t readU32(const std::string& bytes, size_t offset)
 {
@@ -267,6 +297,7 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         EXPECT_NE(text.find("kernel: started at "), std::string::npos) << text;
         EXPECT_NE(text.find("plugin: doubling 21\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: plugins said doubler, made in a DLL 42 242;\n"), std::string::npos) << text;
+        EXPECT_NE(text.find("kernel: made and dropped 16 MB of strings\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: tick 5\n"), std::string::npos) << text;
         EXPECT_NE(text.find("kernel: boot ok\n"), std::string::npos) << text;
     }
@@ -281,29 +312,19 @@ TEST_F(Freestanding, PeLoaderRefusesDamagedImages)
         std::string output;
         std::string image = workPath("damaged.efi");
         ASSERT_EQ(build(image, optLevel, output), 0) << output;
-        ASSERT_EQ(buildModules({"peLoader"}, {}, optLevel, output), 0) << output;
-        std::string program = workPath("peLoaderCheck.exe");
-        bob::driver::DriverOptions options;
-        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/peLoaderCheck.bob";
-        options.outputPath = program;
-        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
-        options.optLevel = optLevel;
-        options.modulePaths.push_back(workPath("modules"));
-        llvm::raw_string_ostream out(output);
-        bob::driver::Driver driver(out, out);
-        ASSERT_EQ(driver.run(options), 0) << output;
-
-        std::string printed = workPath("peLoaderCheck.txt");
-        llvm::StringRef printedRef(printed);
-        std::optional<llvm::StringRef> redirects[] = {std::nullopt, printedRef, printedRef};
-        llvm::StringRef args[] = {program, image};
-        std::string error;
-        int exitCode = llvm::sys::ExecuteAndWait(program, args, std::nullopt, redirects, 60, 0, &error);
-        EXPECT_EQ(exitCode, 0) << "-O" << optLevel << " " << error << "\n" << readFile(printed);
+        EXPECT_EQ(runHosted("peLoaderCheck", "peLoader", {image}, optLevel, output), 0) << "-O" << optLevel << " " << output;
     }
 }
 
-// The boot loader says why it can't use a damaged kernel, and stops.
+TEST_F(Freestanding, PageHeapReusesAndJoinsPages)
+{
+    for (int optLevel : {0, 2}) {
+        std::string output;
+        EXPECT_EQ(runHosted("pageHeapCheck", "pcBoot", {}, optLevel, output), 0) << "-O" << optLevel << " " << output;
+    }
+}
+
+// The boot loader says why it can't load a damaged or missing kernel, and stops.
 TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
 {
     std::optional<std::string> qemu = findQemu();
@@ -328,12 +349,17 @@ TEST_F(Freestanding, BootLoaderRefusesADamagedKernel)
         ASSERT_FALSE(ec);
         file << kernel.substr(0, kernel.size() / 2);
     }
-    std::string serial = workPath("damagedSerial.txt");
-    std::string error;
-    int exitCode = boot(*qemu, std::string(firmware), esp, serial, error);
-    std::string text = readFile(serial);
-    EXPECT_EQ(exitCode, (4 << 1) | 1) << error << "\n" << text;
-    EXPECT_NE(text.find("loader: can't use kernel.efi: badSection\n"), std::string::npos) << text;
+    auto bootDamaged = [&](const std::string& name, const std::string& reason) {
+        std::string serial = workPath(name + "Serial.txt");
+        std::string error;
+        int exitCode = boot(*qemu, std::string(firmware), esp, serial, error);
+        std::string text = readFile(serial);
+        EXPECT_EQ(exitCode, (3 << 1) | 1) << error << "\n" << text;
+        EXPECT_NE(text.find("loader: can't load kernel.efi: " + reason + "\n"), std::string::npos) << text;
+    };
+    bootDamaged("damaged", "LoadError badImage: BadImage badSection");
+    ASSERT_FALSE(llvm::sys::fs::remove(esp + "/kernel.efi"));
+    bootDamaged("missing", "LoadError notFound: 14");
 }
 
 // Interrupt handlers that own their data (design §6.8 decision 8), in ring 0 under

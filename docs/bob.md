@@ -1780,7 +1780,7 @@ A violation is a trap (exit code 101 when hosted), never a silent corruption. Tr
 - make a slice from a pointer (`slice:`); using a slice is safe;
 - read a field of a `@[union]` record (writing one is safe);
 - call a C function or a `cFunction` pointer, and call the generated COM wrappers;
-- forge a handle from a number (`HWND fromValue: n`), or turn C text back into a `string` (`string fromCString:`, `fromUtf16:`);
+- forge a handle from a number (`HWND fromValue: n`), make a `cFunction` from an address (`Op fromValue: n`), or turn C text back into a `string` (`string fromCString:`, `fromUtf16:`);
 - use I/O ports and the privileged `Cpu` instructions (`cli`, `hlt`, control registers, MSRs …). User-mode ones such as `cpuid:` and `timestamp` need no `unsafe`.
 
 Unsafe code is also outside the check that only shareable values cross between tasks. Holding, passing and comparing pointers is safe; only making and dereferencing them isn't. Each use is `sema.unsafeRequired` until it's in an unsafe region, so a code reviewer can find every one with a search.

@@ -129,12 +129,27 @@ import bootInfo;
 
     extends Platform {
         unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: kernelHeap; }
+        unsafe msg freePages: (pages: pointer to: uint8) count: (uint64) { PageHeap give: pages count: count to: kernelHeap; }
         unsafe msg write: (bytes: slice of: uint8) stream: (int32) { Serial write: bytes; }
         unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }
 
     msg check: (ok: bool) id: (uint32) -> uint32 {
         return if ok { 0 } else { id };
+    }
+
+    # Large blocks take pages of their own and give them back. These come to several times
+    # the whole heap, so it only works when freed pages are used again.
+    msg reusePages {
+        made: int64 := 0;
+        while made < 4 * (kernelHeapPages * pageSize) asInt64 {
+            text := "0123456789abcdef";
+            while text bytes count < 262144 {
+                text := text + text;
+            }
+            made := made + text bytes count;
+        }
+        Serial send: "kernel: made and dropped " + (made / 1048576) printString + " MB of strings\n";
     }
 
     # Maps the bob DLLs the loader read, in order (tally.dll, then doubler.dll, which
@@ -190,6 +205,7 @@ import bootInfo;
         Serial send: "kernel: " + (usable * pageSize / 1048576) printString + " MB of usable memory in " + count printString + " regions\n";
         failures := failures + (self check: usable > 1024 id: 2);
         failures := failures + (self loadModules: info);
+        self reusePages;
 
         # Our own IDT, in the scratch page the loader set aside.
         Cpu disableInterrupts;

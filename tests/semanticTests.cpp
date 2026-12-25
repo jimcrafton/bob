@@ -207,6 +207,20 @@ TEST(Semantic, UntypedConstantsAdaptAndCheckTheirValue)
     EXPECT_EQ(a->diagnostics.errorCount(), 3u) << a->text();
 }
 
+TEST(Semantic, CFunctionFromItsAddress)
+{
+    auto a = analyzeMain("bad := Op fromValue: 4096;\n"
+                         "f := unsafe (Op fromValue: 4096);\n"
+                         "g: Op := f;\n"
+                         "return 0;",
+                         "", "type Op := cFunction { int32 -> int32 };");
+    std::string text = a->text();
+    EXPECT_TRUE(a->hasCode("sema.unsafeRequired")) << text;
+    EXPECT_NE(text.find("from a number can call any address"), std::string::npos) << text;
+    EXPECT_TRUE(a->hasCode("sema.typeMismatch")) << text;
+    EXPECT_EQ(a->diagnostics.errorCount(), 2u) << text;
+}
+
 TEST(Semantic, OpaqueHandlesAreTheirOwnNeverNullTypes)
 {
     auto a = analyzeMain("w := unsafe (Window fromValue: 1);\n"

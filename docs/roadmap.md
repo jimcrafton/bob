@@ -21,7 +21,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 19 ✅ | Syntax revisions (complete 2026-12-21) | SR §1, §2, §3 | D4–D8, D16–D19 | — |
 | 20 ✅ | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 ✅ | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
-| 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
+| 22 ✅ | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
 | 23 | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
 | 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
 | 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
@@ -127,8 +127,8 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 |---|---|
 | P22-01 ✅ | **Done 2026-12-25.** Shared modules: `bootInfo` (BootInfo, Module, magic, heap address) and `pcBoot` (Serial, debug exit, UEFI tables, page size); named constants used everywhere |
 | P22-02 ✅ | **Done 2026-12-25.** PE loader over `@[packed]` records with `meta size`; bounds checks against the file size; PE32+ and machine checks; refuse an unrelocatable image |
-| P22-03 | `LoadError` as a payload enum error with `defer`; a `freePages:count:` hook with a free list; named GUIDs (compile-time parse); `KernelEntry fromValue:` |
-| P22-04 | QEMU tests still pass; docs (`boot.md`, `porting.md`) |
+| P22-03 ✅ | **Done 2026-12-25.** `LoadError` as a payload enum error with `defer`; a `freePages:count:` hook with a free list; named GUIDs (compile-time parse); `KernelEntry fromValue:` |
+| P22-04 ✅ | **Done 2026-12-25.** QEMU tests still pass; docs (`boot.md`, `porting.md`) |
 
 ### Phase 23 — mutating messages
 | ID | Task |

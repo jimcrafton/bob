@@ -962,6 +962,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - A block literal where a `cFunction` (or optional one) is expected is checked as a block of that shape and must capture nothing (`sema.cFunctionCaptures`): no locals, parameters or `self` from around it. Its value is the address of a C-ABI thunk around the block's function.
 - `f run`, `f run: a` or `f run: [a, b]` calls it (as for blocks, D18; `value…` is `sema.blockValue`), inside an unsafe region (`sema.unsafeRequired`); the arity must match (`sema.blockArity`).
 - An optional one (`cFunction { … }?`, a COM function table's slot) is called the same way, without unwrapping it first: a nil one traps (`invalid pointer`) instead of jumping to 0 (P12-19).
+- `Op fromValue: n`, on a named one, makes one from the address `n` (an `uint64`) and answers `Op?`, nil for 0. It needs an unsafe region (`sema.unsafeRequired`): nothing checks that there's a function of that shape there. It's how a boot loader calls the kernel it loaded.
 - A `string` or `string?` argument for a text-pointer parameter (`[pointer to: uint16]?` as UTF-16, `[pointer to: uint8]?` as UTF-8, optional or not) converts for the call, as an import's string parameter does: a NUL-terminated copy freed after the call, nil for a nil `string?`. A `string?` for a non-optional pointer is `sema.typeMismatch`. A `volatile` pointer never takes one.
 
 **Opaque handles (design §6.9 step 1)**
@@ -1087,7 +1088,7 @@ extends Platform {
 **Runtime and code generation**
 - The program links `bobrtFreestanding.lib` (no `kernel32`), with `/subsystem:efi_application` (uefi) or `/subsystem:native` and `/entry:<symbol>`.
 - The compiler always emits the C functions `bobPlatformAllocatePages(count)`, `bobPlatformFreePages(pages, count)`, `bobPlatformWrite(stream, bytes, count)` and `bobPlatformHalt(reason)`. Each one calls the hook, or does the default.
-- The runtime's allocator asks for 16 pages at a time (4096 bytes each) for blocks up to 4 KB, in size classes of 32 to 4096 bytes. Bigger blocks get their own run of pages, given back through `freePages:count:`. Pages needn't be zeroed: the runtime zeroes them. A growing large block is moved to a new run (allocate, copy, free). It assumes one processor and no reentrancy. Hosted programs use the same allocator over the process heap (`docs/porting.md`).
+- The runtime's allocator asks for pages in regions of 1 MB and up, and cuts blocks up to 256 KB from them; it keeps the regions. Bigger blocks get their own run of pages, given back through `freePages:count:`. Pages needn't be zeroed: the runtime zeroes them. A growing large block is moved to a new run (allocate, copy, free). It assumes one processor and no reentrancy. Hosted programs use the same allocator over the process heap (`docs/porting.md`).
 - A trap writes `bob: runtime trap: <reason>` through `write:` (stream 2), then calls `halt:` with the reason number (`abi::TrapReason`, e.g. 8 for index out of range).
 
 ## Console, File and Clock (design §10.3)

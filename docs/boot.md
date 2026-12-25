@@ -7,7 +7,7 @@
 |---|---|
 | `bootLoader.bob`, `kernel.bob` | the two programs |
 | `bootInfo.bob` | the contract between them: `BootInfo`, `Module`, the magic number, the kernel heap's address and size |
-| `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` hook) |
+| `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` and `freePages:count:` hooks). `pageHeapCheck.bob` tests the page heap as an ordinary Windows program |
 | `peLoader.bob` | the PE loader. `peLoaderCheck.bob` tests it as an ordinary Windows program, over damaged images |
 | `pluginApi.bob`, `tally.bob`, `doubler.bob` | the plugin protocol and the two bob DLLs the kernel loads |
 
@@ -25,7 +25,8 @@ firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI
                       7. call the kernel's entry with the BootInfo's address
                  ──► kernel.bob (--profile=freestanding --entry=kernelStart)
                       1. start its heap, check BootInfo, count usable memory
-                      2. Library loadImage: each DLL, run the plugin it finds
+                      2. Library loadImage: each DLL, run the plugin it finds; make and drop
+                         more strings than the heap could hold at once
                       3. build its own IDT (timer vector 32, faults 8, 13, 14), lidt
                       4. mask the legacy PIC, start the local APIC timer, sti
                       5. hlt; Interrupts runDeferred; … until 5 ticks
@@ -34,7 +35,6 @@ firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI
 Expected serial output (debug build sizes):
 ```
 loader: bob bootloader
-loader: read kernel.efi, 107008 bytes
 loader: kernel at 232747008, 139264 bytes
 loader: read tally.dll, 4608 bytes
 loader: read doubler.dll, 5632 bytes
@@ -44,6 +44,7 @@ kernel: 201 MB of usable memory in 105 regions
 plugin: doubling 21
 plugin: doubling 100
 kernel: plugins said doubler, made in a DLL 42 242;
+kernel: made and dropped 16 MB of strings
 kernel: timer on, interrupts enabled
 kernel: tick 1
 …
@@ -79,9 +80,11 @@ $LASTEXITCODE
 `esp` and `modules` are scratch; delete them afterwards.
 
 ## The loader (bootLoader.bob)
-- **UEFI tables as records.** `SystemTable` and `BootServices` (up to `ExitBootServices`) in `pcBoot`, and the loader's own `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
+- **UEFI tables as records.** `SystemTable` and `BootServices` (up to `ExitBootServices`) in `pcBoot`, and the loader's own `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields, called without unwrapping: a nil one traps. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
 - **Protocols** come from `HandleProtocol` with the GUID as a two-word record. `Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b"` makes one from the usual text while compiling, and a malformed GUID is a compile error.
 - **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
+- **Failures** are a `LoadError` that says why: `notFound: 14` carries the firmware's error number (14 is `EFI_NOT_FOUND`), `shortRead:` the bytes that came, and `badImage:` the PE loader's reason. The loader prints it and exits QEMU with 3 for the kernel or 9 for a DLL.
+- **Cleanup** is `defer`, next to what it undoes: the volume and the file are closed and the file's pages freed on every path, and `defer ifFailed` gives back the pages of a read or an image that didn't work out.
 - **PE loading** is `peLoader`, in two steps, so the loader can allocate in between:
   - `PeLoader inspect: file size: n` checks the file and writes nothing. It answers a `PeImage` (size, entry, sections, relocations) or fails with a `BadImage`: `truncated`, `notPe`, `notX64`, `badHeaders`, `badSection`, `badRelocation` or `fixedAddress`.
   - `PeLoader place: image at: base` zeroes the image (for `.bss`), copies the headers and each section's stored bytes, and adds `base - ImageBase` to every `IMAGE_REL_BASED_DIR64` entry. It answers the entry's address.
@@ -91,7 +94,7 @@ $LASTEXITCODE
   - The relocation arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
 - **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The loader asks `GetMemoryMap` for the map's size and allocates room for it, plus 8 descriptors, before the final call.
 - **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries again, three times in all.
-- **The jump:** the entry address is written into a record with an optional `cFunction { uint64 -> uint64 }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.
+- **The jump:** `KernelEntry fromValue: address` makes a `cFunction { uint64 -> uint64 }` of the entry's address (unsafe), and `run:` calls it. The kernel never returns. If it does, the loader exits QEMU with 8.
 
 ## The handoff (BootInfo)
 Both programs import `bootInfo`, which declares the record:
@@ -99,7 +102,7 @@ Both programs import `bootInfo`, which declares the record:
 | Field | Meaning |
 |---|---|
 | `magic` | `0xB0B0B007` |
-| `heapBase`, `heapPages` | the kernel's heap (0x8000000, 1024 pages); its first page holds the next free address |
+| `heapBase`, `heapPages` | the kernel's heap (0x8000000, 1024 pages); its first page holds the page heap's state |
 | `scratch` | one zeroed page, used for the IDT |
 | `memoryMap`, `mapSize`, `descriptorSize` | the final UEFI memory map (descriptors are `descriptorSize` apart, which may exceed the record) |
 | `kernelBase`, `kernelSize` | where the kernel was loaded |

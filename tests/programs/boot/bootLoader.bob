@@ -13,6 +13,7 @@ import peLoader;
 
     # EFI_FILE_MODE_READ and EFI_BUFFER_TOO_SMALL.
     @[constant] fileModeRead: uint64 := 1;
+    @[constant] endOfFile: uint64 := 0xFFFFFFFFFFFFFFFF;
     @[constant] bufferTooSmall: uint64 := 0x8000000000000005;
 
     # The module table sits in the BootInfo page, after the BootInfo.
@@ -21,8 +22,17 @@ import peLoader;
     @[constant] simpleFileSystemProtocol: Guid := Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b";
     @[constant] loadedImageProtocol: Guid := Guids parse: "5b1b31a1-9562-11d2-8e3f-00a0c969723b";
 
-    # Why a file couldn't be read.
-    enum LoadError { noFileSystem; noVolume; notFound; unreadable; outOfMemory; shortRead; }
+    # Why a file couldn't be loaded. A number is the firmware's (Firmware code:).
+    enum LoadError {
+        noFileSystem;
+        noVolume: uint64;
+        notFound: uint64;
+        unreadable: uint64;
+        empty;
+        shortRead: uint64;     # how many bytes came
+        outOfMemory;
+        badImage: BadImage;
+    }
 
     # EFI_LOADED_IMAGE_PROTOCOL: which device this loader came from.
     record LoadedImage { revision: uint32; parent: uint64; systemTable: uint64; device: uint64; }
@@ -47,10 +57,13 @@ import peLoader;
     }
 
     type KernelEntry := cFunction { uint64 -> uint64 };
-    record EntrySlot { entry: KernelEntry?; }
+
+    # An image in memory, ready to run.
+    record Placed { base: uint64; size: uint64; entry: uint64; }
 
     extends Platform {
         unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: loaderHeap; }
+        unsafe msg freePages: (pages: pointer to: uint8) count: (uint64) { PageHeap give: pages count: count to: loaderHeap; }
         unsafe msg write: (bytes: slice of: uint8) stream: (int32) { Serial write: bytes; }
         unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }
@@ -62,117 +75,109 @@ import peLoader;
         return 1;
     }
 
+    # The interface `guid` names on a firmware object; 0 when it has none.
     unsafe msg protocol: (guid: Guid) on: (uint64) using: (pointer to: BootServices) -> uint64 {
         id := guid;
         found: uint64 := 0;
-        status: uint64 := 1;
-        using.handleProtocol ifNotNil: { [handle]
-            status := handle run: [on, id address, found address];
-        };
+        status := using.handleProtocol run: [on, id address, found address];
         return if status = 0 { found } else { 0 };
-    }
-
-    unsafe msg free: (pages: uint64) count: (uint64) using: (pointer to: BootServices) {
-        using.freePages ifNotNil: { [release] release run: [pages, count]; };
     }
 
     unsafe msg close: (file: uint64) {
         handle: pointer to: FileProtocol := file asPointer;
-        handle.close ifNotNil: { [close] close run: file; };
+        handle.close run: file;
     }
 
-    # Reads the whole file `name` from the root of the device the loader came from
-    # into fresh pages: answers their address, and the size in `size`. Whatever it
-    # opened is closed on every path.
-    unsafe msg read: (name: string) from: (uint64) using: (pointer to: BootServices) size: (pointer to: uint64) -> uint64 {
-        fsAddress := self protocol: simpleFileSystemProtocol on: from using: using;
-        if fsAddress = 0 {
+    # Reads the whole file `name` from the root of `device` into fresh pages.
+    unsafe msg read: (name: string) from: (uint64) using: (pointer to: BootServices) -> Module {
+        volume := self protocol: simpleFileSystemProtocol on: from using: using;
+        if volume = 0 {
             fail LoadError noFileSystem;
         }
-        fs: pointer to: SimpleFileSystem := fsAddress asPointer;
+        fs: pointer to: SimpleFileSystem := volume asPointer;
         root: uint64 := 0;
-        status: uint64 := 1;
-        fs.openVolume ifNotNil: { [open] status := open run: [fsAddress, root address]; };
-        if status <> 0 or root = 0 {
-            fail LoadError noVolume;
+        status := fs.openVolume run: [volume, root address];
+        if status <> 0 {
+            fail LoadError noVolume: (Firmware code: status);
         }
-        file := self open: name from: root using: using ifFailed { [e]
-            self close: root;
-            fail e;
-        };
-        buffer := self readAll: file using: using size: size ifFailed { [e]
-            self close: file;
-            self close: root;
-            fail e;
-        };
-        self close: file;
-        self close: root;
-        return buffer;
+        defer { self close: root; }
+        file := self open: name inside: root ifFailed { [e] fail e; };
+        defer { self close: file; }
+        return self readAll: file using: using ifFailed { [e] fail e; };
     }
 
-    # Opens `name` in `directory` for reading. The name goes to the firmware as
-    # nul-terminated UCS-2, in a page given back once the file is open.
-    unsafe msg open: (name: string) from: (directory: uint64) using: (pointer to: BootServices) -> uint64 {
-        if name bytes count >= (pageSize / 2) asInt64 {
-            fail LoadError notFound;
-        }
-        text := Firmware pages: 1 at: 0 using: using;
-        if text = 0 {
-            fail LoadError outOfMemory;
-        }
-        textPointer: pointer to: uint16 := text asPointer;
-        index := 0;
-        for b in name bytes {
-            (textPointer advancedBy: index) contents := b asUInt16;
-            index := index + 1;
-        }
-        (textPointer advancedBy: index) contents := 0;
-
+    # Opens `name` in `directory` for reading.
+    unsafe msg open: (name: string) inside: (directory: uint64) -> uint64 {
+        text: array of: uint16 by: [0 to: 63];
+        name utf16Into: text;
         handle: pointer to: FileProtocol := directory asPointer;
         file: uint64 := 0;
-        status: uint64 := 1;
-        handle.open ifNotNil: { [open] status := open run: [directory, file address, textPointer, fileModeRead, 0]; };
-        self free: text count: 1 using: using;
-        if status <> 0 or file = 0 {
-            fail LoadError notFound;
+        status := handle.open run: [directory, file address, text address asPointer, fileModeRead, 0];
+        if status <> 0 {
+            fail LoadError notFound: (Firmware code: status);
         }
         return file;
     }
 
-    # Reads all of the open `file` into fresh pages; they're given back if the read comes up short.
-    unsafe msg readAll: (file: uint64) using: (pointer to: BootServices) size: (pointer to: uint64) -> uint64 {
+    # An open file's size: where its end is. Leaves it at the start.
+    unsafe msg sizeOf: (file: uint64) -> uint64 {
         handle: pointer to: FileProtocol := file asPointer;
-        length: uint64 := 0;
-        status: uint64 := 1;
-        handle.setPosition ifNotNil: { [seek] status := seek run: [file, 0xFFFFFFFFFFFFFFFF]; };
+        size: uint64 := 0;
+        status := handle.setPosition run: [file, endOfFile];
         if status = 0 {
-            status := 1;
-            handle.getPosition ifNotNil: { [tell] status := tell run: [file, length address]; };
+            status := handle.getPosition run: [file, size address];
         }
         if status = 0 {
-            status := 1;
-            handle.setPosition ifNotNil: { [seek] status := seek run: [file, 0]; };
+            status := handle.setPosition run: [file, 0];
         }
-        if status <> 0 or length = 0 {
-            fail LoadError unreadable;
+        if status <> 0 {
+            fail LoadError unreadable: (Firmware code: status);
         }
-        count := (length + pageSize - 1) / pageSize;
+        return size;
+    }
+
+    # Reads all of an open file into fresh pages, given back if the read fails.
+    unsafe msg readAll: (file: uint64) using: (pointer to: BootServices) -> Module {
+        size := self sizeOf: file ifFailed { [e] fail e; };
+        if size = 0 {
+            fail LoadError empty;
+        }
+        count := Firmware pagesFor: size;
         buffer := Firmware pages: count at: 0 using: using;
         if buffer = 0 {
             fail LoadError outOfMemory;
         }
-        got: uint64 := 0;
-        status := 1;
-        handle.read ifNotNil: { [read]
-            got := length;
-            status := read run: [file, got address, buffer];
-        };
-        if status <> 0 or got <> length {
-            self free: buffer count: count using: using;
-            fail LoadError shortRead;
+        defer ifFailed { Firmware free: buffer count: count using: using; }
+        handle: pointer to: FileProtocol := file asPointer;
+        got := size;
+        status := handle.read run: [file, got address, buffer];
+        if status <> 0 {
+            fail LoadError unreadable: (Firmware code: status);
         }
-        size contents := got;
-        return buffer;
+        if got <> size {
+            fail LoadError shortRead: got;
+        }
+        return Module base: buffer size: size;
+    }
+
+    # Reads the PE file `name` and lays it out in pages of its own; the file's are given back.
+    unsafe msg load: (name: string) from: (uint64) using: (pointer to: BootServices) -> Placed {
+        file := self read: name from: from using: using ifFailed { [e] fail e; };
+        defer { Firmware free: file.base count: (Firmware pagesFor: file.size) using: using; }
+        image := PeLoader inspect: file.base size: file.size ifFailed { [e] fail LoadError badImage: e; };
+        # Without relocations it runs only at the address it was linked for.
+        wanted: uint64 := 0;
+        if image.relocations.size = 0 {
+            wanted := image.preferredBase;
+        }
+        count := Firmware pagesFor: image.size;
+        base := Firmware pages: count at: wanted using: using;
+        if base = 0 {
+            fail LoadError outOfMemory;
+        }
+        defer ifFailed { Firmware free: base count: count using: using; }
+        entry := PeLoader place: image at: base ifFailed { [e] fail LoadError badImage: e; };
+        return Placed base: base size: image.size entry: entry;
     }
 
     @[extern: "C"] msg efi_main: (image: uintptr) table: (pointer to: SystemTable) -> uintptr {
@@ -197,28 +202,10 @@ import peLoader;
                 return self abort: "no loaded-image protocol" code: 2;
             }
             me: pointer to: LoadedImage := loaded asPointer;
-            fileSize: uint64 := 0;
-            file := self read: "kernel.efi" from: me.device using: boot size: fileSize address ifFailed { [e]
-                return self abort: "can't read kernel.efi: \(e)" code: 3;
+            kernel := self load: "kernel.efi" from: me.device using: boot ifFailed { [e]
+                return self abort: "can't load kernel.efi: \(e)" code: 3;
             };
-            Serial send: "loader: read kernel.efi, " + fileSize printString + " bytes\n";
-
-            kernel := PeLoader inspect: file size: fileSize ifFailed { [e]
-                return self abort: "can't use kernel.efi: \(e)" code: 4;
-            };
-            # Without relocations it runs only at the address it was linked for.
-            wanted: uint64 := 0;
-            if kernel.relocations.size = 0 {
-                wanted := kernel.preferredBase;
-            }
-            base := Firmware pages: (kernel.size + pageSize - 1) / pageSize at: wanted using: boot;
-            if base = 0 {
-                return self abort: "no memory for kernel.efi" code: 6;
-            }
-            entry := PeLoader place: kernel at: base ifFailed { [e]
-                return self abort: "can't place kernel.efi: \(e)" code: 4;
-            };
-            Serial send: "loader: kernel at " + base printString + ", " + kernel.size printString + " bytes\n";
+            Serial send: "loader: kernel at " + kernel.base printString + ", " + kernel.size printString + " bytes\n";
 
             if (Firmware pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
                 return self abort: "can't reserve the kernel's heap" code: 5;
@@ -233,17 +220,16 @@ import peLoader;
             moduleCapacity := (pageSize - moduleTableOffset) / moduleSlot;
             moduleCount: uint64 := 0;
             for name in ["tally.dll", "doubler.dll"] {
-                moduleSize: uint64 := 0;
-                bytes := self read: name from: me.device using: boot size: moduleSize address ifFailed { [e]
+                read := self read: name from: me.device using: boot ifFailed { [e]
                     return self abort: "can't read \(name): \(e)" code: 9;
                 };
                 if moduleCount = moduleCapacity {
                     return self abort: "too many modules for the module table" code: 10;
                 }
                 module: pointer to: Module := (modules + moduleCount * moduleSlot) asPointer;
-                module contents := (Module base: bytes size: moduleSize);
+                module contents := read;
                 moduleCount := moduleCount + 1;
-                Serial send: "loader: read " + name + ", " + moduleSize printString + " bytes\n";
+                Serial send: "loader: read " + name + ", " + read.size printString + " bytes\n";
             }
 
             # The memory map: ask for its size first, then allocate room for it and for
@@ -252,14 +238,11 @@ import peLoader;
             key: uint64 := 0;
             descriptorSize: uint64 := 0;
             version: uint32 := 0;
-            status: uint64 := 1;
-            boot.getMemoryMap ifNotNil: { [get]
-                status := get run: [mapSize address, infoPage, key address, descriptorSize address, version address];
-            };
+            status := boot.getMemoryMap run: [mapSize address, infoPage, key address, descriptorSize address, version address];
             if status <> bufferTooSmall or descriptorSize = 0 {
                 return self abort: "can't size the memory map" code: 7;
             }
-            mapPages := (mapSize + 8 * descriptorSize + pageSize - 1) / pageSize;
+            mapPages := Firmware pagesFor: mapSize + 8 * descriptorSize;
             map := Firmware pages: mapPages at: 0 using: boot;
             if map = 0 {
                 return self abort: "out of memory" code: 6;
@@ -267,7 +250,7 @@ import peLoader;
 
             info: pointer to: BootInfo := infoPage asPointer;
             info contents := (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + pageSize
-                                     memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernel.size
+                                     memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: kernel.base kernelSize: kernel.size
                                      modules: modules moduleCount: moduleCount);
             Serial send: "loader: leaving boot services\n";
 
@@ -277,17 +260,12 @@ import peLoader;
             for attempt in 1 to: 3 {
                 if left isFalse {
                     mapSize := mapPages * pageSize;
-                    status := 1;
-                    boot.getMemoryMap ifNotNil: { [get]
-                        status := get run: [mapSize address, map, key address, descriptorSize address, version address];
-                    };
+                    status := boot.getMemoryMap run: [mapSize address, map, key address, descriptorSize address, version address];
                     info.mapSize := mapSize;
                     info.descriptorSize := descriptorSize;
-                    boot.exitBootServices ifNotNil: { [leave]
-                        if status = 0 {
-                            left := (leave run: [image, key]) = 0;
-                        }
-                    };
+                    if status = 0 {
+                        left := (boot.exitBootServices run: [image, key]) = 0;
+                    }
                 }
             }
             if left isFalse {
@@ -295,11 +273,8 @@ import peLoader;
             }
 
             # The firmware is gone: only our code and the serial port from here.
-            slot := EntrySlot entry: nil;
-            address: uint64 := entry;
-            place: pointer to: uint64 := slot address asPointer;
-            place contents := address;
-            slot.entry ifNotNil: { [start] result := start run: infoPage; };
+            enter := KernelEntry fromValue: kernel.entry;
+            enter run: infoPage;
             return self abort: "the kernel returned" code: 8;
         }
     }
