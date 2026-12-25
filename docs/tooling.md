@@ -78,6 +78,7 @@ JSON node:
 | `lex.unterminatedInterpolation` | a line ends inside a string's `\(…)` |
 | `lex.invalidString`, `lex.invalidChar` | bad escape, invalid UTF-8, or a char literal that isn't exactly one scalar |
 | `lex.invalidNumber` | unknown suffix, overflow beyond 64 bits, malformed literal |
+| `parse.tooDeep` | nested more than 256 levels, or an expression more than 1000 operations high; once per file (grammar.md, "Limits") |
 | `parse.expected` | generic "expected X, found Y" |
 | `parse.expectedSemicolon` | missing `;` between statements (parsing continues) |
 | `parse.expectedType` | a constant where a type is required |

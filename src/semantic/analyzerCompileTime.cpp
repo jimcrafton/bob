@@ -193,6 +193,14 @@ void Analyzer::checkConstant(ConstantInfo* constant)
         constant->type = types_.error();
         return;
     }
+    DepthScope depth(*this, constant->nameRange);
+    if (!depth) {
+        constant->type = types_.error();
+        constant->state = 2;
+        return;
+    }
+    OperandChecks* savedOperands = operandChecks_;
+    operandChecks_ = nullptr;
     constant->state = 1;
     constant->item->context = compileTimeContext(constant->name);
     const Type* declared = constant->typeNode != nullptr ? resolveType(constant->typeNode) : nullptr;
@@ -221,6 +229,7 @@ void Analyzer::checkConstant(ConstantInfo* constant)
     if (constant->type == nullptr) {
         constant->type = type;
     }
+    operandChecks_ = savedOperands;
     constant->state = 2;
 }
 

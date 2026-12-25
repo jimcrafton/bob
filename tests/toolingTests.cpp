@@ -428,6 +428,235 @@ TEST(ToolingPlan, AThousandInterfacesDeepLoads)
     });
 }
 
+std::string repeated(const std::string& text, int count)
+{
+    std::string all;
+    all.reserve(text.size() * count);
+    for (int i = 0; i < count; ++i) {
+        all += text;
+    }
+    return all;
+}
+
+std::string unitOf(const std::string& declarations, const std::string& body = "return 0;")
+{
+    return "program p, 1.0.0\n{\n" + declarations + "\n    msg main: (args: array) -> int32 { " + body + " }\n}\n";
+}
+
+// The different codes of a document's problems, sorted and separated by spaces.
+std::string codesOf(const std::string& text)
+{
+    Workspace workspace;
+    workspace.open("p.bob", text, 1);
+    std::set<std::string> codes;
+    for (const auto& problem : workspace.diagnostics("p.bob")) {
+        codes.insert(problem.code);
+    }
+    // The answers that walk the tree another way.
+    workspace.outline("p.bob");
+    workspace.classes("p.bob");
+    std::string all;
+    for (const std::string& code : codes) {
+        all += (all.empty() ? "" : " ") + code;
+    }
+    return all;
+}
+
+// `first`, then `count` declarations made by `each(i)`, i from 1; the last comes first when reversed.
+std::string chainOf(int count, bool reversed, const std::string& first, const std::function<std::string(int)>& each)
+{
+    std::string all = reversed ? "" : first + "\n";
+    for (int i = 1; i <= count; ++i) {
+        all += each(reversed ? count + 1 - i : i) + "\n";
+    }
+    return all + (reversed ? first + "\n" : "");
+}
+
+std::string numbered(const std::string& pattern, int i)
+{
+    std::string text;
+    for (const char c : pattern) {
+        text += c == '#' ? std::to_string(i) : c == '^' ? std::to_string(i - 1) : std::string(1, c);
+    }
+    return text;
+}
+
+TEST(ToolingDeep, NestingPast256IsOneError)
+{
+    onToolStack([] {
+        const std::map<std::string, std::function<std::string(int)>> shapes{
+            {"parentheses", [](int n) { return unitOf("", "x := " + repeated("(", n) + "1" + repeated(")", n) + "; return 0;"); }},
+            {"blocks", [](int n) { return unitOf("", repeated("{ ", n) + repeated("} ", n) + "return 0;"); }},
+            {"ifs", [](int n) { return unitOf("", "x := 1; " + repeated("if x = 1 { ", n) + "x := 2; " + repeated("} ", n) + "return 0;"); }},
+            {"arrays", [](int n) { return unitOf("", "x := " + repeated("[", n) + "1" + repeated("]", n) + "; return 0;"); }},
+            {"types", [](int n) { return unitOf("@[alias] type T := " + repeated("[a: ", n) + "int32" + repeated(", b: int32]", n) + ";"); }},
+        };
+        for (const auto& [name, shape] : shapes) {
+            // The message's body is a level itself.
+            EXPECT_EQ(codesOf(shape(254)), "") << name;
+            EXPECT_EQ(codesOf(shape(257)), "parse.tooDeep") << name;
+            EXPECT_EQ(codesOf(shape(100000)), "parse.tooDeep") << name;
+        }
+        Workspace workspace;
+        workspace.open("p.bob", shapes.at("parentheses")(257), 1);
+        ASSERT_EQ(workspace.diagnostics("p.bob").size(), 1u);
+        EXPECT_NE(workspace.diagnostics("p.bob")[0].message.find("256 levels"), std::string::npos);
+    });
+}
+
+TEST(ToolingDeep, WhatFollowsADeepGroupIsStillRead)
+{
+    onToolStack([] {
+        Workspace workspace;
+        workspace.open("p.bob", unitOf("msg f { x := " + repeated("(", 1000) + "1" + repeated(")", 1000) + "; }\n class After { }"), 1);
+        ASSERT_EQ(workspace.classes("p.bob").size(), 1u);
+        EXPECT_EQ(workspace.classes("p.bob")[0].name, "After");
+    });
+}
+
+// Each operator once checked its operands twice, so 40 of them took hours.
+TEST(ToolingDeep, LongExpressions)
+{
+    onToolStack([] {
+        for (const char* chained : {" + y", " + 1", " * 2 - y", " and 7", " shl 1"}) {
+            EXPECT_EQ(codesOf(unitOf("", "y := 1; x := y" + repeated(chained, 400) + "; return 0;")), "") << chained;
+            EXPECT_EQ(codesOf(unitOf("", "y := 1; x: int64 := y" + repeated(chained, 400) + "; return 0;")), "") << chained;
+            EXPECT_EQ(codesOf(unitOf("", "y := 1; x := y" + repeated(chained, 5000) + "; return 0;")), "parse.tooDeep") << chained;
+        }
+        EXPECT_EQ(codesOf(unitOf("", "y := 1; x := " + repeated("(y + ", 200) + "y" + repeated(")", 200) + "; return 0;")), "");
+        EXPECT_EQ(codesOf(unitOf("", "y := 1; " + repeated("y := y + 1; ", 5000) + "return 0;")), "");
+    });
+}
+
+// A block in an operand is checked again as its types are inferred: its own operators aren't remembered from before.
+TEST(Tooling, OperandsThatHoldBlocks)
+{
+    EXPECT_EQ(codesOf(unitOf("msg twice: (f: { int32 -> int32 }) -> int32 { return (f run: 1) + (f run: 2); }",
+                             "y := 1; z := (p twice: { [a] return a + y + 1; }) + y + (p twice: { [a] return a * 2; }) + 1; return z;")),
+              "");
+    EXPECT_EQ(codesOf(unitOf("", "a: real64 := 1.5; b := 2 * a + 1 - 3 * a; c: int64 := 5; d := c + 1 + 2 + c; return 0;")), "");
+    EXPECT_EQ(codesOf(unitOf("", "x := \"a\" + 1 + 2; return x;")), "sema.typeMismatch");
+}
+
+TEST(ToolingDeep, LongChainsOfDeclarations)
+{
+    onToolStack([] {
+        struct Chain {
+            const char* first;
+            const char* each;
+            std::string longest; // the codes at 3000, last declaration first
+        };
+        for (const Chain& chain : {
+                 Chain{"@[alias] type T0 := int32;", "@[alias] type T# := T^;", "sema.tooDeep"},
+                 Chain{"type T0 := int32;", "type T# := T^;", "sema.tooDeep"},
+                 Chain{"type H0 := opaque;", "type H# := opaque inherits H^;", "sema.tooDeep"},
+                 Chain{"class C0 { }", "class C# inherits C^ { }", "sema.tooDeep"},
+                 Chain{"@[protocol] class P0 { }", "@[protocol] class P# inherits P^ { }", "sema.tooDeep"},
+                 Chain{"class C0 { }", "class C# { public { c: C^?; } }", ""},
+                 Chain{"@[constant] K0 := 1;", "@[constant] K# := K^ + 1;", ""},
+                 Chain{"msg m0 -> int32 { return 1; }", "msg m# -> int32 { return p m^; }", ""},
+                 Chain{"@[noalloc] msg m0 -> int32 { return 1; }", "@[noalloc] msg m# -> int32 { return p m^; }", ""},
+             }) {
+            const auto each = [&](int i) { return numbered(chain.each, i); };
+            EXPECT_EQ(codesOf(unitOf(chainOf(300, false, chain.first, each))), "") << chain.each;
+            EXPECT_EQ(codesOf(unitOf(chainOf(300, true, chain.first, each))), "") << chain.each;
+            EXPECT_EQ(codesOf(unitOf(chainOf(3000, true, chain.first, each))), chain.longest) << chain.each;
+        }
+        const std::string sum = repeated(" + 1", 300);
+        EXPECT_EQ(codesOf(unitOf(chainOf(20, true, "@[constant] K0 := 1;", [&](int i) { return numbered("@[constant] K# := K^", i) + sum + ";"; }))), "");
+        // A loop has no end to check first, so the limit answers, whatever the messages hold.
+        for (const char* body : {"return p m^;", "x := 1; if x = 1 { { { x := p m^; } } } return x;", "defer { x := p m^; }; return 0;",
+                                 "b := { c := { p m^ }; c run }; return b run;", "return ((p m^) + 1) asInt32;"}) {
+            const auto message = [&](int i, int next) { return "msg m" + std::to_string(i) + " -> int32 { " + numbered(body, next + 1) + " }"; };
+            const std::string codes = codesOf(unitOf(chainOf(1500, true, message(0, 1500), [&](int i) { return message(i, i - 1); })));
+            EXPECT_NE(codes.find("sema.tooDeep"), std::string::npos) << body << ": " << codes;
+        }
+    });
+}
+
+TEST(ToolingDeep, DeclarationsThatNeedThemselves)
+{
+    onToolStack([] {
+        for (const auto& [text, code] : std::map<std::string, std::string>{
+                 {"class A inherits A { msg f { } }", "sema.recursiveClass"},
+                 {"class A inherits B { msg f { } } class B inherits C { } class C inherits A { msg f { } }", "sema.recursiveClass"},
+                 {"@[protocol] class P inherits Q { msg f; } @[protocol] class Q inherits P { }", "sema.recursiveClass"},
+                 {"@[alias] type T := [a: U, b: int32]; @[alias] type U := array of: T;", "sema.recursiveType"},
+                 {"@[constant] A := B + 1; @[constant] B := A + 1;", "sema.constantCycle"},
+                 {"record R { r: R; }", "sema.recursiveRecord"},
+                 {"record R { r: R?; }", "sema.recursiveRecord"},
+                 {"record R { r: [a: R, b: int32]; }", "sema.recursiveRecord"},
+                 {"record R { r: [a: S, b: int32]; } record S { r: R; }", "sema.recursiveRecord"},
+                 {"enum E { none; e: E; }", "sema.recursiveEnum"},
+                 {"enum E { r: R; } record R { e: E; } record S { e: E; }", "sema.recursiveEnum"},
+                 {"record R { e: E; } enum E { none; e: E; }", "sema.recursiveEnum"},
+             }) {
+            EXPECT_EQ(codesOf(unitOf(text)), code) << text;
+        }
+    });
+}
+
+TEST(ToolingDeep, TypesThatHoldTooMuch)
+{
+    onToolStack([] {
+        const auto codes = [](int count, bool reversed, const char* first, const char* each) {
+            return codesOf(unitOf(chainOf(count, reversed, first, [&](int i) { return numbered(each, i); })));
+        };
+        for (const bool reversed : {false, true}) {
+            EXPECT_EQ(codes(200, reversed, "record R0 { v: int32; }", "record R# { r: R^; }"), "");
+            EXPECT_EQ(codes(400, reversed, "record R0 { v: int32; }", "record R# { r: R^; }"), "sema.typeTooLarge");
+            EXPECT_EQ(codes(200, reversed, "enum E0 { a; }", "enum E# { none; e: E^; }"), "");
+            EXPECT_EQ(codes(400, reversed, "enum E0 { a; }", "enum E# { none; e: E^; }"), "sema.typeTooLarge");
+            EXPECT_EQ(codes(12, reversed, "record R0 { v: int32; }", "record R# { a: R^; b: R^; }"), "");
+            EXPECT_EQ(codes(100, reversed, "record R0 { v: int32; }", "record R# { a: R^; b: R^; }"), "sema.typeTooLarge");
+            EXPECT_EQ(codes(100, reversed, "@[alias] type T0 := int32;", "@[alias] type T# := [a: T^, b: T^];"), "sema.typeTooLarge");
+        }
+        std::string body = "x0 := 1; ";
+        for (int i = 1; i <= 100; ++i) {
+            body += numbered("x# := [a: x^, b: x^]; ", i);
+        }
+        EXPECT_EQ(codesOf(unitOf("", body + "return 0;")), "sema.typeTooLarge");
+    });
+}
+
+TEST(Tooling, PathsAreUtf8)
+{
+    std::wstring unique = std::filesystem::temp_directory_path().wstring() + L"\\bobTooling" + std::to_wstring(GetCurrentProcessId()) + L"caf\u00E9_\u65E5\u672C";
+    const std::filesystem::path folder(unique);
+    std::filesystem::create_directories(folder);
+    const std::string utf8 = "caf\xC3\xA9_\xE6\x97\xA5\xE6\x9C\xAC";
+    const auto text = [](const std::filesystem::path& path) {
+        const std::u8string bytes = path.u8string();
+        return std::string(bytes.begin(), bytes.end());
+    };
+    std::ofstream(folder / "shapes.bobi", std::ios::binary) << "@[interface: \"1\"]\n" << moduleText("shapes", {});
+    std::ofstream(folder / "shapes.bob", std::ios::binary) << "# The source.\n" << moduleText("shapes", {});
+    {
+        Workspace workspace;
+        const std::string path = text(folder / "app.bob");
+        ASSERT_NE(path.find(utf8), std::string::npos);
+        const std::string program = programText("shapes");
+        workspace.open(path, program, 1);
+        const auto problems = workspace.diagnostics(path);
+        EXPECT_TRUE(problems.empty()) << problems[0].message;
+        const auto places = workspace.definition(path, {4, static_cast<uint32_t>(program.substr(program.find("    msg")).find("Cshapes")) + 1});
+        ASSERT_EQ(places.size(), 1u);
+        EXPECT_EQ(std::filesystem::path(std::u8string(places[0].path.begin(), places[0].path.end())).filename(), "shapes.bob") << places[0].path;
+        EXPECT_NE(places[0].path.find(utf8), std::string::npos) << places[0].path;
+
+        // Not UTF-8, so no file: an answer, not an exception.
+        workspace.open("C:/caf\xE9/app.bob", program, 1);
+        EXPECT_EQ(workspace.diagnostics("C:/caf\xE9/app.bob")[0].code, "sema.importNotFound");
+    }
+    std::filesystem::remove_all(folder);
+}
+
+TEST(Tooling, KeysFoldAsciiLettersOnly)
+{
+    EXPECT_EQ(Workspace::keyOf("C:\\Work/A.bob"), Workspace::keyOf("c:/work/a.BOB"));
+    EXPECT_NE(Workspace::keyOf("caf\xC3\xA9.bob"), Workspace::keyOf("caf\xC3\x89.bob"));
+}
+
 struct Word {
     std::string text;
     std::string line;    // the line it's on

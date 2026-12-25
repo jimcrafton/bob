@@ -209,6 +209,10 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
     if (info->defaultState == 1) {
         return false; // a cycle of non-optional fields: it can't bottom out
     }
+    DepthScope depth(*this, info->decl != nullptr ? info->decl->nameRange : SourceRange{});
+    if (!depth) {
+        return false;
+    }
     info->defaultState = 1;
     bool defaultable = !info->isProtocol;
     if (info->superclass != nullptr) {

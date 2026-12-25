@@ -1,6 +1,7 @@
 #include "query.h"
 
 #include "ast/ast.h"
+#include "source/pathText.h"
 
 #include <algorithm>
 #include <fstream>
@@ -45,7 +46,7 @@ uint32_t selectorOffset(const Node* node)
 
 std::shared_ptr<Session> Session::analyzeFile(const std::string& path, sema::AnalyzeOptions options, std::string& error)
 {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(pathFromUtf8(path), std::ios::binary);
     if (!in) {
         error = "cannot read '" + path + "'";
         return nullptr;

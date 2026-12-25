@@ -216,5 +216,10 @@ Attributes attach to the unit, items, class members, fields, statements (includi
 
 The old attribute `@[unsafe]` (with no value) is `parse.unsafeAttribute`. The parser drops it from the attribute list, sets the flag as the keyword would, and attaches fix-its: a lone `@[unsafe]` directly before the construct becomes `unsafe`; otherwise `unsafe` (with its comma, or the whole `@[unsafe]` group and the spaces after it) is removed and `unsafe ` inserted before `msg`, `{` or `(`. Before anything else there's no fix-it.
 
+## Limits
+- Nesting (parentheses, blocks, brackets, nested types, nested statements, namespaces, `else if` chains) goes 256 levels deep. Each shape counts towards the same 256.
+- An expression can be 1000 operations high. `a + b + c` is two: each operator holds what's to its left. Sends in a row (`a b c`) count the same way.
+- Past a limit the parser reports `parse.tooDeep` once per file, puts an `Error` node there, skips to the matching close and goes on. Lists (statements, elements, arguments, declarations) have no limit.
+
 ## Error recovery
 Every list (items, class/record/extends members, fields, enum members, statements, case entries) recovers independently. On a syntax error the parser reports one diagnostic, skips to the next `;` or the end of a balanced `{ … }` at the same level, and records an `Error` node covering the skipped text. The rest of the file is still parsed and the tree is always complete.

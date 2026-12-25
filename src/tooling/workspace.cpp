@@ -2,6 +2,7 @@
 
 #include "ast/ast.h"
 #include "problems.h"
+#include "source/pathText.h"
 #include "sourceText.h"
 
 #include <algorithm>
@@ -634,8 +635,8 @@ std::string Workspace::keyOf(const std::string& path)
         if (c == '/') {
             c = '\\';
         }
-        else {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        else if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');   // std::tolower goes by the locale, which UTF-8 bytes aren't in
         }
     }
     return key;
@@ -1042,16 +1043,16 @@ std::optional<Location> Workspace::Impl::inSource(const Document& document, cons
     }
 
     std::string sourcePath = module.sourcePath;
-    if (sourcePath.empty() || !std::filesystem::exists(sourcePath)) {
+    if (sourcePath.empty() || !fileExists(pathFromUtf8(sourcePath))) {
         sourcePath.clear();
         std::vector<std::string> folders;
         const size_t slash = document.path.find_last_of("/\\");
         folders.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
         folders.insert(folders.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
         for (const std::string& folder : folders) {
-            const std::filesystem::path candidate = std::filesystem::path(folder) / (module.name + ".bob");
-            if (std::filesystem::exists(candidate)) {
-                sourcePath = candidate.string();
+            const std::filesystem::path candidate = pathFromUtf8(folder) / (module.name + ".bob");
+            if (fileExists(candidate)) {
+                sourcePath = utf8FromPath(candidate);
                 break;
             }
         }
@@ -1066,7 +1067,7 @@ std::optional<Location> Workspace::Impl::inSource(const Document& document, cons
         sourcePath = open->second.path;
     }
     else {
-        std::ifstream in(sourcePath, std::ios::binary);
+        std::ifstream in(pathFromUtf8(sourcePath), std::ios::binary);
         std::ostringstream read;
         read << in.rdbuf();
         text = read.str();

@@ -2,6 +2,7 @@
 # Deliberately has no LLVM dependency so tools (formatters, linters, language
 # servers, scripting bindings) can link it on its own.
 add_library(bobSyntax STATIC
+    source/pathText.cpp
     source/sourceFile.cpp
     diagnostics/diagnostics.cpp
     lexer/token.cpp

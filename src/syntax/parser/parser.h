@@ -20,6 +20,12 @@ struct ParsedUnit {
     ast::Unit* unit = nullptr;
 };
 
+// How deep brackets, blocks, types, statements and `else if`s may nest, and how high the tree of one statement or
+// declaration may be: a long chain (`a + b + c …`, `x a b c …`) makes a high tree without nesting. Past either it's
+// `parse.tooDeep`, reported once, and an ErrorNode. Everything that walks a tree by recursion relies on them.
+inline constexpr int kMaxNesting = 256;
+inline constexpr int kMaxTreeHeight = 1000;
+
 // `firstId`: the id of the first node (see AstArena).
 ParsedUnit parseSource(std::string_view text, DiagnosticEngine& diagnostics, ast::NodeId firstId = 1);
 
@@ -55,6 +61,26 @@ private:
     {
         return arena_.make<T>(SourceRange{begin, begin});
     }
+
+    // One more level for as long as it lives.
+    class Nesting {
+    public:
+        explicit Nesting(Parser& parser) : depth_(parser.nesting_) { ++depth_; }
+        ~Nesting() { --depth_; }
+        Nesting(const Nesting&) = delete;
+        Nesting& operator=(const Nesting&) = delete;
+        bool tooDeep() const { return depth_ > kMaxNesting; }
+
+    private:
+        int& depth_;
+    };
+    // Past the limit: skips the bracketed group starting at (or after a name before) the current token.
+    ast::Node* skipNested();
+    void skipGroup();
+    ast::Node* skipNestedElseIfs();
+    void reportTooDeep(SourceRange range, const std::string& message);
+    // The height of the tree under `node`; links parents on the way. Each node is walked once.
+    int measure(ast::Node* node);
 
     void synchronize();
     ast::Node* recover(uint32_t begin);
@@ -162,6 +188,9 @@ private:
     DiagnosticEngine& diagnostics_;
     size_t pos_ = 0;
     uint32_t lastEnd_ = 0;
+    int nesting_ = 0;
+    bool tooDeepReported_ = false;
+    std::vector<int> heights_;   // by node id, from the arena's first; 0 = not measured yet
     ast::Node* pendingPrimary_ = nullptr;
     // What removing an attribute deletes: its whole `@[…]` group, or it and one comma.
     struct AttributeRemoval {

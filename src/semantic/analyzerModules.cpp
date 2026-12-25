@@ -2,6 +2,7 @@
 // sections, name clashes between imports, and what an interface may expose.
 
 #include "analyzerInternal.h"
+#include "source/pathText.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -165,17 +166,17 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     directories.insert(directories.end(), options_.modulePaths.begin(), options_.modulePaths.end());
     // An interface given as text (bobc --serve) first, then one pinned to a path (--make), then the search.
     const auto given = options_.interfaces.find(import->name);
-    std::filesystem::path found = given != options_.interfaces.end() ? std::filesystem::path(given->second.path) : std::filesystem::path();
+    std::filesystem::path found = given != options_.interfaces.end() ? pathFromUtf8(given->second.path) : std::filesystem::path();
     if (auto pinned = options_.interfacePaths.find(import->name);
-        found.empty() && pinned != options_.interfacePaths.end() && std::filesystem::exists(pinned->second)) {
-        found = pinned->second;
+        found.empty() && pinned != options_.interfacePaths.end() && fileExists(pathFromUtf8(pinned->second))) {
+        found = pathFromUtf8(pinned->second);
     }
     for (const std::string& dir : directories) {
         if (!found.empty()) {
             break;
         }
-        std::filesystem::path candidate = std::filesystem::path(dir) / (import->name + ".bobi");
-        if (std::filesystem::exists(candidate)) {
+        std::filesystem::path candidate = pathFromUtf8(dir) / (import->name + ".bobi");
+        if (fileExists(candidate)) {
             found = candidate;
             break;
         }
@@ -197,7 +198,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
 
     auto module = std::make_unique<ModuleInfo>();
     module->name = import->name;
-    module->interfacePath = found.string();
+    module->interfacePath = utf8FromPath(found);
     if (given != options_.interfaces.end()) {
         module->text = given->second.text;
         module->sourcePath = given->second.source;
@@ -243,8 +244,8 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         }
         std::filesystem::path library = found;
         library.replace_extension(extension);
-        if (std::filesystem::exists(library)) {
-            module->libraryPath = library.string();
+        if (fileExists(library)) {
+            module->libraryPath = utf8FromPath(library);
             break;
         }
     }
@@ -261,7 +262,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
 
     // Its own imports first (their declarations appear in its interface), with
     // the Pascal check: it must have been compiled against the interfaces we load.
-    loadImports(unit->imports, found.parent_path().string(), raw);
+    loadImports(unit->imports, utf8FromPath(found.parent_path()), raw);
     for (const auto& [name, fingerprint] : raw->dependencies) {
         const ModuleInfo* dependency = model_.moduleNamed(name);
         if (dependency != nullptr && dependency->fingerprint != fingerprint) {

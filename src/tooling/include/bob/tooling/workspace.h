@@ -58,7 +58,7 @@ public:
     // The analysis behind the answers. To use it, link bob::semantic and include its query.h.
     std::shared_ptr<const query::Session> session(const std::string& path);
 
-    // Paths name one document whatever their case or slashes.
+    // Paths name one document whatever the case of their ASCII letters or their slashes.
     static std::string keyOf(const std::string& path);
 
 private:

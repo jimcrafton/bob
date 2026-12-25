@@ -223,6 +223,100 @@ void Parser::synchronize()
     }
 }
 
+void Parser::reportTooDeep(SourceRange range, const std::string& message)
+{
+    if (!tooDeepReported_) {
+        tooDeepReported_ = true;
+        diagnostics_.error(range, "parse.tooDeep", message);
+    }
+}
+
+void Parser::skipGroup()
+{
+    int depth = 0;
+    while (!at(TokenKind::endOfFile)) {
+        switch (advance().kind) {
+        case TokenKind::leftBrace:
+        case TokenKind::leftParen:
+        case TokenKind::leftBracket:
+        case TokenKind::attributeOpen:
+        case TokenKind::stringHead:
+            ++depth;
+            break;
+        case TokenKind::rightBrace:
+        case TokenKind::rightParen:
+        case TokenKind::rightBracket:
+        case TokenKind::stringTail:
+            --depth;
+            if (depth <= 0) {
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+Node* Parser::skipNested()
+{
+    const SourceRange at = current().range;
+    reportTooDeep(at, "nested more than " + std::to_string(kMaxNesting) + " levels deep");
+    skipGroup();
+    ErrorNode* node = make<ErrorNode>(at.begin);
+    node->range = rangeFrom(at.begin);
+    return node;
+}
+
+Node* Parser::skipNestedElseIfs()
+{
+    Node* skipped = skipNested();   // `if c { … }`, up to the first group's end
+    while (at(TokenKind::kwElse) || at(TokenKind::leftBrace)) {
+        skipGroup();
+    }
+    skipped->range = rangeFrom(skipped->range.begin);
+    return skipped;
+}
+
+int Parser::measure(Node* node)
+{
+    struct Visit {
+        Node* node;
+        std::vector<ChildRef> children;
+        size_t next = 0;
+        int below = 0;
+    };
+    const auto heightOf = [this](const Node* of) -> int& { return heights_[of->id - arena_.firstId()]; };
+    heights_.resize(arena_.size(), 0);
+    if (heightOf(node) != 0) {
+        return heightOf(node);
+    }
+    std::vector<Visit> visits;
+    visits.push_back(Visit{node, childrenOf(node)});
+    while (!visits.empty()) {
+        Visit& visit = visits.back();
+        if (visit.next == visit.children.size()) {
+            const int height = visit.below + 1;
+            heightOf(visit.node) = height;
+            visits.pop_back();
+            if (!visits.empty()) {
+                visits.back().below = std::max(visits.back().below, height);
+            }
+            continue;
+        }
+        Node* child = visit.children[visit.next].node;
+        ++visit.next;
+        child->parent = visit.node;
+        if (heightOf(child) != 0) {
+            visit.below = std::max(visit.below, heightOf(child));
+        }
+        else {
+            visits.push_back(Visit{child, childrenOf(child)});
+        }
+    }
+    return heightOf(node);
+}
+
 Node* Parser::recover(uint32_t begin)
 {
     synchronize();
@@ -239,7 +333,16 @@ void Parser::parseList(std::vector<Node*>& out, ParseOne parseOne)
         uint32_t begin = current().range.begin;
         bool savedCaseMode = caseLabelMode_;
         try {
-            out.push_back(parseOne());
+            Node* parsed = parseOne();
+            if (measure(parsed) > kMaxTreeHeight) {
+                reportTooDeep(parsed->range, "more than " + std::to_string(kMaxTreeHeight) +
+                                                 " operations deep; split it up, with a variable for a part of a long expression");
+                ErrorNode* error = make<ErrorNode>(parsed->range.begin);
+                error->range = parsed->range;
+                measure(error);
+                parsed = error;
+            }
+            out.push_back(parsed);
         }
         catch (const ParseAbort&) {
             pendingPrimary_ = nullptr;
@@ -563,7 +666,7 @@ Unit* Parser::parseUnit()
     catch (const ParseAbort&) {
     }
     unit->range = {0, tokens_.back().range.end};
-    linkParents(unit);
+    measure(unit);   // links the parents
     return unit;
 }
 
@@ -624,6 +727,10 @@ Node* Parser::parseUnitItem()
 // `interface { items }` or `implementation { items }` (Pascal unit sections).
 Node* Parser::parseUnitSection()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
     const Token& word = advance();
     UnitSection* section = make<UnitSection>(word.range.begin);
     section->isInterface = word.text == "interface";
@@ -636,6 +743,10 @@ Node* Parser::parseUnitSection()
 
 Node* Parser::parseNamespace()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
     uint32_t begin = advance().range.begin;
     NamespaceDecl* decl = make<NamespaceDecl>(begin);
     decl->name = parseQualifiedName(&decl->nameRange);
@@ -1377,6 +1488,13 @@ Node* Parser::parseExpressionStatement(uint32_t begin)
 
 Node* Parser::parseStatementGroupBody()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        StatementGroup* skipped = make<StatementGroup>(current().range.begin);
+        skipped->statements.push_back(skipNested());
+        skipped->range = skipped->statements.front()->range;
+        return skipped;
+    }
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     ValueRestorer<bool> condition(conditionMode_, false);
     ValueRestorer<bool> caseSubject(caseSubjectMode_, false);
@@ -1412,7 +1530,8 @@ Node* Parser::parseIf(uint32_t begin)
     statement->thenBody = parseControlBody("if");
     if (accept(TokenKind::kwElse)) {
         if (at(TokenKind::kwIf)) {
-            statement->elseBody = parseIf(current().range.begin);
+            const Nesting nesting(*this);
+            statement->elseBody = nesting.tooDeep() ? skipNestedElseIfs() : parseIf(current().range.begin);
         }
         else {
             statement->elseBody = parseControlBody("else");
@@ -1439,7 +1558,13 @@ Node* Parser::parseIfExpression(uint32_t begin)
              "an 'if' that gives a value needs an 'else', so every path gives one: 'if c { a } else { b }'");
     }
     advance();
-    expression->elseValue = at(TokenKind::kwIf) ? parseIfExpression(current().range.begin) : parseValueArm("else");
+    if (at(TokenKind::kwIf)) {
+        const Nesting nesting(*this);
+        expression->elseValue = nesting.tooDeep() ? skipNestedElseIfs() : parseIfExpression(current().range.begin);
+    }
+    else {
+        expression->elseValue = parseValueArm("else");
+    }
     expression->range = rangeFrom(begin);
     return expression;
 }
@@ -1449,6 +1574,10 @@ Node* Parser::parseValueArm(const char* what, BlockLiteral* bindings)
     if (!at(TokenKind::leftBrace)) {
         fail(current().range, "parse.expectedBraces",
              std::string("expected '{' to start the '") + what + "' arm; arms always need braces, as in 'if c { a } else { b }'");
+    }
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
     }
     advance();
     ValueRestorer<bool> caseMode(caseLabelMode_, false);
@@ -1755,6 +1884,16 @@ bool Parser::atAsyncMark() const
 
 Node* Parser::parseAsyncMark(bool wholeExpression)
 {
+    const Nesting nesting(*this);   // `async async …` nests without brackets
+    if (nesting.tooDeep()) {
+        reportTooDeep(current().range, "nested more than " + std::to_string(kMaxNesting) + " levels deep");
+        ErrorNode* skipped = make<ErrorNode>(current().range.begin);
+        while (atWord("async")) {
+            advance();
+        }
+        skipped->range = rangeFrom(skipped->range.begin);
+        return skipped;
+    }
     uint32_t begin = advance().range.begin;
     AttributedExpr* mark = make<AttributedExpr>(begin);
     mark->async = true;
@@ -1978,6 +2117,10 @@ Node* Parser::parsePrimary()
     }
     case TokenKind::identifier: {
         if (token.text == "unsafe" && at(TokenKind::leftParen, 1)) {
+            const Nesting nesting(*this);
+            if (nesting.tooDeep()) {
+                return skipNested();
+            }
             advance();
             return parseAttributedExpr(begin, {}, true);
         }
@@ -1998,6 +2141,10 @@ Node* Parser::parsePrimary()
         }
         break;
     case TokenKind::leftParen: {
+        const Nesting nesting(*this);
+        if (nesting.tooDeep()) {
+            return skipNested();
+        }
         advance();
         ValueRestorer<bool> caseMode(caseLabelMode_, false);
         ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
@@ -2017,6 +2164,13 @@ Node* Parser::parsePrimary()
     case TokenKind::leftBracket:
         return parseArrayLiteral();
     case TokenKind::attributeOpen: {
+        const Nesting nesting(*this);
+        if (nesting.tooDeep()) {
+            Node* skipped = skipNested();
+            skipGroup();   // the `( … )` after the attributes
+            skipped->range = rangeFrom(begin);
+            return skipped;
+        }
         std::vector<Attribute*> attributes = parseAttributes();
         bool unsafe = takeOldUnsafe(attributes);
         if (atWord("unsafe") && at(TokenKind::leftParen, 1)) {
@@ -2071,6 +2225,13 @@ Node* Parser::parseNumber(bool negative, uint32_t begin)
 
 Node* Parser::parseBlockLiteral(bool allowErrorSection)
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        BlockLiteral* skipped = make<BlockLiteral>(current().range.begin);
+        skipped->statements.push_back(skipNested());
+        skipped->range = skipped->statements.front()->range;
+        return skipped;
+    }
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     ValueRestorer<bool> caseMode(caseLabelMode_, false);
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
@@ -2122,6 +2283,10 @@ void Parser::parseBlockParams(BlockLiteral* block)
 
 Node* Parser::parseArrayLiteral()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
     const Token& open = advance();
     ValueRestorer<bool> caseMode(caseLabelMode_, false);
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
@@ -2156,6 +2321,10 @@ Node* Parser::parseArrayLiteral()
 
 Node* Parser::parseInterpolatedString(uint32_t begin)
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
     ValueRestorer<bool> caseMode(caseLabelMode_, false);
     ValueRestorer<bool> caseEnded(caseLabelEnded_, false);
     ValueRestorer<bool> condition(conditionMode_, false);
@@ -2200,7 +2369,7 @@ Node* Parser::parseType(bool allowTypeMessage)
         message->range = rangeFrom(begin);
         return message;
     }
-    if (!isTypeNode(term)) {
+    if (!isTypeNode(term) && term->kind != NodeKind::error) {
         fail(term->range, "parse.expectedType",
              "expected a type; a constant is only valid as part of a type message such as '0 to: 100'");
     }
@@ -2270,6 +2439,10 @@ Node* Parser::parseTypeTerm()
 
 Node* Parser::parseBracketType()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
     const Token& open = expect(TokenKind::leftBracket, "'['");
     std::vector<Node*> elements;
     bool named = false;
@@ -2330,6 +2503,12 @@ void Parser::checkTypeBrackets(const Node* inner, uint32_t open, bool argument)
 // its brackets would be redundant.
 Node* Parser::parseBlockType()
 {
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        BlockType* skipped = make<BlockType>(current().range.begin);
+        skipped->range = skipNested()->range;
+        return skipped;
+    }
     const Token& open = expect(TokenKind::leftBrace, "'{'");
     BlockType* block = make<BlockType>(open.range.begin);
     constexpr const char* example = "{ int32 -> bool }";

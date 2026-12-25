@@ -143,10 +143,12 @@ void Analyzer::run(const Unit* unit)
     for (const auto& info : model_.namedTypes) {
         resolveNamedType(info.get());
     }
+    // Enums first: resolving a record looks into the enums it holds.
+    checkValueTypes(false);
     for (const auto& record : model_.records) {
         resolveRecord(record.get());
     }
-    checkRecursiveEnums();
+    checkValueTypes(true);
     for (const auto& info : model_.classes) {
         resolveClass(info.get());
     }
@@ -164,6 +166,7 @@ void Analyzer::run(const Unit* unit)
     for (const auto& info : model_.classes) {
         resolveDefaultable(info.get());
     }
+    checkLongChains();
     for (const auto& info : model_.classes) {
         checkFieldInitializers(info.get());
     }
@@ -357,6 +360,10 @@ void Analyzer::resolveRecord(RecordInfo* record)
         error(record->decl->nameRange, "sema.recursiveRecord", "record '" + record->name + "' contains itself");
         return;
     }
+    DepthScope depth(*this, record->decl->nameRange);
+    if (!depth) {
+        return;
+    }
     record->resolving = true;
     const RecordDecl* decl = record->decl;
     if (decl->base != nullptr) {
@@ -368,7 +375,9 @@ void Analyzer::resolveRecord(RecordInfo* record)
         }
         else if (base->kind == TypeKind::record) {
             resolveRecord(base->record);
-            record->fields = base->record->fields;
+            if (!base->record->resolving) {
+                record->fields = base->record->fields;
+            }
         }
         else if (base->kind != TypeKind::error) {
             error(decl->base, "sema.invalidBase", "a record can only inherit another record, not '" + typeName(base) + "'");
@@ -437,12 +446,11 @@ void Analyzer::resolveRecord(RecordInfo* record)
                       " field must be optional: '[" + typeName(type) + "]?'");
             type = types_.error();
         }
-        if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
-            error(field->type, "sema.invalidElementType", "records start zero-filled, and " + noDefaultReason(type));
-            type = types_.error();
-        }
         if (type->kind == TypeKind::record) {
             resolveRecord(type->record);
+            if (type->record->resolving) {
+                type = types_.error();
+            }
         }
         FieldInfo info;
         info.name = field->name;
@@ -682,6 +690,10 @@ void Analyzer::resolveClass(ClassInfo* info)
         error(info->decl->nameRange, "sema.recursiveClass", "'" + info->name + "' inherits from itself");
         return;
     }
+    DepthScope depth(*this, info->decl->nameRange);
+    if (!depth) {
+        return;
+    }
     info->resolving = true;
     const ClassDecl* decl = info->decl;
     if (decl->superclass != nullptr) {
@@ -693,6 +705,9 @@ void Analyzer::resolveClass(ClassInfo* info)
                 error(decl->superclass, "sema.invalidBase",
                       info->isProtocol ? "a protocol can only inherit (refine) another protocol"
                                        : "a class can't inherit a protocol; use 'implements " + parent->name + "'");
+            }
+            else if (!parent->resolved) {
+                // Reported: inheriting from itself, or too long a chain.
             }
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
@@ -1039,8 +1054,15 @@ bool Analyzer::protocolExtends(const ClassInfo* protocol, const ClassInfo* base)
 void Analyzer::completeClasses()
 {
     for (const auto& info : model_.classes) {
-        if (info->superclass == nullptr) {
-            completeClass(info.get());
+        if (info->superclass != nullptr) {
+            continue;
+        }
+        std::vector<ClassInfo*> pending{info.get()};
+        while (!pending.empty()) {
+            ClassInfo* next = pending.back();
+            pending.pop_back();
+            completeClass(next);
+            pending.insert(pending.end(), next->subclasses.rbegin(), next->subclasses.rend());
         }
     }
 }
@@ -1161,9 +1183,6 @@ void Analyzer::completeClass(ClassInfo* info)
         initializer->overflow = unitOverflow_;
         info->initializer = initializer.get();
         model_.messages.push_back(std::move(initializer));
-    }
-    for (ClassInfo* subclass : info->subclasses) {
-        completeClass(subclass);
     }
 }
 
@@ -1759,7 +1778,7 @@ const Type* Analyzer::resolveType(const Node* node)
     if (node == nullptr) {
         return types_.voidType();
     }
-    const Type* type = resolveTypeNode(node);
+    const Type* type = limitTypeName(node, resolveTypeNode(node));
     if (node->id != 0) {
         model_.typeNodes[node->id] = type;
     }
@@ -2208,6 +2227,13 @@ void Analyzer::ensureChecked(MessageInfo* message)
     if (state != 0) {
         return;
     }
+    DepthScope depth(*this, message->decl != nullptr ? message->decl->selectorRange : SourceRange{}, 2);
+    if (!depth) {
+        return;
+    }
+    // A block inside an operand has its own operands.
+    OperandChecks* savedOperands = operandChecks_;
+    operandChecks_ = nullptr;
     state = 1;
     FunctionContext savedContext = context_;
     auto savedScopes = std::move(scopes_);
@@ -2227,6 +2253,7 @@ void Analyzer::ensureChecked(MessageInfo* message)
     scopeOwners_ = std::move(savedOwners);
     overflow_ = std::move(savedOverflow);
     unsafeDepth_ = savedUnsafe;
+    operandChecks_ = savedOperands;
     state = 2;
 }
 
@@ -2390,6 +2417,10 @@ void Analyzer::checkCondition(const Node* condition, const char* statement)
 
 void Analyzer::checkStatement(const Node* statement)
 {
+    DepthScope depth(*this, statement->range, 2);
+    if (!depth) {
+        return;
+    }
     if (statement->kind != NodeKind::statementGroup) {
         for (const Attribute* attribute : statement->attributes) {
             bool placement = (attribute->name == "stack" || attribute->name == "heap") && attribute->value == nullptr;
@@ -3276,8 +3307,19 @@ void Analyzer::checkCase(const CaseStmt* statement)
 
 const Type* Analyzer::remember(const Node* node, const Type* type)
 {
+    type = limitTypeName(node, type);
     model_.expressionTypes[node->id] = type;
     return type;
+}
+
+// Declarations and inference can both double a type's name at each step.
+const Type* Analyzer::limitTypeName(const Node* node, const Type* type)
+{
+    if (type == nullptr || type->name.size() <= kMaxTypeName) {
+        return type;
+    }
+    error(node, "sema.typeTooLarge", "this type takes more than " + std::to_string(kMaxTypeName) + " characters to write out; make part of it a record or a class");
+    return types_.error();
 }
 
 void Analyzer::addSend(const Node* node, SendKind kind, std::string op, const Type* operandType, const Type* resultType)
@@ -3469,6 +3511,10 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
 const Type* Analyzer::check(const Node* node, const Type* expected)
 {
     const Type* type = types_.error();
+    DepthScope depth(*this, node->range);
+    if (!depth) {
+        return remember(node, type);
+    }
     switch (node->kind) {
     case NodeKind::integerLiteral:
         type = checkIntegerLiteral(static_cast<const IntegerLiteral*>(node), expected);
@@ -4040,6 +4086,27 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     return types_.error();
 }
 
+// A binary send looks at its receiver to choose what the operator means, then checks both
+// operands with what it learned. Without this, a chain of n operators would take 2^n checks.
+const Type* Analyzer::checkOperand(const Node* node, const Type* expected)
+{
+    OperandChecks* checks = operandChecks_;
+    if (checks == nullptr) {
+        return check(node, expected);
+    }
+    auto known = checks->find(node);
+    if (known != checks->end() && known->second.first == expected) {
+        return known->second.second;
+    }
+    // Only a chain of operators shares results: other operands can hold blocks, which are
+    // checked again as their types are inferred.
+    operandChecks_ = node->kind == NodeKind::binarySend ? checks : nullptr;
+    const Type* type = check(node, expected);
+    operandChecks_ = checks;
+    (*checks)[node] = {expected, type};
+    return type;
+}
+
 const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const Type* expected, const char* what, const Node* site)
 {
     const Type* left = nullptr;
@@ -4052,20 +4119,20 @@ const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const T
         return isNumeric(decay(other)) ? decay(other) : isVector(other) ? canonical(other)->inner : laneOf(expected);
     };
     if (leftUntyped && !rightUntyped) {
-        right = check(rhs, expected);
-        left = check(lhs, literalHint(right));
+        right = checkOperand(rhs, expected);
+        left = checkOperand(lhs, literalHint(right));
     }
     else if (rightUntyped && !leftUntyped) {
-        left = check(lhs, expected);
-        right = check(rhs, literalHint(left));
+        left = checkOperand(lhs, expected);
+        right = checkOperand(rhs, literalHint(left));
     }
     else if (leftUntyped && rightUntyped) {
-        left = check(lhs, laneOf(expected));
-        right = check(rhs, literalHint(left));
+        left = checkOperand(lhs, laneOf(expected));
+        right = checkOperand(rhs, literalHint(left));
     }
     else {
-        left = check(lhs, nullptr);
-        right = check(rhs, nullptr);
+        left = checkOperand(lhs, nullptr);
+        right = checkOperand(rhs, nullptr);
     }
     if (left == types_.error() || right == types_.error()) {
         return types_.error();
@@ -4087,11 +4154,23 @@ const Type* Analyzer::checkOperandPair(const Node* lhs, const Node* rhs, const T
 
 const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
 {
+    if (operandChecks_ != nullptr) {
+        return checkOperator(send, expected);
+    }
+    OperandChecks checks;
+    operandChecks_ = &checks;
+    const Type* type = checkOperator(send, expected);
+    operandChecks_ = nullptr;
+    return type;
+}
+
+const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected)
+{
     const std::string& op = send->selector;
     // `and`, `or`, `xor` are logical on bools and bitwise on integers (as in Pascal).
     bool integerOperands = isInteger(canonical(expected)) || isUntypedLiteral(send->receiver);
     if (isBitwiseOperator(op) && !integerOperands) {
-        const Type* left = check(send->receiver, expected == types_.boolType() ? expected : nullptr);
+        const Type* left = checkOperand(send->receiver, expected == types_.boolType() ? expected : nullptr);
         integerOperands = isInteger(canonical(left));
         if (!integerOperands) {
             const Type* right = checkLogical(send, op);
@@ -4134,7 +4213,7 @@ const Type* Analyzer::checkBinary(const BinarySend* send, const Type* expected)
                 unnarrowedRead_ = send->argument;
             }
         }
-        const Type* left = check(send->receiver, nullptr);
+        const Type* left = checkOperand(send->receiver, nullptr);
         if ((op == "=" || op == "<>") && (isReference(left) || isNonNullWord(left) || isOptional(left) || left->kind == TypeKind::nilType)) {
             const Type* result = checkReferenceComparison(send, left);
             unnarrowedRead_ = savedRead;

@@ -109,31 +109,37 @@ const ClassInfo* ClassInfo::destroyingClass() const
 
 bool ClassInfo::isKindOf(const ClassInfo* other) const
 {
-    if (other == this) {
-        return true;
-    }
-    for (const ClassInfo* protocol : protocols) {
-        if (protocol->isKindOf(other)) {
+    for (const ClassInfo* info = this; info != nullptr; info = info->superclass) {
+        if (info == other) {
             return true;
         }
+        for (const ClassInfo* protocol : info->protocols) {
+            if (protocol->isKindOf(other)) {
+                return true;
+            }
+        }
     }
-    return superclass != nullptr && superclass->isKindOf(other);
+    return false;
 }
 
 MessageInfo* ClassInfo::lookup(const std::string& selector) const
 {
-    auto it = methods.find(selector);
-    if (it != methods.end()) {
-        return it->second;
-    }
-    if (superclass != nullptr) {
-        if (MessageInfo* inherited = superclass->lookup(selector)) {
-            return inherited;
+    std::vector<const ClassInfo*> withProtocols;
+    for (const ClassInfo* info = this; info != nullptr; info = info->superclass) {
+        auto it = info->methods.find(selector);
+        if (it != info->methods.end()) {
+            return it->second;
+        }
+        if (!info->protocols.empty()) {
+            withProtocols.push_back(info);
         }
     }
-    for (const ClassInfo* protocol : protocols) {
-        if (MessageInfo* declared = protocol->lookup(selector)) {
-            return declared;
+    // The base class's protocols before a subclass's.
+    for (auto info = withProtocols.rbegin(); info != withProtocols.rend(); ++info) {
+        for (const ClassInfo* protocol : (*info)->protocols) {
+            if (MessageInfo* declared = protocol->lookup(selector)) {
+                return declared;
+            }
         }
     }
     return nullptr;

@@ -553,6 +553,24 @@ protected:
     }
 };
 
+// Every step takes paths as UTF-8, whatever the code page: the source, the interface it imports, the
+// library it links, the executable and the depfile.
+TEST_F(Modules, FoldersOutsideTheCodePage)
+{
+    const std::string folder = "caf\xC3\xA9_\xE6\x97\xA5\xE6\x9C\xAC/";
+    ASSERT_FALSE(llvm::sys::fs::create_directory(workPath(folder.c_str())));
+    for (const char* name : {"geometry.bob", "shapes.bob", "app.bob"}) {
+        write(folder + name, readProgramFile(name));
+    }
+    std::string output;
+    ASSERT_EQ(make(folder + "app.bob", output, [&](bob::driver::DriverOptions& options) { options.depFile = workPath((folder + "app.d").c_str()); }), 0) << output;
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath((folder + "geometry.bobi").c_str())));
+    EXPECT_EQ(runExe(workPath((folder + "app.exe").c_str())).exitCode, 0);
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> rule = llvm::MemoryBuffer::getFile(workPath((folder + "app.d").c_str()));
+    ASSERT_TRUE(static_cast<bool>(rule));
+    EXPECT_NE((*rule)->getBuffer().find("caf\xC3\xA9_\xE6\x97\xA5\xE6\x9C\xAC"), llvm::StringRef::npos) << (*rule)->getBuffer().str();
+}
+
 // Delphi's make mode: one command builds the modules a program imports, in order, and
 // afterwards only what changed (docs/building.md "Make mode").
 TEST_F(Modules, MakeBuildsImportedModulesInOrder)

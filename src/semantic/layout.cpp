@@ -32,6 +32,8 @@ struct Aggregate {
     uint64_t total() const { return roundUp(size, alignment); }
 };
 
+Aggregate layoutOf(const Type* type);
+
 // `@[packed]` drops the fields' natural alignment; `@[align: n]` on a field or
 // the record raises it (and applies inside a packed record too).
 Aggregate recordLayout(const RecordInfo* record, size_t upTo, uint64_t* offset)
@@ -39,8 +41,9 @@ Aggregate recordLayout(const RecordInfo* record, size_t upTo, uint64_t* offset)
     Aggregate layout;
     if (record->isUnion) {
         for (const FieldInfo& field : record->fields) {
-            layout.size = std::max(layout.size, sizeOf(field.type));
-            layout.alignment = std::max(layout.alignment, alignmentOf(field.type));
+            Aggregate inner = layoutOf(field.type);
+            layout.size = std::max(layout.size, inner.size);
+            layout.alignment = std::max(layout.alignment, inner.alignment);
         }
         layout.alignment = std::max(layout.alignment, record->align);
         if (offset != nullptr) {
@@ -58,9 +61,9 @@ Aggregate recordLayout(const RecordInfo* record, size_t upTo, uint64_t* offset)
             }
             continue;
         }
-        uint64_t natural = record->packed ? 1 : alignmentOf(field.type);
-        uint64_t alignment = std::max(natural, field.align);
-        layout.add(sizeOf(field.type), alignment, alignment == 1, &unitOffset);
+        Aggregate inner = layoutOf(field.type);
+        uint64_t alignment = std::max(record->packed ? 1 : inner.alignment, field.align);
+        layout.add(inner.size, alignment, alignment == 1, &unitOffset);
         if (i == upTo && offset != nullptr) {
             *offset = unitOffset;
         }
@@ -76,11 +79,64 @@ Aggregate payloadLayout(const EnumInfo* info)
     Aggregate layout;
     for (const EnumMemberInfo& member : info->members) {
         if (member.payload != nullptr && member.payload->kind != TypeKind::error) {
-            layout.size = std::max(layout.size, sizeOf(member.payload));
-            layout.alignment = std::max(layout.alignment, alignmentOf(member.payload));
+            Aggregate inner = layoutOf(member.payload);
+            layout.size = std::max(layout.size, inner.size);
+            layout.alignment = std::max(layout.alignment, inner.alignment);
         }
     }
     return layout;
+}
+
+// Size and alignment in one walk: asking for each at every level would take 2^depth steps.
+Aggregate layoutOf(const Type* type)
+{
+    type = canonical(type);
+    switch (type->kind) {
+    case TypeKind::boolType:
+        return {1, 1};
+    case TypeKind::integer:
+    case TypeKind::real:
+    case TypeKind::enumType:
+    case TypeKind::subrange:
+    case TypeKind::character:
+    case TypeKind::ioPort:
+    case TypeKind::vector:
+        return {type->bits / 8, type->bits / 8};
+    case TypeKind::set:
+        return isBitSet(type) ? Aggregate{type->bits / 8, type->bits / 8} : Aggregate{8, 8};
+    case TypeKind::record: {
+        Aggregate layout = recordLayout(type->record, SIZE_MAX, nullptr);
+        return {layout.total(), layout.alignment};
+    }
+    case TypeKind::payloadEnum: {
+        Aggregate payload = payloadLayout(type->enumInfo);
+        Aggregate layout;
+        layout.add(type->bits / 8, type->bits / 8, false);
+        layout.add(payload.size, payload.alignment, false);
+        return {layout.total(), layout.alignment};
+    }
+    case TypeKind::fixedArray: {
+        Aggregate element = layoutOf(type->inner);
+        return {type->count * element.size, element.alignment};
+    }
+    case TypeKind::optional: {
+        if (isWordOptional(type)) {
+            return {8, 8};
+        }
+        Aggregate inner = layoutOf(type->inner);
+        Aggregate layout;
+        layout.add(1, 1, false);
+        layout.add(inner.size, inner.alignment, false);
+        return {layout.total(), layout.alignment};
+    }
+    case TypeKind::block:
+    case TypeKind::slice:
+    case TypeKind::string:      // inline up to 15 bytes, or a buffer and its count (objectModel.h's BobStr)
+    case TypeKind::stringView:
+        return {16, 8};
+    default:
+        return {8, 8}; // references, pointers and containers are one pointer
+    }
 }
 
 Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
@@ -109,49 +165,7 @@ Aggregate objectLayout(const ClassInfo* info, size_t upTo, uint64_t* offset)
 
 uint64_t sizeOf(const Type* type)
 {
-    type = canonical(type);
-    switch (type->kind) {
-    case TypeKind::boolType:
-        return 1;
-    case TypeKind::integer:
-    case TypeKind::real:
-    case TypeKind::enumType:
-    case TypeKind::subrange:
-    case TypeKind::character:
-    case TypeKind::ioPort:
-    case TypeKind::vector:
-        return type->bits / 8;
-    case TypeKind::set:
-        return isBitSet(type) ? type->bits / 8 : 8;
-    case TypeKind::record:
-        return recordLayout(type->record, SIZE_MAX, nullptr).total();
-    case TypeKind::payloadEnum: {
-        Aggregate payload = payloadLayout(type->enumInfo);
-        Aggregate layout;
-        layout.add(type->bits / 8, type->bits / 8, false);
-        layout.add(payload.size, payload.alignment, false);
-        return layout.total();
-    }
-    case TypeKind::fixedArray:
-        return type->count * sizeOf(type->inner);
-    case TypeKind::optional:
-        if (isWordOptional(type)) {
-            return 8;
-        }
-        {
-            Aggregate layout;
-            layout.add(1, 1, false);
-            layout.add(sizeOf(type->inner), alignmentOf(type->inner), false);
-            return layout.total();
-        }
-    case TypeKind::block:
-    case TypeKind::slice:
-    case TypeKind::string:      // inline up to 15 bytes, or a buffer and its count (objectModel.h's BobStr)
-    case TypeKind::stringView:
-        return 16;
-    default:
-        return 8; // references, pointers and containers are one pointer
-    }
+    return layoutOf(type).size;
 }
 
 uint64_t payloadSize(const EnumInfo* info)
@@ -196,32 +210,7 @@ uint64_t heapAlignmentOf(const Type* type)
 
 uint64_t alignmentOf(const Type* type)
 {
-    type = canonical(type);
-    switch (type->kind) {
-    case TypeKind::boolType:
-        return 1;
-    case TypeKind::integer:
-    case TypeKind::real:
-    case TypeKind::enumType:
-    case TypeKind::subrange:
-    case TypeKind::character:
-    case TypeKind::ioPort:
-        return type->bits / 8;
-    case TypeKind::set:
-        return isBitSet(type) ? type->bits / 8 : 8;
-    case TypeKind::vector:
-        return type->bits / 8;
-    case TypeKind::record:
-        return recordLayout(type->record, SIZE_MAX, nullptr).alignment;
-    case TypeKind::payloadEnum:
-        return std::max<uint64_t>(type->bits / 8, payloadLayout(type->enumInfo).alignment);
-    case TypeKind::fixedArray:
-        return alignmentOf(type->inner);
-    case TypeKind::optional:
-        return isWordOptional(type) ? 8 : alignmentOf(type->inner);
-    default:
-        return 8;
-    }
+    return layoutOf(type).alignment;
 }
 
 uint64_t fieldOffset(const RecordInfo* record, size_t index)

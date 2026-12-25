@@ -14,6 +14,7 @@
 #include "parser/parser.h"
 #include "problems.h"
 #include "server.h"
+#include "source/pathText.h"
 #include "source/sourceFile.h"
 
 #include <llvm/ADT/SmallString.h>
@@ -258,9 +259,9 @@ int Driver::writeDepFile(const DriverOptions& options)
     // Absolute paths, so Ninja matches them whatever directory bobc ran in; Makefile escapes.
     auto escaped = [](const std::string& path) {
         std::error_code ec;
-        std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+        std::filesystem::path absolute = std::filesystem::absolute(pathFromUtf8(path), ec);
         std::string text;
-        for (char c : (ec ? std::filesystem::path(path) : absolute.lexically_normal()).string()) {
+        for (char c : ec ? path : utf8FromPath(absolute.lexically_normal())) {
             if (c == ' ' || c == '#') {
                 text += '\\';
             }

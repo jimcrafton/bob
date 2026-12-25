@@ -229,6 +229,34 @@ private:
     OverflowMode overflowFrom(const Node* node, OverflowMode inherited, std::initializer_list<std::string_view> allowed);
 
     void ensureChecked(MessageInfo* message);
+    // Checks the far end of long chains of messages and constants first, so checking what a
+    // body uses doesn't recurse the whole way.
+    void checkLongChains();
+    // Every step that can lead to another declaration or a deeper expression counts here, so
+    // the stack is bounded whatever they add up to (docs/semantics.md "Limits").
+    static constexpr int kMaxDepth = 1200;
+    int depth_ = 0;
+    bool tooDeepReported_ = false;
+    class DepthScope {
+    public:
+        // `steps`: about how much stack it takes, next to checking one expression.
+        DepthScope(Analyzer& analyzer, SourceRange range, int steps = 1) : analyzer_(analyzer), steps_(steps)
+        {
+            analyzer_.depth_ += steps_;
+            if (analyzer_.depth_ > kMaxDepth) {
+                analyzer_.reportTooDeep(range);
+            }
+        }
+        ~DepthScope() { analyzer_.depth_ -= steps_; }
+        explicit operator bool() const { return analyzer_.depth_ <= kMaxDepth; }
+        DepthScope(const DepthScope&) = delete;
+        DepthScope& operator=(const DepthScope&) = delete;
+
+    private:
+        Analyzer& analyzer_;
+        int steps_;
+    };
+    void reportTooDeep(SourceRange range);
     void checkMessage(MessageInfo* message);
     void finalizeInferredBlocks(MessageInfo* message);
     void checkStatements(const std::vector<Node*>& statements);
@@ -257,6 +285,11 @@ private:
     const Type* checkBinary(const BinarySend* send, const Type* expected);
     const Type* checkKeyword(const KeywordSend* send, const Type* expected);
     const Type* checkKeywordSend(const KeywordSend* send, const Type* expected);
+    using OperandChecks = std::unordered_map<const Node*, std::pair<const Type*, const Type*>>;
+    // Per operand of the operator chain being checked: the type expected of it and the one it has.
+    OperandChecks* operandChecks_ = nullptr;
+    const Type* checkOperand(const Node* node, const Type* expected);
+    const Type* checkOperator(const BinarySend* send, const Type* expected);
     const Type* checkOperandPair(const Node* lhs, const Node* rhs, const Type* expected, const char* what, const Node* site);
     void checkArgument(const Node* argument, const Type* parameterType);
     bool requireAssignable(const Node* node, const Type* from, const Type* to, const char* verb);
@@ -269,6 +302,8 @@ private:
     const ConstantInfo* literalConstantRef(const Node* node) const;
     const Type* checkLiteralConstant(const Identifier* identifier, ConstantInfo* constant, const Type* expected);
     const Type* remember(const Node* node, const Type* type);
+    static constexpr size_t kMaxTypeName = 10000;
+    const Type* limitTypeName(const Node* node, const Type* type);
     void addSend(const Node* node, SendKind kind, std::string op, const Type* operandType, const Type* resultType);
 
     const Type* checkBlockLiteral(const BlockLiteral* block, const Type* expected);
@@ -321,7 +356,8 @@ private:
     void declareEnum(const EnumDecl* decl);
     void resolveEnum(EnumInfo* info);
     void resolvePayloadEnum(EnumInfo* info, const Type* declaredTag);
-    void checkRecursiveEnums();
+    // Finds records and payload enums that hold themselves by value, or hold too much.
+    void checkValueTypes(bool withRecords);
     std::string notOrdinalReason(const EnumInfo* info, const std::string& what) const;
     std::string noDefaultReason(const Type* payloadEnum) const;
     void declareNamedType(const TypeAliasDecl* decl);
