@@ -141,6 +141,16 @@ private:
 - **Stack.** Callers run on a thread with at least 8 MB of stack. No input overflows that, in Debug or Release.
 - **Errors.** A path that isn't open throws `std::out_of_range`. Bad source never throws: it gives problems. Nothing
   exits, aborts, or writes to stdout or stderr. After any exception the workspace is still usable.
+  - **No crash on bad input, by design.** Nothing in `bobSyntax`, `bobSemantic` or `bobTooling` calls `abort`, `exit`,
+    `std::terminate` or a bare `assert` on input it was given. Invariant checks use `BOB_INVARIANT(cond, "what")`: in
+    these three libraries it throws `bob::tooling::InternalError` (derived from `std::logic_error`, with file and line);
+    in `bobc`'s own code (driver, codegen) it may still abort, so a compiler bug stays loud. The three
+    libraries have no asserts today (checked 2026-12-25), so it's there for new checks.
+  - **No `noexcept` on a path that can throw** (a throw through `noexcept` calls `std::terminate`). The three
+    libraries have none today; `Workspace`'s move operations (above) only move a pointer.
+  - Out of memory is `std::bad_alloc` like any other exception; no new-handler that exits.
+  - After any exception the document whose request threw is re-analyzed from scratch on its next change; other documents
+    are unaffected.
 - **Files.** It reads only imported `.bobi` files and, for `definition`, module sources. It writes nothing.
 - **Copies.** Answers are plain values that hold no pointer into the workspace.
 
@@ -193,6 +203,20 @@ Result: asking about one document analyzes that document and what it imports, no
   must work, or give `parse.tooDeep`.
 - Link `bobc` with `/STACK:8388608` so the compiler meets the contract too.
 - Document the limit in `docs/grammar.md` and the code in `docs/tooling.md`.
+
+**Recursion over declarations.** The analyzer also recurses from one declaration to the next, and a parser limit doesn't
+bound that. Each place needs a depth limit or a loop, and a cycle check. Probed 2026-12-25 through `--serve` (Debug, 8 MB stack
+unless noted):
+
+| Chain | Overflows at | Cycle |
+|---|---|---|
+| aliases and distinct types | 5000 | `sema.recursiveType` |
+| class `inherits` | 5000 | `sema.recursiveClass`, then **never ends** if a class in the cycle has a message: the link up stays |
+| protocol `inherits` | 5000 | `sema.recursiveClass` |
+| handles | 5000 | `sema.recursiveType` |
+| records, class fields | 5000 | reported |
+| constants using constants | 5000 (Release too) | `sema.constantCycle` |
+| messages calling messages (escape, failure and `@[noalloc]` analysis) | 1000 (Release: 5000) | fine: recursion is ordinary code |
 
 ### 4.3 UTF-8 paths (fault 4)
 - Add two helpers to `bobSyntax` (`source/pathText.h`): `pathFromUtf8(std::string_view)` and
@@ -284,6 +308,12 @@ and anything that needs the driver.
 | Completion leaves no trace | Diagnostics, version and classes are the same before and after `complete()`. |
 | Built-in messages | For each type in the table, every listed selector is accepted by the analyzer. |
 | Half-typed text | Every prefix of a few run programs: no throw, no crash. |
+| Invariants throw | A test hook that trips a `BOB_INVARIANT` during analysis: `diagnostics()` throws `InternalError`, and the next request on another document works. |
+| No abort | A test (or CMake check) that the three libraries' sources contain no `abort(`, `exit(`, `std::terminate(` or bare `assert(`. |
+| Fuzz (required; a target of its own, not in the default build) | A libFuzzer target (`clang-cl -fsanitize=fuzzer,address`) over `Workspace::open` + `diagnostics` + `classes` + `outline` + `complete` at random positions, built with AddressSanitizer and seeded with `tests/programs` and with inputs for deep and cyclic type aliases, long inheritance chains and deep nesting. Run it for 10 minutes once it builds; each crash it finds becomes a regression test and gets fixed. |
+
+**STL hardening.** The test and fuzz builds set `_MSVC_STL_HARDENING=1`; the libraries codetools links never do, because a
+hardened failure is a `__fastfail`, which nothing can catch.
 
 **No change in `--serve`.** Before starting, save what `bobc --serve` answers for all of `git ls-files '*.bob'`: `open`
 each, then `diagnostics`, `outline` and `classes` for each. After each step compare byte for byte. The only
@@ -296,6 +326,8 @@ differences allowed are ones that §4 explains; list them in the tracker note.
 - Cancelling an analysis that is running.
 - A `libbob.dll` with a C interface. Only worth it when a client can't build with the same compiler.
 - Compile-time evaluation: it needs the JIT, so its diagnostics still come only from a real `bobc` build.
+- Catching hardware faults (access violations, stack overflow): that is the client's job. bob promises only that its own
+  code throws rather than aborts.
 
 ## 8. Order of work
 Each step builds, passes all tests and can be committed alone.
@@ -326,6 +358,8 @@ Follow bob's own `CLAUDE.md`. The user makes all commits. At the time of writing
 - [ ] Typing `Console ` on a new line offers `printLine:`, through the library and through `--serve`.
 - [ ] Opening all of bob's `.bob` files and asking diagnostics and classes for each stays under 100 ms in Release
       (about 60 ms today).
+- [ ] The no-abort test passes.
+- [ ] The fuzz target ran 10 minutes with no open crash.
 
 Tell codetools: the commit, `kApiVersion`, and any difference from this document.
 
