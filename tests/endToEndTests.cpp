@@ -1696,6 +1696,35 @@ TEST_F(Modules, AlignedRecordsInAnInterface)
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
 }
 
+// A module's @[compiletime] message runs in the importer's compiler; one that uses
+// `compiler error:` still links, and reports at the importer's code.
+TEST_F(Modules, CompileTimeMessagesInAnInterface)
+{
+    std::string output;
+    write("digits.bob", "module digits, 1.0.0\n{\n    interface {\n        class Digits {\n"
+                        "            @[static, compiletime] msg parse: (text: string) -> int64 {\n"
+                        "                value: int64 := 0;\n"
+                        "                for b in text bytes {\n"
+                        "                    if b < 48 or b > 57 { compiler error: \"not a digit\"; return 0; }\n"
+                        "                    value := value * 10 + (b - 48) asInt64;\n"
+                        "                }\n"
+                        "                return value;\n"
+                        "            }\n"
+                        "            @[static] msg one -> int64 { return 1; }\n"
+                        "        }\n    }\n}\n");
+    ASSERT_EQ(build("digits.bob", output), 0) << output;
+    write("good.bob", "program good, 1.0.0\nimport digits;\n{\n    @[constant] n: int64 := Digits parse: \"41\";\n"
+                      "    msg main: (args: array) -> int32 { return (n + Digits one - 42) asInt32; }\n}\n");
+    ASSERT_EQ(build("good.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("good.exe")).exitCode, 0);
+    write("bad.bob", "program bad, 1.0.0\nimport digits;\n{\n    @[constant] n: int64 := Digits parse: \"4x\";\n"
+                     "    msg main: (args: array) -> int32 { return n asInt32; }\n}\n");
+    output.clear();
+    EXPECT_NE(build("bad.bob", output), 0);
+    EXPECT_NE(output.find("bad.bob:4:"), std::string::npos) << output;
+    EXPECT_NE(output.find("not a digit [compiletime.error]"), std::string::npos) << output;
+}
+
 TEST_F(Modules, InterfaceRules)
 {
     std::string output;

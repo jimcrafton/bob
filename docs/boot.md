@@ -2,6 +2,16 @@
 
 `tests/programs/boot/` holds a UEFI bootloader and a kernel, both written in bob, that boot together under QEMU. The test `Freestanding.BootLoaderStartsTheKernel` builds and boots them at `-O0` and `-O2`. It's a sketch: the smallest real path from firmware to a kernel taking hardware interrupts, not a finished OS.
 
+## The files
+| File | What it is |
+|---|---|
+| `bootLoader.bob`, `kernel.bob` | the two programs |
+| `bootInfo.bob` | the contract between them: `BootInfo`, `Module`, the magic number, the kernel heap's address and size |
+| `pcBoot.bob` | what any bob program needs on a bare PC, also used by `tests/programs/uefi`: `Serial` (COM1), `Qemu` (isa-debug-exit), the UEFI table records, `Guids`, `Firmware` (UEFI page allocation) and `PageHeap` (pages for the `allocatePages:` hook) |
+| `pluginApi.bob`, `tally.bob`, `doubler.bob` | the plugin protocol and the two bob DLLs the kernel loads |
+
+`extends Platform` can't be in a module, so each program has its own, with one-line hooks that call `pcBoot`. A hook may call another module's message only when that message is `@[noalloc]`, so `Serial`, `Qemu` and `PageHeap` are.
+
 ## What happens
 ```
 firmware (OVMF) ──► bootLoader.bob (EFI application, \EFI\BOOT\BOOTX64.EFI)
@@ -47,13 +57,15 @@ From a PowerShell prompt in the repository:
 ```powershell
 $bobc = "out\build\x64-release\bin\bobc.exe"
 New-Item -ItemType Directory -Force esp\EFI\BOOT, modules | Out-Null
-Copy-Item tests\programs\boot\pluginApi.bob, tests\programs\boot\tally.bob, tests\programs\boot\doubler.bob modules
+Copy-Item tests\programs\boot\pcBoot.bob, tests\programs\boot\bootInfo.bob, tests\programs\boot\pluginApi.bob, tests\programs\boot\tally.bob, tests\programs\boot\doubler.bob modules
+& $bobc modules\pcBoot.bob
+& $bobc modules\bootInfo.bob
 & $bobc modules\pluginApi.bob
 & $bobc --dll=bob modules\tally.bob
 & $bobc --dll=bob modules\doubler.bob
 Copy-Item modules\tally.dll, modules\doubler.dll esp
 & $bobc --profile=freestanding --entry=kernelStart --module-path=modules tests\programs\boot\kernel.bob -o esp\kernel.efi
-& $bobc --profile=uefi tests\programs\boot\bootLoader.bob -o esp\EFI\BOOT\BOOTX64.EFI
+& $bobc --profile=uefi --module-path=modules tests\programs\boot\bootLoader.bob -o esp\EFI\BOOT\BOOTX64.EFI
 
 & "C:\Program Files\qemu\qemu-system-x86_64.exe" -nodefaults -machine q35 -m 256 `
   -drive "if=pflash,format=raw,readonly=on,file=C:\Program Files\qemu\share\edk2-x86_64-code.fd" `
@@ -65,19 +77,19 @@ $LASTEXITCODE
 `esp` and `modules` are scratch; delete them afterwards.
 
 ## The loader (bootLoader.bob)
-- **UEFI tables as records.** `SystemTable`, `BootServices` (up to `ExitBootServices`), `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
-- **Protocols** come from `HandleProtocol` with the GUID as a two-word record (`Guid low: … high: …`, the GUID's bytes little-endian).
+- **UEFI tables as records.** `SystemTable` and `BootServices` (up to `ExitBootServices`) in `pcBoot`, and the loader's own `LoadedImage`, `SimpleFileSystem` and `FileProtocol` are records whose function entries are `cFunction { … }?` fields. Unused entries are plain `uint64` words that keep the offsets right. Calls are `entry run: […, …]` inside `unsafe`.
+- **Protocols** come from `HandleProtocol` with the GUID as a two-word record. `Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b"` makes one from the usual text while compiling, and a malformed GUID is a compile error.
 - **The file** is opened on the loader's own device (`LoadedImage.device`) with a UCS-2 name built in a page. Its size comes from seeking to the end (`SetPosition` to all ones, then `GetPosition`). It's read into fresh `EfiLoaderData` pages.
 - **PE loading** reads header fields a byte at a time, because not all PE fields are aligned and `asPointer` traps on a misaligned address:
   - `e_lfanew`, then `NumberOfSections`, `SizeOfOptionalHeader`, `AddressOfEntryPoint`, `ImageBase`, `SizeOfImage`, `SizeOfHeaders` and the base-relocation directory.
   - The image is zeroed (for `.bss`), the headers and each section's raw data are copied to `base + VirtualAddress`, and every `IMAGE_REL_BASED_DIR64` entry gets `base - ImageBase` added.
   - That arithmetic is `@[overflow: wrap]`: the kernel lands below its preferred base, so the difference wraps around modulo 2^64.
-- **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The map goes into 8 pages reserved before the final `GetMemoryMap`.
-- **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries once more.
+- **Memory:** the loader's heap is fixed at 0x4000000, the kernel's at 0x8000000 (1024 pages), each taken with `AllocatePages(AllocateAddress)`. A two-page block holds the BootInfo and the scratch page the kernel uses for its IDT. The loader asks `GetMemoryMap` for the map's size and allocates room for it, plus 8 descriptors, before the final call.
+- **Leaving boot services:** between `GetMemoryMap` and `ExitBootServices` nothing calls the firmware. The loader's own allocations come from its heap, not the firmware, so building strings there is safe. If the key is stale, it tries again, three times in all.
 - **The jump:** the entry address is written into a record with an optional `cFunction { uint64 -> uint64 }` field, and that field is called. The kernel never returns. If it does, the loader exits QEMU with 8.
 
 ## The handoff (BootInfo)
-Both programs declare the same record:
+Both programs import `bootInfo`, which declares the record:
 
 | Field | Meaning |
 |---|---|

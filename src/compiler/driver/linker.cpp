@@ -18,6 +18,9 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     args.push_back(freestanding ? (uefi ? "/subsystem:efi_application" : "/subsystem:native")
                                 : (windowsSubsystem ? "/subsystem:windows" : "/subsystem:console"));
     args.push_back("/nodefaultlib");
+    // A module's @[compiletime] messages are in its library for importers to run while
+    // compiling. A program never calls them, but the link still has to resolve this.
+    args.push_back("/alternatename:bobCompilerDiagnostic=bobRuntimeTrap");
     if (dll) {
         args.push_back("/dll");
         args.push_back("/entry:" + std::string(sharedRuntime ? abi::sharedDllEntrySymbol : abi::dllEntrySymbol));

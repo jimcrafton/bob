@@ -7,14 +7,11 @@
 # with its failure count, so success is exit status 1.
 program kernel, 0.1.0
 import pluginApi;
+import pcBoot;
+import bootInfo;
 {
-    # The heap the loader reserved; its first page holds the address of the next free one.
-    @[constant] heapBase: uint64 := 0x8000000;
-    @[constant] heapPages: uint64 := 1024;
-    @[constant] bootMagic: uint64 := 0xB0B0B007;
     @[constant] timerVector: uint64 := 32;
     @[constant] ticksWanted: uint64 := 5;
-    @[constant] pageSize: uint64 := 4096;
 
     # An IDT of 256 16-byte gates, in the scratch page the loader set aside.
     @[constant] idtGates: uint64 := 256;
@@ -35,43 +32,10 @@ import pluginApi;
     @[constant] pic1Data: uint16 := 0x21;
     @[constant] pic2Data: uint16 := 0xA1;
 
-    record BootInfo {
-        magic: uint64;
-        heapBase: uint64;
-        heapPages: uint64;
-        scratch: uint64;
-        memoryMap: uint64;
-        mapSize: uint64;
-        descriptorSize: uint64;
-        kernelBase: uint64;
-        kernelSize: uint64;
-        modules: uint64;
-        moduleCount: uint64;
-    }
-
-    record Module { base: uint64; size: uint64; }
-
     # EFI_MEMORY_DESCRIPTOR; the loader passes their real size, which may be larger.
     record MemoryDescriptor { kind: uint32; padding: uint32; physicalStart: uint64; virtualStart: uint64; pages: uint64; attribute: uint64; }
 
     record Ticks { count: uint64; lastStamp: uint64; }
-
-    class Serial {
-        @[static] unsafe msg put: (b: uint8) {
-            data: port of: uint8 := 0x3F8 asPort;
-            lineStatus := data advancedBy: 5;
-            while (lineStatus contents and 0x20) = 0 {
-                Cpu pause;
-            }
-            data contents := b;
-        }
-
-        @[static] msg send: (text: string) {
-            for b in text bytes {
-                unsafe (Serial put: b);
-            }
-        }
-    }
 
     # The local APIC, at the address its MSR reports (the firmware left memory identity-mapped).
     # The base is read once; every register access takes it.
@@ -146,17 +110,9 @@ import pluginApi;
 
     # Faults stop QEMU with the vector, so a crash shows up as a distinct exit status.
     class Faults {
-        @[static, interrupt: 8] unsafe msg double: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x108; }
-        @[static, interrupt: 13] unsafe msg protection: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x10D; }
-        @[static, interrupt: 14] unsafe msg page: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Faults stop: 0x10E; }
-
-        @[static] unsafe msg stop: (code: uint32) {
-            exit: port of: uint32 := 0xF4 asPort;
-            exit contents := code;
-            while true {
-                Cpu halt;
-            }
-        }
+        @[static, interrupt: 8] unsafe msg double: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Qemu stop: 0x108; }
+        @[static, interrupt: 13] unsafe msg protection: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Qemu stop: 0x10D; }
+        @[static, interrupt: 14] unsafe msg page: (frame: pointer to: InterruptFrame) errorCode: (uint64) { Qemu stop: 0x10E; }
     }
 
     # A 64-bit interrupt gate: present, ring 0, the handler's address split across the 16 bytes.
@@ -172,26 +128,9 @@ import pluginApi;
     }
 
     extends Platform {
-        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? {
-            next: pointer to: uint64 := heapBase asPointer;
-            start := next contents;
-            if start + count * pageSize > heapBase + heapPages * pageSize {
-                return nil;
-            }
-            next contents := start + count * pageSize;
-            return start asPointer;
-        }
-
-        unsafe msg write: (bytes: slice of: uint8) stream: (int32) {
-            for b in bytes {
-                Serial put: b;
-            }
-        }
-
-        unsafe msg halt: (reason: int32) {
-            exit: port of: uint32 := 0xF4 asPort;
-            exit contents := reason asUInt32;
-        }
+        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: kernelHeap; }
+        unsafe msg write: (bytes: slice of: uint8) stream: (int32) { Serial write: bytes; }
+        unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }
 
     msg check: (ok: bool) id: (uint32) -> uint32 {
@@ -224,15 +163,14 @@ import pluginApi;
 
     @[extern: "C"] unsafe msg kernelStart: (infoAddress: uint64) -> uint64 {
         # The heap first: everything below may allocate.
-        next: pointer to: uint64 := heapBase asPointer;
-        next contents := heapBase + 4096;
+        PageHeap start: kernelHeap pages: kernelHeapPages;
         failures: uint32 := 0;
 
         # With the wrong magic every other field is a wild pointer: stop at once.
         info: pointer to: BootInfo := infoAddress asPointer;
-        if info.magic <> bootMagic or info.heapBase <> heapBase {
+        if info.magic <> bootMagic or info.heapBase <> kernelHeap {
             Serial send: "kernel: bad BootInfo, stopping\n";
-            Faults stop: 0x101;
+            Qemu stop: 0x101;
         }
         Serial send: "kernel: started at " + info.kernelBase printString + ", no firmware underneath\n";
 
@@ -293,11 +231,7 @@ import pluginApi;
         if failures = 0 {
             Serial send: "kernel: boot ok\n";
         }
-        exit: port of: uint32 := 0xF4 asPort;
-        exit contents := failures;
-        while true {
-            Cpu halt;
-        }
+        Qemu stop: failures;
         return 0;
     }
 }

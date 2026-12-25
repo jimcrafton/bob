@@ -50,6 +50,10 @@ protected:
         options.profile = bob::driver::Profile::uefi;
         options.entrySymbol = "efi_main";
         options.optLevel = optLevel;
+        options.modulePaths.push_back(workPath("modules"));
+        if (int result = buildModules({"pcBoot"}, {}, optLevel, output); result != 0) {
+            return result;
+        }
         llvm::raw_string_ostream out(output);
         llvm::raw_string_ostream err(output);
         bob::driver::Driver driver(out, err);
@@ -73,23 +77,25 @@ protected:
         return driver.run(options);
     }
 
-    // The kernel's modules into <work>/modules: pluginApi (static) and the bob DLLs
-    // tally and doubler, built for Windows with `--dll=bob` like any other.
-    int buildBootModules(int optLevel, std::string& output)
+    // Modules of tests/programs/boot into <work>/modules: static ones, then bob DLLs
+    // built for Windows with `--dll=bob` like any other.
+    int buildModules(const std::vector<std::string>& statics, const std::vector<std::string>& dlls, int optLevel, std::string& output)
     {
         std::string directory = workPath("modules");
         llvm::sys::fs::create_directories(directory);
-        for (const char* name : {"pluginApi", "tally", "doubler"}) {
-            std::string source = directory + "/" + name + ".bob";
-            if (llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + name + ".bob", source)) {
-                output = std::string("can't copy ") + name + ".bob";
+        std::vector<std::string> names = statics;
+        names.insert(names.end(), dlls.begin(), dlls.end());
+        for (size_t i = 0; i < names.size(); ++i) {
+            std::string source = directory + "/" + names[i] + ".bob";
+            if (llvm::sys::fs::copy_file(std::string(BOB_TEST_PROGRAMS_DIR) + "/boot/" + names[i] + ".bob", source)) {
+                output = "can't copy " + names[i] + ".bob";
                 return 1;
             }
             bob::driver::DriverOptions options;
             options.inputPath = source;
             options.runtimeDir = BOB_TEST_RUNTIME_DIR;
             options.optLevel = optLevel;
-            options.dll = std::string(name) != "pluginApi";
+            options.dll = i >= statics.size();
             options.bobDll = options.dll;
             llvm::raw_string_ostream out(output);
             bob::driver::Driver driver(out, out);
@@ -245,7 +251,7 @@ TEST_F(Freestanding, BootLoaderStartsTheKernel)
         std::string esp = workPath("boot" + std::to_string(optLevel));
         ASSERT_FALSE(llvm::sys::fs::create_directories(esp + "/EFI/BOOT"));
         std::string output;
-        ASSERT_EQ(buildBootModules(optLevel, output), 0) << output;
+        ASSERT_EQ(buildModules({"pcBoot", "bootInfo", "pluginApi"}, {"tally", "doubler"}, optLevel, output), 0) << output;
         for (const char* dll : {"tally.dll", "doubler.dll"}) {
             ASSERT_FALSE(llvm::sys::fs::copy_file(workPath("modules") + "/" + dll, esp + "/" + dll)) << dll;
         }

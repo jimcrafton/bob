@@ -617,13 +617,14 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 
 **`@[compiletime]`**
 - `@[compiletime] msg …` can be sent only from compile-time code (`sema.compileTimeOnly`). It isn't compiled into the program.
+- A static module can export one in its interface, on a class: `@[static, compiletime] msg parse: …`. Its code goes into the module's library, and programs that import the module run it while they compile.
 - `@[compiletime] (expr)` inside a message is computed once, while compiling, and its value is embedded.
 - `@[compiletime] { … }` (at unit level or in a message) runs while compiling and leaves nothing behind. It's meant for checks such as layout asserts.
 - Compile-time code sees constants, types, and messages. It doesn't see the variables of the message it's written in (`sema.undeclared`), because those don't exist yet.
 - Ordinary messages can be called from compile-time code too.
 
 **`compiler`**: an object that exists only in compile-time code (`sema.compilerOutsideCompileTime` elsewhere).
-- `compiler error: "…"` fails the compilation with that message, reported at the line that sent it (`compiletime.error`).
+- `compiler error: "…"` fails the compilation with that message, reported at the line that sent it (`compiletime.error`). In an imported module's message, it's reported at the importing program's constant, expression or block.
 - `warning:` and `note:` report without failing.
 
 **Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected.

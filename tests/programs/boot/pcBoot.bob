@@ -1,0 +1,192 @@
+# What a bob program needs on a bare PC (docs/boot.md): COM1, QEMU's exit port, the UEFI
+# tables that reach the firmware's page allocator, and a page heap for the Platform hooks.
+# Hooks may call only @[noalloc] messages, so everything here is.
+lib pcBoot, 0.1.0
+{
+    interface {
+        @[constant] pageSize: uint64 := 4096;
+
+        # EFI_ALLOCATE_TYPE (AllocateAnyPages, AllocateAddress) and EFI_MEMORY_TYPE (EfiLoaderData).
+        @[constant] anyPages: uint32 := 0;
+        @[constant] atAddress: uint32 := 2;
+        @[constant] loaderData: uint32 := 2;
+
+        # As the firmware stores one: the text's first three groups little-endian, the rest in order.
+        record Guid { low: uint64; high: uint64; }
+
+        record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
+
+        type AllocatePages := cFunction { uint32, uint32, uint64, pointer to: uint64 -> uint64 };
+        type FreePages := cFunction { uint64, uint64 -> uint64 };
+        type GetMemoryMap := cFunction { pointer to: uint64, uint64, pointer to: uint64, pointer to: uint64, pointer to: uint32 -> uint64 };
+        type HandleProtocol := cFunction { uint64, pointer to: Guid, pointer to: uint64 -> uint64 };
+        type ExitBootServices := cFunction { uint64, uint64 -> uint64 };
+
+        # EFI_BOOT_SERVICES up to ExitBootServices (UEFI 2.10, §4.4); unused entries are words.
+        record BootServices {
+            header: TableHeader;
+            raiseTpl: uint64;
+            restoreTpl: uint64;
+            allocatePages: AllocatePages?;
+            freePages: FreePages?;
+            getMemoryMap: GetMemoryMap?;
+            allocatePool: uint64;
+            freePool: uint64;
+            createEvent: uint64;
+            setTimer: uint64;
+            waitForEvent: uint64;
+            signalEvent: uint64;
+            closeEvent: uint64;
+            checkEvent: uint64;
+            installProtocolInterface: uint64;
+            reinstallProtocolInterface: uint64;
+            uninstallProtocolInterface: uint64;
+            handleProtocol: HandleProtocol?;
+            reserved: uint64;
+            registerProtocolNotify: uint64;
+            locateHandle: uint64;
+            locateDevicePath: uint64;
+            installConfigurationTable: uint64;
+            loadImage: uint64;
+            startImage: uint64;
+            exit: uint64;
+            unloadImage: uint64;
+            exitBootServices: ExitBootServices?;
+        }
+
+        record SystemTable {
+            header: TableHeader;
+            vendor: uint64;
+            firmwareRevision: uint32;
+            consoleInHandle: uint64;
+            consoleIn: uint64;
+            consoleOutHandle: uint64;
+            consoleOut: uint64;
+            standardErrorHandle: uint64;
+            standardError: uint64;
+            runtimeServices: uint64;
+            bootServices: [pointer to: BootServices]?;
+        }
+
+        class Guids {
+            # `Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b"`, while compiling.
+            @[static, compiletime] msg parse: (text: string) -> Guid {
+                digits: array of: uint64;
+                for b in text bytes {
+                    if b >= 48 and b <= 57 {
+                        digits add: (b - 48) asUInt64;
+                    } else if b >= 97 and b <= 102 {
+                        digits add: (b - 87) asUInt64;
+                    } else if b >= 65 and b <= 70 {
+                        digits add: (b - 55) asUInt64;
+                    } else if b <> 45 {
+                        compiler error: "a GUID is hexadecimal digits and dashes";
+                    }
+                }
+                if digits count <> 32 or text bytes count <> 36 {
+                    compiler error: "a GUID has 32 digits, as 8-4-4-4-12";
+                    return Guid low: 0 high: 0;
+                }
+                low: uint64 := 0;
+                high: uint64 := 0;
+                # Where each byte of the text goes in memory.
+                place := 0;
+                for memory in [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15] {
+                    value := (digits at: place * 2) * 16 + (digits at: place * 2 + 1);
+                    if memory < 8 {
+                        low := low or (value shl (memory * 8) asUInt64);
+                    } else {
+                        high := high or (value shl ((memory - 8) * 8) asUInt64);
+                    }
+                    place := place + 1;
+                }
+                return Guid low: low high: high;
+            }
+        }
+
+        # COM1, polled.
+        class Serial {
+            @[static, noalloc] unsafe msg put: (b: uint8) {
+                data: port of: uint8 := 0x3F8 asPort;
+                lineStatus := data advancedBy: 5;
+                while (lineStatus contents and 0x20) = 0 {
+                    Cpu pause;
+                }
+                data contents := b;
+            }
+
+            @[static, noalloc] unsafe msg write: (bytes: slice of: uint8) {
+                for b in bytes {
+                    Serial put: b;
+                }
+            }
+
+            @[static, noalloc] msg send: (text: string) {
+                for b in text bytes {
+                    unsafe (Serial put: b);
+                }
+            }
+        }
+
+        # QEMU's isa-debug-exit device: QEMU's exit status is (code << 1) | 1.
+        class Qemu {
+            # On real hardware the port does nothing, so this returns.
+            @[static, noalloc] unsafe msg exit: (code: uint32) {
+                exit: port of: uint32 := 0xF4 asPort;
+                exit contents := code;
+            }
+
+            # Never returns, whatever the port does.
+            @[static, noalloc] unsafe msg stop: (code: uint32) {
+                Qemu exit: code;
+                loop {
+                    Cpu disableInterrupts;
+                    Cpu halt;
+                }
+            }
+        }
+
+        # Pages for the `allocatePages:` hook, from a run at a fixed address.
+        # Its first page holds this record.
+        record PageHeapState { next: uint64; limit: uint64; }
+
+        class PageHeap {
+            @[static, noalloc] unsafe msg start: (base: uint64) pages: (uint64) {
+                state: pointer to: PageHeapState := base asPointer;
+                state contents := (PageHeapState next: base + pageSize limit: base + pages * pageSize);
+            }
+
+            @[static, noalloc] unsafe msg take: (count: uint64) from: (base: uint64) -> [pointer to: uint8]? {
+                state: pointer to: PageHeapState := base asPointer;
+                start := state.next;
+                if count > (state.limit - start) / pageSize {
+                    return nil;
+                }
+                state.next := start + count * pageSize;
+                return start asPointer;
+            }
+        }
+
+        # The firmware's allocator, until ExitBootServices.
+        class Firmware {
+            # `count` pages at `at`, or anywhere when it's 0: their address, 0 on failure.
+            @[static] unsafe msg pages: (count: uint64) at: (uint64) using: (pointer to: BootServices) -> uint64 {
+                found: uint64 := at;
+                status: uint64 := 1;
+                using.allocatePages ifNotNil: { [allocate]
+                    status := allocate run: [(if at = 0 { anyPages } else { atAddress }), loaderData, count, found address];
+                };
+                return if status = 0 { found } else { 0 };
+            }
+
+            # Reserves `pages` at `base` and starts a PageHeap there.
+            @[static] unsafe msg startHeap: (base: uint64) pages: (uint64) using: (pointer to: BootServices) -> bool {
+                if (Firmware pages: pages at: base using: using) <> base {
+                    return false;
+                }
+                PageHeap start: base pages: pages;
+                return true;
+            }
+        }
+    }
+}

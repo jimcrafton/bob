@@ -125,7 +125,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 22 — freestanding showcase
 | ID | Task |
 |---|---|
-| P22-01 | Shared modules: `bootInfo` (BootInfo, Module, magic, heap address) and `pcBoot` (Serial, debug exit, UEFI tables, page size); named constants used everywhere |
+| P22-01 ✅ | **Done 2026-12-25.** Shared modules: `bootInfo` (BootInfo, Module, magic, heap address) and `pcBoot` (Serial, debug exit, UEFI tables, page size); named constants used everywhere |
 | P22-02 | PE loader over `@[packed]` records with `meta size`; bounds checks against the file size; PE32+ and machine checks; refuse an unrelocatable image |
 | P22-03 | `LoadError` as a payload enum error with `defer`; a `freePages:count:` hook with a free list; named GUIDs (compile-time parse); `KernelEntry fromValue:` |
 | P22-04 | QEMU tests still pass; docs (`boot.md`, `porting.md`) |

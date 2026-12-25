@@ -3,86 +3,25 @@
 # kernel loads itself, reserves the kernel's heap, takes the memory map, leaves boot
 # services and jumps to the kernel with a BootInfo. Booted under QEMU by freestandingTests.cpp (BootLoaderStartsTheKernel).
 program bootLoader, 0.1.0
+import pcBoot;
+import bootInfo;
 {
-    # The loader's own heap (for its strings), and the kernel's, both at fixed addresses.
+    # The loader's own heap, for its strings, at a fixed address.
     @[constant] loaderHeap: uint64 := 0x4000000;
     @[constant] loaderHeapPages: uint64 := 256;
-    @[constant] kernelHeap: uint64 := 0x8000000;
-    @[constant] kernelHeapPages: uint64 := 1024;
-    @[constant] bootMagic: uint64 := 0xB0B0B007;
-    @[constant] pageSize: uint64 := 4096;
 
-    # UEFI: EfiLoaderData memory, AllocateAnyPages / AllocateAddress, EFI_FILE_MODE_READ.
-    @[constant] loaderData: uint32 := 2;
-    @[constant] anyPages: uint32 := 0;
-    @[constant] atAddress: uint32 := 2;
+    # EFI_FILE_MODE_READ and EFI_BUFFER_TOO_SMALL.
     @[constant] fileModeRead: uint64 := 1;
     @[constant] bufferTooSmall: uint64 := 0x8000000000000005;
 
     # The module table sits in the BootInfo page, after the BootInfo.
     @[constant] moduleTableOffset: uint64 := 512;
 
-    record Guid { low: uint64; high: uint64; }
-    record TableHeader { signature: uint64; revision: uint32; headerSize: uint32; crc: uint32; reserved: uint32; }
-
-    # 964e5b22-6459-11d2-8e39-00a0c969723b and 5b1b31a1-9562-11d2-8e3f-00a0c969723b, as two little-endian halves.
-    @[constant] simpleFileSystemProtocol: Guid := Guid low: 0x11D26459964E5B22 high: 0x3B7269C9A000398E;
-    @[constant] loadedImageProtocol: Guid := Guid low: 0x11D295625B1B31A1 high: 0x3B7269C9A0003F8E;
+    @[constant] simpleFileSystemProtocol: Guid := Guids parse: "964e5b22-6459-11d2-8e39-00a0c969723b";
+    @[constant] loadedImageProtocol: Guid := Guids parse: "5b1b31a1-9562-11d2-8e3f-00a0c969723b";
 
     # Why a file couldn't be read.
     enum LoadError { noFileSystem; noVolume; notFound; unreadable; outOfMemory; shortRead; }
-
-    type AllocatePages := cFunction { uint32, uint32, uint64, pointer to: uint64 -> uint64 };
-    type FreePages := cFunction { uint64, uint64 -> uint64 };
-    type GetMemoryMap := cFunction { pointer to: uint64, uint64, pointer to: uint64, pointer to: uint64, pointer to: uint32 -> uint64 };
-    type HandleProtocol := cFunction { uint64, pointer to: Guid, pointer to: uint64 -> uint64 };
-    type ExitBootServices := cFunction { uint64, uint64 -> uint64 };
-
-    # EFI_BOOT_SERVICES up to ExitBootServices (UEFI 2.10, §4.4); unused entries are words.
-    record BootServices {
-        header: TableHeader;
-        raiseTpl: uint64;
-        restoreTpl: uint64;
-        allocatePages: AllocatePages?;
-        freePages: FreePages?;
-        getMemoryMap: GetMemoryMap?;
-        allocatePool: uint64;
-        freePool: uint64;
-        createEvent: uint64;
-        setTimer: uint64;
-        waitForEvent: uint64;
-        signalEvent: uint64;
-        closeEvent: uint64;
-        checkEvent: uint64;
-        installProtocolInterface: uint64;
-        reinstallProtocolInterface: uint64;
-        uninstallProtocolInterface: uint64;
-        handleProtocol: HandleProtocol?;
-        reserved: uint64;
-        registerProtocolNotify: uint64;
-        locateHandle: uint64;
-        locateDevicePath: uint64;
-        installConfigurationTable: uint64;
-        loadImage: uint64;
-        startImage: uint64;
-        exit: uint64;
-        unloadImage: uint64;
-        exitBootServices: ExitBootServices?;
-    }
-
-    record SystemTable {
-        header: TableHeader;
-        vendor: uint64;
-        firmwareRevision: uint32;
-        consoleInHandle: uint64;
-        consoleIn: uint64;
-        consoleOutHandle: uint64;
-        consoleOut: uint64;
-        standardErrorHandle: uint64;
-        standardError: uint64;
-        runtimeServices: uint64;
-        bootServices: [pointer to: BootServices]?;
-    }
 
     # EFI_LOADED_IMAGE_PROTOCOL: which device this loader came from.
     record LoadedImage { revision: uint32; parent: uint64; systemTable: uint64; device: uint64; }
@@ -106,43 +45,8 @@ program bootLoader, 0.1.0
         setPosition: FileSetPosition?;
     }
 
-    # What the kernel gets (kernel.bob declares the same record).
-    record BootInfo {
-        magic: uint64;
-        heapBase: uint64;
-        heapPages: uint64;
-        scratch: uint64;
-        memoryMap: uint64;
-        mapSize: uint64;
-        descriptorSize: uint64;
-        kernelBase: uint64;
-        kernelSize: uint64;
-        modules: uint64;
-        moduleCount: uint64;
-    }
-
-    # A file the kernel loads itself (a bob DLL), as the loader read it.
-    record Module { base: uint64; size: uint64; }
-
     type KernelEntry := cFunction { uint64 -> uint64 };
     record EntrySlot { entry: KernelEntry?; }
-
-    class Serial {
-        @[static] unsafe msg put: (b: uint8) {
-            data: port of: uint8 := 0x3F8 asPort;
-            lineStatus := data advancedBy: 5;
-            while (lineStatus contents and 0x20) = 0 {
-                Cpu pause;
-            }
-            data contents := b;
-        }
-
-        @[static] msg send: (text: string) {
-            for b in text bytes {
-                unsafe (Serial put: b);
-            }
-        }
-    }
 
     # Little-endian fields of the kernel file, read a byte at a time (PE fields aren't all aligned).
     class Bytes {
@@ -179,48 +83,16 @@ program bootLoader, 0.1.0
     }
 
     extends Platform {
-        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? {
-            next: pointer to: uint64 := loaderHeap asPointer;
-            start := next contents;
-            if start + count * pageSize > loaderHeap + loaderHeapPages * pageSize {
-                return nil;
-            }
-            next contents := start + count * pageSize;
-            return start asPointer;
-        }
-
-        unsafe msg write: (bytes: slice of: uint8) stream: (int32) {
-            for b in bytes {
-                Serial put: b;
-            }
-        }
-
-        unsafe msg halt: (reason: int32) {
-            exit: port of: uint32 := 0xF4 asPort;
-            exit contents := reason asUInt32;
-        }
+        unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return PageHeap take: count from: loaderHeap; }
+        unsafe msg write: (bytes: slice of: uint8) stream: (int32) { Serial write: bytes; }
+        unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }
 
-    # Stops QEMU (isa-debug-exit) with `code`, after saying why. On real hardware the
-    # port does nothing, and after ExitBootServices there's no firmware to return to,
-    # so it never returns.
+    # Says why, then stops: after ExitBootServices there's no firmware to return to.
     unsafe msg abort: (why: string) code: (uint32) -> uintptr {
         Serial send: "loader: " + why + "\n";
-        exit: port of: uint32 := 0xF4 asPort;
-        exit contents := code;
-        loop {
-            Cpu disableInterrupts;
-            Cpu halt;
-        }
-    }
-
-    unsafe msg pages: (count: uint64) at: (uint64) using: (pointer to: BootServices) -> uint64 {
-        found: uint64 := at;
-        status: uint64 := 1;
-        using.allocatePages ifNotNil: { [allocate]
-            status := allocate run: [(if at = 0 { anyPages } else { atAddress }), loaderData, count, found address];
-        };
-        return if status = 0 { found } else { 0 };
+        Qemu stop: code;
+        return 1;
     }
 
     unsafe msg protocol: (guid: Guid) on: (uint64) using: (pointer to: BootServices) -> uint64 {
@@ -277,7 +149,7 @@ program bootLoader, 0.1.0
         if name bytes count >= (pageSize / 2) asInt64 {
             fail LoadError notFound;
         }
-        text := self pages: 1 at: 0 using: using;
+        text := Firmware pages: 1 at: 0 using: using;
         if text = 0 {
             fail LoadError outOfMemory;
         }
@@ -318,7 +190,7 @@ program bootLoader, 0.1.0
             fail LoadError unreadable;
         }
         count := (length + pageSize - 1) / pageSize;
-        buffer := self pages: count at: 0 using: using;
+        buffer := Firmware pages: count at: 0 using: using;
         if buffer = 0 {
             fail LoadError outOfMemory;
         }
@@ -356,7 +228,7 @@ program bootLoader, 0.1.0
         relocRva := Bytes at: optional + 152 width: 4;
         relocSize := Bytes at: optional + 156 width: 4;
 
-        base := self pages: (imageSize + pageSize - 1) / pageSize at: 0 using: using;
+        base := Firmware pages: (imageSize + pageSize - 1) / pageSize at: 0 using: using;
         if base = 0 {
             return 0;
         }
@@ -413,11 +285,9 @@ program bootLoader, 0.1.0
         boot := using;
         unsafe {
             # The loader's heap, so its strings have somewhere to live.
-            if (self pages: loaderHeapPages at: loaderHeap using: boot) <> loaderHeap {
+            if (Firmware startHeap: loaderHeap pages: loaderHeapPages using: boot) isFalse {
                 return 1;
             }
-            next: pointer to: uint64 := loaderHeap asPointer;
-            next contents := loaderHeap + pageSize;
             Serial send: "loader: bob bootloader\n";
 
             loaded := self protocol: loadedImageProtocol on: image using: boot;
@@ -439,10 +309,10 @@ program bootLoader, 0.1.0
             }
             Serial send: "loader: kernel at " + base printString + ", " + kernelSize printString + " bytes\n";
 
-            if (self pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
+            if (Firmware pages: kernelHeapPages at: kernelHeap using: boot) <> kernelHeap {
                 return self abort: "can't reserve the kernel's heap" code: 5;
             }
-            infoPage := self pages: 2 at: 0 using: boot;
+            infoPage := Firmware pages: 2 at: 0 using: boot;
             if infoPage = 0 {
                 return self abort: "out of memory" code: 6;
             }
@@ -479,13 +349,13 @@ program bootLoader, 0.1.0
                 return self abort: "can't size the memory map" code: 7;
             }
             mapPages := (mapSize + 8 * descriptorSize + pageSize - 1) / pageSize;
-            map := self pages: mapPages at: 0 using: boot;
+            map := Firmware pages: mapPages at: 0 using: boot;
             if map = 0 {
                 return self abort: "out of memory" code: 6;
             }
 
             info: pointer to: BootInfo := infoPage asPointer;
-            info contents := (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + 4096
+            info contents := (BootInfo magic: bootMagic heapBase: kernelHeap heapPages: kernelHeapPages scratch: infoPage + pageSize
                                      memoryMap: map mapSize: 0 descriptorSize: 0 kernelBase: base kernelSize: kernelSize
                                      modules: modules moduleCount: moduleCount);
             Serial send: "loader: leaving boot services\n";
