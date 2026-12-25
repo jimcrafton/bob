@@ -48,4 +48,4 @@ endif()
 target_compile_options(bobCompiler PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
 # C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h); /external:W0 doesn't cover backend warnings.
 target_compile_options(bobCompiler PRIVATE /wd4702)
-target_link_libraries(bobCompiler PUBLIC bobSemantic bobServe bobrtHosted ${bobLlvmLibs})
+target_link_libraries(bobCompiler PUBLIC bobSemantic bobTooling bobServe bobrtHosted ${bobLlvmLibs})

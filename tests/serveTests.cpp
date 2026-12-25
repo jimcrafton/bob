@@ -19,9 +19,9 @@
 // `bobc --serve` (src/serve, docs/serve.md).
 namespace {
 
-using bob::serve::Location;
-using bob::serve::Position;
-using bob::serve::Workspace;
+using bob::tooling::Location;
+using bob::tooling::Position;
+using bob::tooling::Workspace;
 namespace json = bob::serve::json;
 
 const char* kShop = "program shop, 1.0.0\n"
@@ -134,7 +134,7 @@ TEST(ServeWorkspace, DiagnosticsCarryCodesRangesAndFixes)
                        "    msg main: (args: array) -> int32 { g: Gauge; g level: 3; return 0; }\n"
                        "}\n";
     workspace.open("C:/work/p.bob", text, 1);
-    std::vector<bob::serve::Problem> problems = workspace.diagnostics("c:\\work\\P.bob");
+    std::vector<bob::tooling::Problem> problems = workspace.diagnostics("c:\\work\\P.bob");
     ASSERT_EQ(problems.size(), 1u);
     EXPECT_EQ(problems[0].code, "sema.setterSyntax");
     EXPECT_EQ(problems[0].severity, bob::Severity::error);
@@ -195,7 +195,7 @@ TEST(ServeWorkspace, HoverSaysWhatANameIs)
     Workspace workspace;
     std::string text = kShop;
     workspace.open("shop.bob", text, 1);
-    std::optional<bob::serve::Hover> hover = workspace.hover("shop.bob", positionOf(text, "total", 1));
+    std::optional<bob::tooling::Hover> hover = workspace.hover("shop.bob", positionOf(text, "total", 1));
     ASSERT_TRUE(hover);
     EXPECT_EQ(hover->text, "local total: int64");
 
@@ -225,13 +225,13 @@ TEST(ServeWorkspace, OutlineFollowsTheDeclarations)
     Workspace workspace;
     std::string text = kShop;
     workspace.open("shop.bob", text, 1);
-    std::vector<bob::serve::OutlineItem> outline = workspace.outline("shop.bob");
+    std::vector<bob::tooling::OutlineItem> outline = workspace.outline("shop.bob");
     ASSERT_EQ(outline.size(), 1u);
     EXPECT_EQ(outline[0].kind, "unit");
     EXPECT_EQ(outline[0].name, "shop");
     EXPECT_EQ(outline[0].detail, "program");
     ASSERT_EQ(outline[0].children.size(), 2u);
-    const bob::serve::OutlineItem& item = outline[0].children[0];
+    const bob::tooling::OutlineItem& item = outline[0].children[0];
     EXPECT_EQ(item.kind, "class");
     EXPECT_EQ(item.name, "Item");
     EXPECT_EQ(item.nameRange.start.line, 3u);
@@ -254,10 +254,10 @@ TEST(ServeWorkspace, OutlineListsEnumMembersRecordsAndProtocols)
                    "program kinds, 1.0.0\n{\n    enum Color { red; green; }\n    record Where { line: int32; }\n"
                    "    @[protocol] class Bumper {\n        msg bump;\n    }\n    msg main: (args: array) -> int32 { return 0; }\n}\n",
                    1);
-    std::vector<bob::serve::OutlineItem> outline = workspace.outline("kinds.bob");
+    std::vector<bob::tooling::OutlineItem> outline = workspace.outline("kinds.bob");
     ASSERT_EQ(outline.size(), 1u);
     ASSERT_GE(outline[0].children.size(), 4u);
-    const bob::serve::OutlineItem& color = outline[0].children[0];
+    const bob::tooling::OutlineItem& color = outline[0].children[0];
     EXPECT_EQ(color.kind, "enum");
     ASSERT_EQ(color.children.size(), 2u);
     EXPECT_EQ(color.children[0].kind, "member");
@@ -290,9 +290,9 @@ TEST(ServeWorkspace, CompleteOffersTheReceiversSelectorsAfterASpaceAndNamesInSco
                        "}\n";
     workspace.open("C:/work/p.bob", text, 1);
     ASSERT_TRUE(workspace.diagnostics("C:/work/p.bob").empty()) << workspace.diagnostics("C:/work/p.bob")[0].message;
-    const auto names = [](const bob::serve::Completions& completions) {
+    const auto names = [](const bob::tooling::Completions& completions) {
         std::vector<std::string> out;
-        for (const bob::serve::Completion& item : completions.items) {
+        for (const bob::tooling::Completion& item : completions.items) {
             out.push_back(item.name);
         }
         return out;
@@ -301,7 +301,7 @@ TEST(ServeWorkspace, CompleteOffersTheReceiversSelectorsAfterASpaceAndNamesInSco
 
     // `sq a|`: Square's and Shape's messages starting with a; the range is the `a` typed.
     Position atArea = positionOf(text, "area;");
-    bob::serve::Completions found = workspace.complete("C:/work/p.bob", Position{atArea.line, atArea.column + 1});
+    bob::tooling::Completions found = workspace.complete("C:/work/p.bob", Position{atArea.line, atArea.column + 1});
     EXPECT_EQ(names(found), Names({"area"}));
     EXPECT_EQ(found.range.start.column, atArea.column);
     EXPECT_EQ(found.range.end.column, atArea.column + 1);
@@ -363,7 +363,7 @@ TEST(ServeWorkspace, DefinitionInAnImportedModuleGoesToItsInterface)
                       "    msg main: (args: array) -> int32 { t: Tile; return t area; }\n"
                       "}\n";
     Workspace workspace;
-    bob::serve::Options options;
+    bob::tooling::Options options;
     options.modulePaths.push_back((folder / "bin").string());
     workspace.setDefaults(options);
     std::string appPath = (folder / "app.bob").string();
@@ -376,7 +376,7 @@ TEST(ServeWorkspace, DefinitionInAnImportedModuleGoesToItsInterface)
     size_t areaLine = 1 + std::count(interfaceText.begin(), interfaceText.begin() + interfaceText.find("area"), '\n');
     EXPECT_EQ(found[0].range.start.line, areaLine) << interfaceText;
 
-    std::optional<bob::serve::Hover> hover = workspace.hover(appPath, positionOf(app, "area"));
+    std::optional<bob::tooling::Hover> hover = workspace.hover(appPath, positionOf(app, "area"));
     ASSERT_TRUE(hover);
     EXPECT_NE(hover->text.find("from tiles"), std::string::npos) << hover->text;
 
@@ -430,7 +430,7 @@ TEST(ServeWorkspace, DefinitionInAnImportedModuleGoesToItsSourceWhenTheInterface
                       "    msg main: (args: array) -> int32 { t: Tile; return t area; }\n"
                       "}\n";
     Workspace workspace;
-    bob::serve::Options options;
+    bob::tooling::Options options;
     options.modulePaths.push_back((tiles.folder / "bin").string());
     workspace.setDefaults(options);
     std::string appPath = (tiles.folder / "app.bob").string();
@@ -466,7 +466,7 @@ TEST(ServeWorkspace, WithoutARecordedSourceTheModuleIsLookedForByNameBesideTheIm
     EXPECT_EQ(tiles.interfaceText.find("source:"), std::string::npos);
     std::string app = "program app, 1.0.0\nimport tiles, 1.0;\n{\n    msg main: (args: array) -> int32 { t: Tile; return t area; }\n}\n";
     Workspace workspace;
-    bob::serve::Options options;
+    bob::tooling::Options options;
     options.modulePaths.push_back((tiles.folder / "bin").string());
     workspace.setDefaults(options);
     std::string appPath = (tiles.source.parent_path() / "app.bob").string();   // beside tiles.bob
@@ -481,7 +481,7 @@ TEST(ServeWorkspace, AnOpenModuleIsImportedAsItsTextIsNotAsItsLastBuiltInterface
     TilesModule tiles(true);
     std::string app = "program app, 1.0.0\nimport tiles, 1.0;\n{\n    msg main: (args: array) -> int32 { t: Tile; return t area; }\n}\n";
     Workspace workspace;
-    bob::serve::Options options;
+    bob::tooling::Options options;
     options.modulePaths.push_back((tiles.folder / "bin").string());
     workspace.setDefaults(options);
     std::string appPath = (tiles.folder / "app.bob").string();
@@ -490,7 +490,7 @@ TEST(ServeWorkspace, AnOpenModuleIsImportedAsItsTextIsNotAsItsLastBuiltInterface
 
     // An importer of a module with no interface anywhere yet: opening the module is what it was missing.
     std::string loosePath = (tiles.folder / "loose" / "app.bob").string();
-    bob::serve::Options none;
+    bob::tooling::Options none;
     Workspace alone;
     alone.open(loosePath, app, 1, none);
     ASSERT_FALSE(alone.diagnostics(loosePath).empty());
@@ -505,7 +505,7 @@ TEST(ServeWorkspace, AnOpenModuleIsImportedAsItsTextIsNotAsItsLastBuiltInterface
     std::vector<std::string> importers = workspace.importersOf(tiles.source.string());
     ASSERT_EQ(importers.size(), 1u);
     EXPECT_EQ(importers[0], appPath);
-    std::vector<bob::serve::Problem> problems = workspace.diagnostics(appPath);
+    std::vector<bob::tooling::Problem> problems = workspace.diagnostics(appPath);
     ASSERT_FALSE(problems.empty());
     EXPECT_NE(problems[0].message.find("area"), std::string::npos) << problems[0].message;
 
@@ -534,7 +534,7 @@ TEST(ServeServer, ChangingAnOpenModulePushesItsImportersDiagnostics)
     renamed.replace(renamed.find("area"), 4, "surface");
     std::string appPath = (tiles.folder / "app.bob").string();
     Workspace workspace;
-    bob::serve::Options options;
+    bob::tooling::Options options;
     options.modulePaths.push_back((tiles.folder / "bin").string());
     workspace.setDefaults(options);
     std::string input = request(0, "open", document(appPath, app, 1)) + request(0, "open", document(tiles.source.string(), tiles.text, 1)) +
@@ -625,7 +625,7 @@ TEST(ServeServer, OptionsComeFromInitializeAndOpen)
     paths.push("b");
     options.set("profile", "uefi");
     options.set("contracts", "off");
-    bob::serve::Options result = bob::serve::optionsFrom(options, bob::serve::Options{});
+    bob::tooling::Options result = bob::serve::optionsFrom(options, bob::tooling::Options{});
     EXPECT_EQ(result.modulePaths, (std::vector<std::string>{"a", "b"}));
     EXPECT_EQ(result.profile, "uefi");
     EXPECT_TRUE(result.contractsOff);
@@ -674,7 +674,7 @@ TEST(ServeWorkspace, AnswersEveryWordOfTheRunPrograms)
                             << location.range.start.column;
                     }
                 }
-                if (std::optional<bob::serve::Hover> hover = workspace.hover(path, position)) {
+                if (std::optional<bob::tooling::Hover> hover = workspace.hover(path, position)) {
                     // No hidden names (a block context's entry is " context<id>.<name>" inside).
                     EXPECT_EQ(hover->text.find(" context"), std::string::npos) << path << ":" << position.line << ": " << hover->text;
                 }
@@ -822,9 +822,9 @@ const Item* namedItem(const std::vector<Item>& items, const std::string& name)
     return nullptr;
 }
 
-const bob::serve::MessageItem* messageNamed(const bob::serve::TypeItem& type, const std::string& selector)
+const bob::tooling::MessageItem* messageNamed(const bob::tooling::TypeItem& type, const std::string& selector)
 {
-    for (const bob::serve::MessageItem& message : type.messages) {
+    for (const bob::tooling::MessageItem& message : type.messages) {
         if (message.selector == selector) {
             return &message;
         }
@@ -832,7 +832,7 @@ const bob::serve::MessageItem* messageNamed(const bob::serve::TypeItem& type, co
     return nullptr;
 }
 
-std::string textIn(const std::string& text, const bob::serve::Range& range)
+std::string textIn(const std::string& text, const bob::tooling::Range& range)
 {
     return text.substr(range.offset, range.endOffset - range.offset);
 }
@@ -844,12 +844,12 @@ TEST(ServeWorkspace, ClassesListsEveryDeclaredTypeWithItsBaseAndProtocols)
     Workspace workspace;
     const std::string text = kScene;
     workspace.open("scene.bob", text, 1);
-    for (const bob::serve::Problem& problem : workspace.diagnostics("scene.bob")) {
+    for (const bob::tooling::Problem& problem : workspace.diagnostics("scene.bob")) {
         ADD_FAILURE() << problem.range.start.line << ": " << problem.message;
     }
-    std::vector<bob::serve::TypeItem> types = workspace.classes("scene.bob");
+    std::vector<bob::tooling::TypeItem> types = workspace.classes("scene.bob");
     std::vector<std::string> kinds;
-    for (const bob::serve::TypeItem& type : types) {
+    for (const bob::tooling::TypeItem& type : types) {
         kinds.push_back(type.kind + " " + type.name);
         EXPECT_EQ(type.module, "scene");
         EXPECT_EQ(textIn(text, type.nameRange), type.name);
@@ -857,7 +857,7 @@ TEST(ServeWorkspace, ClassesListsEveryDeclaredTypeWithItsBaseAndProtocols)
     }
     EXPECT_EQ(kinds, (std::vector<std::string>{"enum Color", "record Where", "protocol Drawable", "class View", "class Shape", "class Square"}));
 
-    const bob::serve::TypeItem* shape = namedItem(types, "Shape");
+    const bob::tooling::TypeItem* shape = namedItem(types, "Shape");
     ASSERT_NE(shape, nullptr);
     EXPECT_FALSE(shape->base);
     ASSERT_EQ(shape->protocols.size(), 1u);
@@ -866,7 +866,7 @@ TEST(ServeWorkspace, ClassesListsEveryDeclaredTypeWithItsBaseAndProtocols)
     ASSERT_TRUE(shape->protocols[0].range);
     EXPECT_EQ(shape->protocols[0].range->offset, text.find("Drawable", text.find("class Shape")));
 
-    const bob::serve::TypeItem* square = namedItem(types, "Square");
+    const bob::tooling::TypeItem* square = namedItem(types, "Square");
     ASSERT_NE(square, nullptr);
     ASSERT_TRUE(square->base);
     EXPECT_EQ(square->base->name, "Shape");
@@ -880,58 +880,58 @@ TEST(ServeWorkspace, ClassesGiveFieldTypesAsTextAndStructure)
     Workspace workspace;
     const std::string text = kScene;
     workspace.open("scene.bob", text, 1);
-    std::vector<bob::serve::TypeItem> types = workspace.classes("scene.bob");
-    const bob::serve::TypeItem* shape = namedItem(types, "Shape");
+    std::vector<bob::tooling::TypeItem> types = workspace.classes("scene.bob");
+    const bob::tooling::TypeItem* shape = namedItem(types, "Shape");
     ASSERT_NE(shape, nullptr);
     ASSERT_EQ(shape->fields.size(), 8u);
-    for (const bob::serve::FieldItem& field : shape->fields) {
+    for (const bob::tooling::FieldItem& field : shape->fields) {
         EXPECT_TRUE(field.type.resolved) << field.name;
         EXPECT_EQ(textIn(text, field.nameRange), field.name);
         ASSERT_TRUE(field.type.range);
         EXPECT_EQ(textIn(text, *field.type.range), field.type.text);
     }
 
-    const bob::serve::FieldItem& origin = *namedItem(shape->fields, "origin");
+    const bob::tooling::FieldItem& origin = *namedItem(shape->fields, "origin");
     EXPECT_EQ(origin.access, "public");
     EXPECT_EQ(origin.type.kind, "record");
     EXPECT_EQ(origin.type.name, "Where");
     EXPECT_EQ(origin.type.module, "scene");
     EXPECT_TRUE(origin.type.attributes.empty());
 
-    const bob::serve::FieldItem& items = *namedItem(shape->fields, "items");
+    const bob::tooling::FieldItem& items = *namedItem(shape->fields, "items");
     EXPECT_EQ(items.type.text, "array of: Shape");
     EXPECT_EQ(items.type.container, "array");
     ASSERT_NE(items.type.value, nullptr);
     EXPECT_EQ(items.type.value->name, "Shape");
     EXPECT_EQ(items.type.value->kind, "class");
 
-    const bob::serve::FieldItem& weight = *namedItem(shape->fields, "weight");
+    const bob::tooling::FieldItem& weight = *namedItem(shape->fields, "weight");
     EXPECT_EQ(weight.type.kind, "type");
     EXPECT_EQ(weight.type.module, "scene");
 
     // An alias is what it stands for; its parts are written elsewhere, so they have no range.
-    const bob::serve::FieldItem& all = *namedItem(shape->fields, "all");
+    const bob::tooling::FieldItem& all = *namedItem(shape->fields, "all");
     EXPECT_EQ(all.type.text, "Shapes");
     EXPECT_EQ(all.type.container, "array");
     ASSERT_NE(all.type.value, nullptr);
     EXPECT_EQ(all.type.value->name, "Shape");
     EXPECT_FALSE(all.type.value->range);
 
-    const bob::serve::FieldItem& parent = *namedItem(shape->fields, "parent");
+    const bob::tooling::FieldItem& parent = *namedItem(shape->fields, "parent");
     EXPECT_EQ(parent.access, "private");
     EXPECT_TRUE(parent.type.optional);
     EXPECT_EQ(parent.type.name, "Shape");
     EXPECT_EQ(parent.type.attributes, std::vector<std::string>{"weak"});
-    const bob::serve::FieldItem& view = *namedItem(shape->fields, "view");
+    const bob::tooling::FieldItem& view = *namedItem(shape->fields, "view");
     EXPECT_FALSE(view.type.optional);
     EXPECT_EQ(view.type.attributes, std::vector<std::string>{"unowned"});
-    const bob::serve::FieldItem& label = *namedItem(shape->fields, "label");
+    const bob::tooling::FieldItem& label = *namedItem(shape->fields, "label");
     EXPECT_TRUE(label.type.optional);
     EXPECT_EQ(label.type.kind, "builtin");
     EXPECT_EQ(label.type.name, "string");
     EXPECT_EQ(label.type.module, "");
 
-    const bob::serve::TypeItem* where = namedItem(types, "Where");
+    const bob::tooling::TypeItem* where = namedItem(types, "Where");
     ASSERT_NE(where, nullptr);
     ASSERT_EQ(where->fields.size(), 3u);
     EXPECT_EQ(where->fields[2].type.kind, "enum");
@@ -942,17 +942,17 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     Workspace workspace;
     const std::string text = kScene;
     workspace.open("scene.bob", text, 1);
-    std::vector<bob::serve::TypeItem> types = workspace.classes("scene.bob");
-    const bob::serve::TypeItem& drawable = *namedItem(types, "Drawable");
-    const bob::serve::TypeItem& shape = *namedItem(types, "Shape");
-    const bob::serve::TypeItem& square = *namedItem(types, "Square");
-    const bob::serve::TypeItem& where = *namedItem(types, "Where");
+    std::vector<bob::tooling::TypeItem> types = workspace.classes("scene.bob");
+    const bob::tooling::TypeItem& drawable = *namedItem(types, "Drawable");
+    const bob::tooling::TypeItem& shape = *namedItem(types, "Shape");
+    const bob::tooling::TypeItem& square = *namedItem(types, "Square");
+    const bob::tooling::TypeItem& where = *namedItem(types, "Where");
 
     ASSERT_EQ(drawable.messages.size(), 2u);
     EXPECT_TRUE(drawable.messages[0].isAbstract);
     EXPECT_FALSE(drawable.messages[1].isAbstract);
 
-    const bob::serve::MessageItem* sides = messageNamed(shape, "sidesOf:plus:");
+    const bob::tooling::MessageItem* sides = messageNamed(shape, "sidesOf:plus:");
     ASSERT_NE(sides, nullptr);
     EXPECT_TRUE(sides->classSide);
     EXPECT_EQ(sides->access, "public");
@@ -965,15 +965,15 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     ASSERT_TRUE(sides->returnType);
     EXPECT_EQ(sides->returnType->text, "int32");
 
-    const bob::serve::MessageItem* secret = messageNamed(shape, "secret");
+    const bob::tooling::MessageItem* secret = messageNamed(shape, "secret");
     ASSERT_NE(secret, nullptr);
     EXPECT_EQ(secret->access, "private");
     EXPECT_FALSE(secret->classSide);
-    const bob::serve::MessageItem* draw = messageNamed(shape, "draw:");
+    const bob::tooling::MessageItem* draw = messageNamed(shape, "draw:");
     ASSERT_NE(draw, nullptr);
     EXPECT_TRUE(draw->implements);
     EXPECT_FALSE(draw->overrides) << "Drawable has no default to replace";
-    const bob::serve::MessageItem* setter = messageNamed(shape, "name:=");
+    const bob::tooling::MessageItem* setter = messageNamed(shape, "name:=");
     ASSERT_NE(setter, nullptr);
     ASSERT_EQ(setter->parameters.size(), 1u);
     EXPECT_EQ(setter->parameters[0].keyword, "");
@@ -985,7 +985,7 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     EXPECT_FALSE(messageNamed(square, "area")->implements);
     EXPECT_TRUE(messageNamed(square, "redraw")->overrides);
     EXPECT_TRUE(messageNamed(square, "redraw")->implements);
-    const bob::serve::MessageItem* corners = messageNamed(square, "corners");
+    const bob::tooling::MessageItem* corners = messageNamed(square, "corners");
     ASSERT_NE(corners, nullptr);
     EXPECT_TRUE(corners->isExtension);
     EXPECT_FALSE(messageNamed(square, "area")->isExtension);
@@ -1006,9 +1006,9 @@ TEST(ServeWorkspace, ClassesKeepTheShapeOfATypeThatDoesNotResolve)
                        "}\n";
     workspace.open("p.bob", text, 1);
     EXPECT_FALSE(workspace.diagnostics("p.bob").empty());
-    std::vector<bob::serve::TypeItem> types = workspace.classes("p.bob");
+    std::vector<bob::tooling::TypeItem> types = workspace.classes("p.bob");
     ASSERT_EQ(types.size(), 1u);
-    const bob::serve::TypeItem& item = types[0];
+    const bob::tooling::TypeItem& item = types[0];
     ASSERT_TRUE(item.base);
     EXPECT_FALSE(item.base->resolved);
     EXPECT_EQ(item.base->text, "Gone");
@@ -1057,10 +1057,10 @@ TEST(ServeWorkspace, ClassesNameTheModuleOfAnImportedType)
                       "}\n";
     workspace.open("C:/bobServeNowhere/tiles.bob", module, 1);
     workspace.open("C:/bobServeNowhere/app.bob", app, 1);
-    for (const bob::serve::Problem& problem : workspace.diagnostics("C:/bobServeNowhere/app.bob")) {
+    for (const bob::tooling::Problem& problem : workspace.diagnostics("C:/bobServeNowhere/app.bob")) {
         ADD_FAILURE() << problem.range.start.line << ": " << problem.message;
     }
-    std::vector<bob::serve::TypeItem> types = workspace.classes("C:/bobServeNowhere/app.bob");
+    std::vector<bob::tooling::TypeItem> types = workspace.classes("C:/bobServeNowhere/app.bob");
     ASSERT_EQ(types.size(), 1u) << "only what the file declares";
     ASSERT_EQ(types[0].protocols.size(), 1u);
     EXPECT_EQ(types[0].protocols[0].name, "Placed");
@@ -1080,7 +1080,7 @@ TEST(ServeWorkspace, ClassesNameTheModuleOfAnImportedType)
 TEST(ServeWorkspace, ClassesResolveEveryTypeOfTheRunPrograms)
 {
     size_t uses = 0;
-    std::function<void(const std::string&, const bob::serve::TypeUse&)> check = [&](const std::string& where, const bob::serve::TypeUse& type) {
+    std::function<void(const std::string&, const bob::tooling::TypeUse&)> check = [&](const std::string& where, const bob::tooling::TypeUse& type) {
         ++uses;
         EXPECT_TRUE(type.resolved) << where << ": " << type.text;
         EXPECT_FALSE(type.text.empty()) << where;
@@ -1100,25 +1100,25 @@ TEST(ServeWorkspace, ClassesResolveEveryTypeOfTheRunPrograms)
         Workspace workspace;
         const std::string path = entry.path().string();
         workspace.open(path, text, 1);
-        const std::vector<bob::serve::Problem> problems = workspace.diagnostics(path);
-        const bool failed = std::any_of(problems.begin(), problems.end(), [](const bob::serve::Problem& p) { return p.severity == bob::Severity::error; });
-        const std::vector<bob::serve::TypeItem> types = workspace.classes(path);
+        const std::vector<bob::tooling::Problem> problems = workspace.diagnostics(path);
+        const bool failed = std::any_of(problems.begin(), problems.end(), [](const bob::tooling::Problem& p) { return p.severity == bob::Severity::error; });
+        const std::vector<bob::tooling::TypeItem> types = workspace.classes(path);
         if (failed) {
             continue;
         }
-        for (const bob::serve::TypeItem& type : types) {
+        for (const bob::tooling::TypeItem& type : types) {
             const std::string where = entry.path().filename().string() + " " + type.name;
             if (type.base) {
                 check(where, *type.base);
             }
-            for (const bob::serve::TypeUse& protocol : type.protocols) {
+            for (const bob::tooling::TypeUse& protocol : type.protocols) {
                 check(where, protocol);
             }
-            for (const bob::serve::FieldItem& field : type.fields) {
+            for (const bob::tooling::FieldItem& field : type.fields) {
                 check(where + "." + field.name, field.type);
             }
-            for (const bob::serve::MessageItem& message : type.messages) {
-                for (const bob::serve::ParameterItem& parameter : message.parameters) {
+            for (const bob::tooling::MessageItem& message : type.messages) {
+                for (const bob::tooling::ParameterItem& parameter : message.parameters) {
                     check(where + ">>" + message.selector, parameter.type);
                 }
                 if (message.returnType) {

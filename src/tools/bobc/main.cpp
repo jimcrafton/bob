@@ -26,7 +26,7 @@ int main(int argc, char** argv)
     }
 
     if (options.serve) {
-        bob::serve::Options defaults;
+        bob::tooling::Options defaults;
         defaults.modulePaths = options.modulePaths;
         defaults.profile = options.profile == bob::driver::Profile::uefi           ? "uefi"
                            : options.profile == bob::driver::Profile::freestanding ? "freestanding"

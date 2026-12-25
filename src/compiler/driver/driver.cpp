@@ -12,6 +12,7 @@
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
+#include "problems.h"
 #include "server.h"
 #include "source/sourceFile.h"
 
@@ -312,7 +313,7 @@ int Driver::runIrInput(const DriverOptions& options)
 int Driver::reportDiagnostics(const DiagnosticEngine& diagnostics, const SourceFile& file)
 {
     if (diagnosticsJson_) {
-        err_ << serve::diagnosticLines(file.path(), serve::problemsOf(file, diagnostics));
+        err_ << serve::diagnosticLines(file.path(), tooling::problemsOf(file, diagnostics));
     }
     else {
         err_ << diagnostics.format(file);

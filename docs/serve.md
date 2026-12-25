@@ -9,8 +9,9 @@ IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 compile-time evaluation, so diagnostics that come from running compile-time code (`compiletime::evaluate`) are not
 reported. It ends at the end of stdin, or after `exit`.
 
-The code is `src/serve` (`bobServe`, no LLVM): `serve::Workspace` holds the documents and answers in plain structs
-(so Python can bind it later; `classes` is in `classes.cpp`), `serve::Server` is the JSON loop around it.
+The code is two libraries without LLVM. `src/tooling` (`bobTooling`): `tooling::Workspace` holds the documents and
+answers in plain structs (so Python can bind it later; `classes` is in `classes.cpp`). `src/serve` (`bobServe`):
+`serve::Server` is the JSON loop around it.
 
 ## Messages
 - Request: `{"id": 7, "method": "definition", "params": {...}}`. `id` is any number or string, echoed back.
@@ -121,7 +122,7 @@ write) and passed in `AnalyzeOptions::interfaces`.
 
 ## `bobc --diagnostics=json`
 For batch compiles: diagnostics go to stderr as one JSON object per line, written by the same code as the server's
-(`serve::problemsOf`, `serve::diagnosticLines`). Each is `{"path", "range", "severity", "code", "message", "fixes":
+(`tooling::problemsOf`, `serve::diagnosticLines`). Each is `{"path", "range", "severity", "code", "message", "fixes":
 [{"range", "text"}...]}`. The `N errors` line stays as text. A note is a line of its own with severity `note` and its
 location: bob reports notes as diagnostics of their own, not attached to an error. `--diagnostics=text` (the default)
 is the old format. The driver's own errors (`bobc: error: input file ... not found`) stay text.

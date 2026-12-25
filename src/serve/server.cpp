@@ -12,6 +12,8 @@
 
 namespace bob::serve {
 
+using namespace bob::tooling;
+
 namespace {
 
 struct RequestError {
