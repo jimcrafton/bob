@@ -1,6 +1,6 @@
 # bob semantics (as implemented)
 
-What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of phase 7. `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is reported as `sema.unsupported`, with the phase it's planned for.
+What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of phase 20. `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is reported as `sema.unsupported`, with the phase it's planned for.
 
 ## Attributes
 - An attribute bob doesn't read anywhere is `sema.unknownAttribute` (the list is the canonical order in `docs/tooling.md`), so a misspelling can't be silently ignored. A known attribute where it isn't taken is `sema.unsupported` or `sema.invalidAttribute`.
@@ -96,7 +96,7 @@ A send whose message declares no result answers the instance the message operate
 ## Statements
 `if`/`else if`/`else`, `while`, `loop`, `break`, `continue`, `return`, statement groups, and:
 - `for i in a to: b { … }` visits `a`…`b` inclusive (nothing if `a > b`), and it's correct up to the type's maximum (`250u8 to: 255u8`). The bounds must be integers. The loop variable has their common type, or the declared type (`for b: uint8 in …`). Intervals aren't values yet: `k := 1 to: 3` is `sema.intervalOutsideFor`. `for` also iterates enums, subranges, enum intervals (`Color red to: Color blue`), string views, containers (below) and objects whose class has a `do:` (next item).
-- **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19, trial). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
+- **`for x in obj` over a class's `do:`** (P19-09, design §5.5 D19). When `obj` is a class instance and its class has a `do:` (its own, inherited, or a protocol's default), the loop runs as the send `obj do: { [x] body }`. The `do:` is user code; it passes each element to the block and **stops when the block answers false**:
   ```
   msg do: (f: { int32 -> bool }) {
       for v in items {
@@ -107,7 +107,7 @@ A send whose message declares no result answers the instance the message operate
   }
   ```
   - **Which `do:`.** Its argument must be a block with one parameter that answers `bool`, else `sema.notIterable` ("so that 'do:' must take a block with one parameter that answers 'bool' (true carries on, false stops)"). The loop variable gets the parameter's type. With a written type (`for n: int32 in bag`) it must be exactly that type (`sema.typeMismatch`). A `do:` taking plain `block` doesn't work: plain-block inference gives `f run: v` no result, so the block is inferred as `{ T }` and the loop is `sema.notIterable` even with a written type; declare the parameter `{ T -> bool }`. (`checkForDoBody` also reports `sema.cannotInferBlock`, "write it: 'for x: T in …'", if the `do:` parameter has no type at all, which nothing reaches today.) Built-in iterables (intervals, enums, collections, views…) are matched first, so this only applies to class instances; any other type stays `sema.notIterable`, whose message now also suggests giving the class such a `do:`.
-  - **One name.** A destructuring pattern (`for (a, b) in obj`) is `sema.notIterable`; destructure inside the body.
+  - **One name.** A destructuring pattern (`for [a, b] in obj`) is `sema.notIterable`; destructure inside the body.
   - **The body keeps loop meaning,** even though it runs inside the block:
     - reaching the end, or `continue`, makes the block answer `true`;
     - `break` makes it answer `false`;
@@ -119,7 +119,7 @@ A send whose message declares no result answers the instance the message operate
 - `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
 
 ## Blocks (phase 3, escaping in phase 8)
-- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). Its value is its last statement when that's an expression, so `{ [i: int32] i * i }` returns `i * i`.
+- **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). It answers a value only through `return`, so `{ [i: int32] return i * i; }` answers `i * i` ("Every block is a function", below).
 - **Running one (D18, P19-08a): `run` and `run:`.** `b run` runs a block with no parameters, `b run: x` one with one parameter, and `b run: [x, y]` one with several. The list is written where the call is and shaped like the parameter list: its elements are passed one per parameter, and no list or tuple is built (`SendInfo::arguments` holds the element nodes). A one-parameter block gets its argument whole, even a list or tuple (`first run: [x: 1, y: 2]` passes one tuple). A labelled list (`[width: 3, height: 4]`) is accepted for several parameters; on a labelled block its labels are checked (below). Errors, all `sema.blockArity`: `run:` on a block with no parameters ("send it 'run'"), and for several parameters an argument that isn't a list or a list of the wrong length ("needs a list of 2, such as 'run: [a, b]'"). A tuple *value* (a variable) doesn't spread: write the list, or destructure first. A plain `block` parameter takes its arity from the first `run:` it meets: a list of two or more means that many parameters, anything else one.
 - **Labelled block types (D18, P19-08b).** `{ width: int32, height: int32 -> int32 }` labels the parameters (all or none, grammar.md). The labels are part of the type (`Type::labels`; `typeName` and interfaces print them) and follow D1's tuple rules:
   - A labelled block converts to the unlabelled shape (`plain: { int32, int32 -> int32 } := area`), never back: an unlabelled block, or one with other labels, where a labelled one is expected is `sema.typeMismatch`.
@@ -155,8 +155,8 @@ A send whose message declares no result answers the instance the message operate
   - A heap closure **copies** read-only captures (parameters, `self`, loop variables, `ifNotNil:` bindings) and retains them. A mutable variable it captures is **boxed**: it lives in a small heap object shared by the frame and every closure that captures it, so all of them see the same variable (`SemanticModel::boxedLocals`). A variable declared inside a loop gets a new box on each pass, so closures made in different passes don't share it.
   - Whatever a heap closure captures escapes with it: a captured object goes on the heap, a captured `self` or parameter counts as kept in the message's escape summary.
   - Blocks hold a reference, so a record can't have a block field (`sema.referenceInRecord`).
-  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: { int32 -> int32 }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] x + 1 }`), and so does each element of a literal assigned to one.
-    - A bare container can infer a block element type from the first block stored, as long as that block writes its parameter types (`later add: { [x: int32] x }`). Otherwise it's `sema.cannotInferBlock`.
+  - **Containers of blocks.** A block can be an array element or a dictionary or hashtable value: `ops: array of: { int32 -> int32 }`. A block literal stored into one takes its parameter types from the element type (`ops add: { [x] return x + 1; }`), and so does each element of a literal assigned to one.
+    - A bare container can infer a block element type from the first block stored, as long as that block writes its parameter types (`later add: { [x: int32] return x; }`). Otherwise it's `sema.cannotInferBlock`.
     - A stored block escapes, so it's a heap closure. Its captures stay by reference.
     - The shape must be written out; bare `block` is `sema.invalidElementType`.
     - Blocks can't be keys or set elements (`sema.invalidKeyType`), can't use `includes:` (blocks have no `=`), and can't be fixed-array elements (`sema.invalidElementType`: a fixed array starts defaulted and a block has no default).
@@ -167,10 +167,10 @@ A send whose message declares no result answers the instance the message operate
   - `a to: b do: { [i] … }` behaves like `for i in a to: b`.
   - `n timesRepeat: { … }`.
 
-  Non-literal arguments are `sema.inlinedNeedsBlock`. `break`/`continue` inside `to:do:` and `timesRepeat:` apply to them.
+  Non-literal arguments are `sema.inlinedNeedsBlock`. Their blocks are still blocks: a bare `return;` ends one pass, and `break`/`continue` can't leave them (`sema.jumpLeavesBlock`, below).
 - **The `ifTrue:` family is gone** (D17, P19-04c). `ifTrue:`, `ifFalse:`, `ifTrue:ifFalse:` and `ifFalse:ifTrue:` sent to a `bool` are `sema.oldIfTrue`; a class's own message of that name is an ordinary send. The analyzer still checks the blocks (so other errors in them are reported) but nothing compiles. With the source text, the error carries fix-its, which `bobc --fix` applies:
   - used as a statement, or with no value: `(n > 1) ifTrue: { … }` → `if n > 1 { … }`, `c ifTrue: { … } ifFalse: { … }` → `if c { … } else { … }`;
-  - its value used: `x := c ifTrue: { a } ifFalse: { b };` → `x := if c { a } else { b };`, the `;` after an arm's expression dropped; as a block's last expression (its value) the `if` is parenthesised, since at a statement's start `if` is the statement: `ifFailed { [e] (if e = E bad { 1 } else { 2 }) }`;
+  - its value used: `x := c ifTrue: { a } ifFalse: { b };` → `x := if c { a } else { b };`, the `;` after an arm's expression dropped; as the value of an `ifFailed { }` clause the `if` is parenthesised, since at a statement's start `if` is the statement: `ifFailed { [e] (if e = E bad { 1 } else { 2 }) }`;
   - `ifFalse:` negates with `isFalse`: `c ifFalse: { … }` → `if c isFalse { … }`, with parentheses when the condition is a binary or keyword send (`if (a = b) isFalse { … }`);
   - the receiver's parentheses go (`if a = b`) unless it holds a block, where a condition needs them.
 
@@ -276,7 +276,7 @@ There's no `new` (design §4.3a).
 - `x = nil` and `x <> nil` test it.
 - `x ifNotNil: { [value] … }`, `ifNil:`, `ifNil:ifNotNil:` and `ifNotNil:ifNil:` unwrap it, inlined.
 - Sending other messages to an optional is `sema.optionalReceiver`.
-- Optionals of non-class types come later.
+- Any other type can be optional too (see **Optionals**).
 
 **Equality and records**
 - `=` and `<>` on references compare identity.
@@ -430,7 +430,7 @@ There's no `new` (design §4.3a).
 - **At a C boundary** a plain payload enum crosses like a record of its size (1, 2, 4 or 8 bytes as an integer, otherwise by reference to a copy). The DLL header declares it as `typedef struct Token { uint8_t tag; union { int64_t number; … } payload; } Token;` with an `enum { Token_number = 0, … }` of its tags.
 - **Recursion:** an enum that holds itself by value, directly or through an optional, a record, a fixed array or another payload enum, is `sema.recursiveEnum`, which names the path.
 - **Interfaces** write `enum Token : uint8 { number: int64; word: tokens.Span; open; }`; an exported enum's payload types must be in the interface (`sema.privateInInterface`). `extends` works as for other enums.
-- **Matching:** `case t of { Token number: { [n] … } Token open, Token close: { … } }`. Labels name members without their payload (`Token number`); member ranges are `sema.notOrdinal`, anything else `sema.caseLabelNotConstant`. Covering every member makes `else` optional, as for enums. An entry's block may take one parameter, a read-only copy of the payload (`[n]` or `[n:int64]`): every label of that entry must carry the same payload type, else `sema.invalidCaseBinding` names two of them; a payload-less label, or a second parameter, is also `sema.invalidCaseBinding`. `else` never binds. Codegen compares the tag and loads the payload from a copy of the subject.
+- **Matching:** `case t of { Token number: { [n] … } Token open, Token close: { … } }`. Labels name members without their payload (`Token number`); member ranges are `sema.notOrdinal`, anything else `sema.caseLabelNotConstant`. Covering every member makes `else` optional, as for enums. An entry's block may take one parameter, a read-only copy of the payload (`[n]` or `[n: int64]`): every label of that entry must carry the same payload type, else `sema.invalidCaseBinding` names two of them; a payload-less label, or a second parameter, is also `sema.invalidCaseBinding`. `else` never binds. Codegen compares the tag and loads the payload from a copy of the subject.
 - **Queries:** `t is: Token open` is a `bool` tag test; its argument must name a member without a payload (`sema.typeMismatch` otherwise). Each payload member answers a query of its own name: `t number` gives `int64?`, nil when `t` holds another member (the payload is read only when the tag matches). A payload-less member has no query (`t open` is `sema.unknownMessage`, pointing at `is:`). A payload member named `name`, `printString`, `count`, `value`, `ordinal`, `succ` or `pred` is `sema.memberNameClash`. The bare member form `Token number` is valid only as a case label and as the argument of `is:`; elsewhere it's `sema.missingPayload`.
 - **Equality (P13-04):** `=` and `<>` are true when both hold the same member with equal payloads. The other side is checked against the enum's type (parenthesise a construction: `t = (Token number: 42)`). Every payload must be comparable (`payloadComparable`): numbers (reals by `=` on reals), `bool`, `char`, enums, bit sets, strings, objects, pointers and handles by identity, optionals of those (equal when both are nil or both hold equal values), and payload enums whose payloads all are; otherwise `sema.notComparable` names the first member that isn't. Another type on the right is `sema.typeMismatch`; `<`, `>`, `<=`, `>=` are `sema.unknownMessage` (no ordering). Codegen calls one `bob.equals.N(ptr, ptr)` per enum, which compares the tags, then only the live member's payloads.
 - **Printing (P13-04):** `printString` and interpolation give the source form: `Token number: 42`, `Token word: "hi"` (string contents aren't escaped), `Token letter: 'x'`, `Token paint: Color green`, `Outer inner: (Token open)` (a nested payload enum is always parenthesised), `Token open`. Every payload must be printable (numbers, `bool`, `char`, enums, strings, printable payload enums; `isPrintable`); otherwise `printString` is `sema.notPrintable` and interpolation `sema.notInterpolatable`, both naming the member. Codegen calls one `bob.print.N(ptr)` per enum.
@@ -581,7 +581,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 | `count` (`int64`), `isEmpty` | all |
 | `at:`, `at:put:` | arrays and fixed arrays (index), dictionaries and hashtables (key; `at:` gives `V?`) |
 | `add:`, `includes:`, `first`, `last`, `removeLast` | arrays (`first`/`last`/`removeLast` trap when empty) |
-| `at:ifAbsent: { default }`, `includesKey:`, `removeKey:`, `keys`, `values`, `keysDo:`, `keysAndValuesDo: { [k, v] }` | dictionaries and hashtables |
+| `at:ifAbsent: { return default; }`, `includesKey:`, `removeKey:`, `keys`, `values`, `keysDo:`, `keysAndValuesDo: { [k, v] }` | dictionaries and hashtables |
 | `add:`, `remove:`, `includes:` | sets |
 | `do: { [each] }`, `for x in c { }` | arrays, fixed arrays, sets; `do:` on dictionaries and hashtables visits values |
 
@@ -1151,10 +1151,10 @@ msg load: (path: string) -> int64 {
 
 ## Tasks and durations (design §10.4, stages 1–4)
 ```
-t := { self sumTo: n } start;                  # Task of: int64, running on another thread
-total := t wait;                               # blocks until done
-maybe := t wait: 500 milliseconds;             # int64?, nil if still running
-total := t wait: 2 seconds ifTimedOut: { 0 };  # or the block's value (or it leaves)
+t := { return self sumTo: n; } start;                  # Task of: int64, running on another thread
+total := t wait;                                       # blocks until done
+maybe := t wait: 500 milliseconds;                     # int64?, nil if still running
+total := t wait: 2 seconds ifTimedOut: { return 0; };  # or the block's value
 jobs: array of: [Task of: string];
 ```
 **`{ … } start`** runs the block on the default pool and answers a `Task of: R`, where `R` is the block's result. A block with no result gives a bare `Task`. **`{ … } startOnNewThread`** is the same, on a thread of its own, for long or blocking work.
@@ -1163,30 +1163,30 @@ jobs: array of: [Task of: string];
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
-- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `@[unsafe]` code is outside the check.
+- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `unsafe` code is outside the check.
 - `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
 ```
 total := Tasks run: { [group]
-    a := group start: { self sumTo: n };
-    b := group start: { self sumTo: m };
-    a wait + b wait
+    a := group start: { return self sumTo: n; };
+    b := group start: { return self sumTo: m; };
+    return a wait + b wait;
 };
 ```
-- **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). Its value, when it ends in an expression, is the send's value.
+- **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). What it returns is the send's value.
 - **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
 - **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
-- **Every exit waits.** The end of the block, `return` (from the message), and `break`/`continue` of a loop around the block all wait for the group's tasks first, innermost group first, then release them.
+- **Every exit waits.** The end of the block, its `return`, and a failing send in it that nothing handles there (the failure goes on to the message's `error` section or its caller) all wait for the group's tasks first, innermost group first, then release them.
 - **Pools:** `Tasks run: { … } on: pool` starts the group's tasks on `pool`, and `group start: { … } on: pool` starts one task there, overriding the group's pool. Without either they use the default pool. The pool argument must be a `TaskPool` (`sema.typeMismatch`). It is evaluated before the block runs, and the group holds it until it has waited.
 - Runtime: `bobTaskGroupCreate` (with the group's pool, or null), `bobTaskGroupAdd` (retains the task) and `bobTaskGroupWait` (waits for each task, releases it and the pool, frees the group). The group is used only by the code running the block, so it takes no lock.
 
 **`TaskPool`** (design §10.4 decision 9): workers that tasks can be started on, to cap how many run at once or keep blocking work off the default pool.
 ```
 io := TaskPool threads: 4;
-t := io start: { file read };     # Task of: string
+t := io start: { return self fetch: url; };     # Task of: string
 ```
 - **`TaskPool threads: n`** makes a pool with exactly `n` workers (`n` is an `int64`). Outside 1 to 65535 it traps (`valueOutOfRange`). Its other class-side messages and any message but `start:` on a pool are `sema.unknownMessage`.
 - **`pool start: { … }`** follows the rules of `{ … } start` and answers its `Task`.
@@ -1194,7 +1194,7 @@ t := io start: { file read };     # Task of: string
 - **Not replaced while blocked:** unlike the default pool's, a worker that blocks in `wait` isn't replaced, so the cap holds. On a one-thread pool, an untimed `wait` for a task queued on the same pool can never finish and traps (`waitOnOwnPool`). On a larger pool, enough tasks waiting for tasks queued behind them can deadlock.
 - **A value:** reference counted, held in variables, fields, containers and optionals (one word), and shareable, so started blocks can capture it.
 - **Lifetime:** when the last reference goes, the pool runs every task already queued, then its workers leave.
-- **`@[async]` sends always use the default pool.** To run one elsewhere, leave the message plain and write `io start: { self fetch: url }`.
+- **`@[async]` sends always use the default pool.** To run one elsewhere, leave the message plain and write `io start: { return self fetch: url; }`.
 - Runtime: `bobTaskPoolCreate` and `bobTaskStartIn`. Freestanding programs have no threads, so a pool has no workers and `start:` runs the block in place.
 
 **`@[atomic]` and `@[mutex]` fields** (stage 6, design §10.4 decision 7) are class fields that many tasks can use at once.
@@ -1203,7 +1203,7 @@ class Stats {                                    # shareable: every field is @[a
     public { @[atomic] hits: int64; }
     private { @[mutex] totals: dictionary of: int64; }
     msg hit -> int64 { return hits add: 1; }
-    msg note: (k: string) { totals use: { [t] t at: k put: (t at: k ifAbsent: { 0 }) + 1; }; }
+    msg note: (k: string) { totals use: { [t] t at: k put: (t at: k ifAbsent: { return 0; }) + 1; }; }
 }
 ```
 - **Shareable by inference.** A class whose every field, inherited ones included, is `@[atomic]` or `@[mutex]` (at least one) is shareable (`ClassInfo::isSynchronized`). Its messages take no turn and run on many tasks at once.
@@ -1235,13 +1235,13 @@ class Stats {                                    # shareable: every field is @[a
 - **`@[mutex]`** holds values only (anything shareable: numbers, strings, containers, records, optionals, shareable objects; `sema.invalidMutex` otherwise). Whatever leaves the lock is a copy.
   - **Reached only through its lock:** naming the field anywhere but as the receiver of `use:` or `waitUntil:then:` is `sema.mutexOutsideUse`, including assigning it.
   - **`f use: { [v] … }`** is inlined. It holds the lock while the block runs. `v` is the value, changed in place: `v add: x`, `v at:put:`, `v := new`, and field assignment for a record. The block's value is the send's value.
-  - **`f waitUntil: { [v] condition } then: { [v] … }`:**
+  - **`f waitUntil: { [v] return condition; } then: { [v] … }`:**
     - takes the lock and tests the condition;
     - while it's false, gives the lock up until the next release, then tests again;
     - runs the second block once the condition holds.
     
     Every release of the lock wakes the waiters, so there are no lost wake-ups.
-  - **Every exit unlocks:** the end, `return`, `break` and `continue`, innermost first, interleaved with `Tasks run:` groups.
+  - **Every exit unlocks:** the end, `return`, and a failing send in the block that nothing handles there, innermost first, interleaved with `Tasks run:` groups.
   - **Traps:**
     - taking a lock the thread already holds (a `use:` reached from inside its own `use:`) is `lockReentry`;
     - `waitUntil:` with a false condition and no task running is `waitAlone`.
@@ -1341,7 +1341,7 @@ sum2 := (async self total: more) wait;
 **`Task of: T`** is a reference-counted value: it can be held in variables, fields, containers and optionals (`[Task of: T]?` is one word).
 - `t wait`: blocks until the task is done and answers its result (a copy, so every `wait` gets its own reference; waiting again is fine).
 - `t wait: d`: an optional result, nil if still running after `d`. For a `Task` with no result it answers `bool`, whether it finished.
-- `t wait: d ifTimedOut: { … }`: answers the result; on timeout the block's value stands in for it, or the block leaves.
+- `t wait: d ifTimedOut: { … }`: answers the result; on timeout the value the block returns stands in for it.
 - A timeout doesn't stop the task.
 - `t isDone`: polls without waiting.
 - **Arguments:** the `Duration` argument can't be a bare literal (`sema.durationNeedsUnit`: write `5 milliseconds`). Other messages are `sema.unknownMessage`.
@@ -1696,7 +1696,7 @@ class Ring {
 
 **Blocks** (decision D2, proposals.md §1.9)
 - **Block parameters are pass-through.** Running a block parameter (`f run: x`) doesn't make a message allocate. Passing its own block parameter on to another message that runs it is the same. The caller then checks what it passes: a literal (whose body is part of the caller's check), a `@[noalloc]` block, or a variable only ever set to those is fine. Anything else is `passes a block that may allocate to 'each:', which runs it`, but only where the call has to be noalloc. Ordinary code may hand `each:` a block that allocates, and the call then allocates.
-- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f:@[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
+- **`@[noalloc]` block types**, named (`@[noalloc] type ByteHandler := { uint8 };`) or inline (`f: @[noalloc] { uint8 }`, `h: @[noalloc] { int32 } := …`). `@[noalloc]` on any other type is `sema.invalidAttribute`, and so is any other attribute on a block type, or any attribute on a `cFunction` type.
   - A `@[noalloc]` block converts to the plain shape, never the reverse (`sema.typeMismatch`). A literal takes the type it's given, and then its body is checked on its own: `this block is @[noalloc] but may allocate: makes a string`. Inside it, a parameter of the enclosing message isn't known (the block may outlive the call), and reading a reference variable that the enclosing code assigns again is an allocation.
   - Calling a `@[noalloc]` block is fine anywhere. That's how a stored callback, such as a driver's byte handler, is reached from noalloc code.
 - Every other block call in noalloc code is `unknownTarget`: a plain block field, a local of plain block type that isn't known, a block a message returns.

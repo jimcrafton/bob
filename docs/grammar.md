@@ -112,7 +112,7 @@ statement   = [attributes] ( 'return' [expression {',' expression}] ';'
 pattern        = '[' patternElement { ',' patternElement } ']'   # names only: [x, y]   [count: c, name: _]
 patternElement = [keywordPart] identifier                         # PatternElement; '_' skips
 blockStatement = block                        # statement group, when nothing follows on the same line
-               | block messageContinuation    # block receiver: `{ … } fork;`
+               | block messageContinuation    # block receiver: `{ … } start;`
 
 ifStatement    = 'if' condition body ['else' (ifStatement | body)] [';']
 whileStatement = 'while' condition body [';']
@@ -125,9 +125,9 @@ condition      = expression                   # no unparenthesised block literal
 body           = '{' statementList '}'        # braces are mandatory: no one-line bodies
 ```
 - **Braces are mandatory** for every control-statement body and every case entry. A missing `{` is `parse.expectedBraces`.
-- **Conditions** are ordinary expressions without surrounding parentheses. A block literal in operand position inside a condition is `parse.blockInCondition`, because its `{` would be ambiguous with the body. Parenthesise that part: `if (items anySatisfy: { [e] e }) { … }`.
+- **Conditions** are ordinary expressions without surrounding parentheses. A block literal in operand position inside a condition is `parse.blockInCondition`, because its `{` would be ambiguous with the body. Parenthesise that part: `if (items anySatisfy: { [e] return e; }) { … }`.
 - **`of`** is not reserved (`array of: Part` must keep working). After a `case` subject, the identifier `of` followed by `{` ends the subject instead of being read as a unary send.
-- **Case labels** are members, constants or parenthesised ranges: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
+- **Case labels** are members, constants, parenthesised ranges, or types when the subject is an `error` section's `[e]`: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`, `ParseError: { … }`. Which are valid is the analyzer's call. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
 - **`fail value;`** takes its value like `return`. A bare `fail;` (P20-03) parses anywhere, with a null `value`; the analyzer allows it only in an `error { }` section, where it passes on the failure being handled (`sema.failValue` elsewhere). The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
 - **`defer { … }` and `defer ifFailed { [e] … }`** parse into a `DeferStmt` whose `block` is a `BlockLiteral` and whose `onFailure` says whether `ifFailed` was written. `defer` is reserved (phase 18); `ifFailed` is read as part of the statement only right after `defer` and before `{`, so it stays an ordinary name elsewhere. A `defer` without its braced body is `parse.deferBody`. A plain `defer` with a parameter, or a `defer ifFailed` with more than one, is `parse.deferParameters`. The analyzer checks the rest (docs/semantics.md, "defer").
 - `x := 4;` is an assignment syntactically. Whether it declares `x` (implicit declaration, design §3.3) is decided in semantic analysis.

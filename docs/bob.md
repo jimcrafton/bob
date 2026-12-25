@@ -28,7 +28,7 @@ Everything marked **not yet** is designed or proposed but not built. The last ap
 ## Part 1: Introduction
 
 ### What is bob?
-bob is a statically typed, compiled language whose syntax reads like Smalltalk-80: most of what you write is a message sent to something. `3 + 4`, `list add: x` and `window close` are all message sends. Control flow is the exception: `if`, `while`, `for` and `case` are statements, for reasons Part 4 explains. The difference from Smalltalk is what happens next. bob's compiler looks at every send and resolves it at compile time when it can, which is nearly always. Adding two integers becomes one machine instruction, a message that nobody overrides becomes a direct call, and only the rest is dispatched through a vtable, a protocol table, or (for reflection) a runtime lookup like Objective-C's `objc_msgSend`.
+bob is a statically typed, compiled language whose syntax reads like Smalltalk-80: most of what you write is a message sent to something. `3 + 4`, `list add: x` and `window close` are all message sends. Control flow is the exception: `if`, `while`, `for` and `case` are part of the language, not messages, for reasons Part 4 explains. The difference from Smalltalk is what happens next. bob's compiler looks at every send and resolves it at compile time when it can, which is nearly always. Adding two integers becomes one machine instruction, a message that nobody overrides becomes a direct call, and only the rest is dispatched through a vtable, a protocol table, or (for reflection) a runtime lookup like Objective-C's `objc_msgSend`.
 
 The compiler is written in C++20 and generates code with LLVM. Programs link against bob's own runtime, not the C runtime.
 
@@ -72,16 +72,6 @@ Close, and on balance a little faster, but not everywhere. `docs/benchmarks.md` 
 | n-body with `real64x2` vectors vs C++ SSE intrinsics | 1.05 |
 
 bob pays for its checks (bounds, overflow, zeroed memory), and its compiler removes the ones it can prove can't fail. Where it's ahead, it's usually the allocator or the hash tables. Where it's behind, it's mostly that its containers live in the separately compiled runtime, so each operation is a call C++ would inline, and string comparison works 8 bytes at a time where MSVC's `memcmp` does 16. `benchmarks.md` explains each gap and what would close it. Not measured yet: reference counting on its own, closures and dynamic sends.
-
----|---|
-| 20M `add:` to an array vs `std::vector::push_back` | 1.12 |
-| 1M integer keys in a hashtable vs `std::unordered_map` | 0.61 |
-| `s := s + "ab"` ×50,000 vs `s += "ab"` | 1.00 |
-| 5M small objects in an array vs `unique_ptr` | 0.62 |
-| n-body simulation, scalar vs C++ scalar | 0.96 |
-| n-body with `real64x2` vectors vs C++ SSE intrinsics | 1.05 |
-
-bob pays for its checks (bounds, overflow, zeroed memory), and its compiler removes the ones it can prove can't fail. Where it's ahead, it's usually the allocator or the hash tables.
 
 ---
 
@@ -429,7 +419,7 @@ error: can't initialize a value of type 'int64' as 'int32'; convert it explicitl
 There's no implicit integer-to-real conversion either: `n asReal64 sqrt`.
 
 ### How do I write if, while and for when everything is a message?
-Control flow is ordinary statements, not messages to blocks. Smalltalk's message forms turned out to be compiler special cases in disguise, and they made `return`, `break` and `continue` awkward.
+Control flow is ordinary statements, not messages to blocks. The braces after an `if` or a `for` aren't a block, so `return` in them leaves your message, and `break` and `continue` work. In a block they can't (Part 5), which is one reason Smalltalk's message forms were awkward here. They also turned out to be compiler special cases in disguise.
 ```
 if n > 50 and count = 10 {
     Console printLine: "big";
@@ -457,7 +447,7 @@ loop {                         # until a break
 - **Braces are always required**, even around one statement. There are no one-line forms, so there's no dangling `else`.
 - Conditions take no parentheses.
 - `break` and `continue` apply to the innermost loop.
-- `for` also walks arrays, sets, enums, subranges and string views (`for c in name codepoints { … }`).
+- `for` also walks arrays, sets, enums, subranges, string views (`for c in name codepoints { … }`) and your own classes that have a suitable `do:` (Part 8).
 
 To choose a value, use `if` as an expression. Each arm is one expression, with no `;`, and `else` is required so there's always a value:
 ```
@@ -474,7 +464,7 @@ A few Smalltalk-style messages remain where they're useful:
 5 timesRepeat: { v := v + 1; };
 1 to: 3 do: { [i] v := v + i; };
 ```
-With literal blocks these compile to the same branches and loops as the statements.
+With literal blocks these compile to the same loops as the statements. The braces are blocks, though: `break` and `continue` can't leave them, and `return;` only ends one pass. When you need those, write a `for`.
 
 ### What is `case`, and why does it sometimes not need an `else`?
 `case` is Pascal's: it picks one entry by value.
@@ -662,7 +652,7 @@ With literal blocks, these never create a closure:
 - `do:` on arrays, sets and string views
 - `Tasks run:`, `use:` on locks, and `Clock nanosecondsToRun:`
 
-Their blocks still mean what any block means: `return` leaves the block, and a block that gives the send's value says so with `return`, as in `n := queue use: { [q] return q count; };`. The `ifFailed { }` clause isn't a block: it's the send's value, or statements that leave.
+Their blocks still mean what any block means: `return` leaves the block, and a block that gives the send's value says so with `return`, as in `n := queue use: { [q] return q count; };`. The `ifFailed { }` clause isn't a block, so a `return` in it leaves the message (Part 6).
 
 ---
 
@@ -686,6 +676,10 @@ error: 'pop' can fail with 'StackError', and nothing handles it: add 'ifFailed {
 ```
 n := self digit: c ifFailed { [bad] 0 };
 v := self digit: c ifFailed { return -1; };
+```
+The clause is one value, or statements that leave: with `return`, with `fail`, or with `break` or `continue` in a loop. It isn't a block, so `return` leaves your message, not just the clause. When nothing uses the send's result, there's no value to supply, and the statements may simply carry on:
+```
+self save: text ifFailed { [e] Console error: "not saved: \(e)\n"; };
 ```
 **Or handle every failure of a message in its `error` section**, which stands in for the rest of the body:
 ```
@@ -1274,7 +1268,7 @@ No, by decision. There are no type parameters on classes, records or messages. W
 - **The built-in containers** are generic, and their element types are inferred (`array`, `dictionary`, `hashtable`, `set`).
 - **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover `Optional<T>` and `Result<T, E>`.
 - **Protocols** cover code that works on anything with certain messages.
-- **Plain `block` parameters** get their types from how the message uses them, as in `do:` above. The message is still compiled once.
+- **Plain `block` parameters** get their types from how the message uses them, as in `apply:to:` in Part 5. The message is still compiled once.
 
 What's decided but not built is a narrower form: compile-time messages that answer a type (`RingBuffer of: int32`), like Zig's, with limits on what they can do. `design.md` §4.5 has the plan.
 
@@ -1314,14 +1308,14 @@ It's how to check that a hot loop does what you think, and the reason the design
 ## Part 9: Memory
 
 ### How does bob manage memory? Is there a garbage collector?
-No garbage collector. Objects are freed the moment the last reference to them goes away, by **automatic reference counting** (ARC), as in Swift. Values (numbers, records, fixed arrays) live where they're declared. Strings and containers are values that share their storage by reference counting (Part 7). Memory is freed deterministically, at a point you can predict. The built-in `File` uses that to close itself when its last reference goes. Your own classes can't hook it yet: see below.
+No garbage collector. Objects are freed the moment the last reference to them goes away, by **automatic reference counting** (ARC), as in Swift. Values (numbers, records, fixed arrays) live where they're declared. Strings and containers are values that share their storage by reference counting (Part 7). Memory is freed deterministically, at a point you can predict. The built-in `File` uses that to close itself when its last reference goes, and your own classes can do the same with a `destroy` (below).
 
 ### What is ARC, and what does it cost?
 Each object has a reference count in its header. The compiler inserts the increments (retain) and decrements (release):
 - variables and fields own a reference; parameters and `self` borrow one, so passing an object costs nothing;
 - a message's result is owned by the caller;
 - assigning releases the old value and retains the new one;
-- leaving a message releases its locals.
+- a local is released when the braces that declare it end, however they're left.
 
 The counts are atomic, so objects can be shared between tasks safely. The cost is the retain and release calls where references are copied. Much of that never happens, because of the next answer.
 
@@ -1509,7 +1503,7 @@ line := Console readLine;            # string?, nil at the end of input
 Output is UTF-8. A Windows console's input is converted from UTF-16, and invalid bytes become U+FFFD.
 
 ### What does a program get from its environment?
-- **Arguments:** `main: args:array` gets the command-line arguments after the program's name, split by the Windows rules and converted to UTF-8.
+- **Arguments:** `main: (args: array)` gets the command-line arguments after the program's name, split by the Windows rules and converted to UTF-8.
 - **Exit code:** what `main:` returns. A trap exits with 101.
 - **Standard input:** text only, a line at a time with `Console readLine`. There's no binary stdin yet; to read bytes, read a file.
 - **Environment variables:** none yet. A C import of `GetEnvironmentVariableW` works in the meantime (Part 15).
@@ -1592,7 +1586,7 @@ total := Tasks run: { [group]
     return a wait + b wait;
 };
 ```
-Every way out of the block waits first: its end or a `return`. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
+Every way out of the block waits first: its end, a `return`, or a failure inside it that goes on to the message's `error` section or its caller. So a task started in a group can't be left running by accident. The group parameter is only usable directly inside its block. `Tasks run: { … } on: pool` starts them on a particular pool.
 
 ### What does `@[async]` on a message do?
 Sending an `@[async]` message starts its body as a task and answers the `Task` at once. The send is marked `async`, so you can see where a task starts:
@@ -1956,7 +1950,7 @@ class Timer {
 
 Idt at: idt vector: 32 handler: (timer interruptEntry: "fire");
 ```
-`timer interruptEntry: "fire"` binds the object and answers the address of a stub that saves registers, calls the handler with `self` and the CPU's frame, and returns with `iretq`. Fault vectors that push an error code take `errorCode:uint64` too.
+`timer interruptEntry: "fire"` binds the object and answers the address of a stub that saves registers, calls the handler with `self` and the CPU's frame, and returns with `iretq`. Fault vectors that push an error code take a second parameter, `errorCode: (uint64)`.
 
 A handler is always `@[noalloc]` (next question), so the compiler checks it, and everything it calls, for allocation and reference counting. It also checks that nothing touches a plain field the interrupted code may be halfway through changing. It may use `self`, `@[atomic]` fields and `@[spinLock]` fields. Work that needs more is queued with a `@[deferred]` message, which allocates nothing to queue and runs later from `Interrupts runDeferred`, with interrupts on.
 
@@ -1986,7 +1980,7 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ### Can I use a debugger?
 Not at the source level yet: `bobc` writes no debug information (no PDB), so a debugger sees functions by name but not bob's lines or variables. What bob gives you instead:
 - **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where, so the next tool is a `check that:` or a contract near the suspect: those print their condition and their place when they fail.
-- **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` block prints where the failure started and every send it passed through (Part 6).
+- **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` clause prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
 - **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
@@ -2034,15 +2028,16 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | declaration | `x: T;`, `x: T := e;`, `x := e;` |
 | message | `msg sel: (a: T) b: (U) -> R { … }`; `msg size -> int32;` is a required (protocol) message |
 | send | `r unary`, `a + b`, `r key: x other: y` |
-| block | `{ [a, b: T] statements }` |
-| block type | `{ T, U -> R }` |
+| block | `{ [a, b: T] statements }`, with `return e;` for its value; run with `b run`, `b run: x`, `b run: [x, y]` |
+| block type | `{ T, U -> R }`, or labelled, `{ a: T, b: U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
+| conditional value | `x := if c { a } else { b };`, `x := case y of { lbl: { a } } else { b };` |
 | failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
 | attribute | `@[name, name: value]` before what it applies to |
 | comment | `# …`, `#{ … }#` |
 
-Reserved words: `return fail self super nil true false and or xor shl shr if else while for in loop break continue case`. Words such as `class`, `msg`, `type` and `of` are only special in their positions, so they can still name things.
+Reserved words: `return fail defer self super nil true false and or xor shl shr if else while for in loop break continue case`. Words such as `class`, `msg`, `type` and `of` are only special in their positions, so they can still name things.
 
 ### B. Diagnostic code reference
 There are about 200 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
@@ -2057,6 +2052,10 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.unknownMessage` | the receiver doesn't understand the selector; often lists what it does |
 | `sema.assignToReadOnly` | a parameter, loop variable or `self` copy can't be assigned |
 | `sema.missingReturn` | a path doesn't return a value |
+| `sema.missingBlockValue` | a block that must give a value reaches its end without `return` |
+| `sema.jumpLeavesBlock`, `sema.failInBlock` | `break`, `continue` or `fail` in a block, which can't leave it |
+| `sema.returnInNilBlock` | a `return` that would only end an `ifNil:` or `ifNotNil:` block; write `if x <> nil { … }` |
+| `sema.noInstance` | the value of a send that has no instance to answer |
 | `sema.caseNotExhaustive` | `case` misses values; names up to five |
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
@@ -2088,7 +2087,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `conversion out of range` | an `asX` conversion whose value doesn't fit, or a NaN |
 | `shift amount out of range` | a negative shift, or one of the width or more |
 | `value out of range` | a write into a subrange that doesn't fit |
-| `no next or previous member` | `next` past an enum's last member, `previous` before its first |
+| `no next or previous member` | `succ` past an enum's last member, `pred` before its first |
 | `index out of range` | an array, slice, `bytes at:` or vector lane index |
 | `key not found` | `at:` on a missing hashtable key |
 | `invalid UTF-8` | text that has to be valid isn't |
@@ -2107,6 +2106,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `copied a @[shareable] object whose field a copy would share` | copying a shareable object would share a field it guards |
 | `bound a second object to an interrupt handler` | `interruptEntry:` on a handler that's already bound |
 | `a message sent through perform: failed` | a reflective send that failed with nothing to handle it |
+| `a 'do:' ran a for loop's body after the loop stopped` | a class's own `do:`, driving a `for`, that kept going after its block answered `false`, or ran it after the loop |
 | `a string passed to C contains a NUL` | a `string` argument to C with a NUL byte in it |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
@@ -2137,14 +2137,15 @@ In canonical order (the order `--lint=fix` writes them):
 | `packed` | record | no padding | 9 |
 | `align: n` | record, field, variable | raise alignment | 9 |
 | `bits: n` | record field | a bit-field | 7 |
-| `fails: T` | protocol message | declares its failure type | 6 |
+| `fails: T` | message | declares its failure type; required on a protocol message that can fail, optional elsewhere | 6 |
 | `reflect: level` | class, unit | reflection level | 13 |
+| `noalloc`, `allocates` | message, class, unit, block type (`noalloc` only) | proven never to allocate; `allocates` opts out | 15 |
 | `overflow: trap \| wrap \| saturate` | unit, message, group, expression | arithmetic overflow mode | 4 |
 | `contracts: on \| off` | unit, class, message | plain `pre`/`post` checks | 6 |
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame` and `interface` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2153,7 +2154,8 @@ In canonical order (the order `--lint=fix` writes them):
 - **Statements end with `;`**, not `.`; `.` is field access and qualification. There are no cascades.
 - **Control flow is statements**: `if`, `while`, `for`, `loop`, `case`; `if` and `case` are also expressions where a value is wanted. Smalltalk's `ifTrue:ifFalse:` and friends are gone.
 - **Blocks** write their parameters in brackets, `{ [a, b] … }`, not `[:a :b | … ]`, and use `{ }`, since `[ ]` makes arrays.
-- **`return`, not `^`.** In a message body or an inlined block it returns from the message. In any other block it returns from that block, like a lambda. There are no non-local returns.
+- **`return`, not `^`.** In a block it returns from that block, like a lambda, and it's the only way a block answers a value: there's no last-expression rule. Everywhere else, the bodies of `if`, `for` and `case` included, it returns from the message. There are no non-local returns.
+- **Running a block** is `run`, `run: x` or `run: [x, y]`, not `value` and `value:value:`. Negation is `isFalse`, not `not`.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
 - **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`. Reflection exists but is gated by levels.
 - **Memory is reference counted**, not garbage collected: break cycles with `@[weak]`.
@@ -2179,11 +2181,11 @@ In canonical order (the order `--lint=fix` writes them):
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-10. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `for … in` over your own types; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** inherited class-side messages, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, user-defined `=` and hashing.
-- **Memory:** `@[noalloc]` as an attribute you write; aligned container elements above 8 bytes.
-- **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
+As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
+- **Classes (decided or proposed, Part 8):** inherited class-side messages, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+- **Memory:** aligned container elements above 8 bytes.
+- **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
