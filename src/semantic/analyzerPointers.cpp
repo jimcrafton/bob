@@ -154,7 +154,7 @@ const Type* Analyzer::checkPointerUnary(const UnarySend* send, const Type* recei
         }
         error(send->selectorRange, "sema.unknownMessage",
               "'" + typeName(type) + "' doesn't understand '" + selector +
-                  "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+                  "'; a pointer understands " + understoodMessages(type));
         return types_.error();
     }
     if (isSlice(type)) {
@@ -165,7 +165,7 @@ const Type* Analyzer::checkPointerUnary(const UnarySend* send, const Type* recei
             return result;
         }
         error(send->selectorRange, "sema.unknownMessage",
-              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands count, isEmpty, at:, at:put: and for … in");
+              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands " + understoodMessages(type) + ", and 'for … in' goes over it");
         return types_.error();
     }
     return nullptr;
@@ -191,7 +191,7 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
             check(argument, nullptr);
         }
         error(selectorRange, "sema.unknownMessage",
-              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands count, isEmpty, at:, at:put: and for … in");
+              "'" + typeName(type) + "' doesn't understand '" + selector + "'; a slice understands " + understoodMessages(type) + ", and 'for … in' goes over it");
         return types_.error();
     }
     if (!isPointer(type)) {
@@ -248,7 +248,7 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
     }
     error(selectorRange, "sema.unknownMessage",
           "'" + typeName(type) + "' doesn't understand '" + selector +
-              "'; a pointer understands contents, contents :=, advancedBy:, slice:, asPointer, asPointer: and asUIntPtr");
+              "'; a pointer understands " + understoodMessages(type));
     return types_.error();
 }
 

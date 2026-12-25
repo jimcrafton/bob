@@ -1,0 +1,9 @@
+program seed
+{
+    class A inherits B { }
+    class B inherits C { }
+    class C inherits A { }
+    class D inherits D { }
+    msg main: (args: array) -> int32 { a: A; a 
+ return 0; }
+}

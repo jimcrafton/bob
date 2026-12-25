@@ -137,46 +137,59 @@ void Analyzer::run(const Unit* unit)
     checkAttributeNames(unit, seenAttributes);
     checkUseNames();
     exporting_ = false;
-    for (const auto& info : model_.enums) {
-        resolveEnum(info.get());
+    // By index: resolving and checking add to these lists (the first `File` adds its class and messages).
+    for (size_t i = 0; i < model_.enums.size(); ++i) {
+        const auto info = model_.enums[i].get();
+        resolveEnum(info);
     }
-    for (const auto& info : model_.namedTypes) {
-        resolveNamedType(info.get());
+    for (size_t i = 0; i < model_.namedTypes.size(); ++i) {
+        const auto info = model_.namedTypes[i].get();
+        resolveNamedType(info);
     }
     // Enums first: resolving a record looks into the enums it holds.
     checkValueTypes(false);
-    for (const auto& record : model_.records) {
-        resolveRecord(record.get());
+    for (size_t i = 0; i < model_.records.size(); ++i) {
+        const auto record = model_.records[i].get();
+        resolveRecord(record);
     }
     checkValueTypes(true);
-    for (const auto& info : model_.classes) {
-        resolveClass(info.get());
+    for (size_t i = 0; i < model_.classes.size(); ++i) {
+        const auto info = model_.classes[i].get();
+        resolveClass(info);
     }
-    for (const auto& info : model_.classes) {
+    for (size_t i = 0; i < model_.classes.size(); ++i) {
+        const auto info = model_.classes[i].get();
+        if (info->decl == nullptr) {
+            continue;
+        }
         // An imported class's messages are declared as part of its module.
         unitModule_ = const_cast<ModuleInfo*>(info->origin.module);
         unitProgram_ = unitModule_ != nullptr ? &unitModule_->program : &model_.program;
-        declareClassMembers(info.get(), info->decl->members);
+        declareClassMembers(info, info->decl->members);
     }
     declareExtensions();
     unitModule_ = nullptr;
     unitProgram_ = &model_.program;
     exporting_ = false;
     completeClasses();
-    for (const auto& info : model_.classes) {
-        resolveDefaultable(info.get());
+    for (size_t i = 0; i < model_.classes.size(); ++i) {
+        const auto info = model_.classes[i].get();
+        resolveDefaultable(info);
     }
     checkLongChains();
-    for (const auto& info : model_.classes) {
-        checkFieldInitializers(info.get());
+    for (size_t i = 0; i < model_.classes.size(); ++i) {
+        const auto info = model_.classes[i].get();
+        checkFieldInitializers(info);
     }
-    for (const auto& constant : model_.constants) {
-        checkConstant(constant.get());
+    for (size_t i = 0; i < model_.constants.size(); ++i) {
+        const auto constant = model_.constants[i].get();
+        checkConstant(constant);
     }
-    for (const auto& item : model_.compileTimeItems) {
+    for (size_t i = 0; i < model_.compileTimeItems.size(); ++i) {
+        const auto item = model_.compileTimeItems[i].get();
         if (item->kind == CompileTimeItem::Kind::block && item->context == nullptr) {
             LookupScope scope(*this, item->origin);
-            checkCompileTimeItem(item.get(), nullptr);
+            checkCompileTimeItem(item, nullptr);
         }
     }
     for (MessageInfo* message : model_.program.messages) {
@@ -192,9 +205,10 @@ void Analyzer::run(const Unit* unit)
             }
         }
     }
-    for (const auto& message : model_.messages) {
+    for (size_t i = 0; i < model_.messages.size(); ++i) {
+        const auto message = model_.messages[i].get();
         if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
-            ensureChecked(message.get());
+            ensureChecked(message);
         }
     }
 
@@ -1053,11 +1067,12 @@ bool Analyzer::protocolExtends(const ClassInfo* protocol, const ClassInfo* base)
 
 void Analyzer::completeClasses()
 {
-    for (const auto& info : model_.classes) {
+    for (size_t i = 0; i < model_.classes.size(); ++i) {
+        ClassInfo* const info = model_.classes[i].get();
         if (info->superclass != nullptr) {
             continue;
         }
-        std::vector<ClassInfo*> pending{info.get()};
+        std::vector<ClassInfo*> pending{info};
         while (!pending.empty()) {
             ClassInfo* next = pending.back();
             pending.pop_back();
@@ -3919,7 +3934,8 @@ const Type* Analyzer::checkUnionConstructor(const KeywordSend* send, const Recor
             check(argument, nullptr);
         }
         error(selectorRange, "sema.unknownMessage",
-              "a @[union] is created from one of its fields, the rest of its bytes zero: '" + record->name + " " + record->fields[0].name + ": …'");
+              "a @[union] is created from one of its fields, the rest of its bytes zero" +
+                  (record->fields.empty() ? std::string() : ": '" + record->name + " " + record->fields[0].name + ": …'"));
         return types_.error();
     }
     checkArgument(send->arguments[0], field->type);

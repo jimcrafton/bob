@@ -113,14 +113,24 @@ write) and passed in `AnalyzeOptions::interfaces`.
 
 **Complete** at a position, filtered by the word typed so far (`range`, which a chosen `name` replaces):
 - After a receiver and a space (`item |`, `item co|`): the selectors of the receiver's static type. That is the class's
-  messages, its superclasses' and protocols' (private ones left out) and extensions'; a type name gives its class side
-  and an enum's members. Kind `message` or `member`. `receiver` is the receiver's type (empty for names in scope), so
-  a client that asks on its own after a space shows only selectors.
+  messages, its superclasses' and protocols' (private ones left out), extensions' and the built-in ones
+  ([semantics.md](semantics.md#built-in-messages)); a type name gives its class side, and an enum's its members. An
+  `@[atomic]`, `@[mutex]` or `@[spinLock]` field gives the messages of the lock. Kind `message` or `member`.
+  `receiver` is the receiver's type (empty for names in scope), so a client that asks on its own after a space shows
+  only selectors.
+- The receiver is what a unary message there would go to: in `a foo: b |` and `a + b |` it is `b`, in `(a + b) |` the sum.
 - Otherwise the names in scope: parameters, locals declared before the position (blocks' too), fields up the class
-  chain, `self` / `super`, the program's messages, and the unit's classes, records, enums and imported modules.
-- `kind`: `message`, `local`, `parameter`, `field`, `class`, `protocol`, `record`, `enum`, `member`, `module`.
+  chain, `self` / `super`, the program's messages, the unit's classes, records, enums and imported modules, and the
+  built-in types that understand a message (`Console`, `string`; not `File` in a freestanding program).
+- `kind`: `message`, `local`, `parameter`, `field`, `class`, `protocol`, `record`, `enum`, `member`, `type`
+  (a built-in one), `module`.
   `detail`: the type, or `Class>>selector -> result`.
-- Not listed: built-in types' messages (`asInt32`, `printString`, ...), which the analyzer knows in code, not tables.
+- **While typing.** With a syntax error in the text, the answer comes from a private copy in which the statement at the
+  position is finished: a name where an expression is missing, then the closing brackets and `;`. Other statements and
+  members that don't parse are left out of the copy. The document's own diagnostics, version and classes don't change.
+  The copy is analyzed once per word, not once per letter.
+- Not listed: `meta`, `address`, a class's `class`, `isOnStack` and accessors, and an enum name's `count`, `first`, `last`,
+  `fromValue:` and `do:`. Nothing is listed when no copy parses, or in a string or comment of a text with a syntax error.
 
 ## `bobc --diagnostics=json`
 For batch compiles: diagnostics go to stderr as one JSON object per line, written by the same code as the server's
@@ -139,6 +149,5 @@ is the old format. The driver's own errors (`bobc: error: input file ... not fou
 
 ## Not yet
 - `references`, `rename` (B-4), dispatch and effects views (B-5).
-- Built-in types' selectors in `complete`.
 - Incremental analysis: each change parses and analyzes the whole unit again. Each analysis also writes the interface
   of every open module it imports (cached per text).

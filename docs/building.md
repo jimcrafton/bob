@@ -139,6 +139,26 @@ Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 `tests/programs/unicode/GraphemeBreakTest.txt` is Unicode's conformance data for grapheme clusters. `Unicode.GraphemeBreakConformance` runs every case against the runtime's segmenter (`src/runtime/core/unicode.cpp`, compiled into `bobTests` too).
 
+## Fuzzing
+`tests/fuzz` is a CMake project of its own: a libFuzzer target over `bob::tooling` (open, diagnostics, classes, outline,
+complete, hover, definition). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
+(`_MSVC_STL_HARDENING=1`), which the libraries that tools link must not have: a failed check is a `__fastfail`, which
+nothing can catch. It needs LLVM's `clang-cl` (19 is tested) and no LLVM libraries. From a VS developer prompt, with
+`clang-cl` on the path:
+```
+cd tests\fuzz
+cmake --preset x64-fuzz
+cmake --build --preset x64-fuzz
+cd ..\..
+mkdir out\fuzz\corpus out\fuzz\found
+out\build\x64-fuzz\bobFuzz.exe out\fuzz\corpus tests\fuzz\seeds tests\programs\run -dict=tests\fuzz\bob.dict -artifact_prefix=out\fuzz\found\ -max_len=20000 -timeout=25 -rss_limit_mb=3000 -max_total_time=600
+```
+- New inputs go to the first folder. `tests/fuzz/seeds` holds deep, long and cyclic declarations; `#----` lines in an input
+  separate documents opened together.
+- A crash is written to `out/fuzz/found`. Run `bobFuzz.exe <file>` to see it, and `-minimize_crash=1` to shrink it. Each one becomes a
+  test in `ToolingFuzz` (`tests/toolingTests.cpp`) and gets fixed.
+- For more cores, start several, each with its own first folder.
+
 ## Unicode tables
 `src/runtime/core/unicodeTables.inc` (grapheme break properties, Extended_Pictographic, Indic_Conjunct_Break) is generated from the UCD files in `tools/unicodegen/ucd` (Unicode 16.0.0) and checked in. To regenerate it after updating those files, run this from a VS developer prompt in the repository root:
 ```

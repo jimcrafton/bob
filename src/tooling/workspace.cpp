@@ -1,7 +1,10 @@
 #include "workspaceImpl.h"
 
 #include "ast/ast.h"
+#include "builtinMessages.h"
+#include "lexer/lexer.h"
 #include "problems.h"
+#include "repair.h"
 #include "source/pathText.h"
 #include "sourceText.h"
 
@@ -675,6 +678,7 @@ std::vector<std::string> Workspace::open(const std::string& path, std::string te
     const std::string oldName = document.moduleName;
     document.path = path;
     document.options = options ? std::move(*options) : impl_->defaults_;
+    impl_->dropDraft(document);
     impl_->setText(document, std::move(text), version);
     return impl_->dropImporters(key, {oldName, document.moduleName});
 }
@@ -702,7 +706,10 @@ void Workspace::Impl::addNames(const std::string& key, const Document& document)
     if (!document.moduleName.empty()) {
         modules_[document.moduleName].insert(key);
     }
-    for (const std::set<std::string>* names : {&document.imports, &document.loaded}) {
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr}) {
+        if (names == nullptr) {
+            continue;
+        }
         for (const std::string& name : *names) {
             importers_[name].insert(key);
         }
@@ -721,11 +728,22 @@ void Workspace::Impl::removeNames(const std::string& key, const Document& docume
         }
     };
     remove(modules_, document.moduleName);
-    for (const std::set<std::string>* names : {&document.imports, &document.loaded}) {
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr}) {
+        if (names == nullptr) {
+            continue;
+        }
         for (const std::string& name : *names) {
             remove(importers_, name);
         }
     }
+}
+
+void Workspace::Impl::dropDraft(Document& document)
+{
+    const std::string key = keyOf(document.path);
+    removeNames(key, document);
+    document.draft.reset();
+    addNames(key, document);
 }
 
 void Workspace::Impl::setText(Document& document, std::string text, int64_t version)
@@ -777,6 +795,10 @@ std::vector<std::string> Workspace::Impl::dropImporters(const std::string& key, 
         Document& importer = documents_.at(at);
         result.push_back(importer.path);
         importer.dropAnalysis();
+        if (importer.draft) {
+            importer.draft->source.clear();   // `loaded` stays, as the document's own does
+            importer.draft->session.reset();
+        }
         if (!importer.moduleName.empty() && names.insert(importer.moduleName).second) {
             addImportersOf(importer.moduleName);   // its importers see it change too
         }
@@ -925,7 +947,8 @@ query::Session& Workspace::Impl::analyzed(Document& document)
     return *document.session;
 }
 
-bool Workspace::Impl::analyze(Document& document, const Plan& plan)
+std::shared_ptr<query::Session> Workspace::Impl::analyzeText(const Document& document, const std::string& text, const Plan& plan,
+                                                             std::set<const Document*>& reached)
 {
     sema::AnalyzeOptions options;
     size_t slash = document.path.find_last_of("/\\");
@@ -942,28 +965,95 @@ bool Workspace::Impl::analyze(Document& document, const Plan& plan)
     if (onAnalyze_) {
         onAnalyze_(document.path);
     }
-    std::set<const Document*> reached;
     options.interfaces = interfacesFor(document, plan, reached);
-    std::shared_ptr<query::Session> session = query::Session::analyzeSource(document.text, document.path, std::move(options));
+    return query::Session::analyzeSource(text, document.path, std::move(options));
+}
 
-    const std::string key = keyOf(document.path);
+std::set<std::string> Workspace::Impl::modulesOf(const query::Session& session, const std::set<const Document*>& reached,
+                                                 std::set<std::string>& missed)
+{
     std::set<std::string> loaded;
-    bool complete = true;
-    for (const auto& module : session->model().modules) {
+    for (const auto& module : session.model().modules) {
         loaded.insert(module->name);
         const Document* open = provider(module->name);
         if (open != nullptr && reached.count(open) == 0) {
-            document.extraImports.insert(module->name);
-            complete = false;
+            missed.insert(module->name);
         }
     }
+    return loaded;
+}
+
+bool Workspace::Impl::analyze(Document& document, const Plan& plan)
+{
+    std::set<const Document*> reached;
+    std::shared_ptr<query::Session> session = analyzeText(document, document.text, plan, reached);
+    std::set<std::string> missed;
+    std::set<std::string> loaded = modulesOf(*session, reached, missed);
+    const std::string key = keyOf(document.path);
     removeNames(key, document);
     document.loaded = std::move(loaded);
     addNames(key, document);
-    if (complete) {
+    if (missed.empty()) {
         document.session = std::move(session);
+        return true;
     }
-    return complete;
+    document.extraImports.insert(missed.begin(), missed.end());
+    return false;
+}
+
+std::shared_ptr<query::Session> Workspace::Impl::forCompletion(Document& document, uint32_t wordBegin, uint32_t wordEnd)
+{
+    if (!analyzed(document).hasSyntaxError()) {
+        return document.session;
+    }
+    const std::string source = document.text.substr(0, wordBegin) + '\0' + document.text.substr(wordEnd);
+    if (document.draft && document.draft->source == source) {
+        return document.draft->session;
+    }
+    Draft draft;
+    draft.source = source;
+    if (const std::optional<std::string> copy = repairedCopy(document.text, wordBegin, wordEnd)) {
+        // The document's own analysis stopped at the syntax error, so it doesn't know which further modules its imports
+        // read: `extraImports` has them while the plans for the copy are made.
+        const std::set<std::string> own = document.extraImports;
+        try {
+            while (draft.session == nullptr) {
+                const Plan plan = planFor(document);
+                for (Document* next : plan.order) {
+                    if (next != &document && next->session == nullptr) {
+                        try {
+                            analyzed(*next);
+                        }
+                        catch (const std::bad_alloc&) {
+                            throw;
+                        }
+                        catch (const std::exception&) {
+                            continue;   // its own requests report it
+                        }
+                    }
+                }
+                std::set<const Document*> reached;
+                std::shared_ptr<query::Session> session = analyzeText(document, *copy, plan, reached);
+                std::set<std::string> missed;
+                draft.loaded = modulesOf(*session, reached, missed);
+                const size_t known = document.extraImports.size();
+                document.extraImports.insert(missed.begin(), missed.end());
+                if (document.extraImports.size() == known) {
+                    draft.session = std::move(session);
+                }
+            }
+        }
+        catch (...) {
+            document.extraImports = own;
+            throw;
+        }
+        document.extraImports = own;
+    }
+    const std::string key = keyOf(document.path);
+    removeNames(key, document);
+    document.draft = std::move(draft);
+    addNames(key, document);
+    return document.draft->session;
 }
 
 std::map<std::string, sema::InterfaceText> Workspace::Impl::interfacesFor(const Document& document, const Plan& plan,
@@ -1206,11 +1296,32 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
 
 namespace {
 
-// The static type of the outermost expression ending at `end` (a receiver before a space); null when none. classSide:
-// the expression is a type's name.
-const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool& classSide)
+// Where the group that ends at `end` with a `)` opens.
+std::optional<uint32_t> openingOf(std::string_view text, uint32_t end)
+{
+    DiagnosticEngine ignored;
+    const lexer::TokenStream stream = lexer::tokenize(text.substr(0, end), ignored);
+    std::vector<uint32_t> open;
+    std::optional<uint32_t> last;
+    for (const lexer::Token& token : stream.tokens) {
+        if (token.kind == lexer::TokenKind::leftParen) {
+            open.push_back(token.range.begin);
+        }
+        else if (token.kind == lexer::TokenKind::rightParen && !open.empty()) {
+            last = token.range.end == end ? std::optional<uint32_t>(open.back()) : std::nullopt;
+            open.pop_back();
+        }
+    }
+    return last;
+}
+
+// The receiver of a word after `end`: the static type of the expression ending there, null when none. classSide: it is a
+// type's name. locked: it is an @[atomic], @[mutex] or @[spinLock] field, whose messages are its own.
+const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool& classSide, const sema::FieldInfo*& locked,
+                               std::optional<uint32_t> group = std::nullopt)
 {
     classSide = false;
+    locked = nullptr;
     Node* root = const_cast<Unit*>(session.unit());
     if (root == nullptr || end == 0) {
         return nullptr;
@@ -1218,7 +1329,20 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
     const sema::SemanticModel& model = session.model();
     const sema::Type* found = nullptr;
     for (const Node* node = findInnermostNode(root, end - 1); node != nullptr && node->range.end == end; node = node->parent) {
+        if (group && node->range.begin <= *group) {
+            break;
+        }
+        if (!group && (node->kind == NodeKind::binarySend || node->kind == NodeKind::keywordSend)) {
+            break;   // what is typed next goes to its last argument
+        }
         const sema::Type* type = nullptr;
+        for (const auto* fields : {&model.fieldRefs, &model.selfFieldRefs}) {
+            const auto field = fields->find(node->id);
+            if (field != fields->end() && field->second != nullptr && (field->second->isAtomic || field->second->isMutex || field->second->isSpinLock)) {
+                locked = field->second;
+                return locked->type;
+            }
+        }
         if (auto typed = model.expressionTypes.find(node->id); typed != model.expressionTypes.end()) {
             type = typed->second;
         }
@@ -1250,6 +1374,17 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
             found = type;
         }
     }
+    // Parentheses aren't in the tree: the receiver is all that is in them.
+    const std::string_view text = session.file().text();
+    if (found == nullptr && text[end - 1] == ')') {
+        if (const std::optional<uint32_t> open = openingOf(text, end)) {
+            uint32_t inner = end - 1;
+            while (inner > *open + 1 && std::isspace(static_cast<unsigned char>(text[inner - 1])) != 0) {
+                --inner;
+            }
+            return typeEndingAt(session, inner, classSide, locked, open);
+        }
+    }
     return found;
 }
 
@@ -1266,20 +1401,31 @@ std::string messageDetail(const std::string& owner, const sema::MessageInfo* mes
 
 Completions Workspace::complete(const std::string& path, Position position)
 {
-    query::Session& session = impl_->analyzed(impl_->document(path));
-    const sema::SemanticModel& model = session.model();
+    Impl::Document& document = impl_->document(path);
+    const SourceFile file(document.path, document.text);
     Completions result;
-    std::optional<uint32_t> offset = offsetOf(session.file(), position);
-    if (!offset || session.unit() == nullptr) {
+    const std::optional<uint32_t> offset = offsetOf(file, position);
+    if (!offset) {
         return result;
     }
-    std::string_view text = session.file().text();
+    const std::string_view text = file.text();
     const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
     uint32_t start = *offset;
     while (start > 0 && isWord(text[start - 1])) {
         --start;
     }
-    result.range = rangeIn(session.file(), SourceRange{start, *offset});
+    uint32_t end = *offset;
+    while (end < text.size() && isWord(text[end])) {
+        ++end;
+    }
+    result.range = rangeIn(file, SourceRange{start, *offset});
+    const std::shared_ptr<query::Session> analysis = impl_->forCompletion(document, start, end);
+    if (analysis == nullptr || analysis->unit() == nullptr) {
+        return result;
+    }
+    const query::Session& session = *analysis;
+    const sema::SemanticModel& model = session.model();
+    const bool freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
     const std::string prefix(text.substr(start, *offset - start));
     std::set<std::string> seen;
     const auto add = [&](const std::string& name, const char* kind, std::string detail) {
@@ -1288,17 +1434,39 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
         result.items.push_back(Completion{name, kind, std::move(detail)});
     };
+    const auto sortItems = [&result]() {
+        std::sort(result.items.begin(), result.items.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
+    };
 
     uint32_t before = start;
     while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) {
         --before;
     }
     bool named = false;
-    const sema::Type* receiver = before < start ? typeEndingAt(session, before, named) : nullptr;
+    const sema::FieldInfo* locked = nullptr;
+    const bool sameStatement = before < start && before > 0 && text[before - 1] != ';';
+    const sema::Type* receiver = sameStatement ? typeEndingAt(session, before, named, locked) : nullptr;
     if (receiver != nullptr) {
         const bool classSide = named || receiver->kind == sema::TypeKind::meta;
         const sema::Type* type = receiver->kind == sema::TypeKind::meta && receiver->instance != nullptr ? receiver->instance : receiver;
         result.receiver = sema::typeName(type);
+        const auto addBuiltin = [&](const std::vector<const sema::BuiltinMessage*>& messages) {
+            for (const sema::BuiltinMessage* message : messages) {
+                if (message->hosting != sema::Hosting::any && (message->hosting == sema::Hosting::freestanding) != freestanding) {
+                    continue;
+                }
+                if (message->ofLiteral && text[before - 1] != '}') {
+                    continue;
+                }
+                const std::string answer = sema::resultType(*message, type);
+                add(message->selector, "message", sema::typeName(type) + ">>" + message->selector + (answer.empty() ? "" : " -> " + answer));
+            }
+        };
+        if (locked != nullptr) {
+            addBuiltin(sema::builtinMessagesOf(*locked));
+            sortItems();
+            return result;
+        }
         if (type->classInfo != nullptr) {
             std::vector<const sema::ClassInfo*> classes;
             for (const sema::ClassInfo* c = type->classInfo; c != nullptr; c = c->superclass) {
@@ -1336,6 +1504,16 @@ Completions Workspace::complete(const std::string& path, Position position)
                     add(message->selector, "message", messageDetail(sema::typeName(type), message));
                 }
             }
+        }
+        if (!classSide || type->enumInfo == nullptr) {   // an enum's name offers its members
+            addBuiltin(sema::builtinMessagesOf(type, classSide));
+        }
+        if (!classSide && sema::isBlock(type) && !type->labels.empty()) {
+            std::string selector;
+            for (const std::string& label : type->labels) {
+                selector += label + ":";
+            }
+            add(selector, "message", sema::typeName(type) + ">>" + selector);
         }
     }
     else {
@@ -1407,8 +1585,11 @@ Completions Workspace::complete(const std::string& path, Position position)
         for (const auto& module : model.modules) {
             add(module->name, "module", module->version);
         }
+        for (const std::string& name : sema::builtinReceiverNames(freestanding)) {
+            add(name, "type", "");
+        }
     }
-    std::sort(result.items.begin(), result.items.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
+    sortItems();
     return result;
 }
 

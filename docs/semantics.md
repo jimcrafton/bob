@@ -835,6 +835,20 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Accesses claim at most 8 bytes:** after generating a module, and again after optimizing it, every non-atomic load, store, `memcpy` and `memset` that claims more than 8-byte alignment is lowered to 8 (`codegen::capMemoryAlignment`). Layouts keep LLVM's offsets; only the promise each access makes changes, so the backend never picks an aligned move (`movapd`, or an SSE operand folded into `addpd`) for memory that may not be aligned. Unaligned moves cost the same as aligned ones on aligned data.
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
+## Built-in messages
+What the compiler itself gives a type is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
+selector, parameter types and result, plus whether it needs `unsafe` and whether it's only for hosted or freestanding
+programs.
+- **Read by:** the "it understands …" part of `sema.unknownMessage`, `Cpu`'s checks (types and `unsafe` included), the
+  `sema.extensionClash` check, and `bob::tooling`'s `complete`.
+- **Not read by** the other checks: most answer a type that depends on the receiver or on the arguments. They stay in the
+  `analyzer*.cpp` file of their type. `BuiltinMessages.TheAnalyzerAcceptsEveryOne` sends every message in the table to a
+  receiver of its type, so a row the analyzer refuses fails the tests. A new built-in message needs a row; nothing
+  notices a missing one.
+- **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `new` and
+  accessors, an enum's members, and selectors that are only recognized to say what to write instead (`ifTrue:`, a string's
+  `size`).
+
 ## Vectors (P12-23, design §6.10)
 - **Types:** `real64x2` (128 bits), `real64x4` (256), `real32x4` (128), `real32x8` (256): `TypeKind::vector` with the lane type in `inner` and the lane count in `count`. Value types, plain data (a pointer may point at one), zero by default. LLVM `<n x double>` / `<n x float>`. They align to their size in records (C and LLVM layout), but heap storage needs only 8 (see [Alignment](#alignment-phase-9b)). Not C types, not embeddable, not extensible yet.
 - **Making one:** `T all: s` (every lane), `real64x2 x: a y: b`, `real64x4 x: … y: … z: … w: …` and `real32x4 x:y:z:w:`, `T low: h high: h` for the 256-bit ones from two halves. Arguments are the lane type (halves: the 128-bit vector of the same lane type); another selector is `sema.unknownMessage`, listing the ones there are.
@@ -1409,7 +1423,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
     - the class's messages (inherited and protocol defaults included) and its constructor keywords;
     - the record constructor;
     - `class`, `copy`, `isOnStack`, `meta`, `printString`, `address`;
-    - the built-in messages of T's kind (string views and predicates, numeric conversions `asX`, `max:`, `to:do:`, the duration units, enum `value`/`ordinal`/`succ`/`pred`/`name`, `fromValue:`…).
+    - the [built-in messages](#built-in-messages) of T's kind (string views and predicates, numeric conversions `asX`, `max:`, `to:do:`, the duration units, enum `value`/`ordinal`/`succ`/`pred`/`name`, `fromValue:`…).
   - The same selector from two extensions of T is `sema.redeclared`.
 - **Inside an instance message:**
   - `self` is the receiver, of type T.

@@ -712,6 +712,25 @@ TEST(Tooling, SourceScanSeesCodeOnly)
     EXPECT_EQ(calls, "abort static_assert ");
 }
 
+// Found by bobFuzz (tests/fuzz): each once crashed or read freed memory.
+TEST(ToolingFuzz, CheckingAMessageThatAddsToTheModel)
+{
+    // The first `File` in a body makes its class; the messages after it are still checked.
+    std::string classes;
+    for (int i = 0; i < 40; ++i) {
+        classes += "    class C" + std::to_string(i) + " { msg go -> int32 { " + (i == 0 ? "f := File; " : "") + "return \"no\"; } }\n";
+    }
+    Workspace workspace;
+    workspace.open("p.bob", unitOf(classes), 1);
+    const auto problems = workspace.diagnostics("p.bob");
+    EXPECT_EQ(std::count_if(problems.begin(), problems.end(), [](const auto& problem) { return problem.code == "sema.typeMismatch"; }), 40);
+}
+
+TEST(ToolingFuzz, AUnionWithoutFields)
+{
+    EXPECT_NE(codesOf(unitOf("    @[union] record U { }\n", "u := U whole: 1; return 0;")), "");
+}
+
 // docs/tooling.md: bad input gives problems or an exception, and never ends the process.
 TEST(Tooling, FrontEndHasNothingThatEndsTheProcess)
 {

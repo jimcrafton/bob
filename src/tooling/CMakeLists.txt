@@ -3,6 +3,7 @@ add_library(bobTooling STATIC
     workspace.cpp
     classes.cpp
     problems.cpp
+    repair.cpp
 )
 
 # A tool sees only include/bob/tooling (C++17): the front end's own folders hold names like types.h and query.h.

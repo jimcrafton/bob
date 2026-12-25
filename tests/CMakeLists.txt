@@ -12,6 +12,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(bobTests
     astTests.cpp
+    completionTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp

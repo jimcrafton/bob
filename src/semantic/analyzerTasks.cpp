@@ -25,8 +25,6 @@ const DurationUnit durationUnits[] = {
     {"seconds", 1000000000},
 };
 
-const char* const taskMessages = "wait, wait:, wait:ifTimedOut: and isDone";
-
 bool mutatesReceiver(SendKind kind)
 {
     switch (kind) {
@@ -230,15 +228,15 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     }
     if (type->kind == TypeKind::taskGroup || (type->kind == TypeKind::meta && type->instance == types_.taskGroup())) {
         error(send->selectorRange, "sema.unknownMessage",
-              type->kind == TypeKind::meta ? "'Tasks' understands 'run: { [group] … }'" : "a task group understands 'start: { … }'");
+              (type->kind == TypeKind::meta ? "'Tasks' understands " : "a task group understands ") + understoodMessages(type));
         return types_.error();
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
-        error(send->selectorRange, "sema.unknownMessage", "'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+        error(send->selectorRange, "sema.unknownMessage", "'TaskPool' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (isTaskPool(type)) {
-        error(send->selectorRange, "sema.unknownMessage", "a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+        error(send->selectorRange, "sema.unknownMessage", "a TaskPool doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (!isTask(type)) {
@@ -256,7 +254,7 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
         addSend(send, SendKind::taskOperation, selector, type, types_.boolType());
         return types_.boolType();
     }
-    error(send->selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
+    error(send->selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     return types_.error();
 }
 
@@ -573,11 +571,11 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         if (selector == "run:" || selector == "run:on:") {
             return checkTasksRun(send, expected);
         }
-        return unknown("'Tasks' doesn't understand '" + selector + "'; it understands 'run: { [group] … }' and 'run: { [group] … } on: pool'");
+        return unknown("'Tasks' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
         if (selector != "threads:") {
-            return unknown("'TaskPool' doesn't understand '" + selector + "'; it understands 'threads: n'");
+            return unknown("'TaskPool' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         checkArgument(send->arguments[0], types_.int64());
         addSend(send, SendKind::taskOperation, selector, types_.int64(), types_.taskPool());
@@ -585,13 +583,13 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     }
     if (isTaskPool(type)) {
         if (selector != "start:") {
-            return unknown("a TaskPool doesn't understand '" + selector + "'; it understands 'start: { … }'");
+            return unknown("a TaskPool doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         return checkStartIn(send, "pool start:", "pool start: { self crunch: chunk }");
     }
     if (type->kind == TypeKind::taskGroup) {
         if (selector != "start:" && selector != "start:on:") {
-            return unknown("a task group doesn't understand '" + selector + "'; it understands 'start: { … }' and 'start: { … } on: pool'");
+            return unknown("a task group doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         const LocalInfo* group = model_.localOf(send->receiver);
         auto home = group != nullptr ? taskGroupHomes_.find(group) : taskGroupHomes_.end();
@@ -615,7 +613,7 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
     for (const Node* argument : send->arguments) {
         check(argument, nullptr);
     }
-    error(selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + taskMessages);
+    error(selectorRange, "sema.unknownMessage", "a Task doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     return types_.error();
 }
 

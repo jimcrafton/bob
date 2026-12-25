@@ -14,14 +14,10 @@ namespace bob::sema::detail {
 
 namespace {
 
-const std::set<std::string> numberSelectors{
-    "negated", "abs", "sqrt", "max:", "min:", "wrapAdd:", "wrapSub:", "wrapMul:", "satAdd:", "satSub:", "satMul:", "to:", "to:do:", "timesRepeat:",
-    "asPointer", "asPointer:", "asPort", "asPort:", "asUIntPtr", "milliseconds", "seconds", "microseconds", "nanoseconds"};
-const std::set<std::string> boolSelectors{"isFalse", "not", "ifTrue:", "ifFalse:", "ifTrue:ifFalse:", "ifFalse:ifTrue:"};
-const std::set<std::string> stringSelectors{"bytes", "codepoints", "graphemes", "isEmpty", "toUtf8", "size", "length", "count",
-                                            "startsWith:", "endsWith:", "includesSubstring:", "split:", "join:"};
-const std::set<std::string> ordinalSelectors{"value", "ordinal", "succ", "pred", "name", "to:"};
-const std::set<std::string> ordinalClassSelectors{"first", "last", "count", "size", "fromValue:", "do:"};
+// Not messages, but the analyzer answers them with what to write instead.
+const std::set<std::string> explainedForNumbers{"negated", "sqrt", "to:", "asPointer", "asPointer:", "asUIntPtr"};
+const std::set<std::string> explainedForBools{"not", "ifTrue:", "ifFalse:", "ifTrue:ifFalse:", "ifFalse:ifTrue:"};
+const std::set<std::string> explainedForStrings{"size", "length", "count"};
 
 }
 
@@ -229,7 +225,8 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
             }
             return constructor;
         }
-        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy") {
+        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy" ||
+            builtinMessage(type, false, selector) != nullptr) {
             return true;
         }
         return info->field(isSetterSelector(selector) ? setterField(selector) : selector) != nullptr;
@@ -242,24 +239,12 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
             std::string member = selector.back() == ':' ? selector.substr(0, selector.size() - 1) : selector;
             return type->enumInfo->member(member) != nullptr || selector == "count";
         }
-        if (isEnum(type)) {
-            return type->enumInfo->member(selector) != nullptr || ordinalClassSelectors.count(selector) != 0;
+        if (isEnum(type) && (type->enumInfo->member(selector) != nullptr || selector == "size")) {
+            return true;
         }
-        if (isSubrange(type)) {
-            return ordinalClassSelectors.count(selector) != 0;
-        }
-        if (isString(type)) {
-            return selector == "fromUtf8:" || selector == "fromUtf8Lossy:";
-        }
-        return selector == "fromValue:" && (type->kind == TypeKind::character || type->distinctOf != nullptr || isOpaque(type));
+        return builtinMessage(type, true, selector) != nullptr;
     }
-    if (isOpaque(type) && selector == "value") {
-        return true;
-    }
-    if (selector == "printString" || selector == "address") {
-        return true;
-    }
-    if (type->distinctOf != nullptr && (selector == "value" || selector == "asNanoseconds")) {
+    if (selector == "address" || builtinMessage(type, false, selector) != nullptr) {
         return true;
     }
     switch (type->kind) {
@@ -267,35 +252,18 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
         return type->record->field(selector) != nullptr;
     case TypeKind::enumType:
     case TypeKind::subrange:
-        return ordinalSelectors.count(selector) != 0 || (isSubrange(type) && isInteger(type->inner) && numberSelectors.count(selector) != 0);
+        return selector == "to:" || (isSubrange(type) && isInteger(type->inner) && explainedForNumbers.count(selector) != 0);
     case TypeKind::payloadEnum: {
         const EnumMemberInfo* member = type->enumInfo->member(selector);
-        return selector == "name" || selector == "is:" || (member != nullptr && member->payload != nullptr);
+        return member != nullptr && member->payload != nullptr;
     }
     case TypeKind::boolType:
-        return boolSelectors.count(selector) != 0;
-    case TypeKind::character:
-        return selector == "value" || selector == "asString";
+        return explainedForBools.count(selector) != 0;
     case TypeKind::string:
-        return stringSelectors.count(selector) != 0;
+        return explainedForStrings.count(selector) != 0;
     case TypeKind::integer:
-    case TypeKind::real: {
-        if (numberSelectors.count(selector) != 0) {
-            return true;
-        }
-        // `n asInt64`, `n asUInt8`, `x asReal32`: the numeric conversions.
-        if (selector.size() > 2 && selector.rfind("as", 0) == 0 && std::isupper(static_cast<unsigned char>(selector[2]))) {
-            std::string targetName = selector.substr(2);
-            if (targetName.rfind("UInt", 0) == 0) {
-                targetName = "uint" + targetName.substr(4);
-            }
-            else {
-                targetName[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(targetName[0])));
-            }
-            return isNumeric(types_.builtin(targetName));
-        }
-        return false;
-    }
+    case TypeKind::real:
+        return explainedForNumbers.count(selector) != 0;
     default:
         return false;
     }

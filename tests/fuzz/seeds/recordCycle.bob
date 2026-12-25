@@ -1,0 +1,8 @@
+program seed
+{
+    record A { b: B; }
+    record B { c: C; }
+    record C { a: array of: A; b: B; }
+    enum E { none; more: E; }
+    msg main: (args: array) -> int32 { return 0; }
+}

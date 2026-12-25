@@ -23,37 +23,6 @@ bool isPortData(const Type* type)
     return isInteger(type) && !type->isSigned && type->bits <= 32 && type->distinctOf == nullptr;
 }
 
-// Argument codes: 'w' uint16, 'd' uint32, 'q' uint64. Results: 'v' none, 'q' uint64, 'c' CpuidResult.
-struct CpuMessage {
-    const char* selector;
-    bool privileged;
-    const char* arguments;
-    char result;
-};
-
-const CpuMessage cpuMessages[] = {
-    {"disableInterrupts", true, "", 'v'},
-    {"enableInterrupts", true, "", 'v'},
-    {"halt", true, "", 'v'},
-    {"pause", false, "", 'v'},
-    {"timestamp", false, "", 'q'},
-    {"cr0", true, "", 'q'},
-    {"cr2", true, "", 'q'},
-    {"cr3", true, "", 'q'},
-    {"cr4", true, "", 'q'},
-    {"cr0:", true, "q", 'v'},
-    {"cr3:", true, "q", 'v'},
-    {"cr4:", true, "q", 'v'},
-    {"readMsr:", true, "d", 'q'},
-    {"writeMsr:value:", true, "dq", 'v'},
-    {"invalidatePage:", true, "q", 'v'},
-    {"loadGdt:limit:", true, "qw", 'v'},
-    {"loadIdt:limit:", true, "qw", 'v'},
-    {"cpuid:", false, "d", 'c'},
-    {"cpuid:subleaf:", false, "dd", 'c'},
-    {"codeSegment", false, "", 'q'},
-};
-
 // Exceptions 0-31 for which the CPU pushes an error code (Intel SDM vol. 3A, table 6-1).
 bool pushesErrorCode(int vector)
 {
@@ -534,32 +503,24 @@ const Type* Analyzer::cpuidResultType()
 
 const Type* Analyzer::checkCpuSend(const Node* send, const std::string& selector, const std::vector<const Node*>& arguments, SourceRange selectorRange)
 {
-    const CpuMessage* message = nullptr;
-    for (const CpuMessage& candidate : cpuMessages) {
-        if (selector == candidate.selector) {
-            message = &candidate;
-            break;
-        }
-    }
+    const BuiltinMessage* message = builtinMessage(types_.cpu(), true, selector);
     if (message == nullptr) {
         for (const Node* argument : arguments) {
             check(argument, nullptr);
         }
-        std::string known;
-        for (const CpuMessage& candidate : cpuMessages) {
-            known += (known.empty() ? "" : ", ") + std::string(candidate.selector);
-        }
-        error(selectorRange, "sema.unknownMessage", "'Cpu' doesn't understand '" + selector + "'; it understands " + known);
+        error(selectorRange, "sema.unknownMessage",
+              "'Cpu' doesn't understand '" + selector + "'; it understands " + understoodMessages(types_.metaOf(types_.cpu())));
         return types_.error();
     }
+    const std::vector<std::string> parameters = parameterTypes(*message, types_.cpu());
     for (size_t i = 0; i < arguments.size(); ++i) {
-        char code = message->arguments[i];
-        checkArgument(arguments[i], types_.integer(code == 'w' ? 16 : code == 'd' ? 32 : 64, false));
+        checkArgument(arguments[i], types_.builtin(parameters[i]));
     }
-    if (message->privileged && !requireUnsafe(send, "'Cpu " + selector + "'", privilegedWhy)) {
+    if (message->needsUnsafe && !requireUnsafe(send, "'Cpu " + selector + "'", privilegedWhy)) {
         return types_.error();
     }
-    const Type* result = message->result == 'q' ? types_.integer(64, false) : message->result == 'c' ? cpuidResultType() : types_.voidType();
+    const std::string answer = resultType(*message, types_.cpu());
+    const Type* result = answer.empty() ? types_.voidType() : answer == "CpuidResult" ? cpuidResultType() : types_.builtin(answer);
     addSend(send, SendKind::cpuInstruction, selector, nullptr, result);
     return result;
 }
@@ -599,7 +560,7 @@ const Type* Analyzer::checkPortUnary(const UnarySend* send, const Type* receiver
         return type->inner;
     }
     error(send->selectorRange, "sema.unknownMessage",
-          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents :=, advancedBy:, asPort, asPort: and asUInt16");
+          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands " + understoodMessages(type));
     return types_.error();
 }
 
@@ -653,7 +614,7 @@ const Type* Analyzer::checkPortKeyword(const KeywordSend* send, const Type* rece
         check(argument, nullptr);
     }
     error(selectorRange, "sema.unknownMessage",
-          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands contents, contents :=, advancedBy:, asPort, asPort: and asUInt16");
+          "'" + typeName(type) + "' doesn't understand '" + selector + "'; a port understands " + understoodMessages(type));
     return types_.error();
 }
 

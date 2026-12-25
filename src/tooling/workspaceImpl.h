@@ -13,6 +13,14 @@
 namespace bob::tooling {
 
 struct Workspace::Impl {
+    // The analysis `complete` answers from while the text has a syntax error: a repaired copy's (repair.h).
+    struct Draft {
+        std::string source;   // the text without the word being typed: the draft serves while it's the same
+        std::shared_ptr<query::Session> session;   // null: there's no copy that parses
+        std::set<std::string> loaded;
+        std::set<std::string> extraImports;
+    };
+
     struct Document {
         std::string path;
         std::string text;
@@ -31,6 +39,8 @@ struct Workspace::Impl {
         std::map<std::string, std::unique_ptr<SourceFile>> interfaces;
         // Its interface as an importer sees it (made when one asks); empty when it can't be written.
         std::optional<std::string> interfaceText;
+        // Outlives a change of the text, but not of its options or of what it imports.
+        std::optional<Draft> draft;
 
         void dropAnalysis()
         {
@@ -55,6 +65,8 @@ struct Workspace::Impl {
     // Its entries in `modules_` and `importers_`; removed before its names change and added after.
     void addNames(const std::string& key, const Document& document);
     void removeNames(const std::string& key, const Document& document);
+    // Its options or its place changed.
+    void dropDraft(Document& document);
     // A new text: its names, and the analysis dropped.
     void setText(Document& document, std::string text, int64_t version);
     // Drops the analyses of the documents that import `names`, directly or through other modules; returns their paths.
@@ -64,6 +76,13 @@ struct Workspace::Impl {
     query::Session& analyzed(Document& document);
     // False when it read an open module's `.bobi` because the imports hadn't led there: it needs a new plan.
     bool analyze(Document& document, const Plan& plan);
+    // What analyzing `text` as `document` gives. `reached`: the open documents whose interfaces it was given.
+    std::shared_ptr<query::Session> analyzeText(const Document& document, const std::string& text, const Plan& plan,
+                                                std::set<const Document*>& reached);
+    // The modules `session` read; `missed` gets the open ones not in `reached`.
+    std::set<std::string> modulesOf(const query::Session& session, const std::set<const Document*>& reached, std::set<std::string>& missed);
+    // The analysis to complete the word [wordBegin, wordEnd) from: the document's own, or a draft's. Null when neither can be had.
+    std::shared_ptr<query::Session> forCompletion(Document& document, uint32_t wordBegin, uint32_t wordEnd);
     // The open modules' interfaces, made from their texts, for `document`'s imports. `reached` gets all it leads to.
     std::map<std::string, sema::InterfaceText> interfacesFor(const Document& document, const Plan& plan, std::set<const Document*>& reached);
     // Where `decl` (in `module`'s interface `file`) is in the module's source, when the source can be found.

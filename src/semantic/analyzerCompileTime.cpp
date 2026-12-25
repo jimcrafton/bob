@@ -683,7 +683,7 @@ const Type* Analyzer::checkCompilerSend(const KeywordSend* send)
         check(argument, nullptr);
     }
     error(send->partRanges.empty() ? send->range : send->partRanges.front(), "sema.unknownMessage",
-          "'compiler' understands 'error:', 'warning:' and 'note:'");
+          "'compiler' understands " + understoodMessages(types_.compilerObject()));
     return types_.error();
 }
 

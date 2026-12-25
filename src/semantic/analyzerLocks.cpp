@@ -14,8 +14,6 @@ bool sameField(const FieldInfo* a, const FieldInfo* b)
     return a != nullptr && b != nullptr && a->owner == b->owner && a->index == b->index;
 }
 
-const char* const semaphoreMessages = "'use: { … }', 'acquire' and 'release'";
-
 }
 
 void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, FieldInfo& field)
@@ -300,11 +298,11 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
         return types_.error();
     };
     if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
-        return unknown("'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+        return unknown("'Interrupts' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
         if (selector != "count:") {
-            return unknown("'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
+            return unknown("'Semaphore' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         checkArgument(send->arguments[0], types_.int64());
         addSend(send, SendKind::lockOperation, "semaphore count:", types_.int64(), types_.semaphore());
@@ -312,7 +310,7 @@ const Type* Analyzer::checkLockKeyword(const KeywordSend* send, const Type* rece
     }
     if (isSemaphore(type)) {
         if (selector != "use:") {
-            return unknown("a Semaphore doesn't understand '" + selector + "'; it understands " + semaphoreMessages);
+            return unknown("a Semaphore doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         auto literal = nodeCast<BlockLiteral>(send->arguments[0]);
         if (literal == nullptr || !literal->params.empty()) {
@@ -411,7 +409,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
     const std::string& selector = send->selector;
     if (type->kind == TypeKind::meta && type->instance == types_.interrupts()) {
         if (selector != "runDeferred") {
-            error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands 'runDeferred'");
+            error(send->selectorRange, "sema.unknownMessage", "'Interrupts' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
             return types_.error();
         }
         if (!options_.freestanding) {
@@ -423,7 +421,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
         return types_.int64();
     }
     if (type->kind == TypeKind::meta && type->instance == types_.semaphore()) {
-        error(send->selectorRange, "sema.unknownMessage", "'Semaphore' doesn't understand '" + selector + "'; it understands 'count: n'");
+        error(send->selectorRange, "sema.unknownMessage", "'Semaphore' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     if (!isSemaphore(type)) {
@@ -431,7 +429,7 @@ const Type* Analyzer::checkLockUnary(const UnarySend* send, const Type* receiver
     }
     if (selector != "acquire" && selector != "release") {
         error(send->selectorRange, "sema.unknownMessage",
-              "a Semaphore doesn't understand '" + selector + "'; it understands " + semaphoreMessages);
+              "a Semaphore doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
     }
     addSend(send, SendKind::lockOperation, "semaphore " + selector, types_.semaphore(), types_.voidType());

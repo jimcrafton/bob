@@ -6,6 +6,7 @@
 
 #include "abi.h"
 #include "analyzer.h"
+#include "builtinMessages.h"
 
 #include <functional>
 #include <initializer_list>

@@ -1,0 +1,19 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "x64-fuzz",
+            "displayName": "x64 fuzzing (clang-cl, AddressSanitizer)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../../out/build/x64-fuzz",
+            "architecture": { "value": "x64", "strategy": "external" },
+            "cacheVariables": {
+                "CMAKE_CXX_COMPILER": "clang-cl.exe",
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "x64-fuzz", "configurePreset": "x64-fuzz" }
+    ]
+}

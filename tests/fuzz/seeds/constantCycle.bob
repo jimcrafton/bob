@@ -1,0 +1,7 @@
+program seed
+{
+    A := B + 1;
+    B := C + 1;
+    C := A + 1;
+    msg main: (args: array) -> int32 { return 0; }
+}

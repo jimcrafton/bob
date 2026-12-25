@@ -16,6 +16,6 @@ add_library(bobSyntax STATIC
 
 target_include_directories(bobSyntax PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # bob/tooling/internalError.h (header only): BOB_INVARIANT, for this library and bobSemantic too.
-target_include_directories(bobSyntax PUBLIC "${PROJECT_SOURCE_DIR}/src/tooling/include")
+target_include_directories(bobSyntax PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../tooling/include")
 target_compile_options(bobSyntax PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
 add_library(bob::syntax ALIAS bobSyntax)
