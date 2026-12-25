@@ -26,6 +26,7 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 | `type RECT` | A record or typedef to bind even if no bound function uses it. |
 | `rawStrings LoadCursorW` | Functions whose `const wchar_t*`/`const char*` parameters stay pointers, for APIs that pass numbers through them (`MAKEINTRESOURCE`). |
 | `metadata Windows.Win32.winmd` | Read Microsoft's Win32 metadata instead of headers (below). A relative path is from the manifest's directory. A manifest has `header` lines or a `metadata` line, not both. |
+| `anyThread ID2D1*` | COM interfaces whose objects may be used and released on any thread ("Threads", below). Metadata only. |
 
 Only what's named is bound, plus every type it needs, so a binding is the closure of what you asked for, not all of `windows.h`.
 
@@ -109,18 +110,57 @@ The directives mean what they mean for headers. A function is found in the metad
 | A delegate (`WNDPROC`) | `@[alias] type WNDPROC := cFunction { … };`, used as `WNDPROC?` |
 | `System.Guid` | `record GUID { data1: uint32; data2: uint16; data3: uint16; data4: uint32; data5: uint32; }` (C's layout, its last eight bytes as two little-endian words) |
 | A pointer `T*`; `void*`; a pointer to a handle or interface | `[pointer to: T]?`; `uint64`; `[pointer to: uint64]?` (bob has no address of an optional, so C writes the handle's bits into a `uint64`) |
-| An `In` handle or interface parameter that isn't `Optional` | the handle itself; otherwise, and in fields and results, `T?` |
+| An `In` handle or interface parameter that isn't `Optional` | the handle itself; otherwise, and in fields and results, `T?`. A COM method's interface parameters are classes instead (below) |
 
-**COM interfaces.** Each is a handle that inherits its base interface, down to `IUnknown`. A `type` line binds one fully, with its bases. An interface that's only mentioned (a parameter's type) is a handle only. A fully bound interface gets:
-- its function table as a record in the module's `implementation`, `ID2D1BrushVtbl inherits ID2D1ResourceVtbl`, one `cFunction { … }?` field per method with `this` first. A method that can't be spelled keeps its slot as a `uint64`, with a note;
-- `@[static] msg iid -> GUID` in an `extends` (every interface, fully bound or not);
-- one `unsafe msg` wrapper message per method, in the same `extends`, so it reaches the interfaces below too. It reads the table through the object and calls the slot:
-  - when the method returns `HRESULT` and its last parameter is the object it hands back (`ComOutPtr` to an interface, or `RetVal`), the wrapper answers that object and fails with the `HRESULT` when it's negative (with `E_POINTER` if it succeeds without one): `brush := target createSolidColorBrush: color brushProperties: nil;`;
-  - other methods answer what C does (`HRESULT` included, for the caller to check). A method that returns a struct gets it through a pointer after `this`, as MSVC's member ABI has it, and the wrapper answers the struct;
-  - a `Const` pointer to a struct that's `In`, not `Optional` and not an array is taken by value (`setColor: color:D2D1_COLOR_F`);
-  - labels come from the parameter names, as for functions. A duplicate selector gets a digit (`createBitmap2:`), and one that would hide a built-in gets `Method` (`valueMethod`).
+### COM interfaces
+Each interface becomes two types, and both inherit as the interfaces do, down to `IUnknown`:
+- **a handle**, `ID2D1Factory`: the bare pointer, which C functions and record fields take;
+- **a class**, `D2D1Factory` (P21-02): it owns one reference to its object. Its `destroy` calls `Release`, so an object is released with its last bob reference, on success and on failure. Ordinary code never sends `release`:
+  ```
+  ink := target createSolidColorBrush: blue brushProperties: nil;   # released with its last reference
+  ```
 
-`release` is a message like any other: COM objects aren't reference counted by bob. Factory functions (`D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance`) take the GUID's address and write the object into a `uint64`, which `ID2D1Factory fromValue: bits` turns into an `ID2D1Factory?`. `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
+The class drops the interface's `I`. A name bob already has gets `Object` (`IFile` is `FileObject`), as does one with no `I`. If a metadata type already has the name, the usual suffix rule applies, with a note.
+
+A `type` line binds an interface fully, with its bases: its class has a message per method. An interface that's only mentioned (a parameter's type) has a class with ownership and no methods.
+
+**Methods.** Each is an `unsafe msg` of the class that reads the function table through the object and calls the slot. It takes and answers the classes.
+- When the method returns `HRESULT` and its last parameter is the object it hands back (`ComOutPtr` to an interface, or `RetVal`), the message answers that object, owned. It fails with the `HRESULT` when it's negative, and with `E_POINTER` if it succeeds without an object.
+- Any other method that returns `HRESULT` also fails when it's negative, and otherwise answers it, so `S_FALSE` isn't lost: `format setTextAlignment: DWRITE_TEXT_ALIGNMENT_CENTER;`.
+- Other methods answer what C does. One that returns a struct gets it through a pointer after `this`, as MSVC's member ABI has it, and the message answers the struct.
+- A `Const` pointer to a struct that's `In`, not `Optional` and not an array is taken by value (`setColor: (color: D2D1_COLOR_F)`).
+- Labels come from the parameter names, as for functions. A repeated selector gets a digit, and so does one an inherited method already has (`createBitmapBrush2:` on `D2D1DeviceContext`), because it would override that method. One that would hide a built-in gets `Method` (`valueMethod`).
+- `QueryInterface`, `AddRef` and `Release` have no messages: `from:`, `sharing:` and `destroy` are what they're for.
+- What C writes through a pointer stays bits: a method like `getFactory: bits address` stores an owned pointer in a `uint64`. Wrap it with `owning:`, or it leaks. An interface a method returns directly is a bare handle, since the metadata doesn't say who owns it.
+
+**In and out of a class:**
+
+| | |
+|---|---|
+| `D2D1Factory owning: handle` | Takes over a reference you hold, such as one a C function handed back. Unsafe. |
+| `D2D1Factory sharing: handle` | Keeps a borrowed pointer: calls `AddRef` first. Unsafe. |
+| `D2D1Factory from: other` | Asks another object with `QueryInterface`, and fails with the `HRESULT` if it isn't one. Unsafe. |
+| `ID2D1Factory borrowedFrom: x` | The handle of `x`, for a C function or a record field. It's only good while `x` is alive. |
+| `x raw` | The same as the interface at the root, an `IUnknown`. |
+| `ID2D1Factory iid` | The interface's GUID. |
+
+- `copy` isn't available, as for any class with a `destroy`. `x: D2D1Factory;` makes an empty object, and using it traps.
+- An interface that doesn't come from `IUnknown` (`IXAudio2Voice`) has no `Release`. Its class only holds the pointer, through `sharing:`, and there's no `owning:` or `from:`.
+- The function table is a record in the module's `implementation`, `ID2D1BrushVtbl inherits ID2D1ResourceVtbl`: one `cFunction { … }?` field per method, with `this` first. A method that can't be spelled keeps its slot as a `uint64`, with a note.
+
+**Threads.** An object remembers the thread it was wrapped on. Using it on another thread traps, and so does dropping the last reference there:
+```
+bob: check failed in 'Unknown raw': a COM object is used or released on another thread than the one it was wrapped on: …
+```
+- **Why:** an object in a [single-threaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/single-threaded-apartments) may only be called on its own thread, and `Release` is a call like any other. bob's sharing rules don't prevent it: a `@[shareable]` class can hold a COM object in a private field, and its last reference can go on a pool thread.
+- **`anyThread ID2D1*`** in the manifest turns the check off for objects wrapped as those classes. Use it for:
+  - objects of the [multithreaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/multithreaded-apartments), when every thread that uses them is in it;
+  - agile objects;
+  - Direct2D, whose objects have no home thread. With a [`D2D1_FACTORY_TYPE_SINGLE_THREADED`](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_factory_type) factory, calls to the factory and everything it made still mustn't overlap, so keep them all inside one `@[shareable]` object. A multithreaded factory does its own locking.
+- It's a plain check, so compiling the generated module with `--contracts=off` removes it.
+- C++'s `CComPtr`, `ComPtr` and `winrt::com_ptr` have no such check: they release on whichever thread destroys them. To cross apartments C++ uses a separate agile reference (`winrt::agile_ref`), which isn't bound here yet.
+
+Factory functions (`D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance`) take the GUID's address and write the object into a `uint64`, which `ID2D1Factory fromValue: bits` turns into an `ID2D1Factory?` for `D2D1Factory owning:`. `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
 
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
@@ -132,4 +172,4 @@ The directives mean what they mean for headers. A function is found in the metad
 - `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; `libclang.dll` comes from the same LLVM build bob uses and is copied next to `bobimport.exe`.
 - `src/import/import/metadataImporter.{h,cpp}`: `importMetadata(manifest, name)`, the same `ImportResult` from the metadata. `importNames.{h,cpp}`: the naming both front ends share (labels, Hungarian prefixes, reserved words).
 - `src/tools/bobimport/main.cpp`: the command line.
-- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, and `examples/direct2d` built and run.
+- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), and `examples/direct2d` built and run.

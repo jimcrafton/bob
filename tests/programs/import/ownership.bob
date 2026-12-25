@@ -1,0 +1,118 @@
+# bobimport's COM classes over an object made here, so its reference count can be read:
+# `brushes` is generated from the Win32 metadata by importTests.cpp. Exit code 0, or the
+# number of the first check that failed; with an argument, uses the object on another thread.
+program ownership, 1.0.0
+import brushes;
+{
+    record FakeTable {
+        query: cFunction { IUnknown, [pointer to: GUID]?, [pointer to: uint64]? -> HRESULT }?;
+        addRef: cFunction { IUnknown -> uint32 }?;
+        release: cFunction { IUnknown -> uint32 }?;
+        getFactory: cFunction { IUnknown, [pointer to: uint64]? }?;
+    }
+    record Fake { table: uint64; count: uint32; refuses: bool; }
+
+    @[shareable] class Holder {
+        private { held: Unknown?; }
+        unsafe msg hold: (bits: uint64) {
+            handle := IUnknown fromValue: bits;
+            if handle <> nil {
+                held := Unknown sharing: handle;
+            }
+        }
+        msg use -> uint64 {
+            mine := held;
+            if mine <> nil {
+                return mine raw value;
+            }
+            return 0;
+        }
+    }
+
+    unsafe msg fill: (table: pointer to: FakeTable) {
+        table.query := { [me, id, out]
+            fake: pointer to: Fake := me value asPointer;
+            if fake.refuses {
+                return -2147467262;
+            }
+            fake.count := fake.count + 1;
+            if out <> nil {
+                out contents := me value;
+            }
+            return 0;
+        };
+        table.addRef := { [me]
+            fake: pointer to: Fake := me value asPointer;
+            fake.count := fake.count + 1;
+            return fake.count;
+        };
+        table.release := { [me]
+            fake: pointer to: Fake := me value asPointer;
+            fake.count := fake.count - 1;
+            return fake.count;
+        };
+    }
+
+    # Fails after making an object, so the failure path has to release it.
+    unsafe msg failWith: (handle: ID2D1Brush) {
+        brush := D2D1Brush sharing: handle;
+        D2D1SolidColorBrush from: brush;
+        error {
+            fail;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            table: FakeTable;
+            ownership fill: table address;
+            fake: Fake;
+            fake.table := table address asUIntPtr;
+            handle := ID2D1Brush fromValue: fake address asUIntPtr;
+            if handle = nil {
+                return 1;
+            }
+            if args count > 0 {
+                holder: Holder;
+                holder hold: fake address asUIntPtr;
+                task := { return holder use; } start;
+                return if task wait = 0 { 10 } else { 11 };
+            }
+
+            fake.count := 1;
+            if true {
+                owned := D2D1Brush owning: handle;
+                other: D2D1Resource := owned;
+                if fake.count <> 1 or other raw value <> handle value {
+                    return 2;
+                }
+            }
+            if fake.count <> 0 {
+                return 3;
+            }
+
+            fake.count := 1;
+            if true {
+                shared := D2D1Brush sharing: handle;
+                if fake.count <> 2 or (ID2D1Brush borrowedFrom: shared) <> handle {
+                    return 4;
+                }
+                solid := D2D1SolidColorBrush from: shared ifFailed { return 5; };
+                if fake.count <> 3 or solid raw value <> handle value {
+                    return 6;
+                }
+            }
+            if fake.count <> 1 {
+                return 7;
+            }
+
+            fake.refuses := true;
+            code: HRESULT := 0;
+            ownership failWith: handle ifFailed { [e] code := e; };
+            if code <> -2147467262 or fake.count <> 1 {
+                return 8;
+            }
+        }
+        return 0;
+    }
+}

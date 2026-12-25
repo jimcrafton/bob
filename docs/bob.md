@@ -1847,22 +1847,22 @@ type ID2D1HwndRenderTarget
 type ID2D1SolidColorBrush
 ```
 What bobimport makes of it (`bobimport.md`):
-- **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. Each COM interface is such a handle, inheriting its base interface down to `IUnknown`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
-- **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object and **fails with the `HRESULT`**. Other methods answer what C does. Each interface also gets `@[static] msg iid -> GUID`.
-- **No reference counting.** bob doesn't count COM objects; you send `release` yourself, as C does.
+- **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. A COM interface's bare pointer is such a handle, `ID2D1Factory`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
+- **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object. Any method that returns an `HRESULT` **fails with it** when it's an error. Other methods answer what C does.
+- **A class that owns the object.** Each interface gets one, without the `I`: `D2D1Factory` for `ID2D1Factory`. Its `destroy` calls `Release`, so bob's reference counting does COM's too. `D2D1Factory owning: handle` takes over a pointer C handed you, and `ID2D1Factory borrowedFrom: x` gives C the pointer back.
+- **A thread check.** Many COM objects may only be used on one thread, `Release` included. Using one on another thread traps, unless the manifest says `anyThread` for it.
 
 ```
 target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties;
 ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil;
 target beginDraw;
 target drawRectangle: frame brush: ink strokeWidth: 3.0 strokeStyle: nil;
-status := target endDraw: nil tag2: nil;
-ink release;
-target release;
-return status;
+return target endDraw: nil tag2: nil;
 
 error { [e] return e; }             # any failing COM call lands here with its HRESULT
 ```
+`target` and `ink` are released on both paths.
+
 `examples/direct2d/text.bob` is the whole program: a window with Direct2D drawing and DirectWrite text. **Not yet:** COM through headers, and implementing a COM interface in bob.
 
 ### How do I write a Windows GUI program or use a DLL?

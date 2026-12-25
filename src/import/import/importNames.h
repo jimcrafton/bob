@@ -24,4 +24,8 @@ std::string withoutPrefix(const std::string& name);
 // makes two alike, and never two the same.
 std::vector<std::string> parameterLabels(const std::vector<std::string>& names);
 
+// The class that owns a COM interface's objects: ID2D1Factory -> D2D1Factory. Keeps clear
+// of bob's own type names (IFile -> FileObject).
+std::string interfaceClassName(const std::string& interfaceName);
+
 }

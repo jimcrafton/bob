@@ -289,6 +289,20 @@ struct MethodParam {
     const TypeSig* sig = nullptr;
 };
 
+// The class that owns a COM interface's objects (docs/bobimport.md, "COM interfaces").
+struct OwnerClass {
+    std::string interfaceName;  // as the metadata has it, for the manifest's patterns
+    std::string handle;
+    std::string name;
+    std::string base;
+    std::string root;        // the class at the top of the chain, which holds the pointer
+    std::string rootHandle;
+    bool counted = false;    // reaches IUnknown, so there's a Release to call
+    bool anyThread = false;
+    bool hasIid = false;
+    std::vector<std::string> messages;
+};
+
 class Importer {
 public:
     Importer(const ImportManifest& manifest, const std::string& manifestName, ImportResult& result)
@@ -312,6 +326,8 @@ private:
     void bindRecord(const TypeDef& type, Bound& bound);
     void bindInterface(const TypeDef& type, Bound& bound);
     void bindInterfaceMethods(const TypeDef& type);
+    void addOwnershipMessages(OwnerClass& owner);
+    void checkAnyThread();
     void bindGuid();
 
     bool spell(const TypeSig& sig, const Spot& spot, std::string& out, std::string& why, int* text = nullptr);
@@ -347,6 +363,9 @@ private:
     std::set<std::string> fullInterfaces_;
     std::set<std::string> mutualHandles_;  // handles whose AlsoUsableFor names one that names them back
     std::map<std::string, std::set<std::string>> slots_;  // interface key -> vtable slot names, inherited ones too
+    std::map<std::string, std::set<std::string>> selectors_;  // the same for its class's selectors
+    std::map<std::string, OwnerClass> owners_;            // interface key -> its class
+    std::vector<std::string> ownerOrder_;                 // bases first
     bool guidBound_ = false;
 
     std::vector<std::string> declarations_;
@@ -827,12 +846,23 @@ void Importer::bindRecord(const TypeDef& type, Bound& bound)
 void Importer::bindInterface(const TypeDef& type, Bound& bound)
 {
     bound.kind = Kind::interfaceType;
+    std::string key = typeKey(type);
+    OwnerClass owner;
+    owner.interfaceName = std::string(type.TypeName());
+    owner.handle = bound.name;
+    owner.name = uniqueName(interfaceClassName(bound.name), key + " class");
+    owner.root = owner.name;
+    owner.rootHandle = owner.handle;
+    owner.counted = owner.interfaceName == "IUnknown";
+    owner.anyThread = anyMatch(manifest_.anyThread, owner.interfaceName);
     std::string inherits;
     if (TypeDef base = baseInterface(type)) {
-        const Bound& baseBound = bind(base);
-        if (!baseBound.failed) {
-            inherits = " inherits " + baseBound.name;
-        }
+        inherits = " inherits " + bind(base).name;
+        const OwnerClass& baseOwner = owners_.at(typeKey(base));
+        owner.base = baseOwner.name;
+        owner.root = baseOwner.root;
+        owner.rootHandle = baseOwner.rootHandle;
+        owner.counted = baseOwner.counted;
     }
     declare("type " + bound.name + " := opaque" + inherits + ";", false);
     auto guid = attributeArguments(type.CustomAttribute(), "GuidAttribute");
@@ -841,14 +871,80 @@ void Importer::bindInterface(const TypeDef& type, Bound& bound)
         std::string value = guidText(guid.front());
         if (!value.empty()) {
             bindGuid();
+            owner.hasIid = true;
             messages.push_back("@[static] msg iid -> GUID { return " + value + "; }");
         }
     }
+    // `none at: 0` traps whatever the contracts setting, where a check may be compiled out.
+    messages.push_back("@[static] msg borrowedFrom: (owner: " + owner.name + ") -> " + owner.handle + " {\n        handle := unsafe (" + owner.handle +
+                       " fromValue: owner raw value);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " +
+                       owner.handle + ";\n        return none at: 0;\n    }");
     extensions_.push_back({bound.name, messages});
+    addOwnershipMessages(owner);
+    owners_.emplace(key, owner);
+    ownerOrder_.push_back(key);
     ++result_.interfaceCount;
+    if (owner.counted && owner.base.empty()) {
+        // Every class needs IUnknown's table, for Release.
+        bindInterfaceMethods(type);
+    }
 }
 
-// The interface's own methods as vtable slots after its base's, and a wrapper message for each.
+// How an object gets into its class and out of it: the pointer and its thread (at the root
+// of the chain), `raw`, `destroy`, `owning:`, `sharing:` and `from:`.
+void Importer::addOwnershipMessages(OwnerClass& owner)
+{
+    const std::string table = "        comTarget: pointer to: uint64 := comHandle value asPointer;\n        comTable: pointer to: " + owner.rootHandle +
+                              "Vtbl := comTarget contents asPointer;\n";
+    if (owner.base.empty()) {
+        std::string wrongThread = "because: \"a " + std::string("COM object is used or released on another thread than the one it was wrapped on: see 'Threads' in docs/bobimport.md\"");
+        std::string sameThread = "check that: comThread = 0 or comThread = unsafe (" + owner.name + " comCurrentThread) " + wrongThread + ";";
+        owner.messages.push_back("private {\n        comAddress: uint64;\n        comThread: uint32;  # the thread it was wrapped on; 0 is any\n"
+                                 "        @[extern: \"C\", symbol: \"GetCurrentThreadId\"] msg comCurrentThread -> uint32;\n    }");
+        owner.messages.push_back("msg raw -> " + owner.handle + " {\n        " + sameThread + "\n        handle := unsafe (" + owner.handle +
+                                 " fromValue: comAddress);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " +
+                                 owner.handle + ";\n        return none at: 0;\n    }");
+        if (owner.counted) {
+            owner.messages.push_back("msg destroy {\n        comHandle := unsafe (" + owner.handle +
+                                     " fromValue: comAddress);\n        if comHandle <> nil {\n            " + sameThread +
+                                     "\n            unsafe {\n                comTarget: pointer to: uint64 := comHandle value asPointer;\n                comTable: pointer to: " +
+                                     owner.handle + "Vtbl := comTarget contents asPointer;\n                comTable.release run: comHandle;\n            }\n        }\n    }");
+        }
+    }
+    std::string wrap = "        made: " + owner.name + ";\n        made.comAddress := handle value;\n";
+    if (!owner.anyThread) {
+        wrap += "        made.comThread := " + owner.root + " comCurrentThread;\n";
+    }
+    wrap += "        return made;\n    }";
+    std::string head = "(handle: " + owner.handle + ") -> " + owner.name + " {\n";
+    if (!owner.counted) {
+        owner.messages.push_back("@[static] unsafe msg sharing: " + head + wrap);
+        return;
+    }
+    owner.messages.push_back("@[static] unsafe msg owning: " + head + wrap);
+    owner.messages.push_back("@[static] unsafe msg sharing: " + head + "        comHandle: " + owner.rootHandle + " := handle;\n" + table +
+                             "        comTable.addRef run: comHandle;\n        return " + owner.name + " owning: handle;\n    }");
+    if (owner.hasIid) {
+        owner.messages.push_back("@[static] unsafe msg from: (other: " + owner.root + ") -> " + owner.name + " {\n        comHandle := other raw;\n" + table +
+                                 "        comId := " + owner.handle + " iid;\n        comResult: uint64 := 0;\n"
+                                 "        comStatus := comTable.queryInterface run: [comHandle, comId address, comResult address];\n"
+                                 "        if comStatus < 0 {\n            fail comStatus;\n        }\n        made := " + owner.handle +
+                                 " fromValue: comResult;\n        if made <> nil {\n            return " + owner.name +
+                                 " owning: made;\n        }\n        fail " + std::string(pointerError) + ";\n    }");
+    }
+}
+
+void Importer::checkAnyThread()
+{
+    for (const std::string& pattern : manifest_.anyThread) {
+        bool matched = std::any_of(owners_.begin(), owners_.end(), [&](const auto& entry) { return matchesPattern(pattern, entry.second.interfaceName); });
+        if (!matched) {
+            result_.errors.push_back("anyThread: no bound COM interface matches '" + pattern + "'");
+        }
+    }
+}
+
+// The interface's own methods as vtable slots after its base's, and a message of its class for each.
 void Importer::bindInterfaceMethods(const TypeDef& type)
 {
     std::string key = typeKey(type);
@@ -861,14 +957,19 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
     }
     std::string baseTable;
     std::set<std::string> slots;
+    std::set<std::string> selectors;  // whole selectors, inherited ones too: a repeat would be an override
     if (TypeDef base = baseInterface(type)) {
         bindInterfaceMethods(base);
         baseTable = bind(base).name + "Vtbl";
         slots = slots_[typeKey(base)];
+        selectors = selectors_[typeKey(base)];
     }
+    OwnerClass& owner = owners_.at(key);
+    // Reference counting is the class's own business (addOwnershipMessages).
+    bool ownsCounting = owner.counted && owner.base.empty();
     std::string table = self.name + "Vtbl";
     std::string body;
-    std::set<std::string> selectors;
+    std::set<std::string> heads;
     std::vector<std::string> wrappers;
     for (const MethodDef& method : type.MethodList()) {
         std::string methodName(method.Name());
@@ -884,6 +985,9 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             continue;
         }
         body += " " + slot + ": " + function + "?;";
+        if (ownsCounting) {
+            continue;
+        }
 
         MethodDefSig signature = method.Signature();
         std::vector<MethodParam> params = paramsOf(method, signature);
@@ -901,6 +1005,7 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         bool answers = false;
         std::string answerType;
         bool answerIsHandle = false;
+        const OwnerClass* answerOwner = nullptr;
         if (hresult && !params.empty()) {
             const MethodParam& last = params.back();
             TypeDef target = resolve(last.sig->Type());
@@ -910,6 +1015,9 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
                 const auto& pointee = last.sig->Type();
                 answers = spellElement(pointee, 0, Spot{Use::pointee}, answerType, why, nullptr);
                 answerIsHandle = isInterface || (target && bind(target).kind == Kind::handle);
+                if (answers && isInterface) {
+                    answerOwner = &owners_.at(typeKey(target));
+                }
             }
         }
         size_t taken = answers ? params.size() - 1 : params.size();
@@ -919,17 +1027,27 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         }
         std::vector<std::string> labels = parameterLabels(names);
         std::string selector = bobName(lowerFirst(methodName), 0);
-        static const std::set<std::string> builtin = {"value", "meta", "printString", "address", "iid", "class", "copy"};
+        static const std::set<std::string> builtin = {"value", "meta", "printString", "address", "iid", "class", "copy", "raw", "init", "destroy"};
         if (builtin.count(selector) != 0) {
             selector += "Method";
         }
+        std::string otherKeywords;
+        for (size_t i = 1; i < labels.size(); ++i) {
+            otherKeywords += labels[i] + ":";
+        }
         std::string head = selector;
-        for (int n = 2; !selectors.insert(head + (taken == 0 ? "" : ":")).second; ++n) {
+        for (int n = 2;; ++n) {
+            std::string first = head + (taken == 0 ? "" : ":");
+            if (heads.count(first) == 0 && selectors.count(first + otherKeywords) == 0) {
+                heads.insert(first);
+                selectors.insert(first + otherKeywords);
+                break;
+            }
             head = selector + std::to_string(n);
         }
         std::string declaration = "unsafe msg " + head;
         std::string prelude;
-        std::vector<std::string> arguments = {"self"};
+        std::vector<std::string> arguments = {"comSelf"};
         bool ok = true;
         for (size_t i = 0; i < taken && ok; ++i) {
             const MethodParam& param = params[i];
@@ -945,7 +1063,23 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             }
             else {
                 ok = spell(*param.sig, Spot{Use::param, param.flags, param.isConst, 24}, spelled, why);
-                arguments.push_back(labels[i]);
+                bool isInterface = ok && target && param.sig->ptr_count() == 0 && !param.sig->is_array() && (target.Flags().value & typeInterface) != 0;
+                if (!isInterface) {
+                    arguments.push_back(labels[i]);
+                }
+                else {
+                    const OwnerClass& taking = owners_.at(typeKey(target));
+                    bool nullable = spelled.back() == '?';
+                    spelled = taking.name + (nullable ? "?" : "");
+                    if (nullable) {
+                        prelude += "        " + labels[i] + "Handle: " + taking.handle + "? := if " + labels[i] + " <> nil { " + taking.handle +
+                                   " borrowedFrom: " + labels[i] + " } else { nil };\n";
+                        arguments.push_back(labels[i] + "Handle");
+                    }
+                    else {
+                        arguments.push_back("(" + taking.handle + " borrowedFrom: " + labels[i] + ")");
+                    }
+                }
             }
             declaration += (i == 0 ? ": (" + labels[i] + ": " : " " + labels[i] + ": (") + spelled + ")";
         }
@@ -974,14 +1108,15 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         std::string text;
         if (answers) {
             std::string answered = answerIsHandle ? answerType.substr(0, answerType.size() - 1) : answerType;
-            declaration += " -> " + answered;
+            declaration += " -> " + (answerOwner != nullptr ? answerOwner->name : answered);
             text += prelude;
             text += answerIsHandle ? "        comResult: uint64 := 0;\n" : "        comResult: " + answerType + ";\n";
             text += "        comStatus := " + callWithResult + ";\n";
             text += "        if comStatus < 0 {\n            fail comStatus;\n        }\n";
             if (answerIsHandle) {
                 text += "        made := " + answered + " fromValue: comResult;\n";
-                text += "        if made <> nil {\n            return made;\n        }\n";
+                std::string value = answerOwner == nullptr ? "made" : answerOwner->name + (answerOwner->counted ? " owning: made" : " sharing: made");
+                text += "        if made <> nil {\n            return " + value + ";\n        }\n";
                 text += "        fail " + std::string(pointerError) + ";\n";
             }
             else {
@@ -996,6 +1131,11 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
             text += "        " + callWithResult + ";\n";
             text += "        return comResult;\n";
         }
+        else if (hresult) {
+            // A failure can't be dropped by accident; S_FALSE and other successes are still the answer.
+            declaration += " -> " + resultType;
+            text += prelude + "        comStatus := " + call + ";\n        if comStatus < 0 {\n            fail comStatus;\n        }\n        return comStatus;\n";
+        }
         else if (!resultType.empty()) {
             declaration += " -> " + resultType;
             text += prelude + "        return " + call + ";\n";
@@ -1003,16 +1143,13 @@ void Importer::bindInterfaceMethods(const TypeDef& type)
         else {
             text += prelude + "        " + call + ";\n";
         }
-        wrappers.push_back(declaration + " {\n        comObject: pointer to: uint64 := self value asPointer;\n        comTable: pointer to: " + table +
-                           " := comObject contents asPointer;\n" + text + "    }");
+        wrappers.push_back(declaration + " {\n        comSelf := " + self.name + " borrowedFrom: self;\n        comTarget: pointer to: uint64 := comSelf value asPointer;\n        comTable: pointer to: " +
+                           table + " := comTarget contents asPointer;\n" + text + "    }");
     }
     slots_[key] = slots;
+    selectors_[key] = selectors;
     vtables_.push_back("record " + table + (baseTable.empty() ? "" : " inherits " + baseTable) + " {" + body + " }");
-    for (auto& [name, messages] : extensions_) {
-        if (name == self.name) {
-            messages.insert(messages.end(), wrappers.begin(), wrappers.end());
-        }
-    }
+    owner.messages.insert(owner.messages.end(), wrappers.begin(), wrappers.end());
 }
 
 bool Importer::measure(const TypeSig& sig, uint64_t& size, uint64_t& align)
@@ -1372,16 +1509,13 @@ void Importer::write()
         }
         out << "        }\n";
     }
-    for (const auto& [name, messages] : extensions_) {
-        if (messages.empty()) {
-            continue;
-        }
-        out << "        extends " << name << " {\n";
+    auto writeMessages = [&](const std::string& opening, const std::vector<std::string>& messages) {
+        out << "        " << opening << " {\n";
         for (const std::string& message : messages) {
             std::istringstream lines(message);
             std::string line;
             while (std::getline(lines, line)) {
-                // Wrapper bodies are written one level deeper than they print.
+                // Bodies are written one level deeper than they print.
                 if (line.compare(0, 4, "    ") == 0) {
                     line.erase(0, 4);
                 }
@@ -1389,6 +1523,13 @@ void Importer::write()
             }
         }
         out << "        }\n";
+    };
+    for (const auto& [name, messages] : extensions_) {
+        writeMessages("extends " + name, messages);
+    }
+    for (const std::string& key : ownerOrder_) {
+        const OwnerClass& owner = owners_.at(key);
+        writeMessages("class " + owner.name + (owner.base.empty() ? "" : " inherits " + owner.base), owner.messages);
     }
     out << "    }\n";
     if (!vtables_.empty()) {
@@ -1420,6 +1561,7 @@ void Importer::run()
         bindTypes();
         phase = "binding constants";
         bindConstants();
+        checkAnyThread();
         write();
     }
     catch (const std::exception& e) {

@@ -966,7 +966,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
 - `HWND fromValue: n` (an `uint64`) answers `HWND?`, nil for 0, and needs an unsafe region (`sema.unsafeRequired`): it can forge a handle (`HWND_BROADCAST`, `INVALID_HANDLE_VALUE`). `h value` is its bits as a `uint64`.
 - Not reference counted, plain data (records may hold them), shareable between tasks, and in interfaces as `type HWND := opaque;`. Reflection's `typeName` is the handle's name.
 - **Bases (P12-19):** `type HBRUSH := opaque inherits HGDIOBJ;` makes a handle that also stands for another, as C's AlsoUsableFor handles and COM interfaces do (`ID2D1SolidColorBrush` inherits `ID2D1Brush`). It converts implicitly to every ancestor, and an `HBRUSH?` to an `HGDIOBJ?`; never the other way. A base that isn't a handle is `sema.invalidBase`, and so is `inherits` after any type but `opaque`. Interfaces write the `inherits` too.
-- **Messages:** `extends HGDIOBJ { … }` gives a handle messages (COM wrappers are these), and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
+- **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.

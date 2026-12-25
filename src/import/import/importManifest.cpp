@@ -77,8 +77,11 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
         else if (keyword == "rawStrings") {
             manifest.rawStrings.push_back(value);
         }
+        else if (keyword == "anyThread") {
+            manifest.anyThread.push_back(value);
+        }
         else {
-            problem("unknown directive '" + keyword + "'; one of module, header, metadata, define, argument, library, function, constant, type, rawStrings");
+            problem("unknown directive '" + keyword + "'; one of module, header, metadata, define, argument, library, function, constant, type, rawStrings, anyThread");
         }
     }
     if (manifest.module.empty()) {
@@ -89,6 +92,9 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
     }
     if (!manifest.headers.empty() && !manifest.metadata.empty()) {
         problems.push_back({0, "both 'header' and 'metadata' lines: a manifest reads C headers or the Win32 metadata, not both"});
+    }
+    if (!manifest.anyThread.empty() && manifest.metadata.empty()) {
+        problems.push_back({0, "'anyThread' names COM interfaces, which only a 'metadata' manifest binds"});
     }
     return manifest;
 }

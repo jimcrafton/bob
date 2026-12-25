@@ -116,7 +116,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P21-01 | Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
-| P21-02 | Owned COM references whose `destroy` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
+| P21-02 ✅ | **Done 2026-12-24.** A class per interface, with a thread check and the manifest's `anyThread` (bobimport.md, "COM interfaces"). Owned COM references whose `destroy` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
 | P21-03 | Owned Win32 handles from `RAIIFreeAttribute` (the free function is already read at `metadataImporter.cpp`) |
 | P21-04 | Naming: lower-camel first keyword, Hungarian parameter names renamed (D11) |
 | P21-05 | Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
@@ -235,7 +235,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D19 | Leaving a loop over your own collection | P19-09 | **Confirmed 2026-12-24** (user), after a trial; built. **Trial 2026-12-17** (user): `for … in` accepts a class whose `do:` block answers `bool` (Go 1.23 style); `break` answers `false`, `return` stores the value and answers `false`; running the block after `false` or after the loop traps. Pull-style `iterator`/`next` later. Details in `design.md` §5.5 |
 | D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | **Built 2026-12-21** (P20-01a payload enums as error types, P20-01b several types in an `error` section). **Part decided 2026-12-17** (user, reversing "no unions for errors"): the `error` section receives every type the body fails with and `case`s on it (narrowing, completeness); the message itself still fails with one type; then reconsider `fail` inside `ifFailed { }`. **2026-12-21** (phase 20 plan approved): the enum is the failure type, never a member; no parentheses (`fail LoadError status: n;`); `fail` stays allowed inside `ifFailed { }`, because the section sees neither the body's locals nor which send failed; type arms only in `error` sections for now. Details in `design.md` §5.6 item 4, decision 3 |
 | D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`). Built 2026-12-21 |
-| D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | Discuss |
+| D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | **Decided 2026-12-24** (user, with the phase 21 plan): a class per interface; lower-camel first word (P21-04). Methods that only return an `HRESULT` fail when it's negative and otherwise answer it. COM objects trap when used or released on another thread, unless the manifest says `anyThread` |
 | D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
 | D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | Attribute |

@@ -100,6 +100,12 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     EXPECT_TRUE(has(problems[2].message, "'header' needs a value"));
     EXPECT_TRUE(has(problems[3].message, "no 'module"));
     EXPECT_TRUE(has(problems[4].message, "no 'header'"));
+
+    problems.clear();
+    manifest = bob::import::parseManifest("module com, 1.0.0\nheader windows.h\nanyThread ID2D1*\n", problems);
+    EXPECT_EQ(manifest.anyThread, std::vector<std::string>{"ID2D1*"});
+    ASSERT_EQ(problems.size(), 1u);
+    EXPECT_TRUE(has(problems[0].message, "only a 'metadata' manifest binds"));
 }
 
 TEST(ImportManifest, PatternsMatchWithStars)
@@ -371,6 +377,13 @@ TEST_F(Import, MetadataBindsComInterfaces)
     EXPECT_TRUE(has(text, "unsafe msg getColor -> D2D1_COLOR_F {")) << text;
     // A const struct pointer is taken by value; the object C hands back is the answer.
     EXPECT_TRUE(has(text, "unsafe msg setColor: (color: D2D1_COLOR_F) {")) << text;
+    // Each interface has a class that owns its object; the reference counting isn't a message.
+    EXPECT_TRUE(has(text, "class Unknown {")) << text;
+    EXPECT_TRUE(has(text, "class D2D1SolidColorBrush inherits D2D1Brush {")) << text;
+    EXPECT_TRUE(has(text, "@[static] unsafe msg owning: (handle: ID2D1SolidColorBrush) -> D2D1SolidColorBrush {")) << text;
+    EXPECT_TRUE(has(text, "@[static] msg borrowedFrom: (owner: D2D1SolidColorBrush) -> ID2D1SolidColorBrush {")) << text;
+    EXPECT_FALSE(has(text, "msg release")) << text;
+    EXPECT_FALSE(has(text, "msg addRef")) << text;
     EXPECT_TRUE(has(text, "@[constant] D2D1_FACTORY_TYPE_MULTI_THREADED := 1;")) << text;
     EXPECT_TRUE(has(text, "@[links: \"gdi32, kernel32, d2d1\"]")) << text;
     // C's HMODULE and HINSTANCE are one type and name each other: the second bound is an alias.
@@ -388,6 +401,72 @@ TEST_F(Import, MetadataBindsComInterfaces)
     ImportResult misplaced = bob::import::importMetadata(wrong, "wrong.bobimport");
     EXPECT_TRUE(has(joined(misplaced.errors), "library 'user32': no function in the metadata matches 'D2D1CreateFactory' ('D2D1CreateFactory' is in d2d1.dll)"))
         << joined(misplaced.errors);
+}
+
+// The classes' ownership (P21-02), counted by a COM object the program makes itself: released
+// with the last reference on success and failure, and used on another thread only when the
+// manifest says so.
+TEST_F(Import, ComClassesOwnTheirObjects)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::ifstream programFile(programsDir() + "/import/ownership.bob", std::ios::binary);
+    ASSERT_TRUE(programFile.good());
+    write("ownership.bob", std::string((std::istreambuf_iterator<char>(programFile)), std::istreambuf_iterator<char>()));
+    for (bool anyThread : {false, true}) {
+        std::vector<bob::import::ManifestProblem> problems;
+        ImportManifest manifest = bob::import::parseManifest(
+            std::string("module brushes, 1.0.0\nmetadata x\ntype ID2D1SolidColorBrush\n") + (anyThread ? "anyThread IUnk*\n" : ""), problems);
+        ASSERT_TRUE(problems.empty()) << problems.front().message;
+        manifest.metadata = BOB_TEST_WIN32_METADATA;
+        ImportResult result = bob::import::importMetadata(manifest, "brushes.bobimport");
+        ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+        write("brushes.bob", result.moduleSource);
+        std::string output;
+        ASSERT_EQ(build("brushes.bob", output), 0) << output;
+        ASSERT_EQ(build("ownership.bob", output), 0) << output;
+
+        std::string exe = path("ownership.exe");
+        std::string errors = path("errors.txt");
+        std::string error;
+        llvm::StringRef runArgs[] = {exe};
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+        llvm::StringRef crossArgs[] = {exe, "cross"};
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, std::nullopt, llvm::StringRef(errors)};
+        EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, crossArgs, std::nullopt, redirects, 60, 0, &error), anyThread ? 11 : 101) << error;
+        std::ifstream reported(errors, std::ios::binary);
+        std::string report((std::istreambuf_iterator<char>(reported)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(has(report, "a COM object is used or released on another thread"), !anyThread) << report;
+    }
+}
+
+// Interfaces that repeat an inherited selector, and ones that don't come from IUnknown.
+TEST_F(Import, ComClassesForLargerInterfaces)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest("module big, 1.0.0\nmetadata x\ntype ID2D1DeviceContext\ntype IXAudio2SourceVoice\ntype IStream\n", problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult result = bob::import::importMetadata(manifest, "big.bobimport");
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    const std::string& text = result.moduleSource;
+    // The device context's own overload of the render target's message: not an override.
+    EXPECT_TRUE(has(text, "unsafe msg createBitmapBrush: (bitmap: D2D1Bitmap?)")) << text;
+    EXPECT_TRUE(has(text, "unsafe msg createBitmapBrush2: (bitmap: D2D1Bitmap?)")) << text;
+    // A voice has no Release: the class only holds the pointer.
+    EXPECT_TRUE(has(text, "@[static] unsafe msg sharing: (handle: IXAudio2Voice) -> XAudio2Voice {")) << text;
+    EXPECT_FALSE(has(text, "msg owning: (handle: IXAudio2Voice)")) << text;
+    write("big.bob", text);
+    std::string output;
+    EXPECT_EQ(build("big.bob", output), 0) << output;
+
+    manifest.anyThread = {"INothing*"};
+    ImportResult unmatched = bob::import::importMetadata(manifest, "big.bobimport");
+    EXPECT_TRUE(has(joined(unmatched.errors), "anyThread: no bound COM interface matches 'INothing*'")) << joined(unmatched.errors);
 }
 
 // P12-19's exit criterion: examples/direct2d, a window drawn with Direct2D and text laid out
