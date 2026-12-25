@@ -16,6 +16,20 @@ std::string trim(const std::string& text)
     return text.substr(first, last - first + 1);
 }
 
+std::vector<std::string> commaSeparated(const std::string& text)
+{
+    std::vector<std::string> parts;
+    std::istringstream stream(text);
+    std::string part;
+    while (std::getline(stream, part, ',')) {
+        part = trim(part);
+        if (!part.empty()) {
+            parts.push_back(part);
+        }
+    }
+    return parts;
+}
+
 }
 
 ImportManifest parseManifest(const std::string& text, std::vector<ManifestProblem>& problems)
@@ -59,14 +73,34 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
             manifest.arguments.push_back(value);
         }
         else if (keyword == "library") {
-            manifest.libraries.push_back({value, {}});
+            manifest.libraries.push_back({value, {}, {}});
         }
         else if (keyword == "function") {
             if (manifest.libraries.empty()) {
                 problem("'function " + value + "' comes before any 'library': say which DLL it's in first");
                 continue;
             }
-            manifest.libraries.back().functions.push_back(value);
+            size_t nameEnd = value.find_first_of(" \t");
+            if (nameEnd == std::string::npos) {
+                manifest.libraries.back().functions.push_back(value);
+                continue;
+            }
+            std::string name = value.substr(0, nameEnd);
+            std::string rest = trim(value.substr(nameEnd));
+            std::vector<std::string> interfaces;
+            if (rest.compare(0, 6, "makes ") == 0 || rest.compare(0, 6, "makes\t") == 0) {
+                interfaces = commaSeparated(rest.substr(6));
+            }
+            if (interfaces.empty()) {
+                problem("'" + rest + "' after 'function " + name + "': only 'makes' and the COM interfaces it makes can follow the name");
+                continue;
+            }
+            if (name.find('*') != std::string::npos) {
+                problem("'makes' needs one function's name, not the pattern '" + name + "'");
+                continue;
+            }
+            manifest.libraries.back().functions.push_back(name);
+            manifest.libraries.back().factories.push_back({name, interfaces});
         }
         else if (keyword == "constant") {
             manifest.constants.push_back(value);
@@ -92,6 +126,12 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
     }
     if (!manifest.headers.empty() && !manifest.metadata.empty()) {
         problems.push_back({0, "both 'header' and 'metadata' lines: a manifest reads C headers or the Win32 metadata, not both"});
+    }
+    for (const ImportLibrary& library : manifest.libraries) {
+        if (!library.factories.empty() && manifest.metadata.empty()) {
+            problems.push_back({0, "'makes' names COM interfaces, which only a 'metadata' manifest binds"});
+            break;
+        }
     }
     if (!manifest.anyThread.empty() && manifest.metadata.empty()) {
         problems.push_back({0, "'anyThread' names COM interfaces, which only a 'metadata' manifest binds"});

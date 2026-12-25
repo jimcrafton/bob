@@ -22,7 +22,8 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 | `argument -IC:/sdk/include` | A raw clang argument. |
 | `library user32` | A DLL: the `function` lines after it are bound from `user32.dll`, as class `User32`. |
 | `function CreateWindowExW` | A function to bind from the current library. |
-| `constant WM_*` | Object-like macros and enum constants to bind. |
+| `function D2D1CreateFactory makes ID2D1Factory` | Also write a message that answers the COM object the function makes ("Factory functions", below). Several interfaces are separated by commas. Metadata only. |
+| `constant WM_*` | Object-like macros and enum constants to bind. From the metadata, also COM class IDs: `constant CLSID_FileOpenDialog`. |
 | `type RECT` | A record or typedef to bind even if no bound function uses it. |
 | `rawStrings LoadCursorW` | Functions whose `const wchar_t*`/`const char*` parameters stay pointers, for APIs that pass numbers through them (`MAKEINTRESOURCE`). |
 | `metadata Windows.Win32.winmd` | Read Microsoft's Win32 metadata instead of headers (below). A relative path is from the manifest's directory. A manifest has `header` lines or a `metadata` line, not both. |
@@ -125,7 +126,7 @@ The class drops the interface's `I`. A name bob already has gets `Object` (`IFil
 A `type` line binds an interface fully, with its bases: its class has a message per method. An interface that's only mentioned (a parameter's type) has a class with ownership and no methods.
 
 **Methods.** Each is an `unsafe msg` of the class that reads the function table through the object and calls the slot. It takes and answers the classes.
-- When the method returns `HRESULT` and its last parameter is the object it hands back (`ComOutPtr` to an interface, or `RetVal`), the message answers that object, owned. It fails with the `HRESULT` when it's negative, and with `E_POINTER` if it succeeds without an object.
+- When the method returns `HRESULT` and its last parameter is the object it hands back (a required out pointer to an interface, or `RetVal`), the message answers that object, owned. It fails with the `HRESULT` when it's negative, and with `E_POINTER` if it succeeds without an object.
 - Any other method that returns `HRESULT` also fails when it's negative, and otherwise answers it, so `S_FALSE` isn't lost: `format setTextAlignment: DWRITE_TEXT_ALIGNMENT_CENTER;`.
 - Other methods answer what C does. One that returns a struct gets it through a pointer after `this`, as MSVC's member ABI has it, and the message answers the struct.
 - A `Const` pointer to a struct that's `In`, not `Optional` and not an array is taken by value (`setColor: (color: D2D1_COLOR_F)`).
@@ -158,9 +159,48 @@ bob: check failed in 'Unknown raw': a COM object is used or released on another 
   - agile objects;
   - Direct2D, whose objects have no home thread. With a [`D2D1_FACTORY_TYPE_SINGLE_THREADED`](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_factory_type) factory, calls to the factory and everything it made still mustn't overlap, so keep them all inside one `@[shareable]` object. A multithreaded factory does its own locking.
 - It's a plain check, so compiling the generated module with `--contracts=off` removes it.
-- C++'s `CComPtr`, `ComPtr` and `winrt::com_ptr` have no such check: they release on whichever thread destroys them. To cross apartments C++ uses a separate agile reference (`winrt::agile_ref`), which isn't bound here yet.
+- C++'s `CComPtr`, `ComPtr` and `winrt::com_ptr` have no such check: they release on whichever thread destroys them.
 
-Factory functions (`D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance`) take the GUID's address and write the object into a `uint64`, which `ID2D1Factory fromValue: bits` turns into an `ID2D1Factory?` for `D2D1Factory owning:`. `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
+**Agile references** (P21-06) carry a COM object to another thread, as C++'s `winrt::agile_ref` does. A manifest that binds `RoGetAgileReference` (Windows 8.1 or later) gets the class `AgileReference`, and each COM class with a GUID gets `resolving:`:
+```
+library ole32
+    function CoInitializeEx
+    function RoGetAgileReference
+```
+```
+shared := AgileReference to: dialog;                      # on the dialog's thread
+task := { return unsafe (self optionsFrom: shared); } start;
+…
+dialog := FileOpenDialog resolving: shared;               # on the other thread: a FileOpenDialog of its own
+```
+- An `AgileReference` is shareable between tasks, and keeps the object alive. It may be released on any thread.
+- What `resolving:` answers belongs to the thread that asked, with the usual check. It's the object itself, or a proxy that sends each call to the object's thread. It fails with the `HRESULT` when the object isn't one of those.
+- **COM must be running on the other thread:** it calls `CoInitializeEx` first, unless the process has a multithreaded apartment.
+- **A single-threaded apartment has to pump messages** for calls to arrive. If the object's thread blocks in `task wait`, the other thread's calls stall until it stops waiting, which can be a deadlock. Keep the message loop running there, or make the object from a thread in the multithreaded apartment.
+- `to:` fails for objects that refuse to be passed on (`CO_E_NOT_SUPPORTED`), and `resolving:` for interfaces COM has no proxy for. `anyThread` is for objects that need no proxy.
+- `IAgileReference`'s own class is named `AgileReferenceObject`.
+
+**Factory functions** (P21-01). A C function that makes a COM object takes an interface's GUID and a place to put the pointer. The metadata can't say which interfaces you want from it, so the manifest does:
+```
+library d2d1
+    function D2D1CreateFactory makes ID2D1Factory
+library ole32
+    function CoCreateInstance makes IShellItem, IFileOpenDialog
+constant CLSID_FileOpenDialog
+```
+Each interface gets a message beside the C function, `make` and the class's name. It has the function's other parameters, answers the object, owned, and fails with the `HRESULT`:
+```
+factory := D2d1 makeD2D1Factory: D2D1_FACTORY_TYPE_SINGLE_THREADED factoryOptions: nil;
+dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContext: CLSCTX_INPROC_SERVER;
+```
+- The interface is bound fully, as by a `type` line.
+- The parameters follow the rules for methods: classes for interfaces, structs by value.
+- A function whose place has the interface's own type (`CreateStreamOnHGlobal`, `D3D11CreateDevice`) works too. If it also takes an ID, that stays a parameter, because it's about something else.
+- If two functions in one DLL make the same interface, the second message gets a digit.
+- It's an error when the function isn't an `HRESULT` one, hands back no such object, or isn't bound.
+- Every module with COM classes has the constant `E_POINTER`, which is what a wrapper fails with when C reports success without an object.
+
+`examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
 
 ## Not yet (tracker phase 12)
 - `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
@@ -172,4 +212,4 @@ Factory functions (`D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance
 - `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; `libclang.dll` comes from the same LLVM build bob uses and is copied next to `bobimport.exe`.
 - `src/import/import/metadataImporter.{h,cpp}`: `importMetadata(manifest, name)`, the same `ImportResult` from the metadata. `importNames.{h,cpp}`: the naming both front ends share (labels, Hungarian prefixes, reserved words).
 - `src/tools/bobimport/main.cpp`: the command line.
-- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), and `examples/direct2d` built and run.
+- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), factory functions (`factories.bob`), agile references (`agile.bob`), and `examples/direct2d` built and run.

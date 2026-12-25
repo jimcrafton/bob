@@ -22,39 +22,10 @@ import direct2d;
         target at: i put: 0u16;
     }
 
-    # The factories fail with the HRESULT, as bobimport's wrappers for COM methods do.
-    unsafe msg d2dFactory -> D2D1Factory {
-        bits: uint64 := 0;
-        id := ID2D1Factory iid;
-        status := D2d1 D2D1CreateFactory: D2D1_FACTORY_TYPE_SINGLE_THREADED riid: id address factoryOptions: nil ppIFactory: bits address;
-        if status < 0 {
-            fail status;
-        }
-        factory := ID2D1Factory fromValue: bits;
-        if factory = nil {
-            fail E_POINTER;
-        }
-        return D2D1Factory owning: factory;
-    }
-
-    unsafe msg writeFactory -> DWriteFactory {
-        bits: uint64 := 0;
-        id := IDWriteFactory iid;
-        status := Dwrite DWriteCreateFactory: DWRITE_FACTORY_TYPE_SHARED iid: id address factory: bits address;
-        if status < 0 {
-            fail status;
-        }
-        writer := IDWriteFactory fromValue: bits;
-        if writer = nil {
-            fail E_POINTER;
-        }
-        return DWriteFactory owning: writer;
-    }
-
     # Draws a frame and a centred line of text; answers the first failing HRESULT, or 0.
     unsafe msg draw: (window: HWND) -> int32 {
-        factory := text d2dFactory;
-        writer := text writeFactory;
+        factory := D2d1 makeD2D1Factory: D2D1_FACTORY_TYPE_SINGLE_THREADED factoryOptions: nil;
+        writer := Dwrite makeDWriteFactory: DWRITE_FACTORY_TYPE_SHARED;
         properties: D2D1_RENDER_TARGET_PROPERTIES;
         windowProperties: D2D1_HWND_RENDER_TARGET_PROPERTIES;
         windowProperties.hwnd := window;

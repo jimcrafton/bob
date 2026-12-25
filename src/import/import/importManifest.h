@@ -7,10 +7,18 @@
 // the names to bind. Plain data, so tools and the Python layer can build one too.
 namespace bob::import {
 
+// `function CoCreateInstance makes IShellItem, IFileOpenDialog`: a message per interface
+// that calls the function and answers the object it makes.
+struct ImportFactory {
+    std::string function;
+    std::vector<std::string> interfaces;
+};
+
 // One DLL and the functions to bind from it (names, or patterns with `*`).
 struct ImportLibrary {
     std::string name;  // "user32": the DLL user32.dll, the class User32
     std::vector<std::string> functions;
+    std::vector<ImportFactory> factories;  // their functions are in `functions` too
 };
 
 struct ImportManifest {

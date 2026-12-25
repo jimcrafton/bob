@@ -93,7 +93,8 @@ std::vector<std::string> parameterLabels(const std::vector<std::string>& names)
 
 std::string interfaceClassName(const std::string& interfaceName)
 {
-    static const std::set<std::string> builtIn = {"Class", "Clock", "Console", "ContractFailure", "ContractPart", "Cpu", "Duration", "FieldMeta", "File",
+    // AgileReference is the shareable class bobimport writes itself, not IAgileReference's own.
+    static const std::set<std::string> builtIn = {"AgileReference", "Class", "Clock", "Console", "ContractFailure", "ContractPart", "Cpu", "Duration", "FieldMeta", "File",
                                                   "FileMode", "Interrupts", "IoError", "Library", "MessageMeta", "Reflector", "Semaphore", "Task", "TaskPool", "Tasks"};
     bool prefixed = interfaceName.size() > 1 && interfaceName[0] == 'I' && startsUpper(interfaceName.substr(1));
     std::string name = prefixed ? interfaceName.substr(1) : interfaceName + "Object";

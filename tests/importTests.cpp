@@ -106,6 +106,18 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     EXPECT_EQ(manifest.anyThread, std::vector<std::string>{"ID2D1*"});
     ASSERT_EQ(problems.size(), 1u);
     EXPECT_TRUE(has(problems[0].message, "only a 'metadata' manifest binds"));
+
+    problems.clear();
+    manifest = bob::import::parseManifest("module com, 1.0.0\nmetadata x\nlibrary ole32\nfunction CoCreateInstance makes IShellItem, IStream\n"
+                                          "function CoFoo owns\nfunction Co* makes IStream\n",
+                                          problems);
+    ASSERT_EQ(manifest.libraries.size(), 1u);
+    EXPECT_EQ(manifest.libraries[0].functions, std::vector<std::string>{"CoCreateInstance"});
+    ASSERT_EQ(manifest.libraries[0].factories.size(), 1u);
+    EXPECT_EQ(manifest.libraries[0].factories[0].interfaces, (std::vector<std::string>{"IShellItem", "IStream"}));
+    ASSERT_EQ(problems.size(), 2u);
+    EXPECT_TRUE(has(problems[0].message, "only 'makes' and the COM interfaces it makes can follow the name"));
+    EXPECT_TRUE(has(problems[1].message, "'makes' needs one function's name"));
 }
 
 TEST(ImportManifest, PatternsMatchWithStars)
@@ -467,6 +479,76 @@ TEST_F(Import, ComClassesForLargerInterfaces)
     manifest.anyThread = {"INothing*"};
     ImportResult unmatched = bob::import::importMetadata(manifest, "big.bobimport");
     EXPECT_TRUE(has(joined(unmatched.errors), "anyThread: no bound COM interface matches 'INothing*'")) << joined(unmatched.errors);
+}
+
+// Factory functions (P21-01): the interface's ID and the place for the object aren't
+// parameters, the object is the answer, and a failure is the HRESULT.
+TEST_F(Import, FactoryFunctionsAnswerTheirObjects)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest("module shellItems, 1.0.0\n"
+                                                         "metadata x\n"
+                                                         "library ole32\n"
+                                                         "    function CoInitializeEx\n"
+                                                         "    function CoCreateInstance makes IShellItem, IFileOpenDialog\n"
+                                                         "    function CreateStreamOnHGlobal makes IStream\n"
+                                                         "    function RoGetAgileReference makes IAgileReference\n"
+                                                         "library dxgi\n"
+                                                         "    function CreateDXGIFactory1 makes IDXGIFactory1\n"
+                                                         "library shell32\n"
+                                                         "    function SHCreateItemFromParsingName makes IShellItem\n"
+                                                         "constant CLSID_FileOpenDialog\n",
+                                                         problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult result = bob::import::importMetadata(manifest, "shellItems.bobimport");
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    const std::string& text = result.moduleSource;
+    EXPECT_TRUE(has(text, "msg makeShellItem: (rclsid: GUID) unkOuter: (Unknown?) clsContext: (CLSCTX) -> ShellItem {")) << text;
+    EXPECT_TRUE(has(text, "msg makeShellItem: (path: string) pbc: (BindCtx?) -> ShellItem {")) << text;
+    // This ID is the argument's interface, not the answer's, so it stays a parameter.
+    EXPECT_TRUE(has(text, "msg makeAgileReferenceObject: (options: AgileReferenceOptions) riid: (GUID) unk: (Unknown) -> AgileReferenceObject {")) << text;
+    EXPECT_TRUE(has(text, "@[constant] E_POINTER := -2147467261;")) << text;
+    EXPECT_TRUE(has(text, "fail E_POINTER;")) << text;
+    write("shellItems.bob", text);
+    for (const auto& library : result.libraries) {
+        write(library.name + ".def", library.defText);
+    }
+    std::string output;
+    ASSERT_EQ(build("shellItems.bob", output), 0) << output;
+    std::ifstream programFile(programsDir() + "/import/factories.bob", std::ios::binary);
+    ASSERT_TRUE(programFile.good());
+    write("factories.bob", std::string((std::istreambuf_iterator<char>(programFile)), std::istreambuf_iterator<char>()));
+    ASSERT_EQ(build("factories.bob", output), 0) << output;
+    std::string exe = path("factories.exe");
+    llvm::StringRef runArgs[] = {exe};
+    std::string error;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+
+    // An out interface is owned whether or not the metadata marks it as a COM pointer.
+    EXPECT_TRUE(has(text, "unsafe msg getResult -> ShellItem {")) << text;
+    // Binding RoGetAgileReference writes the class that carries an object to another thread (P21-06).
+    EXPECT_TRUE(has(text, "class AgileReference {")) << text;
+    EXPECT_TRUE(has(text, "class AgileReferenceObject inherits Unknown {")) << text;
+    std::ifstream agileFile(programsDir() + "/import/agile.bob", std::ios::binary);
+    ASSERT_TRUE(agileFile.good());
+    write("agile.bob", std::string((std::istreambuf_iterator<char>(agileFile)), std::istreambuf_iterator<char>()));
+    ASSERT_EQ(build("agile.bob", output), 0) << output;
+    exe = path("agile.exe");
+    llvm::StringRef agileArgs[] = {exe};
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, agileArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+
+    manifest = bob::import::parseManifest("module wrong, 1.0.0\nmetadata x\nlibrary ole32\n    function CoInitializeEx makes IStream\n"
+                                          "    function CoCreateInstance makes IBogus\nlibrary user32\n    function GetDC makes IStream\n",
+                                          problems);
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    std::string errors = joined(bob::import::importMetadata(manifest, "wrong.bobimport").errors);
+    EXPECT_TRUE(has(errors, "function 'CoInitializeEx' makes 'IStream': the function hands back no such object")) << errors;
+    EXPECT_TRUE(has(errors, "function 'CoCreateInstance' makes 'IBogus': there's no such COM interface in the metadata")) << errors;
+    EXPECT_TRUE(has(errors, "function 'GetDC' makes 'IStream': the function doesn't return an HRESULT to fail with")) << errors;
 }
 
 // P12-19's exit criterion: examples/direct2d, a window drawn with Direct2D and text laid out

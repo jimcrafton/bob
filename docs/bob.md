@@ -1841,8 +1841,7 @@ For COM, use Microsoft's Win32 metadata instead of headers. Headers don't say wh
 module direct2d, 1.0.0
 metadata Windows.Win32.winmd
 library d2d1
-    function D2D1CreateFactory
-type ID2D1Factory
+    function D2D1CreateFactory makes ID2D1Factory
 type ID2D1HwndRenderTarget
 type ID2D1SolidColorBrush
 ```
@@ -1850,9 +1849,11 @@ What bobimport makes of it (`bobimport.md`):
 - **Handles with bases.** `type HBRUSH := opaque inherits HGDIOBJ;` An `HBRUSH` converts to an `HGDIOBJ`, never back. A COM interface's bare pointer is such a handle, `ID2D1Factory`, and `extends HGDIOBJ { … }` gives messages to every handle below it.
 - **One `unsafe msg` per COM method.** When a method returns an `HRESULT` and hands an object back through its last parameter, the message answers the object. Any method that returns an `HRESULT` **fails with it** when it's an error. Other methods answer what C does.
 - **A class that owns the object.** Each interface gets one, without the `I`: `D2D1Factory` for `ID2D1Factory`. Its `destroy` calls `Release`, so bob's reference counting does COM's too. `D2D1Factory owning: handle` takes over a pointer C handed you, and `ID2D1Factory borrowedFrom: x` gives C the pointer back.
-- **A thread check.** Many COM objects may only be used on one thread, `Release` included. Using one on another thread traps, unless the manifest says `anyThread` for it.
+- **A message per factory function.** `makes` in the manifest says what a C function creates, and `D2d1 makeD2D1Factory: …` answers it as an owned object, or fails with the `HRESULT`.
+- **A thread check.** Many COM objects may only be used on one thread, `Release` included. Using one on another thread traps, unless the manifest says `anyThread` for it. To hand one to another task, pass an `AgileReference to: x`, and the task gets its own object with `FileOpenDialog resolving: shared`.
 
 ```
+factory := D2d1 makeD2D1Factory: D2D1_FACTORY_TYPE_SINGLE_THREADED factoryOptions: nil;
 target := factory createHwndRenderTarget: properties hwndRenderTargetProperties: windowProperties;
 ink := target createSolidColorBrush: (D2D1_COLOR_F r: 0.1 g: 0.2 b: 0.5 a: 1.0) brushProperties: nil;
 target beginDraw;
@@ -1861,7 +1862,7 @@ return target endDraw: nil tag2: nil;
 
 error { [e] return e; }             # any failing COM call lands here with its HRESULT
 ```
-`target` and `ink` are released on both paths.
+`factory`, `target` and `ink` are released on both paths.
 
 `examples/direct2d/text.bob` is the whole program: a window with Direct2D drawing and DirectWrite text. **Not yet:** COM through headers, and implementing a COM interface in bob.
 

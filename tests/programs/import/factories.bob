@@ -1,0 +1,37 @@
+# Objects made by the factory functions bobimport wraps (`makes` in the manifest): `factories`
+# is generated from the Win32 metadata by importTests.cpp. Exit code 0, or the number of the
+# step that went wrong.
+program factories, 1.0.0
+import shellItems;
+{
+    # Made through a typed place, an interface ID, a class ID, and no other parameters at all.
+    unsafe msg make -> int32 {
+        stream := Ole32 makeStream: nil deleteOnRelease: 1;
+        Unknown from: stream;
+        Dxgi makeDXGIFactory1;
+        Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContext: CLSCTX_INPROC_SERVER;
+        Shell32 makeShellItem: "C:\\Windows" pbc: nil;
+        return 0;
+        error { [e]
+            Console error: "failed with \(e)\n";
+            return 1;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            # COINIT_APARTMENTTHREADED: the dialog needs it.
+            Ole32 CoInitializeEx: 0 coInit: 2;
+            if factories make <> 0 {
+                return 1;
+            }
+            code: HRESULT := 0;
+            Shell32 makeShellItem: "C:\\no such file for bob" pbc: nil ifFailed { [e] code := e; };
+            # HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+            if code <> -2147024894 {
+                return 2;
+            }
+        }
+        return 0;
+    }
+}

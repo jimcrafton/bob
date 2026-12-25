@@ -1,0 +1,57 @@
+# A COM object used from other threads through an AgileReference: `shellItems` is generated
+# from the Win32 metadata by importTests.cpp. The dialog is an apartment object, so using it
+# directly from those threads would trap. Exit code 0, or the number of what went wrong.
+program agile, 1.0.0
+import shellItems;
+{
+    # Answers the dialog's options as another thread sees them, 0 on failure.
+    unsafe msg optionsFrom: (shared: AgileReference) coInit: (uint32) -> uint32 {
+        Ole32 CoInitializeEx: 0 coInit: coInit;
+        dialog := FileOpenDialog resolving: shared;
+        got: uint32 := 0;
+        dialog getOptions: got address;
+        return got;
+        error { [e]
+            Console error: "failed with \(e)\n";
+            return 0;
+        }
+    }
+
+    unsafe msg share -> AgileReference {
+        dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContext: CLSCTX_INPROC_SERVER;
+        return AgileReference to: dialog;
+        error {
+            fail;
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        unsafe {
+            # COINIT_MULTITHREADED: a thread in a single-threaded apartment would have to
+            # pump messages while it waits.
+            Ole32 CoInitializeEx: 0 coInit: 0;
+            # The dialog's own reference is gone by now: the agile one keeps it alive.
+            shared := agile share ifFailed { return 1; };
+            here := FileOpenDialog resolving: shared ifFailed { return 2; };
+            expected: uint32 := 0;
+            here getOptions: expected address ifFailed { return 3; };
+            if expected = 0 {
+                return 4;
+            }
+            for mode in [0u32, 2u32] {
+                task := { return unsafe (agile optionsFrom: shared coInit: mode); } startOnNewThread;
+                there := task wait: 20 seconds ifTimedOut: { return 0; };
+                if there <> expected {
+                    return 5;
+                }
+            }
+            code: HRESULT := 0;
+            Stream resolving: shared ifFailed { [e] code := e; };
+            # E_NOINTERFACE: a dialog isn't a stream.
+            if code <> -2147467262 {
+                return 6;
+            }
+        }
+        return 0;
+    }
+}

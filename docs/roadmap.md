@@ -115,8 +115,9 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 21 — bobimport ownership
 | ID | Task |
 |---|---|
-| P21-01 | Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
+| P21-01 ✅ | **Done 2026-12-24.** `function X makes IY` in the manifest, and `CLSID_` constants (bobimport.md, "Factory functions"). Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
 | P21-02 ✅ | **Done 2026-12-24.** A class per interface, with a thread check and the manifest's `anyThread` (bobimport.md, "COM interfaces"). Owned COM references whose `destroy` calls `Release` (D11); failing wrappers answer the owned form; raw handles stay for borrowing |
+| P21-06 ✅ | **Done 2026-12-24** (user's request). Agile references: hand a COM object to another thread, as C++'s `winrt::agile_ref` does, over `RoGetAgileReference` (bobimport.md, "Agile references") |
 | P21-03 | Owned Win32 handles from `RAIIFreeAttribute` (the free function is already read at `metadataImporter.cpp`) |
 | P21-04 | Naming: lower-camel first keyword, Hungarian parameter names renamed (D11) |
 | P21-05 | Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
