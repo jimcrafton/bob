@@ -1,0 +1,150 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+// What a Workspace takes and answers. Plain structs only, so the JSON server and (later) Python can both wrap them.
+namespace bob::tooling {
+
+// What `--module-path=`, `--profile=`, `--entry=`, `--reflect-max=` and `--contracts=` set for bobc.
+struct Options {
+    std::vector<std::string> modulePaths;
+    std::string profile = "hosted";
+    std::string entry;
+    std::string reflectMax = "invoke";
+    bool contractsOff = false;
+};
+
+// 1-based line, column in code points.
+struct Position {
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+// End exclusive. `offset`/`endOffset` are UTF-8 bytes into the text.
+struct Range {
+    Position start;
+    Position end;
+    uint32_t offset = 0;
+    uint32_t endOffset = 0;
+};
+
+struct Fix {
+    Range range;
+    std::string text;
+};
+
+enum class Severity {
+    error,
+    warning,
+    note,
+};
+
+struct Problem {
+    Range range;
+    Severity severity = Severity::error;
+    std::string code;
+    std::string message;
+    std::vector<Fix> fixes;
+};
+
+struct Completion {
+    std::string name;     // what to put in place of the word typed so far (a whole selector: at:put:)
+    std::string kind;     // message, local, parameter, field, class, protocol, record, enum, member, type, module
+    std::string detail;   // the type, or Class>>selector -> result
+};
+
+// `range` is the word being typed (empty at a space), which a chosen item replaces.
+struct Completions {
+    Range range;
+    std::string receiver;   // the receiver's type when the items are its selectors; empty for names in scope
+    std::vector<Completion> items;
+};
+
+struct OutlineItem {
+    std::string kind;
+    std::string name;
+    std::string detail;
+    Range range;
+    Range nameRange;
+    std::vector<OutlineItem> children;
+};
+
+struct Location {
+    std::string path;
+    Range range;
+    // Set when the declaration was found in an imported module's interface and `path` is the module's source: where
+    // it is in the interface, for a client that can't open the source.
+    std::string interfacePath;
+    std::optional<Range> interfaceRange;
+};
+
+struct Hover {
+    Range range;
+    std::string text;
+};
+
+// A type where it's used. Either a container (`container` set, its parts in `key` and `value`) or a name; `optional`
+// (`T?`) goes with both.
+struct TypeUse {
+    std::string text;                  // as written; the compiler's name for a part an alias stands for
+    std::optional<Range> range;        // none for such a part
+    bool resolved = false;
+    bool optional = false;
+    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task
+    std::shared_ptr<const TypeUse> key;     // hashtable: the keys; fixedArray: the index type
+    std::shared_ptr<const TypeUse> value;   // the elements or values
+    std::string name;
+    std::string kind;                  // class, protocol, record, enum, type, tuple, block, range, builtin
+    std::string module;                // where the name is declared; empty when built in
+    std::string space;                 // its namespace path there
+    std::vector<std::string> attributes;    // the field's or parameter's, without the `@[ ]`
+};
+
+struct FieldItem {
+    std::string name;
+    std::string access;                // public, private
+    Range range;
+    Range nameRange;
+    TypeUse type;
+};
+
+struct ParameterItem {
+    std::string keyword;               // `at:`; empty for a binary message or a setter
+    std::string name;
+    Range range;
+    Range nameRange;
+    TypeUse type;
+};
+
+struct MessageItem {
+    std::string selector;
+    std::string access;
+    bool classSide = false;
+    bool isAbstract = false;           // a protocol message with no default
+    bool overrides = false;            // replaces a superclass's message or a protocol's default
+    bool implements = false;           // a protocol the type conforms to declares it
+    bool isExtension = false;          // written in an `extends`, so outside the type's range
+    Range range;
+    Range nameRange;
+    std::vector<ParameterItem> parameters;
+    std::optional<TypeUse> returnType;
+};
+
+struct TypeItem {
+    std::string kind;                  // class, protocol, record, enum
+    std::string name;
+    std::string module;
+    std::string space;
+    Range range;
+    Range nameRange;
+    std::optional<TypeUse> base;
+    std::vector<TypeUse> protocols;
+    std::vector<FieldItem> fields;
+    std::vector<MessageItem> messages;
+};
+
+}
