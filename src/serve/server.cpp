@@ -120,6 +120,99 @@ json::Value toJson(const OutlineItem& item)
     return result;
 }
 
+json::Value toJson(const TypeUse& type)
+{
+    json::Value result = json::Value::object();
+    result.set("text", type.text);
+    if (type.range) {
+        result.set("range", toJson(*type.range));
+    }
+    result.set("resolved", type.resolved);
+    result.set("optional", type.optional);
+    if (!type.container.empty()) {
+        result.set("container", type.container);
+        if (type.key != nullptr) {
+            result.set("key", toJson(*type.key));
+        }
+        if (type.value != nullptr) {
+            result.set("value", toJson(*type.value));
+        }
+    }
+    else {
+        result.set("name", type.name);
+        result.set("kind", type.kind);
+        result.set("module", type.module);
+        result.set("namespace", type.space);
+    }
+    return result;
+}
+
+// A field's or parameter's type, with the declaration's attributes.
+json::Value declaredTypeToJson(const TypeUse& type)
+{
+    json::Value result = toJson(type);
+    json::Value& attributes = result.set("attributes", json::Value::array());
+    for (const std::string& attribute : type.attributes) {
+        attributes.push(attribute);
+    }
+    return result;
+}
+
+json::Value toJson(const MessageItem& message)
+{
+    json::Value result = json::Value::object();
+    result.set("selector", message.selector);
+    result.set("access", message.access);
+    result.set("side", message.classSide ? "class" : "instance");
+    result.set("abstract", message.isAbstract);
+    result.set("overrides", message.overrides);
+    result.set("implements", message.implements);
+    result.set("extension", message.isExtension);
+    result.set("range", toJson(message.range));
+    result.set("nameRange", toJson(message.nameRange));
+    json::Value& parameters = result.set("parameters", json::Value::array());
+    for (const ParameterItem& parameter : message.parameters) {
+        json::Value& entry = parameters.push(json::Value::object());
+        entry.set("keyword", parameter.keyword);
+        entry.set("name", parameter.name);
+        entry.set("range", toJson(parameter.range));
+        entry.set("nameRange", toJson(parameter.nameRange));
+        entry.set("type", declaredTypeToJson(parameter.type));
+    }
+    result.set("returnType", message.returnType ? toJson(*message.returnType) : json::Value());
+    return result;
+}
+
+json::Value toJson(const TypeItem& item)
+{
+    json::Value result = json::Value::object();
+    result.set("kind", item.kind);
+    result.set("name", item.name);
+    result.set("module", item.module);
+    result.set("namespace", item.space);
+    result.set("range", toJson(item.range));
+    result.set("nameRange", toJson(item.nameRange));
+    result.set("base", item.base ? toJson(*item.base) : json::Value());
+    json::Value& protocols = result.set("protocols", json::Value::array());
+    for (const TypeUse& protocol : item.protocols) {
+        protocols.push(toJson(protocol));
+    }
+    json::Value& fields = result.set("fields", json::Value::array());
+    for (const FieldItem& field : item.fields) {
+        json::Value& entry = fields.push(json::Value::object());
+        entry.set("name", field.name);
+        entry.set("access", field.access);
+        entry.set("range", toJson(field.range));
+        entry.set("nameRange", toJson(field.nameRange));
+        entry.set("type", declaredTypeToJson(field.type));
+    }
+    json::Value& messages = result.set("messages", json::Value::array());
+    for (const MessageItem& message : item.messages) {
+        messages.push(toJson(message));
+    }
+    return result;
+}
+
 json::Value notification(const char* method, json::Value params)
 {
     json::Value result = json::Value::object();
@@ -128,7 +221,7 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "definition", "hover", "complete", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "hover", "complete", "shutdown", "exit"};
 
 // The document a queued message changes, if it changes one.
 std::optional<std::string> changedPath(const json::Value& message)
@@ -286,6 +379,15 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         json::Value& items = result.set("items", json::Value::array());
         for (const OutlineItem& item : workspace_.outline(path)) {
             items.push(toJson(item));
+        }
+        return result;
+    }
+    if (method == "classes") {
+        json::Value result = json::Value::object();
+        result.set("version", workspace_.version(path));
+        json::Value& types = result.set("types", json::Value::array());
+        for (const TypeItem& item : workspace_.classes(path)) {
+            types.push(toJson(item));
         }
         return result;
     }

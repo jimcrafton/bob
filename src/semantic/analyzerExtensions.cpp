@@ -36,6 +36,7 @@ void Analyzer::declareExtensions()
         auto target = nodeCast<TypeName>(decl->target);
         ClassInfo* info = target != nullptr ? lookupName(target->name).classInfo : nullptr;
         if (info != nullptr && info->origin.module == unitModule_) {
+            model_.typeNodes[target->id] = info->type;
             addProtocols(info, decl->protocols);
             declareClassMembers(info, decl->members);
             continue;

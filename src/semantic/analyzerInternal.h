@@ -201,7 +201,9 @@ private:
     const FieldInfo* selfField(const std::string& name);
     bool canAccessField(const FieldInfo* field) const;
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
+    // Records what it answers in `model_.typeNodes`.
     const Type* resolveType(const Node* node);
+    const Type* resolveTypeNode(const Node* node);
     const Type* resolveBlockType(const BlockType* block);
     const Type* resolveTupleType(const TupleType* tuple);
     bool checkTupleElementType(const Node* at, const Type* type);

@@ -87,6 +87,66 @@ struct Hover {
     std::string text;
 };
 
+// A type where it's used. Either a container (`container` set, its parts in `key` and `value`) or a name; `optional`
+// (`T?`) goes with both.
+struct TypeUse {
+    std::string text;                  // as written; the compiler's name for a part an alias stands for
+    std::optional<Range> range;        // none for such a part
+    bool resolved = false;
+    bool optional = false;
+    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task
+    std::shared_ptr<const TypeUse> key;     // hashtable: the keys; fixedArray: the index type
+    std::shared_ptr<const TypeUse> value;   // the elements or values
+    std::string name;
+    std::string kind;                  // class, protocol, record, enum, type, tuple, block, range, builtin
+    std::string module;                // where the name is declared; empty when built in
+    std::string space;                 // its namespace path there
+    std::vector<std::string> attributes;    // the field's or parameter's, without the `@[ ]`
+};
+
+struct FieldItem {
+    std::string name;
+    std::string access;                // public, private
+    Range range;
+    Range nameRange;
+    TypeUse type;
+};
+
+struct ParameterItem {
+    std::string keyword;               // `at:`; empty for a binary message or a setter
+    std::string name;
+    Range range;
+    Range nameRange;
+    TypeUse type;
+};
+
+struct MessageItem {
+    std::string selector;
+    std::string access;
+    bool classSide = false;
+    bool isAbstract = false;           // a protocol message with no default
+    bool overrides = false;            // replaces a superclass's message or a protocol's default
+    bool implements = false;           // a protocol the type conforms to declares it
+    bool isExtension = false;          // written in an `extends`, so outside the type's range
+    Range range;
+    Range nameRange;
+    std::vector<ParameterItem> parameters;
+    std::optional<TypeUse> returnType;
+};
+
+struct TypeItem {
+    std::string kind;                  // class, protocol, record, enum
+    std::string name;
+    std::string module;
+    std::string space;
+    Range range;
+    Range nameRange;
+    std::optional<TypeUse> base;
+    std::vector<TypeUse> protocols;
+    std::vector<FieldItem> fields;
+    std::vector<MessageItem> messages;
+};
+
 // A front end's diagnostics as the server reports them (bobc --diagnostics=json uses it too).
 std::vector<Problem> problemsOf(const SourceFile& file, const DiagnosticEngine& diagnostics);
 
@@ -106,6 +166,8 @@ public:
     int64_t version(const std::string& path) const;
     std::vector<Problem> diagnostics(const std::string& path);
     std::vector<OutlineItem> outline(const std::string& path);
+    // Every class, protocol, record and enum the document declares, in source order, for a class view.
+    std::vector<TypeItem> classes(const std::string& path);
     std::vector<Location> definition(const std::string& path, Position position);
     std::optional<Hover> hover(const std::string& path, Position position);
     // After a receiver and a space (`item |`, `item co|`): the selectors of the receiver's static type (a class and

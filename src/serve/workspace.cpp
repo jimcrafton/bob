@@ -1,6 +1,7 @@
 #include "workspace.h"
 
 #include "ast/ast.h"
+#include "sourceText.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -13,8 +14,6 @@
 
 namespace bob::serve {
 
-namespace {
-
 using namespace bob::ast;
 
 Range rangeIn(const SourceFile& file, SourceRange range)
@@ -23,6 +22,26 @@ Range rangeIn(const SourceFile& file, SourceRange range)
     LineColumn end = file.lineColumn(range.end);
     return Range{{start.line, start.column}, {end.line, end.column}, range.begin, range.end};
 }
+
+std::string textOf(std::string_view text, const Node* node)
+{
+    if (node == nullptr || node->range.end > text.size() || node->range.begin > node->range.end) {
+        return {};
+    }
+    return std::string(text.substr(node->range.begin, node->range.end - node->range.begin));
+}
+
+bool hasAttribute(const Node* node, std::string_view name)
+{
+    for (const Attribute* attribute : node->attributes) {
+        if (attribute->name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
 
 std::optional<uint32_t> offsetOf(const SourceFile& file, Position position)
 {
@@ -46,24 +65,6 @@ std::optional<uint32_t> offsetOf(const SourceFile& file, Position position)
 bool contains(SourceRange range, uint32_t offset)
 {
     return offset >= range.begin && offset < range.end;
-}
-
-std::string textOf(std::string_view text, const Node* node)
-{
-    if (node == nullptr || node->range.end > text.size() || node->range.begin > node->range.end) {
-        return {};
-    }
-    return std::string(text.substr(node->range.begin, node->range.end - node->range.begin));
-}
-
-bool hasAttribute(const Node* node, std::string_view name)
-{
-    for (const Attribute* attribute : node->attributes) {
-        if (attribute->name == name) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // The part of a declaration that names it.

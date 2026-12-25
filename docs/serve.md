@@ -1,7 +1,7 @@
 # `bobc --serve`: the front end as a server
 
 Status: built 2026-12-21 (documents, diagnostics, outline, definition into module sources, hover, open modules as
-importers' interfaces, complete). Asked for by the codetools++
+importers' interfaces, complete); `classes` 2026-12-24. Asked for by the codetools++
 IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 
 `bobc --serve` reads requests on stdin and writes answers on stdout, one JSON object per line (UTF-8, `\n`; a
@@ -10,7 +10,7 @@ compile-time evaluation, so diagnostics that come from running compile-time code
 reported. It ends at the end of stdin, or after `exit`.
 
 The code is `src/serve` (`bobServe`, no LLVM): `serve::Workspace` holds the documents and answers in plain structs
-(so Python can bind it later), `serve::Server` is the JSON loop around it.
+(so Python can bind it later; `classes` is in `classes.cpp`), `serve::Server` is the JSON loop around it.
 
 ## Messages
 - Request: `{"id": 7, "method": "definition", "params": {...}}`. `id` is any number or string, echoed back.
@@ -36,6 +36,7 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 | `close` | `path` | none |
 | `diagnostics` | `path` | the same object the notification carries |
 | `outline` | `path` | `{"version", "items": [item...]}` |
+| `classes` | `path` | `{"version", "types": [type...]}` |
 | `definition` | `path`, `line`, `column` | `{"locations": [{"path", "range", "interface"?}...]}`, empty when nothing is there |
 | `hover` | `path`, `line`, `column` | `{"range", "text"}` or `null` |
 | `complete` | `path`, `line`, `column` | `{"version", "range", "receiver", "items": [{"name", "kind", "detail"}...]}` |
@@ -55,6 +56,39 @@ and for each open document that imports one being opened, changed or closed (bel
 `namespace`, `class`, `protocol`, `record`, `enum`, `member` (an enum member), `type` (an alias or handle),
 `extends`, `field`, `message`, `section` (`public { }` / `private { }` field groups and unit sections). `detail` is a
 field's type or a message's result, as written. `version` is the document version the outline describes.
+
+**Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
+a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` mean the same as in the outline.
+- A type: `{"kind", "name", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
+  "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `module` is the unit's name (a program's too);
+  `namespace` is the path inside it, or empty. `base` is what it `inherits` (a type use, below) or `null`; a protocol's
+  is the protocol it refines. `protocols` are type uses. An enum's members are in the outline.
+- A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public` or `private` (a record's are
+  public). Inherited fields are listed only on the class that declares them.
+- A message: `{"selector", "access", "side", "abstract", "overrides", "implements", "extension", "range", "nameRange",
+  "parameters": [{"keyword", "name", "range", "nameRange", "type"}...], "returnType"}`.
+  - `side` is `class` (`@[static]`, `@[extern]`) or `instance`. `returnType` is `null` when there is no result.
+    `keyword` is `at:`, or empty for a binary message or a setter.
+  - `abstract`: a protocol message without a default. `overrides`: it replaces a superclass's message or a protocol's
+    default. `implements`: a protocol the type conforms to declares it. All three can only be true on the instance side.
+  - `extension`: written in an `extends T { }` of a `T` declared in the same document, so its `range` is outside the
+    type's. Protocols such an `extends` adds are in `protocols`.
+- A type use: `{"text", "range", "resolved", "optional"}` and either a container or a name. A field's or parameter's
+  also has `attributes`, the declaration's own as text without the `@[ ]`: `["weak"]`, `["unowned"]`, `["align: 16"]`.
+  - `text` is the source. `optional` is true for `T?`, and the rest describes `T`.
+  - A container: `container` is `array`, `fixedArray` (`array of: T by: I`), `dictionary`, `hashtable`, `set`,
+    `pointer`, `slice`, `port` or `task`. `value` is the type use of its elements or values. `key` is a hashtable's key
+    or a fixed array's index.
+  - A name: `name`, `kind`, `module` and `namespace` (empty when built in). `kind` is `class` or `protocol` (a
+    reference, which ARC owns), `record` or `enum` (a value), `type` (a distinct type, named subrange or handle),
+    `tuple`, `block` (or a `cFunction`), `range` (a subrange written in place) or `builtin`.
+  - An alias (`@[alias] type Shapes := array of: Shape;`) gives what it stands for: `text` is `Shapes`, `container` is
+    `array`. The parts have no `range`, since they aren't written there.
+  - `resolved` is false when the compiler couldn't resolve it; that is never an error of the request. What is written
+    keeps its shape: `array of: Missing` is an `array` whose `value` is `Missing`, both unresolved. An unresolved name
+    has an empty `kind`.
+- While the document has a syntax error it isn't analyzed: types are listed from the syntax with nothing resolved, no
+  `overrides` / `implements`, and without extensions. A client can keep its last answer until the next clean one.
 
 **Definition** finds what the name under the position declares or refers to: a local or parameter, a field, the
 message a send reaches (its `selectorRange`), a class, record, enum or alias named in a type, an enum member, a
@@ -102,8 +136,6 @@ is the old format. The driver's own errors (`bobc: error: input file ... not fou
 
 ## Not yet
 - `references`, `rename` (B-4), dispatch and effects views (B-5).
-- A `classes` request for a class view (superclass, protocols, fields with types and access, messages with parameters,
-  access and side). `query::Session::classes()` has it all.
 - Built-in types' selectors in `complete`.
 - Incremental analysis: each change parses and analyzes the whole unit again. Each analysis also writes the interface
   of every other open module it might import (cached per text).

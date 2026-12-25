@@ -2,6 +2,7 @@
 add_library(bobServe STATIC
     json.cpp
     workspace.cpp
+    classes.cpp
     server.cpp
 )
 

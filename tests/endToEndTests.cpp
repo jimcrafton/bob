@@ -619,13 +619,13 @@ TEST_F(Modules, MakeBuildsImportedModulesInOrder)
 TEST_F(Modules, MakeCompilesModulesInParallel)
 {
     // A diamond: left and right both import base, and can compile at the same time.
-    write("base.bob", "module base, 1.0.0\n{\n    interface {\n        extends base { @[static] msg one -> int32 { return 1; } }\n    }\n}\n");
+    write("base.bob", "module base, 1.0.0\n{\n    interface {\n        msg one -> int32 { return 1; }\n    }\n}\n");
     for (const char* side : {"left", "right"}) {
-        write(std::string(side) + ".bob", "module " + std::string(side) + ", 1.0.0\nimport base;\n{\n    interface {\n        extends " + side +
-                                              " { @[static] msg two -> int32 { return base one + base one; } }\n    }\n}\n");
+        write(std::string(side) + ".bob", "module " + std::string(side) + ", 1.0.0\nimport base;\n{\n    interface {\n"
+                                              "        msg two -> int32 { return base one + base one; }\n    }\n}\n");
     }
-    write("top.bob", "program top, 1.0.0\nimport left;\nimport right;\n{\n    extends top {\n"
-                     "        @[static] msg main: args:array -> int32 { return left two + right two - 4; }\n    }\n}\n");
+    write("top.bob", "program top, 1.0.0\nimport left;\nimport right;\n{\n"
+                     "    msg main: (args: array) -> int32 { return left two + right two - 4; }\n}\n");
     std::string output;
     auto parallel = [&](bob::driver::DriverOptions& options) {
         options.jobs = 4;
@@ -656,7 +656,7 @@ TEST_F(Modules, MakeCompilesModulesInParallel)
     EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
 
     // A module that doesn't compile stops the build, and its errors are shown.
-    write("right.bob", "module right, 1.0.0\nimport base;\n{\n    interface {\n        extends right { @[static] msg two -> int32 { return nope; } }\n    }\n}\n");
+    write("right.bob", "module right, 1.0.0\nimport base;\n{\n    interface {\n        msg two -> int32 { return nope; }\n    }\n}\n");
     EXPECT_NE(make("top.bob", output, parallel), 0);
     EXPECT_NE(output.find("right.bob"), std::string::npos) << output;
     EXPECT_NE(output.find("nope"), std::string::npos) << output;

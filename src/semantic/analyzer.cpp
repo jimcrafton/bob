@@ -1759,6 +1759,15 @@ const Type* Analyzer::resolveType(const Node* node)
     if (node == nullptr) {
         return types_.voidType();
     }
+    const Type* type = resolveTypeNode(node);
+    if (node->id != 0) {
+        model_.typeNodes[node->id] = type;
+    }
+    return type;
+}
+
+const Type* Analyzer::resolveTypeNode(const Node* node)
+{
     if (auto name = nodeCast<TypeName>(node)) {
         Declaration declared = lookupName(name->name, name->range);
         if (const Type* builtin = declared ? nullptr : types_.builtin(name->name)) {

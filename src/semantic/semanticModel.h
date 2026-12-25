@@ -830,6 +830,8 @@ public:
     std::vector<std::unique_ptr<ExtensionInfo>> extensions;
 
     std::unordered_map<ast::NodeId, const Type*> expressionTypes;
+    // What each written type (and each part of one) stands for; the error type when it didn't resolve.
+    std::unordered_map<ast::NodeId, const Type*> typeNodes;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
     std::unordered_map<ast::NodeId, const LocalInfo*> localRefs;
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md
