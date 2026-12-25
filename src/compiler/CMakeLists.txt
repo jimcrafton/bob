@@ -34,6 +34,8 @@ target_include_directories(bobCompiler PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/src/shared"
 )
+# problems.h, for --diagnostics=json.
+target_include_directories(bobCompiler PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
 target_include_directories(bobCompiler SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
 
 separate_arguments(bobLlvmDefinitions NATIVE_COMMAND "${LLVM_DEFINITIONS}")

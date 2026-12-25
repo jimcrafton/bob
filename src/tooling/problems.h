@@ -1,6 +1,7 @@
 #pragma once
 
-#include "workspace.h"
+#include "bob/tooling/types.h"
+#include "diagnostics/diagnostics.h"
 
 #include <vector>
 

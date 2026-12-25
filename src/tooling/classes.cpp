@@ -1,5 +1,5 @@
 #include "sourceText.h"
-#include "workspace.h"
+#include "workspaceImpl.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -385,7 +385,7 @@ private:
 
 std::vector<TypeItem> Workspace::classes(const std::string& path)
 {
-    return ClassLister(analyzed(document(path))).list();
+    return ClassLister(impl_->analyzed(impl_->document(path))).list();
 }
 
 }

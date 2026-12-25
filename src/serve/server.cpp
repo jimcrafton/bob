@@ -76,6 +76,18 @@ json::Value toJson(const Range& range)
     return result;
 }
 
+const char* severityName(Severity severity)
+{
+    switch (severity) {
+    case Severity::warning:
+        return "warning";
+    case Severity::note:
+        return "note";
+    default:
+        return "error";
+    }
+}
+
 json::Value toJson(const Problem& problem)
 {
     json::Value result = json::Value::object();

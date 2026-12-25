@@ -5,4 +5,5 @@ add_library(bobServe STATIC
 )
 
 target_include_directories(bobServe PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(bobServe PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
 target_link_libraries(bobServe PUBLIC bobTooling)

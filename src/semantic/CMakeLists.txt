@@ -36,3 +36,4 @@ target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # abi.h: the IoError/FileMode member lists shared with the runtime (header only).
 target_include_directories(bobSemantic PRIVATE "${PROJECT_SOURCE_DIR}/src/shared")
 target_link_libraries(bobSemantic PUBLIC bobSyntax)
+add_library(bob::semantic ALIAS bobSemantic)

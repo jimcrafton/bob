@@ -1,4 +1,4 @@
-#include "workspace.h"
+#include "workspaceImpl.h"
 
 #include "ast/ast.h"
 #include "problems.h"
@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <new>
 #include <sstream>
 #include <cctype>
 #include <stdexcept>
@@ -611,6 +612,21 @@ void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFi
 
 }
 
+Workspace::Workspace() : impl_(std::make_unique<Impl>()) {}
+Workspace::~Workspace() = default;
+Workspace::Workspace(Workspace&& other) noexcept = default;
+Workspace& Workspace::operator=(Workspace&& other) noexcept = default;
+
+void Workspace::setDefaults(Options options)
+{
+    impl_->defaults_ = std::move(options);
+}
+
+const Options& Workspace::defaults() const
+{
+    return impl_->defaults_;
+}
+
 std::string Workspace::keyOf(const std::string& path)
 {
     std::string key = path;
@@ -627,18 +643,18 @@ std::string Workspace::keyOf(const std::string& path)
 
 void Workspace::open(const std::string& path, std::string text, int64_t version, std::optional<Options> options)
 {
-    Document& document = documents_[keyOf(path)];
-    document = Document{};
+    Impl::Document& document = impl_->documents_[keyOf(path)];
+    document = Impl::Document{};
     document.path = path;
     document.text = std::move(text);
     document.version = version;
-    document.options = options ? std::move(*options) : defaults_;
+    document.options = options ? std::move(*options) : impl_->defaults_;
 }
 
 bool Workspace::change(const std::string& path, std::string text, int64_t version)
 {
-    auto found = documents_.find(keyOf(path));
-    if (found == documents_.end()) {
+    auto found = impl_->documents_.find(keyOf(path));
+    if (found == impl_->documents_.end()) {
         return false;
     }
     found->second.text = std::move(text);
@@ -650,24 +666,24 @@ bool Workspace::change(const std::string& path, std::string text, int64_t versio
 
 bool Workspace::close(const std::string& path)
 {
-    return documents_.erase(keyOf(path)) > 0;
+    return impl_->documents_.erase(keyOf(path)) > 0;
 }
 
 bool Workspace::isOpen(const std::string& path) const
 {
-    return documents_.count(keyOf(path)) > 0;
+    return impl_->documents_.count(keyOf(path)) > 0;
 }
 
-Workspace::Document& Workspace::document(const std::string& path)
+std::vector<std::string> Workspace::openPaths() const
 {
-    auto found = documents_.find(keyOf(path));
-    if (found == documents_.end()) {
-        throw std::out_of_range("Workspace: '" + path + "' isn't open");
+    std::vector<std::string> result;
+    for (const auto& [key, document] : impl_->documents_) {
+        result.push_back(document.path);
     }
-    return found->second;
+    return result;
 }
 
-const Workspace::Document& Workspace::document(const std::string& path) const
+Workspace::Impl::Document& Workspace::Impl::document(const std::string& path)
 {
     auto found = documents_.find(keyOf(path));
     if (found == documents_.end()) {
@@ -678,10 +694,29 @@ const Workspace::Document& Workspace::document(const std::string& path) const
 
 int64_t Workspace::version(const std::string& path) const
 {
-    return document(path).version;
+    return impl_->document(path).version;
 }
 
-query::Session& Workspace::analyzed(Document& document)
+namespace {
+
+// Takes the document out of the set again when its analysis throws.
+class AnalyzingGuard {
+public:
+    AnalyzingGuard(std::set<std::string>& keys, std::string key) : keys_(keys), key_(std::move(key)) { keys_.insert(key_); }
+    ~AnalyzingGuard() { finish(); }
+    AnalyzingGuard(const AnalyzingGuard&) = delete;
+    AnalyzingGuard& operator=(const AnalyzingGuard&) = delete;
+
+    void finish() { keys_.erase(key_); }
+
+private:
+    std::set<std::string>& keys_;
+    std::string key_;
+};
+
+}
+
+query::Session& Workspace::Impl::analyzed(Document& document)
 {
     if (document.session == nullptr) {
         sema::AnalyzeOptions options;
@@ -696,11 +731,13 @@ query::Session& Workspace::analyzed(Document& document)
         }
         options.contractsOff = document.options.contractsOff;
         options.errorTraces = true;
-        const std::string key = keyOf(document.path);
-        analyzing_.insert(key);
+        AnalyzingGuard analyzing(analyzing_, keyOf(document.path));
+        if (onAnalyze_) {
+            onAnalyze_(document.path);
+        }
         options.interfaces = openInterfaces(document);
         document.session = query::Session::analyzeSource(document.text, document.path, std::move(options));
-        analyzing_.erase(key);
+        analyzing.finish();
         document.interfaces.clear();
         document.interfaceText.reset();
         const Unit* unit = document.session->unit();
@@ -718,14 +755,23 @@ query::Session& Workspace::analyzed(Document& document)
     return *document.session;
 }
 
-std::map<std::string, sema::InterfaceText> Workspace::openInterfaces(const Document& document)
+std::map<std::string, sema::InterfaceText> Workspace::Impl::openInterfaces(const Document& document)
 {
     std::map<std::string, sema::InterfaceText> result;
     for (auto& [key, other] : documents_) {
         if (&other == &document || analyzing_.count(key) > 0) {
             continue;
         }
-        query::Session& session = analyzed(other);
+        try {
+            analyzed(other);
+        }
+        catch (const std::bad_alloc&) {
+            throw;
+        }
+        catch (const std::exception&) {
+            continue;   // that document's own requests report it
+        }
+        const query::Session& session = *other.session;
         if (other.moduleName.empty() || session.unit() == nullptr) {
             continue;
         }
@@ -733,6 +779,9 @@ std::map<std::string, sema::InterfaceText> Workspace::openInterfaces(const Docum
             try {
                 std::string fingerprint;
                 other.interfaceText = sema::writeInterface(session.unit(), session.model(), fingerprint, other.path);
+            }
+            catch (const std::bad_alloc&) {
+                throw;
             }
             catch (const std::exception&) {
                 other.interfaceText = std::string();   // a unit the writer can't take yet: importers use the .bobi
@@ -753,12 +802,12 @@ std::map<std::string, sema::InterfaceText> Workspace::openInterfaces(const Docum
 std::vector<std::string> Workspace::importersOf(const std::string& path)
 {
     std::set<std::string> names;
-    auto found = documents_.find(keyOf(path));
-    if (found != documents_.end()) {
+    auto found = impl_->documents_.find(keyOf(path));
+    if (found != impl_->documents_.end()) {
         if (!found->second.moduleName.empty()) {
             names.insert(found->second.moduleName);   // what it was, in case an edit renamed it
         }
-        analyzed(found->second);
+        impl_->analyzed(found->second);
         if (!found->second.moduleName.empty()) {
             names.insert(found->second.moduleName);
         }
@@ -768,7 +817,7 @@ std::vector<std::string> Workspace::importersOf(const std::string& path)
     bool more = !names.empty();
     while (more) {
         more = false;
-        for (auto& [key, other] : documents_) {
+        for (auto& [key, other] : impl_->documents_) {
             if (done.count(key) > 0) {
                 continue;
             }
@@ -789,7 +838,7 @@ std::vector<std::string> Workspace::importersOf(const std::string& path)
     return result;
 }
 
-std::optional<Location> Workspace::inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl)
+std::optional<Location> Workspace::Impl::inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl)
 {
     // The declaration's path of names in the interface (sections aside), then the same path in the source.
     struct Step {
@@ -895,20 +944,25 @@ std::optional<Location> Workspace::inSource(const Document& document, const sema
 
 std::shared_ptr<const query::Session> Workspace::session(const std::string& path)
 {
-    Document& doc = document(path);
-    analyzed(doc);
+    Impl::Document& doc = impl_->document(path);
+    impl_->analyzed(doc);
     return doc.session;
 }
 
 std::vector<Problem> Workspace::diagnostics(const std::string& path)
 {
-    query::Session& session = analyzed(document(path));
+    query::Session& session = impl_->analyzed(impl_->document(path));
     return problemsOf(session.file(), session.diagnostics());
+}
+
+bool Workspace::hasSyntaxError(const std::string& path)
+{
+    return impl_->analyzed(impl_->document(path)).hasSyntaxError();
 }
 
 std::vector<OutlineItem> Workspace::outline(const std::string& path)
 {
-    query::Session& session = analyzed(document(path));
+    query::Session& session = impl_->analyzed(impl_->document(path));
     std::vector<OutlineItem> result;
     const Unit* unit = session.unit();
     if (unit == nullptr) {
@@ -931,8 +985,8 @@ std::vector<OutlineItem> Workspace::outline(const std::string& path)
 
 std::vector<Location> Workspace::definition(const std::string& path, Position position)
 {
-    Document& doc = document(path);
-    query::Session& session = analyzed(doc);
+    Impl::Document& doc = impl_->document(path);
+    query::Session& session = impl_->analyzed(doc);
     std::vector<Location> result;
     std::optional<uint32_t> offset = offsetOf(session.file(), position);
     if (!offset) {
@@ -966,7 +1020,7 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
                 file = std::make_unique<SourceFile>(module->interfacePath, module->text);
             }
             Location inInterface{module->interfacePath, rangeIn(*file, nameRangeOf(target->decl))};
-            std::optional<Location> mapped = inSource(doc, *module, *file, target->decl);
+            std::optional<Location> mapped = impl_->inSource(doc, *module, *file, target->decl);
             if (mapped) {
                 mapped->interfacePath = inInterface.path;
                 mapped->interfaceRange = inInterface.range;
@@ -1043,7 +1097,7 @@ std::string messageDetail(const std::string& owner, const sema::MessageInfo* mes
 
 Completions Workspace::complete(const std::string& path, Position position)
 {
-    query::Session& session = analyzed(document(path));
+    query::Session& session = impl_->analyzed(impl_->document(path));
     const sema::SemanticModel& model = session.model();
     Completions result;
     std::optional<uint32_t> offset = offsetOf(session.file(), position);
@@ -1191,7 +1245,7 @@ Completions Workspace::complete(const std::string& path, Position position)
 
 std::optional<Hover> Workspace::hover(const std::string& path, Position position)
 {
-    query::Session& session = analyzed(document(path));
+    query::Session& session = impl_->analyzed(impl_->document(path));
     std::optional<uint32_t> offset = offsetOf(session.file(), position);
     if (!offset) {
         return std::nullopt;

@@ -1,5 +1,7 @@
 #include "server.h"
-#include "workspace.h"
+
+#include "bob/tooling/workspace.h"
+#include "query.h"
 
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
@@ -137,7 +139,7 @@ TEST(ServeWorkspace, DiagnosticsCarryCodesRangesAndFixes)
     std::vector<bob::tooling::Problem> problems = workspace.diagnostics("c:\\work\\P.bob");
     ASSERT_EQ(problems.size(), 1u);
     EXPECT_EQ(problems[0].code, "sema.setterSyntax");
-    EXPECT_EQ(problems[0].severity, bob::Severity::error);
+    EXPECT_EQ(problems[0].severity, bob::tooling::Severity::error);
     Position level = positionOf(text, "level:");
     EXPECT_EQ(problems[0].range.start.line, level.line);
     EXPECT_EQ(problems[0].range.start.column, level.column);
@@ -1101,7 +1103,7 @@ TEST(ServeWorkspace, ClassesResolveEveryTypeOfTheRunPrograms)
         const std::string path = entry.path().string();
         workspace.open(path, text, 1);
         const std::vector<bob::tooling::Problem> problems = workspace.diagnostics(path);
-        const bool failed = std::any_of(problems.begin(), problems.end(), [](const bob::tooling::Problem& p) { return p.severity == bob::Severity::error; });
+        const bool failed = std::any_of(problems.begin(), problems.end(), [](const bob::tooling::Problem& p) { return p.severity == bob::tooling::Severity::error; });
         const std::vector<bob::tooling::TypeItem> types = workspace.classes(path);
         if (failed) {
             continue;

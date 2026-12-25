@@ -70,7 +70,8 @@ std::shared_ptr<Session> Session::analyzeSource(std::string text, std::string pa
 void Session::analyze(sema::AnalyzeOptions options)
 {
     parsed_ = parser::parseSource(file_->text(), diagnostics_);
-    if (diagnostics_.errorCount() == 0) {
+    syntaxError_ = diagnostics_.errorCount() > 0;
+    if (!syntaxError_) {
         options.source = file_.get();
         sema::analyze(parsed_.unit, model_, diagnostics_, options);
     }

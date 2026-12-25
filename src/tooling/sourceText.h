@@ -1,7 +1,8 @@
 #pragma once
 
 #include "ast/ast.h"
-#include "workspace.h"
+#include "bob/tooling/types.h"
+#include "source/sourceFile.h"
 
 #include <string>
 #include <string_view>

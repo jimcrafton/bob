@@ -5,5 +5,7 @@ add_library(bobTooling STATIC
     problems.cpp
 )
 
-target_include_directories(bobTooling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(bobTooling PUBLIC bobSemantic)
+# A tool sees only include/bob/tooling (C++17): the front end's own folders hold names like types.h and query.h.
+target_include_directories(bobTooling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(bobTooling PRIVATE bobSemantic)
+add_library(bob::tooling ALIAS bobTooling)

@@ -1,7 +1,7 @@
 #pragma once
 
+#include "bob/tooling/workspace.h"
 #include "json.h"
-#include "workspace.h"
 
 #include <iosfwd>
 #include <optional>

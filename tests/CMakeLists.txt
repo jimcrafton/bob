@@ -27,11 +27,20 @@ add_executable(bobTests
     semanticTests.cpp
     serveTests.cpp
     syntaxCorpusTests.cpp
+    toolingTests.cpp
     unicodeTests.cpp
     "${PROJECT_SOURCE_DIR}/src/runtime/core/unicode.cpp"
 )
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
-target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe GTest::gtest_main)
+# A tool as codetools is one: C++17, and bob::tooling's public headers only.
+add_library(bobToolingClient17 STATIC toolingClient17.cpp)
+target_compile_features(bobToolingClient17 PRIVATE cxx_std_17)
+set_target_properties(bobToolingClient17 PROPERTIES CXX_STANDARD 17)
+target_compile_options(bobToolingClient17 PRIVATE /W4 /permissive-)
+target_link_libraries(bobToolingClient17 PRIVATE bob::tooling)
+# workspaceImpl.h, for the hook that sees each analysis start.
+target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
+target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main)
 # As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
 target_compile_options(bobTests PRIVATE /wd4702)
 # An assembled object for bobc to link (design §6.7: code that needs real assembly).
