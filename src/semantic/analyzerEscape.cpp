@@ -804,6 +804,11 @@ private:
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());
             return;
+        case SendKind::ioOperation:
+            // Bytes are read or written during the send; nothing keeps the buffer.
+            walkExpression(receiver, escapeEffect("used here"));
+            walkArguments(noEffect());
+            return;
         case SendKind::lockOperation:
             walkExpression(receiver, noEffect());
             if (send->op == "mutex use:" || send->op == "mutex waitUntil:then:" || send->op == "semaphore use:") {

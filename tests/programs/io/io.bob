@@ -103,6 +103,13 @@ program io, 0.1.0
         failures := failures + (self check: n = 2 and (buffer at: 0) = 104 id: 12);
         n := inp readInto: buffer ifFailed { [e] -1 };
         failures := failures + (self check: n = 0 id: 13);
+        # Into part of a buffer: a slice of it isn't kept by the File.
+        inp seek: 0 ifFailed { failures := failures + 100; };
+        unsafe {
+            start: pointer to: uint8 := (buffer address) asPointer;
+            n := inp readInto: ((start advancedBy: 1) slice: 2) ifFailed { -1 };
+        }
+        failures := failures + (self check: n = 2 and (buffer at: 0) = 104 and (buffer at: 1) = 97 and (buffer at: 2) = 98 id: 21);
 
         # A dropped File closes; one still held keeps its exclusive write open.
         locked := dir + "\\locked.txt";
