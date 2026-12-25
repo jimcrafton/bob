@@ -73,6 +73,8 @@ const char* reasonText(int32_t reason)
         return "copied an object whose class has a 'destroy'";
     case bob::abi::TrapReason::loopBodyAfterStop:
         return "a 'do:' ran a for loop's body after the loop stopped";
+    case bob::abi::TrapReason::bufferTooSmall:
+        return "a string doesn't fit the buffer it's written into";
     }
     return "unknown trap";
 }

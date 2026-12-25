@@ -534,6 +534,7 @@ enum class SendKind : uint8_t {
     stringFromUtf8Lossy,
     stringToUtf8,      // s toUtf8 -> array of: uint8
     stringUtf16Count,  // s utf16Count -> int64: its length in UTF-16 units
+    stringUtf16Into,   // s utf16Into: buffer -> int64: writes it and a NUL into a fixed array of uint16 or a slice
     stringFromC,       // string fromCString: p / fromUtf16: p [count: n]; operandType: the unit (uint8 or uint16)
     printString,       // operandType: the receiver's type
     charValue,         // c value -> uint32

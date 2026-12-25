@@ -10,35 +10,21 @@
 program hello, 1.0.0
 import win32;
 {
-    # ASCII text into a NUL-terminated UTF-16 buffer, for the one string a record holds
-    # (WNDCLASSEXW's class name must outlive the call). Arguments are plain strings.
-    msg wide: (text: string) into: (target: slice of: uint16) {
-        i := 0;
-        for b in text bytes {
-            check that: b < 128 because: "the class name is ASCII";
-            target at: i put: b asUInt16;
-            i := i + 1;
-        }
-        target at: i put: 0u16;
-    }
-
-    unsafe msg paint: (window: HWND?) -> int64 {
+    unsafe msg paint: (window: HWND?) {
         paint: PAINTSTRUCT;
         text := "Hello, Win32, from bob! \u{1F642}";
         dc := User32 beginPaint: window paint: paint address;
+        defer { User32 endPaint: window paint: paint address; }
         Gdi32 setBkMode: dc mode: TRANSPARENT;
         Gdi32 textOutW: dc x: 20 y: 20 string: text c: text utf16Count asInt32;
-        User32 endPaint: window paint: paint address;
-        User32 destroyWindow: window;
-        return 0;
     }
 
     msg main: (args: array) -> int32 {
+        # A record can't own a string: the class name's UTF-16 has to outlive the call.
         nameBuffer: array of: uint16 by: [0 to: 63];
         painted := false;
+        "BobHello" utf16Into: nameBuffer;
         unsafe {
-            className: pointer to: uint16 := (nameBuffer address) asPointer;
-            hello wide: "BobHello" into: (className slice: nameBuffer count);
             instance := Kernel32 getModuleHandleW: nil;
             windowClass: WNDCLASSEXW;
             windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
@@ -46,7 +32,9 @@ import win32;
             # The window procedure is a bob block that captures nothing (a C function pointer).
             windowClass.lpfnWndProc := { [window, message, wParam, lParam]
                 if message = WM_PAINT {
-                    return hello paint: window;
+                    hello paint: window;
+                    User32 destroyWindow: window;
+                    return 0i64;
                 }
                 if message = WM_DESTROY {
                     User32 postQuitMessage: 0;
@@ -55,7 +43,7 @@ import win32;
                 return User32 defWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
-            windowClass.lpszClassName := className;
+            windowClass.lpszClassName := (nameBuffer address) asPointer;
             # With no window there's no WM_DESTROY, so nothing would end the message loop.
             if (User32 registerClassExW: windowClass address) = 0 {
                 return 2;

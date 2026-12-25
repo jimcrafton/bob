@@ -946,6 +946,10 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - `string fromUtf16: p` (`p: pointer to: uint16`) and `string fromUtf16: p count: n`.
   - The pointer isn't kept, so a pointer to a local buffer may be passed.
 - `s utf16Count` is the string's length in UTF-16 units (`int64`), as C APIs that take a count want (`TextOutW`).
+- `s utf16Into: buffer` (P21-05) writes the string's UTF-16 and a NUL into memory you own, for text that C reads after the call: a record's `[pointer to: uint16]?` field, which can't own a string.
+  - `buffer` is a fixed array of `uint16` (a variable, written in place) or a `slice of: uint16`; anything else is `sema.typeMismatch`. It answers the units written, less the NUL (`int64`, the same as `utf16Count`). What's after the NUL is left as it was.
+  - It traps before writing anything when the text and its NUL don't fit (`a string doesn't fit the buffer it's written into`), and on a NUL in the string, as imports do.
+  - It needs no unsafe region and doesn't allocate. Taking the buffer's address for C does need one: `windowClass.lpszClassName := (buffer address) asPointer;`.
 
 **Calling**
 - A call to an import needs an unsafe region (`sema.unsafeRequired`). Compile-time code can't call one (`sema.invalidExtern`). Exports are called like any message.
@@ -1643,7 +1647,7 @@ class Gauge implements Meter {
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
-- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), and `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements).
+- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements), and `a string doesn't fit the buffer it's written into` (`utf16Into:`).
 
 ### Proven ranges (P12-24)
 A check that can't fail is left out. `sema::integerRange(node, model)` (`src/semantic/ranges.h`, no LLVM) gives the values an integer expression can have, and code generation consults it. What it knows:
@@ -1685,7 +1689,7 @@ class Ring {
 
 **What allocates or touches a reference count.** The codes are `sema.noalloc.allocates`, `sema.noalloc.heapObject` and `sema.noalloc.unknownTarget`.
 - **Objects:** creating one on the heap (`heapObject`; the escape analysis decides, see § Classes, and `--explain-dispatch` says why), `copy`, `new` through reflection. A stack object is fine unless its class (or a superclass) has a reference field, which is released when the object is destroyed. Its field initializers and `init` are checked as calls.
-- **Strings and containers:** concatenation, `printString`, `split:`/`join:`, the UTF-8/UTF-16/C conversions, string interpolation, array and set literals, `keys`/`values`, `toUtf8`; `add:`, `remove`, `removeLast`; `at:put:` on a dynamic container (it may copy or grow); walking a dictionary, hashtable or set. Any other built-in send whose result is a new reference (`makes a new '…'`). Fixed arrays, `at:`, `first`/`last`, `count` and the string views are fine.
+- **Strings and containers:** concatenation, `printString`, `split:`/`join:`, the UTF-8/UTF-16/C conversions that make a string, string interpolation, array and set literals, `keys`/`values`, `toUtf8`; `add:`, `remove`, `removeLast`; `at:put:` on a dynamic container (it may copy or grow); walking a dictionary, hashtable or set. Any other built-in send whose result is a new reference (`makes a new '…'`). Fixed arrays, `at:`, `first`/`last`, `count` and the string views are fine.
 - **Stores of references:** assigning a reference field (directly, or through a generated setter) or a fixed-array or slice element of reference type, and assigning a reference-holding local again after its declaration. Releasing the old value may free it.
 - **Owned results:** a message send whose result is a reference (`sends 'x', which answers a reference that this code then owns`), or that can fail with one; returning or failing with a reference (a string literal or constant is fine); a non-inlined block that answers one.
 - **Weak and atomic reads:** reading a `@[weak]` or `@[unowned]` variable or field, or an `@[atomic]` reference field, retains what it finds.

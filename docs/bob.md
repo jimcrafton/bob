@@ -1814,6 +1814,7 @@ Declare the C function as a message without a body:
 - The first keyword is the C name; `@[symbol: "X"]` gives another.
 - Calls need an unsafe region: bob can't check what C does.
 - Parameters must be C types: numbers, `bool`, enums, records, pointers, C function pointers and opaque handles. A `string` argument is converted to a NUL-terminated copy for the call (UTF-16 with `@[extern: "C", strings: utf16]`).
+- That copy is gone after the call. When C keeps the text, as a record's field does, write it into a buffer of your own: `"BobHello" utf16Into: nameBuffer;`, with `nameBuffer: array of: uint16 by: [0 to: 63];`. It adds the NUL, and traps if the text doesn't fit.
 - `@[links: "user32"]` names the import libraries to link. `bobc app.bob user32.def` makes one from a `.def` file.
 - With a body, the same declaration exports a bob message to C under that name.
 - **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.

@@ -253,6 +253,11 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
         return builder_.CreateCall(runtimeFunction("bobStringToUtf8", ptr, {ptr}), {stringRef(emitAs(receiver, string))});
     case SendKind::stringUtf16Count:
         return builder_.CreateCall(runtimeFunction("bobStringUtf16Count", i64, {ptr}), {stringRef(emitAs(receiver, string))});
+    case SendKind::stringUtf16Into: {
+        llvm::Value* text = stringRef(emitAs(receiver, string));
+        auto [units, capacity] = ioBytes(keyword->arguments[0], true);
+        return builder_.CreateCall(runtimeFunction("bobStringUtf16Into", i64, {ptr, ptr, i64}), {text, units, capacity});
+    }
     case SendKind::stringFromC: {
         // A count of -1 reads up to the NUL.
         const Type* pointer = model_.typeOf(keyword->arguments[0]);

@@ -105,6 +105,8 @@ enum class TrapReason : int32_t {
     destroyCopy = 27,      // `copy` of a class with a `destroy`, reached through a base class without one
     // phase 19 (D19)
     loopBodyAfterStop = 28, // a `do:` behind `for x in obj` ran the body after it answered false, or after the loop ended
+    // phase 21
+    bufferTooSmall = 29,   // `utf16Into:` a buffer without room for the text and its NUL
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

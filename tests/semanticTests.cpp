@@ -282,6 +282,21 @@ TEST(Semantic, StringsCrossToCOnlyIntoImports)
     EXPECT_EQ(a->diagnostics.errorCount(), 5u) << text;
 }
 
+TEST(Semantic, Utf16IntoTakesABufferOfUnits)
+{
+    auto a = analyzeMain("bytes: array of: uint8 by: [0 to: 7];\n"
+                         "\"a\" utf16Into: bytes;\n"
+                         "grows: array of: uint16;\n"
+                         "\"a\" utf16Into: grows;\n"
+                         "units: array of: uint16 by: [0 to: 7];\n"
+                         "n: int64 := \"a\" utf16Into: units;\n"
+                         "return 0;");
+    std::string text = a->text();
+    EXPECT_NE(text.find("'utf16Into:' writes into a fixed array of uint16"), std::string::npos) << text;
+    EXPECT_NE(text.find("not a 'array of: uint16'"), std::string::npos) << text;
+    EXPECT_EQ(a->diagnostics.errorCount(), 2u) << text;
+}
+
 TEST(Semantic, MismatchedSignedness)
 {
     auto a = analyzeMain("a: int64 := 1;\nb: uint64 := 2;\nc := a + b;\nreturn 0;");

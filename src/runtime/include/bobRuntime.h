@@ -201,6 +201,9 @@ uint8_t* bobStringToCUtf8(const BobStr* s, uint8_t* buffer, uint64_t capacity);
 uint16_t* bobStringToCUtf16(const BobStr* s, uint16_t* buffer, uint64_t capacity);
 void bobCStringFree(void* converted, void* buffer);
 int64_t bobStringUtf16Count(const BobStr* s);
+// `s` and a NUL in the caller's `capacity` units, or a trap (bufferTooSmall, nulInCString);
+// answers the units written, less the NUL.
+int64_t bobStringUtf16Into(const BobStr* s, uint16_t* buffer, int64_t capacity);
 // From C: `count` units, or up to the NUL when negative; ill-formed input becomes U+FFFD.
 void bobStringFromCString(const uint8_t* bytes, int64_t count, BobStr* out);
 void bobStringFromUtf16(const uint16_t* units, int64_t count, BobStr* out);

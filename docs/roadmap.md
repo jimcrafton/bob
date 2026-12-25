@@ -20,7 +20,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 18 ✅ | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
 | 19 ✅ | Syntax revisions (complete 2026-12-21) | SR §1, §2, §3 | D4–D8, D16–D19 | — |
 | 20 ✅ | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
-| 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
+| 21 ✅ | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
 | 23 | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
 | 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
@@ -112,7 +112,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P20-03 ✅ | **Done 2026-12-21.** Pass-through sugar for `error { [e] fail e; }` (D10): a bare `fail;` |
 | P20-04 ✅ | **Done 2026-12-21.** The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |
 
-### Phase 21 — bobimport ownership
+### Phase 21 — bobimport ownership (done 2026-12-24)
 | ID | Task |
 |---|---|
 | P21-01 ✅ | **Done 2026-12-24.** `function X makes IY` in the manifest, and `CLSID_` constants (bobimport.md, "Factory functions"). Failing wrappers for COM factory functions (`riid` + `[ComOutPtr] void**`): `D2D1CreateFactory`, `DWriteCreateFactory`, `CoCreateInstance` |
@@ -120,7 +120,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P21-06 ✅ | **Done 2026-12-24** (user's request). Agile references: hand a COM object to another thread, as C++'s `winrt::agile_ref` does, over `RoGetAgileReference` (bobimport.md, "Agile references") |
 | P21-03 ✅ | **Done 2026-12-24.** `function X owned` in the manifest (bobimport.md, "Owned handles"). Owned Win32 handles from `RAIIFreeAttribute` (the free function is already read at `metadataImporter.cpp`) |
 | P21-04 ✅ | **Done 2026-12-24** (bobimport.md, "What it writes"). Naming: lower-camel first keyword, Hungarian parameter names renamed (D11) |
-| P21-05 | Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
+| P21-05 ✅ | **Done 2026-12-24.** `text utf16Into: buffer` (semantics.md, "Strings into C"). Core library: a bounds-checked UTF-16 buffer from a `string`; both examples rewritten with owned references and `defer` |
 
 ### Phase 22 — freestanding showcase
 | ID | Task |

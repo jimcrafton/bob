@@ -550,7 +550,7 @@ private:
     llvm::Value* emitIoSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitIoOutcome(const Node* node, const sema::SendInfo& send, llvm::Value* errorSlot,
                                const std::function<llvm::Value*()>& success);
-    // The bytes and count of a string, byte array, fixed byte array or byte slice argument.
+    // The address and count of a string, byte array, fixed array or slice argument.
     std::pair<llvm::Value*, llvm::Value*> ioBytes(const Node* argument, bool writable);
     // Pointer and slice sends (codegenPointers.cpp); null if not one.
     llvm::Value* emitPointerSend(const Node* node, const sema::SendInfo& send);

@@ -789,6 +789,7 @@ private:
         case SendKind::portAdvance:
         case SendKind::portToInteger:
         case SendKind::cpuInstruction:
+        case SendKind::stringUtf16Into:
         case SendKind::stringFromC: // the string is a copy of what the pointer reaches
             walkExpression(receiver, noEffect());
             walkArguments(noEffect());

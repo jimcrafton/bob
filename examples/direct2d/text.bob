@@ -7,21 +7,13 @@
 #   bobc --subsystem=windows text.bob
 #
 # Each COM interface has a class that owns its object, so everything here is released with
-# its last reference, on success and on failure. Exit codes: 0 drawn, a failing HRESULT, 2 class not registered, 3 no window, 4 the
-# message loop failed.
+# its last reference, on success and on failure.
+#
+# Exit codes: 0 drawn, a failing HRESULT, 2 class not registered, 3 no window, 4 the message
+# loop failed.
 program text, 1.0.0
 import direct2d;
 {
-    msg wide: (text: string) into: (target: slice of: uint16) {
-        i := 0;
-        for b in text bytes {
-            check that: b < 128 because: "the class name is ASCII";
-            target at: i put: b asUInt16;
-            i := i + 1;
-        }
-        target at: i put: 0u16;
-    }
-
     # Draws a frame and a centred line of text; answers the first failing HRESULT, or 0.
     unsafe msg draw: (window: HWND) -> int32 {
         factory := D2d1 makeD2D1Factory: D2D1_FACTORY_TYPE_SINGLE_THREADED factoryOptions: nil;
@@ -56,11 +48,11 @@ import direct2d;
     }
 
     msg main: (args: array) -> int32 {
+        # A record can't own a string: the class name's UTF-16 has to outlive the call.
         nameBuffer: array of: uint16 by: [0 to: 63];
         drawn := -1;
+        "BobDirect2D" utf16Into: nameBuffer;
         unsafe {
-            className: pointer to: uint16 := (nameBuffer address) asPointer;
-            text wide: "BobDirect2D" into: (className slice: nameBuffer count);
             instance := Kernel32 getModuleHandleW: nil;
             windowClass: WNDCLASSEXW;
             windowClass.cbSize := WNDCLASSEXW meta size asUInt32;
@@ -72,7 +64,7 @@ import direct2d;
                 return User32 defWindowProcW: window msg: message wParam: wParam lParam: lParam;
             };
             windowClass.hInstance := instance;
-            windowClass.lpszClassName := className;
+            windowClass.lpszClassName := (nameBuffer address) asPointer;
             # With no window there's no WM_DESTROY, so nothing would end the message loop.
             if (User32 registerClassExW: windowClass address) = 0 {
                 return 2;

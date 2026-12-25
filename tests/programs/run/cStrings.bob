@@ -24,6 +24,26 @@ program cStrings, 1.0.0
     @[extern: "C", symbol: "bobSame8"] msg same8: (s: string) -> bool;
     @[extern: "C", symbol: "bobFirst8"] msg first8: (s: string) count: (int64) -> int64;
 
+    msg fits: (text: string) -> bool {
+        buffer: array of: uint16 by: [0 to: 8];
+        for i in 0 to: 8 {
+            buffer at: i put: 7u16;
+        }
+        count := text utf16Into: buffer;
+        return count = text utf16Count and (buffer at: count) = 0 and (count = 8 or (buffer at: 8) = 7)
+            and unsafe (string fromUtf16: ((buffer address) asPointer)) = text;
+    }
+
+    # Doesn't allocate, and a slice can be part of a buffer.
+    @[noalloc] msg intoPart -> bool {
+        buffer: array of: uint16 by: [0 to: 9];
+        unsafe {
+            start: pointer to: uint16 := (buffer address) asPointer;
+            count := "abc" utf16Into: ((start advancedBy: 2) slice: 4);
+            return count = 3 and (buffer at: 1) = 0 and (buffer at: 2) = 97 and (buffer at: 4) = 99 and (buffer at: 5) = 0;
+        }
+    }
+
     msg main: (args: array) -> int32 {
         long := "";
         for i in 1 to: 1000 {
@@ -41,6 +61,8 @@ program cStrings, 1.0.0
             ok := ok and (cStrings first8: "abcdef" count: 4) = 4;
         }
         ok := ok and "héllo \u{1F642}" utf16Count = 8;
+        # Eight units and the NUL fill the buffer exactly.
+        ok := ok and (cStrings fits: "héllo \u{1F642}") and (cStrings fits: "") and (cStrings fits: "日本") and cStrings intoPart;
         return if ok { 0 } else { 1 };
     }
 }

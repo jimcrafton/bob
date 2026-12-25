@@ -491,6 +491,24 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             addSend(send, SendKind::stringPredicate, selector, receiver, types_.boolType());
             return types_.boolType();
         }
+        if (selector == "utf16Into:") {
+            const Type* type = canonical(check(argument, nullptr));
+            if (type == types_.error()) {
+                return type;
+            }
+            bool units = type->inner != nullptr && canonical(type->inner) == types_.integer(16, false);
+            if (!units || (type->kind != TypeKind::fixedArray && type->kind != TypeKind::slice)) {
+                error(argument, "sema.typeMismatch",
+                      "'utf16Into:' writes into a fixed array of uint16 (a variable, such as 'buffer: array of: uint16 by: [0 to: 63]') "
+                      "or a 'slice of: uint16', not a '" + typeName(type) + "'");
+                return types_.error();
+            }
+            if (type->kind == TypeKind::fixedArray) {
+                requireMutable(argument, selector);
+            }
+            addSend(send, SendKind::stringUtf16Into, selector, receiver, types_.int64());
+            return types_.int64();
+        }
         if (selector == "split:") {
             checkArgument(argument, types_.string());
             const Type* result = types_.arrayOf(types_.string());

@@ -226,7 +226,7 @@ dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContex
 `examples/direct2d/text.bob` does all of it: a window, a Direct2D render target and brush, a DirectWrite text format, and centred text with a colour emoji.
 
 ## Not yet (tracker phase 12)
-- `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use (as `examples/win32/hello.bob` does for its class name).
+- `LPCWSTR` record fields (`WNDCLASSEXW.lpszClassName`) are pointers, so the caller fills a UTF-16 buffer that outlives the record's use, with `"BobHello" utf16Into: buffer` (as `examples/win32/hello.bob` does for its class name).
 - `void*` (`LPVOID`) and pointers to structs that are only declared are `uint64` addresses.
 - COM through headers: COM interfaces come from the metadata only. Implementing an interface in bob (a callback object with a table bob fills) isn't done.
 
