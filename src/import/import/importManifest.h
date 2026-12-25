@@ -19,6 +19,7 @@ struct ImportLibrary {
     std::string name;  // "user32": the DLL user32.dll, the class User32
     std::vector<std::string> functions;
     std::vector<ImportFactory> factories;  // their functions are in `functions` too
+    std::vector<std::string> owned;        // functions whose handle the caller must free; in `functions` too
 };
 
 struct ImportManifest {

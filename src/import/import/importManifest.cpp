@@ -73,7 +73,7 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
             manifest.arguments.push_back(value);
         }
         else if (keyword == "library") {
-            manifest.libraries.push_back({value, {}, {}});
+            manifest.libraries.push_back({value, {}, {}, {}});
         }
         else if (keyword == "function") {
             if (manifest.libraries.empty()) {
@@ -91,16 +91,22 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
             if (rest.compare(0, 6, "makes ") == 0 || rest.compare(0, 6, "makes\t") == 0) {
                 interfaces = commaSeparated(rest.substr(6));
             }
-            if (interfaces.empty()) {
-                problem("'" + rest + "' after 'function " + name + "': only 'makes' and the COM interfaces it makes can follow the name");
+            bool owned = rest == "owned";
+            if (interfaces.empty() && !owned) {
+                problem("'" + rest + "' after 'function " + name + "': only 'owned', or 'makes' and the COM interfaces it makes, can follow the name");
                 continue;
             }
             if (name.find('*') != std::string::npos) {
-                problem("'makes' needs one function's name, not the pattern '" + name + "'");
+                problem(std::string(owned ? "'owned'" : "'makes'") + " needs one function's name, not the pattern '" + name + "'");
                 continue;
             }
             manifest.libraries.back().functions.push_back(name);
-            manifest.libraries.back().factories.push_back({name, interfaces});
+            if (owned) {
+                manifest.libraries.back().owned.push_back(name);
+            }
+            else {
+                manifest.libraries.back().factories.push_back({name, interfaces});
+            }
         }
         else if (keyword == "constant") {
             manifest.constants.push_back(value);
@@ -130,6 +136,12 @@ ImportManifest parseManifest(const std::string& text, std::vector<ManifestProble
     for (const ImportLibrary& library : manifest.libraries) {
         if (!library.factories.empty() && manifest.metadata.empty()) {
             problems.push_back({0, "'makes' names COM interfaces, which only a 'metadata' manifest binds"});
+            break;
+        }
+    }
+    for (const ImportLibrary& library : manifest.libraries) {
+        if (!library.owned.empty() && manifest.metadata.empty()) {
+            problems.push_back({0, "'owned' needs a 'metadata' manifest: C headers don't say how a handle is freed"});
             break;
         }
     }

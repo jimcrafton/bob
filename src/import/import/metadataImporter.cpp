@@ -30,6 +30,10 @@ constexpr uint32_t typeExplicitLayout = 0x10;
 // every module with COM classes gets.
 constexpr const char* pointerError = "E_POINTER";
 constexpr const char* pointerErrorValue = "-2147467261";
+// What an owning function fails with when Windows gives no reason.
+constexpr const char* generalError = "E_FAIL";
+constexpr const char* generalErrorValue = "-2147467259";
+constexpr uint16_t supportsLastError = 0x0040;
 
 // microsoft/winmd has no accessors for the ImplMap and ModuleRef tables.
 struct ModuleRow : ModuleRef {
@@ -46,6 +50,7 @@ struct ImplRow : ImplMap {
         return (value & 1) == 1 ? (value >> 1) - 1 : UINT32_MAX;
     }
     std::string entry() const { return std::string(get_string(2)); }
+    bool setsLastError() const { return (get_value<uint16_t>(0) & supportsLastError) != 0; }
     std::string module() const { return ModuleRow(get_database().ModuleRef[get_value<uint32_t>(3) - 1]).name(); }
 };
 
@@ -368,7 +373,15 @@ private:
         MethodDef method;
         std::string dll;
         std::string entry;
+        bool setsLastError = false;
     };
+    // `function CreateFontW owned`: the class for its handle, or an empty name after reporting why there's none.
+    std::string bindOwnedHandle(const std::string& functionName, const Function& function, std::vector<int64_t>& invalid);
+    bool isUsableAs(const TypeDef& handle, const TypeDef& wanted) const;
+    void addFreeImports();
+    void addOwningFunction(const ImportLibrary& library, const std::string& name, const std::string& import, const std::string& parameters,
+                           const std::string& arguments, const std::string& result, const std::string& owner, const std::vector<int64_t>& invalid,
+                           bool setsLastError);
     std::map<std::string, Function> functions_;
     std::map<std::string, Field> apisConstants_;
     std::map<std::string, std::string> enumMembers_;  // name -> value, every enum in the metadata
@@ -384,6 +397,13 @@ private:
     std::vector<std::string> ownerOrder_;                 // bases first
     std::set<std::string> factorySelectors_;              // `library makeX`
     std::vector<std::string> agileMessages_;              // the class AgileReference, when it's written
+    struct OwnedHandle {
+        std::string name;
+        std::vector<std::string> messages;
+    };
+    std::vector<OwnedHandle> ownedHandles_;
+    std::map<std::string, std::vector<std::string>> freeImports_;     // DLL -> functions only a class's destroy calls
+    std::map<std::string, std::vector<std::string>> privateMessages_;  // library -> imports its own messages wrap
     bool guidBound_ = false;
 
     std::vector<std::string> declarations_;
@@ -433,7 +453,7 @@ void Importer::index()
                 for (const MethodDef& method : type.MethodList()) {
                     auto impl = imports.find(method.index());
                     if (impl != imports.end()) {
-                        functions_.emplace(std::string(method.Name()), Function{method, impl->second.module(), impl->second.entry()});
+                        functions_.emplace(std::string(method.Name()), Function{method, impl->second.module(), impl->second.entry(), impl->second.setsLastError()});
                     }
                 }
                 for (const Field& field : type.FieldList()) {
@@ -1536,6 +1556,159 @@ int Importer::textEncoding(const std::string& functionName, const std::vector<Me
     return encoding;
 }
 
+// Whether bob converts one handle to the other: itself, or what AlsoUsableFor leads to.
+bool Importer::isUsableAs(const TypeDef& handle, const TypeDef& wanted) const
+{
+    TypeDef type = handle;
+    std::set<std::string> seen;
+    while (type && seen.insert(typeKey(type)).second) {
+        if (typeKey(type) == typeKey(wanted)) {
+            return true;
+        }
+        auto usable = attributeArguments(type.CustomAttribute(), "AlsoUsableForAttribute");
+        if (usable.empty() || usable.front().empty()) {
+            return false;
+        }
+        type = findShort(stringArgument(usable.front().front()), type.TypeNamespace());
+    }
+    return false;
+}
+
+std::string Importer::bindOwnedHandle(const std::string& functionName, const Function& function, std::vector<int64_t>& invalid)
+{
+    auto error = [&](const std::string& why) {
+        result_.errors.push_back("function '" + functionName + "' owned: " + why);
+        return std::string();
+    };
+    MethodDefSig signature = function.method.Signature();
+    TypeDef type = signature.ReturnType() && signature.ReturnType().Type().ptr_count() == 0 ? resolve(signature.ReturnType().Type().Type()) : TypeDef{};
+    if (!type || bind(type).kind != Kind::handle) {
+        return error("the function doesn't answer a handle");
+    }
+    const std::string handle = bind(type).name;
+    auto freeOf = [](const auto& attributes) {
+        auto found = attributeArguments(attributes, "RAIIFreeAttribute");
+        return found.empty() || found.front().empty() ? std::string() : stringArgument(found.front().front());
+    };
+    const std::string usual = freeOf(type.CustomAttribute());
+    std::string freeFunction = usual;
+    for (const Param& row : function.method.ParamList()) {
+        if (row.Sequence() != 0) {
+            continue;
+        }
+        if (hasAttribute(row.CustomAttribute(), "DoNotReleaseAttribute")) {
+            return error("the function only lends its handle, which must not be freed");
+        }
+        std::string own = freeOf(row.CustomAttribute());
+        if (!own.empty()) {
+            freeFunction = own;
+        }
+    }
+    for (const auto& arguments : attributeArguments(type.CustomAttribute(), "InvalidHandleValueAttribute")) {
+        int64_t value = 0;
+        if (!arguments.empty() && integerArgument(arguments.front(), value) && value != 0) {
+            invalid.push_back(value);
+        }
+    }
+    if (freeFunction.empty()) {
+        return error("the metadata names no function that frees '" + handle + "'");
+    }
+    // FindFirstFileW's HANDLE is freed by FindClose, so it can't share a class with CloseHandle's.
+    const std::string wanted = "Owned" + handle + (freeFunction == usual ? "" : "_" + freeFunction);
+    const std::string name = uniqueName(wanted, wanted + " class");
+    for (const OwnedHandle& made : ownedHandles_) {
+        if (made.name == name) {
+            return name;
+        }
+    }
+    auto found = functions_.find(freeFunction);
+    if (found == functions_.end()) {
+        return error("'" + freeFunction + "', which frees the handle, isn't in the metadata");
+    }
+    MethodDefSig freeSignature = found->second.method.Signature();
+    std::vector<MethodParam> params = paramsOf(found->second.method, freeSignature);
+    if (params.size() != 1) {
+        return error("'" + freeFunction + "', which frees the handle, takes more than the handle");
+    }
+    TypeDef taken = params[0].sig->ptr_count() == 0 ? resolve(params[0].sig->Type()) : TypeDef{};
+    if (!taken || !isUsableAs(type, taken)) {
+        return error("'" + freeFunction + "', which the metadata names to free the handle, doesn't take '" + handle + "'");
+    }
+    std::string why;
+    std::string takenType;
+    std::string resultType;
+    if (!spell(*params[0].sig, Spot{Use::param, params[0].flags, params[0].isConst, 0}, takenType, why) ||
+        (freeSignature.ReturnType() && !spell(freeSignature.ReturnType().Type(), Spot{Use::result}, resultType, why))) {
+        return error("'" + freeFunction + "', which frees the handle: " + why);
+    }
+    std::string dll = lowered(found->second.dll);
+    if (dll.size() > 4 && dll.compare(dll.size() - 4, 4, ".dll") == 0) {
+        dll.resize(dll.size() - 4);
+    }
+    auto& imports = freeImports_[dll];
+    if (std::find(imports.begin(), imports.end(), found->second.entry) == imports.end()) {
+        imports.push_back(found->second.entry);
+    }
+
+    OwnedHandle owned;
+    owned.name = name;
+    owned.messages = {
+        "private {\n        winAddress: uint64;\n        @[extern: \"C\", symbol: \"" + found->second.entry + "\"] msg winFree: (handle: " + takenType + ")" +
+            (resultType.empty() ? "" : " -> " + resultType) + ";\n    }",
+        "@[static] unsafe msg owning: (handle: " + handle + ") -> " + name + " {\n        made: " + name +
+            ";\n        made.winAddress := handle value;\n        return made;\n    }",
+        "msg raw -> " + handle + " {\n        handle := unsafe (" + handle +
+            " fromValue: winAddress);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " + handle +
+            ";\n        return none at: 0;\n    }",
+        "unsafe msg detach -> " + handle + " {\n        handle := self raw;\n        winAddress := 0;\n        return handle;\n    }",
+        "msg destroy {\n        handle := unsafe (" + handle + " fromValue: winAddress);\n        if handle <> nil {\n            unsafe {\n                " + name +
+            " winFree: handle;\n            }\n        }\n    }"};
+    ownedHandles_.push_back(owned);
+    return name;
+}
+
+// The function under its own name, answering the owned handle, over a private import of it.
+void Importer::addOwningFunction(const ImportLibrary& library, const std::string& name, const std::string& import, const std::string& parameters,
+                                 const std::string& arguments, const std::string& result, const std::string& owner, const std::vector<int64_t>& invalid,
+                                 bool setsLastError)
+{
+    auto& hidden = privateMessages_[library.name];
+    const std::string className = capitalized(library.name);
+    hidden.push_back(import + "win" + name + parameters + result + ";");
+    if (constantNames_.insert(generalError).second) {
+        constants_.push_back({generalError, std::string(" := ") + generalErrorValue});
+    }
+    std::string test = "winHandle <> nil";
+    std::string body = "        winHandle := " + className + " win" + name + arguments + ";\n        if winHandle <> nil {\n";
+    std::string made = "return " + owner + " owning: winHandle;\n";
+    if (invalid.empty()) {
+        body += "            " + made;
+    }
+    else {
+        std::string valid;
+        for (int64_t value : invalid) {
+            valid += (valid.empty() ? "" : " and ") + std::string("winHandle value <> ") + std::to_string(static_cast<uint64_t>(value));
+        }
+        body += "            if " + valid + " {\n                " + made + "            }\n";
+    }
+    body += "        }\n";
+    if (setsLastError) {
+        const std::string lastError = "@[extern: \"C\", symbol: \"GetLastError\"] msg winLastError -> uint32;";
+        if (std::find(hidden.begin(), hidden.end(), lastError) == hidden.end()) {
+            hidden.push_back(lastError);
+            // HRESULT_FROM_WIN32, so handles and COM fail with the same kind of code.
+            hidden.push_back("@[static] msg winFailure -> int32 {\n            code := unsafe (" + className + " winLastError) asInt64;\n            if code = 0 {\n                return " +
+                             generalError + ";\n            }\n            if code > 2147483647 {\n                return (code - 4294967296) asInt32;\n            }\n"
+                             "            return ((code and 65535) - 2147024896) asInt32;\n        }");
+        }
+        body += "        fail " + className + " winFailure;\n    }";
+    }
+    else {
+        body += std::string("        fail ") + generalError + ";\n    }";
+    }
+    messages_[library.name].push_back("@[static] unsafe msg " + name + parameters + " -> " + owner + " {\n" + body);
+}
+
 void Importer::bindFunctions()
 {
     for (const ImportLibrary& library : manifest_.libraries) {
@@ -1586,14 +1759,25 @@ void Importer::bindFunctions()
                     continue;
                 }
                 std::vector<std::string> labels = parameterLabels(names);
-                std::string message = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg " + name;
+                std::string parameters;
+                std::string arguments;
                 for (size_t i = 0; i < types.size(); ++i) {
-                    message += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
+                    parameters += i == 0 ? ": (" + labels[i] + ": " + types[i] + ")" : " " + labels[i] + ": (" + types[i] + ")";
+                    arguments += (i == 0 ? ": " : " " + labels[i] + ": ") + labels[i];
                 }
-                if (!resultType.empty()) {
-                    message += " -> " + resultType;
+                std::string import = "@[extern: \"C\", symbol: \"" + function.entry + "\"" + (encoding == 16 ? ", strings: utf16" : "") + "] msg ";
+                std::string result = resultType.empty() ? "" : " -> " + resultType;
+                if (std::find(library.owned.begin(), library.owned.end(), name) == library.owned.end()) {
+                    messages_[library.name].push_back(import + name + parameters + result + ";");
                 }
-                messages_[library.name].push_back(message + ";");
+                else {
+                    std::vector<int64_t> invalid;
+                    std::string owner = bindOwnedHandle(name, function, invalid);
+                    if (owner.empty()) {
+                        continue;
+                    }
+                    addOwningFunction(library, name, import, parameters, arguments, result, owner, invalid, function.setsLastError);
+                }
                 bound.push_back(function.entry);
                 ++result_.functionCount;
             }
@@ -1700,17 +1884,41 @@ void Importer::bindConstants()
     }
 }
 
+// The functions that free owned handles go in their DLL's import library, bound or not. What's
+// left in `freeImports_` is for DLLs the manifest doesn't name.
+void Importer::addFreeImports()
+{
+    for (const ImportLibrary& library : manifest_.libraries) {
+        auto needed = freeImports_.find(lowered(library.name));
+        if (needed == freeImports_.end()) {
+            continue;
+        }
+        auto& bound = bound_functions_[library.name];
+        for (const std::string& function : needed->second) {
+            if (std::find(bound.begin(), bound.end(), function) == bound.end()) {
+                bound.push_back(function);
+            }
+        }
+        freeImports_.erase(needed);
+    }
+}
+
 void Importer::write()
 {
     result_.constantCount = static_cast<int>(constants_.size());
     std::ostringstream out;
     out << "# Generated by bobimport from " << manifestName_ << " and the Win32 metadata (design §6.9). Don't edit it: change the manifest and run bobimport again.\n";
     std::string links;
+    addFreeImports();
+    std::set<std::string> linked;
     for (const ImportLibrary& library : manifest_.libraries) {
         auto bound = bound_functions_.find(library.name);
-        if (bound != bound_functions_.end() && !bound->second.empty()) {
+        if (bound != bound_functions_.end() && !bound->second.empty() && linked.insert(library.name).second) {
             links += (links.empty() ? "" : ", ") + library.name;
         }
+    }
+    for (const auto& [dll, functions] : freeImports_) {
+        links += (links.empty() ? "" : ", ") + dll;
     }
     if (!links.empty()) {
         out << "@[links: \"" << links << "\"] ";
@@ -1737,21 +1945,37 @@ void Importer::write()
         }
         out << "        }\n";
     };
-    for (const ImportLibrary& library : manifest_.libraries) {
+    auto addLibrary = [&](const std::string& name, const std::vector<std::string>& functions) {
         ImportedLibrary imported;
-        imported.name = library.name;
-        imported.className = capitalized(library.name);
-        imported.functions = bound_functions_[library.name];
-        imported.defText = "LIBRARY " + library.name + ".dll\nEXPORTS\n";
-        for (const std::string& function : imported.functions) {
+        imported.name = name;
+        imported.className = capitalized(name);
+        imported.functions = functions;
+        imported.defText = "LIBRARY " + name + ".dll\nEXPORTS\n";
+        for (const std::string& function : functions) {
             imported.defText += "    " + function + "\n";
         }
         result_.libraries.push_back(imported);
+    };
+    for (const ImportLibrary& library : manifest_.libraries) {
+        addLibrary(library.name, bound_functions_[library.name]);
         auto messages = messages_.find(library.name);
         if (messages == messages_.end()) {
             continue;
         }
-        writeMessages("class " + imported.className, messages->second);
+        std::vector<std::string> all;
+        auto hidden = privateMessages_.find(library.name);
+        if (hidden != privateMessages_.end()) {
+            std::string block = "private {\n";
+            for (const std::string& message : hidden->second) {
+                block += "        " + message + "\n";
+            }
+            all.push_back(block + "    }");
+        }
+        all.insert(all.end(), messages->second.begin(), messages->second.end());
+        writeMessages("class " + capitalized(library.name), all);
+    }
+    for (const auto& [dll, functions] : freeImports_) {
+        addLibrary(dll, functions);
     }
     for (const auto& [name, messages] : extensions_) {
         writeMessages("extends " + name, messages);
@@ -1759,6 +1983,9 @@ void Importer::write()
     for (const std::string& key : ownerOrder_) {
         const OwnerClass& owner = owners_.at(key);
         writeMessages("class " + owner.name + (owner.base.empty() ? "" : " inherits " + owner.base), owner.messages);
+    }
+    for (const OwnedHandle& owned : ownedHandles_) {
+        writeMessages("class " + owned.name, owned.messages);
     }
     if (!agileMessages_.empty()) {
         writeMessages("class AgileReference", agileMessages_);

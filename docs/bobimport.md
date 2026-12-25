@@ -23,6 +23,7 @@ One directive per line; `#` starts a comment. Names may use `*` to match any run
 | `library user32` | A DLL: the `function` lines after it are bound from `user32.dll`, as class `User32`. |
 | `function CreateWindowExW` | A function to bind from the current library. |
 | `function D2D1CreateFactory makes ID2D1Factory` | Also write a message that answers the COM object the function makes ("Factory functions", below). Several interfaces are separated by commas. Metadata only. |
+| `function CreateFontW owned` | The function's handle is the caller's to free, so answer it in an object that does ("Owned handles", below). Metadata only. |
 | `constant WM_*` | Object-like macros and enum constants to bind. From the metadata, also COM class IDs: `constant CLSID_FileOpenDialog`. |
 | `type RECT` | A record or typedef to bind even if no bound function uses it. |
 | `rawStrings LoadCursorW` | Functions whose `const wchar_t*`/`const char*` parameters stay pointers, for APIs that pass numbers through them (`MAKEINTRESOURCE`). |
@@ -112,6 +113,27 @@ The directives mean what they mean for headers. A function is found in the metad
 | `System.Guid` | `record GUID { data1: uint32; data2: uint16; data3: uint16; data4: uint32; data5: uint32; }` (C's layout, its last eight bytes as two little-endian words) |
 | A pointer `T*`; `void*`; a pointer to a handle or interface | `[pointer to: T]?`; `uint64`; `[pointer to: uint64]?` (bob has no address of an optional, so C writes the handle's bits into a `uint64`) |
 | An `In` handle or interface parameter that isn't `Optional` | the handle itself; otherwise, and in fields and results, `T?`. A COM method's interface parameters are classes instead (below) |
+
+### Owned handles
+`owned` after a function's name (P21-03) says that you must free the handle it answers. The message keeps its name and parameters, and answers an object whose `destroy` frees the handle:
+```
+library gdi32
+    function CreateFontW owned
+library kernel32
+    function CreateFileW owned
+```
+```
+file := Kernel32 CreateFileW: path desiredAccess: GENERIC_READ …;    # an OwnedHANDLE, or the HRESULT
+type := Kernel32 GetFileType: file raw;
+```
+- **The class** is `Owned` and the handle's name: `OwnedHFONT`, `OwnedHANDLE`. `raw` is the handle, for other C functions. Keep the object as long as C uses the handle.
+- **What frees it** is what the metadata names (`RAIIFree`): `DeleteObject` for a font, `CloseHandle` for a `HANDLE`. Some functions name their own, and get their own class: `FindFirstFileW` answers an `OwnedHANDLE_FindClose`. It's linked without a line in the manifest.
+- **Failure:** nil, and the handle's other invalid values (`CreateFileW`'s -1), fail with `HRESULT_FROM_WIN32(GetLastError())`, as COM's failures are `HRESULT`s: a missing file is `0x80070002`. A function that sets no last error, as GDI's don't, fails with `E_FAIL`.
+- **`detach`** (unsafe) answers the handle and gives it up, for C functions that take it over. `OwnedHFONT owning: handle` (unsafe) is the opposite, for handles that came another way.
+- **It's opt-in,** because the metadata rarely tells a handle you own from one you're lent. `owned` is an error on the few functions marked as lending theirs (`GetModuleHandleW`). For others, check Windows' documentation: `GetStockObject` lends its handle and isn't marked.
+- **Check the class it answers.** `LoadImageW` is declared as a plain `HANDLE`, so it would be closed with `CloseHandle`, which is wrong for a bitmap or an icon.
+- **Not covered:** handles the metadata has no single function to free, which is an error: `HWND`, `HDC` (freed by `DeleteDC`, `ReleaseDC` or `EndPaint`). Nor handles that come through a parameter, such as `RegOpenKeyExW`'s.
+- **No thread check,** unlike COM's classes: any thread may free kernel and GDI handles. When Windows refuses to free one, as `DeleteObject` does for a font still selected into an `HDC`, `destroy` ignores it.
 
 ### COM interfaces
 Each interface becomes two types, and both inherit as the interfaces do, down to `IUnknown`:
@@ -212,4 +234,4 @@ dialog := Ole32 makeFileOpenDialog: CLSID_FileOpenDialog unkOuter: nil clsContex
 - `src/import/import/headerImporter.{h,cpp}`: `importHeaders(manifest, name)` answers an `ImportResult`: the module source, one `ImportedLibrary` per DLL with its `.def` text, notes, errors and counts. libclang's C API only; `libclang.dll` comes from the same LLVM build bob uses and is copied next to `bobimport.exe`.
 - `src/import/import/metadataImporter.{h,cpp}`: `importMetadata(manifest, name)`, the same `ImportResult` from the metadata. `importNames.{h,cpp}`: the naming both front ends share (labels, Hungarian prefixes, reserved words).
 - `src/tools/bobimport/main.cpp`: the command line.
-- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), factory functions (`factories.bob`), agile references (`agile.bob`), and `examples/direct2d` built and run.
+- Tests: `tests/importTests.cpp`, over `tests/programs/import/sample.h` (one of each case, with the generated module compiled) and over `windows.h` (generate, compile, make import libraries, and call kernel32 and user32 from a program). Over the metadata (skipped without it): a COM interface's bindings, the classes' ownership and thread check (`tests/programs/import/ownership.bob`, over a COM object the program makes itself), factory functions (`factories.bob`), agile references (`agile.bob`), owned handles (`handles.bob`), and `examples/direct2d` built and run.

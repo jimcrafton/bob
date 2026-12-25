@@ -116,8 +116,20 @@ TEST(ImportManifest, ParsesDirectivesAndReportsProblems)
     ASSERT_EQ(manifest.libraries[0].factories.size(), 1u);
     EXPECT_EQ(manifest.libraries[0].factories[0].interfaces, (std::vector<std::string>{"IShellItem", "IStream"}));
     ASSERT_EQ(problems.size(), 2u);
-    EXPECT_TRUE(has(problems[0].message, "only 'makes' and the COM interfaces it makes can follow the name"));
+    EXPECT_TRUE(has(problems[0].message, "only 'owned', or 'makes' and the COM interfaces it makes, can follow the name"));
     EXPECT_TRUE(has(problems[1].message, "'makes' needs one function's name"));
+
+    problems.clear();
+    manifest = bob::import::parseManifest("module gdi, 1.0.0\nmetadata x\nlibrary gdi32\nfunction CreateFontW owned\nfunction Create* owned\n", problems);
+    EXPECT_EQ(manifest.libraries[0].owned, std::vector<std::string>{"CreateFontW"});
+    EXPECT_EQ(manifest.libraries[0].functions, std::vector<std::string>{"CreateFontW"});
+    ASSERT_EQ(problems.size(), 1u);
+    EXPECT_TRUE(has(problems[0].message, "'owned' needs one function's name"));
+
+    problems.clear();
+    bob::import::parseManifest("module gdi, 1.0.0\nheader windows.h\nlibrary gdi32\nfunction CreateFontW owned\n", problems);
+    ASSERT_EQ(problems.size(), 1u);
+    EXPECT_TRUE(has(problems[0].message, "'owned' needs a 'metadata' manifest"));
 }
 
 TEST(ImportManifest, PatternsMatchWithStars)
@@ -549,6 +561,77 @@ TEST_F(Import, FactoryFunctionsAnswerTheirObjects)
     EXPECT_TRUE(has(errors, "function 'CoInitializeEx' makes 'IStream': the function hands back no such object")) << errors;
     EXPECT_TRUE(has(errors, "function 'CoCreateInstance' makes 'IBogus': there's no such COM interface in the metadata")) << errors;
     EXPECT_TRUE(has(errors, "function 'GetDC' makes 'IStream': the function doesn't return an HRESULT to fail with")) << errors;
+}
+
+// Owned handles (P21-03): the function answers an object whose destroy calls the function the
+// metadata names for the handle, or for this function's own; it fails when there's no handle.
+TEST_F(Import, OwnedHandlesFreeThemselves)
+{
+    if (!haveMetadata()) {
+        GTEST_SKIP() << "no Windows.Win32.winmd (BOB_FETCH_WIN32_METADATA downloads it)";
+    }
+    std::vector<bob::import::ManifestProblem> problems;
+    ImportManifest manifest = bob::import::parseManifest("module ownedHandles, 1.0.0\n"
+                                                         "metadata x\n"
+                                                         "library gdi32\n"
+                                                         "    function Create*Brush\n"
+                                                         "    function CreateFontW owned\n"
+                                                         "    function CreateSolidBrush owned\n"
+                                                         "    function GetObjectType\n"
+                                                         "    function DeleteObject\n"
+                                                         "library kernel32\n"
+                                                         "    function CreateFileW owned\n"
+                                                         "    function FindFirstFileW owned\n"
+                                                         "    function LoadLibraryW owned\n"
+                                                         "    function GetFileType\n"
+                                                         "    function GetHandleInformation\n"
+                                                         "library shell32\n"
+                                                         "    function ExtractIconW owned\n"
+                                                         "constant OBJ_FONT\n"
+                                                         "constant GENERIC_READ\n"
+                                                         "constant FILE_SHARE_READ\n"
+                                                         "constant OPEN_EXISTING\n",
+                                                         problems);
+    ASSERT_TRUE(problems.empty()) << problems.front().message;
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    ImportResult result = bob::import::importMetadata(manifest, "ownedHandles.bobimport");
+    ASSERT_TRUE(result.errors.empty()) << joined(result.errors);
+    const std::string& text = result.moduleSource;
+    EXPECT_TRUE(has(text, "@[static] unsafe msg CreateSolidBrush: (color: COLORREF) -> OwnedHBRUSH {")) << text;
+    // A pattern beside it binds the others as they are.
+    EXPECT_TRUE(has(text, "symbol: \"CreateHatchBrush\"] msg CreateHatchBrush: ")) << text;
+    EXPECT_TRUE(has(text, "symbol: \"DeleteObject\"] msg winFree: (handle: HGDIOBJ) -> BOOL;")) << text;
+    // Two handles of one type that are freed differently.
+    EXPECT_TRUE(has(text, "-> OwnedHANDLE {")) << text;
+    EXPECT_TRUE(has(text, "-> OwnedHANDLE_FindClose {")) << text;
+    // The function that frees an icon is in a DLL the manifest doesn't name.
+    EXPECT_TRUE(has(text, "@[links: \"gdi32, kernel32, shell32, user32\"]")) << text;
+    write("ownedHandles.bob", text);
+    for (const auto& library : result.libraries) {
+        write(library.name + ".def", library.defText);
+    }
+    std::string output;
+    ASSERT_EQ(build("ownedHandles.bob", output), 0) << output;
+    std::ifstream programFile(programsDir() + "/import/handles.bob", std::ios::binary);
+    ASSERT_TRUE(programFile.good());
+    write("handles.bob", std::string((std::istreambuf_iterator<char>(programFile)), std::istreambuf_iterator<char>()));
+    ASSERT_EQ(build("handles.bob", output), 0) << output;
+    std::string exe = path("handles.exe");
+    llvm::StringRef runArgs[] = {exe};
+    std::string error;
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+
+    manifest = bob::import::parseManifest("module wrong, 1.0.0\nmetadata x\nlibrary kernel32\n    function GetModuleHandleW owned\n"
+                                          "    function GetTickCount owned\n    function BeginUpdateResourceW owned\n"
+                                          "library gdi32\n    function CreateCompatibleDC owned\n    function CreateMetaFileW owned\n",
+                                          problems);
+    manifest.metadata = BOB_TEST_WIN32_METADATA;
+    std::string errors = joined(bob::import::importMetadata(manifest, "wrong.bobimport").errors);
+    EXPECT_TRUE(has(errors, "function 'GetModuleHandleW' owned: the function only lends its handle")) << errors;
+    EXPECT_TRUE(has(errors, "function 'GetTickCount' owned: the function doesn't answer a handle")) << errors;
+    EXPECT_TRUE(has(errors, "function 'BeginUpdateResourceW' owned: 'EndUpdateResourceW', which frees the handle, takes more than the handle")) << errors;
+    EXPECT_TRUE(has(errors, "function 'CreateCompatibleDC' owned: the metadata names no function that frees 'HDC'")) << errors;
+    EXPECT_TRUE(has(errors, "'DeleteMetaFile', which the metadata names to free the handle, doesn't take 'HDC'")) << errors;
 }
 
 // P12-19's exit criterion: examples/direct2d, a window drawn with Direct2D and text laid out
