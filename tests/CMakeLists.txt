@@ -7,12 +7,72 @@ FetchContent_Declare(googletest
     GIT_REPOSITORY https://github.com/google/googletest.git
     GIT_TAG v1.15.2
     GIT_SHALLOW TRUE
+    EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(googletest)
 
+# A tool as codetools is one: C++17, and bob::tooling's public headers only.
+function(bobAddToolingClient name tooling)
+    add_library(${name} STATIC toolingClient17.cpp)
+    set_target_properties(${name} PROPERTIES CXX_STANDARD 17)
+    target_compile_options(${name} PRIVATE /W4 /permissive-)
+    target_link_libraries(${name} PRIVATE ${tooling})
+endfunction()
+
+# Tests of bob::tooling that need neither LLVM nor the driver: in bobTests and in bobToolingTests.
+set(bobToolingTestSources
+    completionTests.cpp
+    toolingTests.cpp
+    workspaceTests.cpp
+)
+set(bobToolingTestDefinitions
+    BOB_TEST_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"
+    BOB_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src"
+)
+
+# bobToolingTests runs on copies of the libraries built with the checked STL, which the libraries tools link must not
+# have: a failed check is a __fastfail, which nothing can catch. Everything in it is built that way, GoogleTest included,
+# so the linker can't pick an unchecked copy of an inline function.
+foreach(library Syntax Semantic Tooling)
+    get_target_property(bobSources bob${library} SOURCES)
+    get_target_property(bobSourceDir bob${library} SOURCE_DIR)
+    list(TRANSFORM bobSources PREPEND "${bobSourceDir}/")
+    add_library(bob${library}Checked STATIC ${bobSources})
+    target_include_directories(bob${library}Checked PRIVATE $<TARGET_PROPERTY:bob${library},INCLUDE_DIRECTORIES>)
+    target_include_directories(bob${library}Checked INTERFACE $<TARGET_PROPERTY:bob${library},INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(bob${library}Checked PRIVATE $<TARGET_PROPERTY:bob${library},COMPILE_OPTIONS>)
+endforeach()
+target_compile_options(bobSyntaxChecked INTERFACE $<TARGET_PROPERTY:bobSyntax,INTERFACE_COMPILE_OPTIONS>)
+target_link_libraries(bobSemanticChecked PUBLIC bobSyntaxChecked)
+target_link_libraries(bobToolingChecked PRIVATE bobSemanticChecked)
+bobAddToolingClient(bobToolingClient17Checked bobToolingChecked)
+
+add_library(bobGtestChecked STATIC
+    "${googletest_SOURCE_DIR}/googletest/src/gtest-all.cc"
+    "${googletest_SOURCE_DIR}/googletest/src/gtest_main.cc"
+)
+target_include_directories(bobGtestChecked
+    PUBLIC "${googletest_SOURCE_DIR}/googletest/include"
+    PRIVATE "${googletest_SOURCE_DIR}/googletest"
+)
+
+add_executable(bobToolingTests ${bobToolingTestSources})
+target_include_directories(bobToolingTests PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
+target_compile_definitions(bobToolingTests PRIVATE ${bobToolingTestDefinitions})
+target_link_libraries(bobToolingTests PRIVATE bobToolingClient17Checked bobToolingChecked bobSemanticChecked bobGtestChecked)
+
+foreach(target bobSyntaxChecked bobSemanticChecked bobToolingChecked bobToolingClient17Checked bobGtestChecked bobToolingTests)
+    target_compile_definitions(${target} PRIVATE _MSVC_STL_HARDENING=1)
+endforeach()
+
+if(BOB_TOOLING_ONLY)
+    return()
+endif()
+
+bobAddToolingClient(bobToolingClient17 bob::tooling)
+
 add_executable(bobTests
     astTests.cpp
-    completionTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
@@ -28,17 +88,11 @@ add_executable(bobTests
     semanticTests.cpp
     serveTests.cpp
     syntaxCorpusTests.cpp
-    toolingTests.cpp
     unicodeTests.cpp
+    ${bobToolingTestSources}
     "${PROJECT_SOURCE_DIR}/src/runtime/core/unicode.cpp"
 )
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
-# A tool as codetools is one: C++17, and bob::tooling's public headers only.
-add_library(bobToolingClient17 STATIC toolingClient17.cpp)
-target_compile_features(bobToolingClient17 PRIVATE cxx_std_17)
-set_target_properties(bobToolingClient17 PROPERTIES CXX_STANDARD 17)
-target_compile_options(bobToolingClient17 PRIVATE /W4 /permissive-)
-target_link_libraries(bobToolingClient17 PRIVATE bob::tooling)
 # workspaceImpl.h, for the hook that sees each analysis start.
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
 target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main)
@@ -55,8 +109,7 @@ if(NOT BOB_TEST_CLANG)
 endif()
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
-    BOB_TEST_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"
-    BOB_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src"
+    ${bobToolingTestDefinitions}
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"

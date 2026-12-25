@@ -1,6 +1,7 @@
 #include "bob/tooling/internalError.h"
 #include "bob/tooling/workspace.h"
 #include "query.h"
+#include "toolingFixtures.h"
 #include "workspaceImpl.h"
 
 #include <gtest/gtest.h>
@@ -20,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -302,7 +304,7 @@ TEST(ToolingChanges, ReturnTheDocumentsThatImportThem)
 // app imports closed.bobi, which imports `inner`, which is open: its open text counts, as if app imported it.
 TEST(ToolingChanges, ReachThroughAModuleThatIsNotOpen)
 {
-    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "bobToolingClosed";
+    const std::filesystem::path folder = fixtures::temporaryFolder("bobToolingClosed");
     std::filesystem::create_directories(folder);
     const std::string inner = moduleText("inner", {});
     const std::string closed = "module closed, 1.0.0\nimport inner, 1.0;\n{\n    interface { class Cclosed { public { part: Cinner; } } }\n}\n";
@@ -729,6 +731,82 @@ TEST(ToolingFuzz, CheckingAMessageThatAddsToTheModel)
 TEST(ToolingFuzz, AUnionWithoutFields)
 {
     EXPECT_NE(codesOf(unitOf("    @[union] record U { }\n", "u := U whole: 1; return 0;")), "");
+}
+
+// Every test program open in one workspace, and what it answers about each.
+std::vector<std::string> answersForAllPrograms(const std::map<std::string, std::string>& programs)
+{
+    Workspace workspace;
+    for (const auto& [path, text] : programs) {
+        workspace.open(path, text, 1);
+    }
+    std::vector<std::string> answers;
+    for (const auto& [path, text] : programs) {
+        std::string answer = path + "\n" + answersOf(workspace, path);
+        for (const bob::tooling::OutlineItem& item : workspace.outline(path)) {
+            answer += item.kind + " " + item.name + " " + std::to_string(item.children.size()) + "\n";
+        }
+        answers.push_back(std::move(answer));
+    }
+    return answers;
+}
+
+// docs/tooling.md: a workspace belongs to one thread at a time, and several threads can each have one.
+TEST(ToolingThreads, FourWorkspacesAnswerAsOneDoes)
+{
+    std::map<std::string, std::string> programs;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(BOB_TEST_PROGRAMS_DIR)) {
+        if (entry.path().extension() == ".bob") {
+            std::ifstream in(entry.path(), std::ios::binary);
+            std::ostringstream read;
+            read << in.rdbuf();
+            programs.emplace(entry.path().generic_string(), read.str());
+        }
+    }
+    ASSERT_GT(programs.size(), 100u);
+
+    std::vector<std::string> expected;
+    onToolStack([&] { expected = answersForAllPrograms(programs); });
+    std::vector<std::vector<std::string>> answers(4);
+    std::vector<std::thread> threads;
+    for (std::vector<std::string>& answer : answers) {
+        threads.emplace_back([&programs, &answer] { onToolStack([&] { answer = answersForAllPrograms(programs); }); });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    for (const std::vector<std::string>& answer : answers) {
+        ASSERT_EQ(answer.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(answer[i], expected[i]);
+        }
+    }
+}
+
+TEST(Tooling, ASessionOutlivesItsDocument)
+{
+    std::shared_ptr<const bob::query::Session> before;
+    std::shared_ptr<const bob::query::Session> importer;
+    {
+        Workspace workspace;
+        workspace.open(pathOf("shapes"), kModule, 1);
+        workspace.open(pathOf("app"), "program app, 1.0.0\nimport shapes, 1.0;\n{\n    msg main: (args: array) -> int32 { s: Shape; return s sides; }\n}\n", 1);
+        before = workspace.session(pathOf("shapes"));
+        importer = workspace.session(pathOf("app"));
+        ASSERT_TRUE(before && importer);
+        workspace.change(pathOf("shapes"), moduleText("shapes", {}), 2);
+        EXPECT_NE(workspace.session(pathOf("shapes")), before);
+        workspace.close(pathOf("shapes"));
+        workspace.close(pathOf("app"));
+    }
+    EXPECT_EQ(before->file().text(), kModule);
+    EXPECT_EQ(before->diagnostics().errorCount(), 0u);
+    ASSERT_EQ(before->model().classes.size(), 1u);
+    EXPECT_EQ(before->model().classes[0]->name, "Shape");
+    EXPECT_EQ(before->unit()->name, "shapes");
+    ASSERT_EQ(importer->model().modules.size(), 1u);
+    EXPECT_EQ(importer->model().modules[0]->name, "shapes");
+    EXPECT_EQ(importer->diagnostics().errorCount(), 0u);
 }
 
 // docs/tooling.md: bad input gives problems or an exception, and never ends the process.

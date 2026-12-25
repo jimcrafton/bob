@@ -7,7 +7,7 @@
 | CMake ≥ 3.30, Ninja | build system | bundled with Visual Studio |
 | LLVM 22.1 or later (presets use 23.1.2), Debug and Release builds | code generation library (`bobCompiler`), `llvm-dlltool` | `BOB_LLVM_ROOT` (set by the presets) |
 | `lld-link` | linking bob programs | `C:\Program Files\LLVM\bin` (found at configure time, else PATH, else `--linker=`) |
-| GoogleTest 1.15.2 | `bobTests` | downloaded by CMake `FetchContent` at configure time |
+| GoogleTest 1.15.2 | `bobTests`, `bobToolingTests` | downloaded by CMake `FetchContent` at configure time |
 
 Debug builds of bob must link against the **Debug** LLVM build and Release builds against the **Release** build. MSVC's debug and release C runtimes and STL layouts can't be mixed, which is why the presets point at different LLVM roots.
 
@@ -18,6 +18,8 @@ The prebuilt `clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz` from the LLVM 
 |---|---|---|
 | `x64-debug` | Debug | `D:/code/LLVM-23.1.2_debug` |
 | `x64-release` | RelWithDebInfo | `D:/code/LLVM-23.1.2` |
+| `x64-tooling-debug` | Debug | none: [only the tooling libraries](#only-the-tooling-libraries) |
+| `x64-tooling-release` | RelWithDebInfo | none |
 
 ### LLVM in a different place on this machine
 Set an environment variable to the LLVM root (the folder that holds `lib/cmake/llvm`). It wins over the preset's path, so the presets can stay shared between machines:
@@ -45,6 +47,21 @@ out\build\x64-debug\bin\bobTests.exe
 ```
 Visual Studio opens the folder directly and picks up the presets.
 
+## Only the tooling libraries
+`-DBOB_TOOLING_ONLY=ON` (the `x64-tooling-*` presets) builds just `bobSyntax`, `bobSemantic` and `bobTooling`: no LLVM, no
+assembler, no Python, no runtime and no `bobc`. With tests, also `bobToolingTests`, for which CMake downloads GoogleTest;
+with `-DBOB_BUILD_TESTS=OFF` nothing is downloaded.
+
+It works as part of another CMake project:
+```cmake
+set(BOB_TOOLING_ONLY ON)
+add_subdirectory("D:/code/bob" bob EXCLUDE_FROM_ALL)
+target_link_libraries(mytool PRIVATE bob::tooling)
+```
+There the tests are off unless the project sets `BOB_BUILD_TESTS`. The project picks the C runtime (`/MD`, `/MT`) and where
+the files go. It gets one include folder, `src/tooling/include` (C++17), and none of bob's compiler options. Nothing is
+written to bob's folder.
+
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
 |---|---|
@@ -55,6 +72,7 @@ Visual Studio opens the folder directly and picks up the presets.
 | `bobrtHosted.lib` | the same runtime core built for the compiler's own process; linked into `bobc` so compile-time code (ORC JIT) runs against it. Not shipped with programs |
 | `kernel32.lib` | import library generated from `src/runtime/platform/win64/kernel32.def` by `llvm-dlltool` |
 | `bobTests.exe` | GoogleTest unit and end-to-end tests |
+| `bobToolingTests.exe` | the tests of `bob::tooling` alone, which are in `bobTests` too. It runs them on copies of the three libraries compiled with the checked STL (`_MSVC_STL_HARDENING=1`), so an index past the end stops the test. The libraries themselves are never built that way: a failed check can't be caught |
 | `bobBench.exe`, `bench/*.exe` | bob vs C++ benchmarks and their C++ counterparts (`docs/benchmarks.md`) |
 
 `bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`.

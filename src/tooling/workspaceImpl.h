@@ -18,7 +18,6 @@ struct Workspace::Impl {
         std::string source;   // the text without the word being typed: the draft serves while it's the same
         std::shared_ptr<query::Session> session;   // null: there's no copy that parses
         std::set<std::string> loaded;
-        std::set<std::string> extraImports;
     };
 
     struct Document {
