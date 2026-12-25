@@ -124,6 +124,32 @@ TEST_F(EndToEnd, LargeStackFrameUsesChkstkMemsetMemcpy)
     EXPECT_EQ(result.exitCode, 7);
 }
 
+// The same source gives the same object: nothing is emitted in the order of a table keyed by address.
+TEST_F(EndToEnd, ObjectsAreRepeatable)
+{
+    for (const char* program : {"run/scopeExit.bob", "run/closures.bob", "run/contracts.bob", "run/tasks.bob"}) {
+        std::string first;
+        for (int i = 0; i < 4; ++i) {
+            bob::driver::DriverOptions options;
+            options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/" + program;
+            options.outputPath = workPath("program.obj");
+            options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+            options.compileOnly = true;
+            std::string output;
+            llvm::raw_string_ostream out(output);
+            bob::driver::Driver driver(out, out);
+            ASSERT_EQ(driver.run(options), 0) << output;
+            llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> object = llvm::MemoryBuffer::getFile(options.outputPath, false, false, true);
+            ASSERT_TRUE(static_cast<bool>(object)) << program;
+            std::string bytes((*object)->getBuffer());
+            if (i == 0) {
+                first = bytes;
+            }
+            EXPECT_TRUE(bytes == first) << program;
+        }
+    }
+}
+
 TEST_F(EndToEnd, CompileOnlyProducesObject)
 {
     bob::driver::DriverOptions options;

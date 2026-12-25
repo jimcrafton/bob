@@ -327,7 +327,6 @@ TEST_F(DebugInfo, OnlyWithTheOption)
     ASSERT_TRUE(plain != nullptr && debug != nullptr);
     EXPECT_FALSE(llvm::StripDebugInfo(*plain));
     EXPECT_TRUE(llvm::StripDebugInfo(*debug));
-    // Each function's instructions, in no order: a `return` releases the locals in an order that varies from run to run.
     auto instructions = [](llvm::Module& module) {
         std::map<std::string, std::vector<std::string>> functions;
         for (llvm::Function& function : module) {
@@ -337,7 +336,6 @@ TEST_F(DebugInfo, OnlyWithTheOption)
                 llvm::Function* callee = call != nullptr ? call->getCalledFunction() : nullptr;
                 names.push_back(std::string(instruction.getOpcodeName()) + (callee != nullptr ? " " + callee->getName().str() : ""));
             }
-            std::sort(names.begin(), names.end());
         }
         return functions;
     };

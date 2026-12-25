@@ -876,7 +876,7 @@ void Generator::releaseLocals()
     for (const auto& [contract, frame] : contractFrames_) {
         builder_.CreateCall(contractFunction(contract, 2), {frame});
     }
-    for (const auto& [local, slot] : slots_) {
+    for (const auto& [local, slot] : llvm::reverse(slots_)) {
         if (frameLocals_.count(local) != 0) {
             continue;
         }
@@ -1340,7 +1340,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     }
     unsigned offset = 0;
     if (message->isInstance) {
-        builder_.CreateStore(function_->getArg(0), slots_.at(message->self));
+        builder_.CreateStore(function_->getArg(0), slots_.lookup(message->self));
         offset = 1;
     }
     for (size_t i = 0; i < message->params.size(); ++i) {
@@ -1361,7 +1361,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         for (sema::LocalInfo* local : contract->locals) {
             auto position = std::find(contract->params.begin(), contract->params.end(), local);
             if (local == contract->self) {
-                slots_[local] = slots_.at(message->self);
+                slots_[local] = slots_.lookup(message->self);
             }
             else if (position != contract->params.end()) {
                 auto slot = slots_.find(message->params[static_cast<size_t>(position - contract->params.begin())]);
@@ -2722,7 +2722,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
 
     createSlots(info->locals);
     for (size_t i = 0; i < info->params.size(); ++i) {
-        builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.at(info->params[i]));
+        builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.lookup(info->params[i]));
     }
     allocateStackObjects(message_, info);
 

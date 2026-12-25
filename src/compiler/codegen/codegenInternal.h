@@ -10,6 +10,7 @@
 #include "objectModel.h"
 #include "ranges.h"
 
+#include <llvm/ADT/MapVector.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
@@ -629,7 +630,8 @@ private:
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;
     // An alloca, or in an exported contract function a place in pre's frame.
-    std::unordered_map<const sema::LocalInfo*, llvm::Value*> slots_;
+    // In order of declaration, so releaseLocals can go in reverse.
+    llvm::MapVector<const sema::LocalInfo*, llvm::Value*> slots_;
     struct StackSlot {
         llvm::AllocaInst* object;
         llvm::AllocaInst* built;

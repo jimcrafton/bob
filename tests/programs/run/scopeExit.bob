@@ -46,6 +46,23 @@ program scopeExit, 0.1.0
             log add: "p";
         }
     }
+    msg give: (r: Res) -> Res { return r; }
+
+    # Read in place by a block on the stack, so they live until the message returns: then in reverse, too.
+    msg readInPlace: (log: Log) early: (bool) -> int64 {
+        first := self give: (Res name: "1" log: log);
+        second := self give: (Res name: "2" log: log);
+        third := self give: (Res name: "3" log: log);
+        fourth := self give: (Res name: "4" log: log);
+        show := { log add: first name + second name + third name + fourth name; };
+        show run;
+        if early {
+            return 1;
+        }
+        fourth := self give: (Res name: "5" log: log);
+        return 2;
+    }
+
     msg main -> int32 {
         log: Log;
         outer: Res? := nil;
@@ -110,6 +127,13 @@ program scopeExit, 0.1.0
         check that: (keeper saved ifNil: { return ""; } ifNotNil: { [f] return f run; }) = "s2";
         keeper saved := nil;
         check that: log text = "~s1~s2";
+
+        log text := "";
+        self readInPlace: log early: true;
+        check that: log text = "1234~4~3~2~1";
+        log text := "";
+        self readInPlace: log early: false;
+        check that: log text = "1234~4~5~3~2~1";
         return 0;
     }
 }

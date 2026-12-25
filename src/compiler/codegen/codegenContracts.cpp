@@ -71,7 +71,7 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
     describeFunction(function, debugName(message) + (isPost ? " post" : " pre"), section != nullptr ? section->range : message->decl->selectorRange, true);
     beginFunction(function, message, own);
     unsigned next = 0;
-    builder_.CreateStore(function->getArg(next++), slots_.at(message->self));
+    builder_.CreateStore(function->getArg(next++), slots_.lookup(message->self));
     for (const sema::LocalInfo* param : message->params) {
         llvm::Value* argument = function->getArg(next++);
         auto slot = slots_.find(param);
@@ -163,7 +163,7 @@ void Generator::runImportedContract(const sema::MessageInfo* contract, bool isPo
     llvm::Type* ptr = builder_.getPtrTy();
     const sema::MessageInfo* message = message_;
     std::vector<llvm::Value*> args;
-    args.push_back(builder_.CreateLoad(ptr, slots_.at(message->self), "self"));
+    args.push_back(builder_.CreateLoad(ptr, slots_.lookup(message->self), "self"));
     for (size_t i = 0; i < message->params.size(); ++i) {
         const sema::LocalInfo* param = message->params[i];
         auto slot = slots_.find(param);

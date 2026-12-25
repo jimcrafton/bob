@@ -313,7 +313,7 @@ void Generator::beginContractTurn()
     if (message_->owner == nullptr || !message_->owner->isShareable || message_->self == nullptr || blockTerminated()) {
         return;
     }
-    llvm::Value* self = builder_.CreateLoad(builder_.getPtrTy(), slots_.at(message_->self), "self");
+    llvm::Value* self = builder_.CreateLoad(builder_.getPtrTy(), slots_.lookup(message_->self), "self");
     contractTurn_ = turnOf(self);
     builder_.CreateCall(runtimeFunction("bobTurnContract", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getInt32Ty()}),
                         {contractTurn_, builder_.getInt32(1)});
