@@ -86,6 +86,9 @@ foreach(runtime bobrt bobrtFreestanding bobrtShared bobrtImage)
     set_target_properties(${runtime} PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded"
         MSVC_RUNTIME_CHECKS ""
+        # In the objects, not in a PDB of the build folder: `bobc -g` links it into a program's
+        # PDB wherever the library has been copied.
+        MSVC_DEBUG_INFORMATION_FORMAT "Embedded"
     )
     # The release preset is RelWithDebInfo, whose /Ob1 inlines only `inline`
     # functions; generated code calls into the runtime on hot paths, so it gets /Ob2.

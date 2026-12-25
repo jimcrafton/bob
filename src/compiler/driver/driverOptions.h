@@ -65,6 +65,8 @@ struct DriverOptions {
     // `--diagnostics=json`: the front end's diagnostics as JSON lines on stderr, as --serve reports them.
     bool diagnosticsJson = false;
     int optLevel = 0;
+    // `-g`: CodeView in the objects, and a PDB beside the image (docs/debugging.md).
+    bool debugInfo = false;
     // `--cpu=`: the processor whose instructions the code may use (objectEmitter.h).
     std::string cpu = "baseline";
     std::string outputPath;

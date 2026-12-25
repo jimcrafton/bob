@@ -25,6 +25,8 @@ struct LinkJob {
     // The image shares bobrt.dll (design §6.9): its own entry (bobStart, or the bob DLL
     // entry), and bobrt.dll's import library in place of the static runtime.
     bool sharedRuntime = false;
+    // `bobc -g`: a PDB beside the image, which names it.
+    bool debugInfo = false;
 
     std::vector<std::string> buildArguments(const ToolchainPaths& paths) const;
 };

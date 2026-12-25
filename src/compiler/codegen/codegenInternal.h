@@ -4,6 +4,7 @@
 // (codeGenerator.cpp, codegenValues.cpp, codegenContainers.cpp).
 
 #include "codegen/codeGenerator.h"
+#include "codegen/debugInfo.h"
 
 #include "abi.h"
 #include "objectModel.h"
@@ -78,6 +79,28 @@ public:
     uint64_t measure(const Type* type);
 
 private:
+    // ---- debug info (`-g`; codegenDebug.cpp) ----
+    // Null without -g; then all of these do nothing. What the builder emits gets its current
+    // location: the statement being compiled, or the closing brace while a scope is left.
+    std::unique_ptr<DebugInfo> debug_;
+    // Describes `function` under `name`, and makes the line `at` starts on the current location.
+    void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false);
+    std::string debugName(const sema::MessageInfo* message) const;
+    void locate(const Node* node);
+    void locateEnd(const Node* node);
+    // The closing brace of the statement list, when it has statements to find it by.
+    void locateEnd(const std::vector<Node*>& statements);
+    void locateAt(uint32_t offset);
+    // Puts the location back when it goes.
+    struct KeepLocation {
+        explicit KeepLocation(llvm::IRBuilder<>& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
+        ~KeepLocation() { builder.SetCurrentDebugLocation(saved); }
+        KeepLocation(const KeepLocation&) = delete;
+        KeepLocation& operator=(const KeepLocation&) = delete;
+        llvm::IRBuilder<>& builder;
+        llvm::DebugLoc saved;
+    };
+
     llvm::Type* llvmType(const Type* type);
     llvm::StructType* structType(const sema::RecordInfo* record);
     // The LLVM element of record field `index` (`@[align:]` markers shift them).

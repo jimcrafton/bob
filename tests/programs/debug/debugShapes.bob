@@ -1,0 +1,78 @@
+# Built with -g by tests/debugInfoTests.cpp, which finds lines by the `# at:` marks.
+program debugShapes, 0.1.0
+{
+    record Size {
+        w: int32;
+        h: int32;
+    }
+
+    @[protocol] class Named {
+        msg label -> string;
+    }
+
+    class Shape implements Named {
+        public {
+            label: string := "shape";   # at: field
+            sides: int32 := 4;
+        }
+
+        msg areaOf: (size: Size) scale: (int32) -> int32 {   # at: areaOf
+            area := size.w * size.h;   # at: area
+            scaled := area * scale;
+            return scaled;   # at: areaOf return
+        }
+
+        @[static] msg named: (text: string) -> Shape {
+            made := Shape label: text;
+            return made;
+        }
+
+        msg < (other: Shape) -> bool {
+            return sides < other sides;   # at: less
+        }
+
+        msg init {
+            sides := sides + 0;
+        }   # at: init end
+    }
+
+    extends int32 {
+        msg squared -> int32 { return self * self; }   # at: squared
+    }
+
+    msg pick: (n: int32) -> int32 {
+        defer {
+            Console print: "";   # at: defer
+        }
+        if n > 2 {
+            return n;   # at: early
+        }
+        else {
+            n printString;
+        }   # at: else end
+        return 0;
+    }
+
+    msg apply: (action: { int32 -> int32 }) to: (int32) -> int32 {
+        return action run: to;
+    }
+
+    msg main -> int32 {   # at: main
+        shape := Shape named: "box";
+        size := Size w: 3 h: 4;
+        total := shape areaOf: size scale: 2;   # at: call
+        named: Named := shape;
+        text := named label;
+        tripled := self apply: { [k: int32]   # at: block
+            more := k * 3;   # at: more
+            return more;
+        } to: total;
+        self pick: 1;
+        self pick: 3;
+        copied := shape copy;
+        check that: 3 squared = 9;
+        check that: (shape < copied) = false;
+        check that: text = "box";
+        return if tripled = 72 { 0 } else { 1 };   # at: main return
+    }
+}

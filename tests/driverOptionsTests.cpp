@@ -131,6 +131,15 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
     EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
     EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
+
+    // Debug info is one of them.
+    EXPECT_FALSE(options.debugInfo);
+    options.debugInfo = true;
+    EXPECT_EQ(bob::driver::buildStamp(options), "O2 cpu=v3 profile=hosted reflect=invoke contracts=off traces=off debug=on");
+    module = bob::driver::moduleOptions(options, "libs/geometry.bob", "units/geometry.lib", {});
+    DriverOptions debugChild;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), debugChild));
+    EXPECT_TRUE(debugChild.debugInfo);
 }
 
 TEST(DriverOptions, Lint)

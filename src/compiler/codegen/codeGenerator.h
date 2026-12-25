@@ -25,6 +25,9 @@ struct GenerateOptions {
     std::set<std::string> dllUnits;
     // A bob DLL: the unit's own symbols are exported.
     bool exportUnit = false;
+    // `bobc -g`: the unit's source, for debug info. Null: none.
+    const SourceFile* debugSource = nullptr;
+    bool optimized = false;
 };
 
 // Lowers an analyzed unit (no semantic errors) to an LLVM module. The module

@@ -19,6 +19,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (!triple_.empty()) {
         module_->setTargetTriple(llvm::Triple(triple_));
     }
+    if (shared_.debugSource != nullptr) {
+        debug_ = std::make_unique<DebugInfo>(*module_, *shared_.debugSource, shared_.optimized);
+    }
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* voidType = builder_.getVoidTy();
     auto runtime = [&](const char* name, llvm::Type* result, std::vector<llvm::Type*> params) {
@@ -76,6 +79,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     lowerLargeAggregates(*module_);
     capMemoryAlignment(*module_);
     applyDllStorage(unit);
+    if (debug_ != nullptr) {
+        debug_->finish();
+    }
     return std::move(module_);
 }
 
@@ -463,6 +469,11 @@ void Generator::emitClass(const sema::ClassInfo* info)
 
     // fields(object, passed): the field initializers, superclass first, skipping
     // the fields a constructor message passed (bit n of `passed` = field n).
+    bool hasInitializers = std::any_of(info->fields.begin(), info->fields.end(),
+                                       [&](const sema::FieldInfo& field) { return field.owner == info && field.initializer != nullptr; });
+    if (hasInitializers && info->decl != nullptr) {
+        describeFunction(initFunctions_.at(info), debugName(info->initializer), info->decl->nameRange);
+    }
     beginFunction(initFunctions_.at(info), info->initializer, info->initializer->locals);
     llvm::Value* object = function_->getArg(0);
     llvm::Value* passed = function_->getArg(1);
@@ -485,6 +496,8 @@ void Generator::emitClass(const sema::ClassInfo* info)
         builder_.SetInsertPoint(set);
         size_t mark = temporaries_.size();
         llvm::Value* value = initial;
+        KeepLocation keep(builder_);
+        locate(field.initializer);
         if (field.initializer != nullptr) {
             value = emitOwnedAs(field.initializer, field.type);
         }
@@ -657,6 +670,11 @@ void Generator::emitFieldAccessor(const sema::MessageInfo* message)
 {
     const sema::FieldInfo* field = message->accessorField;
     function_ = functions_.at(message);
+    // An imported superclass's field is declared in another file.
+    bool ownField = field->decl != nullptr && field->owner != nullptr && field->owner->origin.module == nullptr;
+    if (ownField || message->owner->decl != nullptr) {
+        describeFunction(function_, debugName(message), ownField ? field->decl->nameRange : message->owner->decl->nameRange, true);
+    }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* address = fieldAddress(function_->getArg(0), field);
     if (message->params.empty()) {
@@ -693,6 +711,9 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 {
     const sema::ClassInfo* info = message->owner;
     function_ = functions_.at(message);
+    if (info->decl != nullptr) {
+        describeFunction(function_, debugName(message), info->decl->nameRange, true);
+    }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* self = function_->getArg(0);
     // Reached only through a base class whose own fields are all shareable (design §10.4 stage 5).
@@ -1312,6 +1333,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitExternImport(message);
         return;
     }
+    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange);
     beginFunction(functions_.at(message), message, message->locals);
     if (model_.borrowedMessages.count(message) != 0) {
         borrowedFunctions_.insert(function_);
@@ -1371,6 +1393,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     if (body != nullptr) {
         emitStatements(body->statements);
     }
+    locateEnd(message->decl->body);
     if (!blockTerminated()) {
         if (message->returnType->kind == TypeKind::voidType) {
             emitReturn(nullptr);
@@ -1400,6 +1423,7 @@ void Generator::emitEntryPoint()
     // bobMain(args): the runtime passes the command-line arguments as an array of strings (borrowed).
     auto type = llvm::FunctionType::get(builder_.getInt32Ty(), {builder_.getPtrTy()}, false);
     llvm::Function* entry = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, abi::mainSymbol, module_.get());
+    describeFunction(entry, abi::mainSymbol, model_.program.main->decl->selectorRange, true);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
     std::vector<llvm::Value*> args;
     // A Reflector carries nothing at runtime; declaring it is what permits reflection.
@@ -1422,10 +1446,12 @@ void Generator::ensureLiveBlock()
 
 void Generator::emitStatements(const std::vector<Node*>& statements)
 {
+    KeepLocation keep(builder_);
     openScope(&statements);
     for (const Node* statement : statements) {
         emitStatement(statement);
     }
+    locateEnd(statements);
     closeScope();
 }
 
@@ -1474,6 +1500,7 @@ llvm::AllocaInst* Generator::entryAlloca(llvm::Type* type, const std::string& na
 void Generator::emitStatement(const Node* statement)
 {
     ensureLiveBlock();
+    locate(statement);
     size_t mark = temporaries_.size();
     switch (statement->kind) {
     case NodeKind::variableDecl: {
@@ -1617,6 +1644,7 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::forStmt:
         openScope(statement);
         emitFor(static_cast<const ForStmt*>(statement));
+        locateEnd(statement);
         closeScope();
         break;
     case NodeKind::destructuring:
@@ -1655,19 +1683,23 @@ void Generator::emitIf(const IfStmt* statement)
     flushTemporaries(mark);
     builder_.CreateCondBr(test, thenBlock, elseBlock);
 
+    // The jump past an arm belongs to its closing brace: on the `if` line, stepping would go back there.
     builder_.SetInsertPoint(thenBlock);
     emitGroup(statement->thenBody);
+    locateEnd(statement->thenBody);
     if (!blockTerminated()) {
         builder_.CreateBr(merge);
     }
     if (statement->elseBody != nullptr) {
         builder_.SetInsertPoint(elseBlock);
+        locate(statement->elseBody);
         if (statement->elseBody->kind == NodeKind::ifStmt) {
             emitIf(static_cast<const IfStmt*>(statement->elseBody));
         }
         else {
             emitGroup(statement->elseBody);
         }
+        locateEnd(statement->elseBody);
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
@@ -1773,6 +1805,7 @@ void Generator::emitForDoBody(const sema::BlockInfo* info)
     pushLoop(broke, next);
     emitStatements(info->node->statements);
     loops_.pop_back();
+    locateEnd(info->node);
     if (!blockTerminated()) {
         builder_.CreateBr(next);
     }
@@ -1872,6 +1905,8 @@ void Generator::emitCase(const CaseStmt* statement)
         size_t mark = temporaries_.size();
         emitCaseBody(statement, body->statements);
         flushTemporaries(mark);
+        KeepLocation keep(builder_);
+        locateEnd(body);
         if (!blockTerminated()) {
             builder_.CreateBr(merge);
         }
@@ -1888,6 +1923,8 @@ void Generator::emitCase(const CaseStmt* statement)
         builder_.CreateUnreachable();
     }
     if (!blockTerminated()) {
+        KeepLocation keep(builder_);
+        locateEnd(statement);
         builder_.CreateBr(merge);
     }
     builder_.SetInsertPoint(merge);
@@ -2668,6 +2705,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     auto savedFrames = std::move(contractFrames_);
     contractFrames_.clear();
     llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    KeepLocation keep(builder_);
 
     const Type* blockType = info->type;
     function_ = llvm::Function::Create(blockFunctionType(blockType), llvm::GlobalValue::InternalLinkage, info->symbolName, module_.get());
@@ -2679,6 +2717,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_->setName("env");
     slots_.clear();
     loops_.clear();
+    describeFunction(function_, "[] in " + debugName(message_), info->node->range);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
 
     createSlots(info->locals);
@@ -2698,6 +2737,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
         emitStatements(info->node->statements);
     }
     forDoBlock_ = savedForDo;
+    locateEnd(info->node);
     if (!blockTerminated()) {
         if (blockType->result->kind == TypeKind::voidType) {
             emitReturn(nullptr);
@@ -2742,13 +2782,16 @@ llvm::Value* Generator::emitInlinedBody(const BlockLiteral* literal, const Type*
         emitStatements(statements);
         return nullptr;
     }
+    KeepLocation keep(builder_);
     openScope(&statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         emitStatement(statements[i]);
     }
     ensureLiveBlock();
+    locate(last);
     // The value is computed (owned) before the scope's variables go.
     llvm::Value* value = sema::needsCleanup(resultType) ? emitOwnedAs(last->expression, resultType) : emitAs(last->expression, resultType);
+    locateEnd(statements);
     closeScope();
     return value;
 }
@@ -2852,6 +2895,8 @@ void Generator::emitCaseValue(const Node* arm)
 {
     CaseValueSlot* value = caseValue_;
     caseValue_ = nullptr;
+    KeepLocation keep(builder_);
+    locate(arm);
     if (arm->kind == NodeKind::failStmt) {
         emitStatement(arm);
     }
@@ -2877,6 +2922,8 @@ llvm::Value* Generator::emitIfExpression(const IfExpr* expression)
     std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
     auto arm = [&](llvm::BasicBlock* start, const Node* value) {
         builder_.SetInsertPoint(start);
+        KeepLocation keep(builder_);
+        locate(value);
         size_t mark = temporaries_.size();
         llvm::Value* result = nullptr;
         if (value->kind == NodeKind::failStmt) {

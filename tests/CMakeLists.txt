@@ -78,6 +78,7 @@ bobAddToolingClient(bobToolingClient17 bob::tooling)
 
 add_executable(bobTests
     astTests.cpp
+    debugInfoTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
@@ -112,12 +113,18 @@ find_program(BOB_TEST_CLANG clang HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program F
 if(NOT BOB_TEST_CLANG)
     set(BOB_TEST_CLANG "")
 endif()
+# Reads the PDBs `bobc -g` writes (optional: those tests are skipped without it).
+find_program(BOB_TEST_PDBUTIL llvm-pdbutil HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+if(NOT BOB_TEST_PDBUTIL)
+    set(BOB_TEST_PDBUTIL "")
+endif()
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
     ${bobToolingTestDefinitions}
     BOB_TEST_ASM_OBJECT="$<TARGET_OBJECTS:bobTestAsm>"
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
+    BOB_TEST_PDBUTIL="${BOB_TEST_PDBUTIL}"
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"
 )
 # Modules.MakeCompilesModulesInParallel starts bobc for each module.

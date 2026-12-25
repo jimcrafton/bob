@@ -67,6 +67,8 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
             own.push_back(local);
         }
     }
+    const ast::ContractSection* section = isPost ? message->post : message->pre;
+    describeFunction(function, debugName(message) + (isPost ? " post" : " pre"), section != nullptr ? section->range : message->decl->selectorRange, true);
     beginFunction(function, message, own);
     unsigned next = 0;
     builder_.CreateStore(function->getArg(next++), slots_.at(message->self));
@@ -102,11 +104,11 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
     postBlock_ = nullptr;
     resultSlot_ = nullptr;
 
-    const ast::ContractSection* section = isPost ? message->post : message->pre;
     bool active = isPost ? message->postActive : message->preActive || message->postActive;
     if (active) {
         emitStatements(static_cast<const BlockLiteral*>(section->block)->statements);
     }
+    locateEnd(section);
     if (!blockTerminated()) {
         emitContractExit(ContractStatus::proceed, nullptr);
     }

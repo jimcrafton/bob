@@ -101,6 +101,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         else if (arg.size() == 3 && arg.starts_with("-O") && arg[2] >= '0' && arg[2] <= '3') {
             options.optLevel = arg[2] - '0';
         }
+        else if (arg == "-g") {
+            options.debugInfo = true;
+        }
         else if (arg == "--syntax-only") {
             options.syntaxOnly = true;
         }
@@ -299,7 +302,7 @@ std::string buildStamp(const DriverOptions& options)
     const char* profile = options.profile == Profile::hosted ? "hosted" : options.profile == Profile::uefi ? "uefi" : "freestanding";
     bool traces = options.errorTraces.value_or(options.optLevel == 0);
     return "O" + std::to_string(options.optLevel) + " cpu=" + options.cpu + " profile=" + profile + " reflect=" + options.reflectMax +
-           " contracts=" + (options.contractsOff ? "off" : "on") + " traces=" + (traces ? "on" : "off");
+           " contracts=" + (options.contractsOff ? "off" : "on") + " traces=" + (traces ? "on" : "off") + (options.debugInfo ? " debug=on" : "");
 }
 
 std::string defaultOutputPath(const DriverOptions& options)
@@ -349,6 +352,7 @@ const char* driverUsage()
            "  --module-interface=<module>=<file>\n"
            "                          the interface 'import <module>' reads, ahead of any search (--make passes these)\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
+           "  -g                      debug info: a .pdb beside the image, for debuggers\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"
            "                          v2 (SSE4.2), v3 (AVX2, FMA), v4 (AVX-512) or native (this machine's)\n"
            "  --reflect-max=<level>   most reflection metadata a class emits: none, identity, introspect, invoke (default)\n"

@@ -486,6 +486,8 @@ int Driver::runBobSource(const DriverOptions& options)
     // or loads DLLs at run time (`Library load:`). A freestanding image that loads DLLs
     // (`Library loadImage:`) is the runtime they share.
     codegen::GenerateOptions generate;
+    generate.debugSource = options.debugInfo ? &file : nullptr;
+    generate.optimized = options.optLevel > 0;
     for (const auto& imported : model.modules) {
         if (!imported->dll.empty()) {
             generate.dllUnits.insert(imported->name);
@@ -690,6 +692,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         job.entrySymbol = isFreestanding(options) ? options.entrySymbol : "";
         job.uefi = options.profile == Profile::uefi;
         job.windowsSubsystem = options.windowsSubsystem;
+        job.debugInfo = options.debugInfo;
         if (configure) {
             configure(job);
         }
@@ -780,6 +783,7 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
     module.profile = options.profile;
     module.entrySymbol = options.entrySymbol;
     module.optLevel = options.optLevel;
+    module.debugInfo = options.debugInfo;
     module.cpu = options.cpu;
     module.reflectMax = options.reflectMax;
     module.contractsOff = options.contractsOff;
@@ -801,6 +805,9 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
         if (!module.entrySymbol.empty()) {
             arguments.push_back("--entry=" + module.entrySymbol);
         }
+    }
+    if (module.debugInfo) {
+        arguments.push_back("-g");
     }
     arguments.push_back("--reflect-max=" + module.reflectMax);
     if (module.contractsOff) {

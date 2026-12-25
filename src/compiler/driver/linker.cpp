@@ -1,6 +1,7 @@
 #include "driver/linker.h"
 
 #include "abi.h"
+#include "driver/driverOptions.h"
 #include "driver/toolchain.h"
 
 #include <llvm/ADT/StringRef.h>
@@ -33,6 +34,14 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
         args.push_back("/entry:" + (freestanding ? entrySymbol : std::string(abi::entrySymbol)));
     }
     args.push_back("/out:" + outputPath);
+    if (debugInfo) {
+        args.push_back("/debug:full");
+        args.push_back("/pdb:" + replaceExtension(outputPath, ".pdb"));
+        // /debug keeps code nothing uses; without -g it goes, so it goes here too. Identical
+        // functions stay apart, so each address has one name.
+        args.push_back("/opt:ref");
+        args.push_back("/opt:noicf");
+    }
     for (const std::string& object : objects) {
         args.push_back(object);
     }

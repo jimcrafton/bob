@@ -359,6 +359,7 @@ void Generator::emitPost(const sema::MessageInfo* message)
     // A guard's `return` inside the post returns for real.
     postBlock_ = nullptr;
     builder_.SetInsertPoint(block);
+    locateEnd(message->decl->body);
     std::vector<const sema::MessageInfo*> owners{message};
     owners.insert(owners.end(), message->inheritedContracts.begin(), message->inheritedContracts.end());
     for (const sema::MessageInfo* owner : owners) {
@@ -449,7 +450,9 @@ void Generator::emitErrorSection(const sema::MessageInfo* message)
     }
     builder_.SetInsertPoint(errorBlock_);
     auto literal = static_cast<const BlockLiteral*>(message->errorSection->block);
+    locate(literal);
     emitStatements(literal->statements);
+    locateEnd(literal);
     if (!blockTerminated()) {
         if (message->returnType->kind == TypeKind::voidType) {
             emitReturn(nullptr);
