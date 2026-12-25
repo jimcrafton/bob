@@ -203,6 +203,38 @@ Result: asking about one document analyzes that document and what it imports, no
 - `bobc`'s arguments should already be UTF-8 through `llvm::InitLLVM`; confirm that, then check the driver's own paths
   (output, `--make`, `--module-path`, `--depfile`) the same way.
 
+### 4.4 Completion while typing (added 2026-12-25)
+Found by using the IDE: typing `Console ` offers nothing. There are two causes. Tried in codetools' `bob_classes_demo`,
+with the caret at the end of a new line before `return 0;`:
+
+| Typed | Now | Same line ending in `;` | Wanted, without the `;` |
+|---|---|---|---|
+| `canvas ` | nothing | `areaOf:`, `copy`, `summary` | the same three |
+| `Color ` | nothing | `red`, `green`, `blue` | the same three |
+| `can` | nothing | `canvas` | `canvas` |
+| `Console ` | nothing | nothing (receiver `Console`) | `print:`, `printLine:`, `error:`, `readLine`, `writeTrace`, `trace` |
+| `Con` | nothing | nothing | `Console` |
+
+**Cause 1: a syntax error turns analysis off.** `Session::analyze` skips `sema::analyze` when parsing gave any error, and a
+line being typed is nearly always one.
+- **Needed now:** `complete()` answers from a repaired private copy of the text. Up to the caret the copy is the
+  document's text, so offsets there stay valid; after it, close what the unfinished statement leaves open (a name when an
+  expression is missing, then `)` or `]`, then `;`). Analyze the copy with the same options and interfaces.
+  - It never touches the document's own session, version, diagnostics or interface.
+  - Cache it for the statement being typed, so each further letter of the same word doesn't analyze again.
+  - If the text elsewhere has syntax errors too, still answer as far as possible (next point).
+- **Better, and wanted later for all answers:** analyze a tree that has `Error` nodes: skip the broken statement or member
+  and check the rest, as clang does. Errors that only follow from an `Error` node aren't reported. If this is done
+  first, the repaired copy may not be needed. The compiler still refuses to generate code after a syntax error.
+  `Workspace::hasSyntaxError` keeps its meaning.
+
+**Cause 2: built-in types' messages are only in code.** `Console`, `Clock`, `File`, `Library`, `string`, `array`, `hashtable`,
+`set`, numbers and the rest check selectors in `analyzerIo.cpp`, `analyzerContainers.cpp` and others, with the names
+repeated in message texts (`consoleMessages`).
+- Put them in one table: type, selector, class or instance side, parameter types, result.
+- `complete()`, the analyzer's "it understands ..." texts and, where practical, the checks themselves read that table.
+- Names in scope include the built-in type names that can receive a message (`Console`, `Clock`, ...).
+
 ## 5. Building the libraries without LLVM
 
 `option(BOB_TOOLING_ONLY "Build only bobSyntax, bobSemantic and bobTooling (no LLVM)" OFF)`. When it is ON:
@@ -248,6 +280,9 @@ and anything that needs the driver.
 | Threads | Four threads, a workspace each, over `tests/programs`: the answers equal a single-threaded run's. |
 | Session lifetime | A `Session` taken before `change` and `close` is still readable after. |
 | C++17 client | `toolingClient17.cpp`, compiled as C++17 with only `bob::tooling`'s include folder. |
+| Completion, unfinished line | Every row of the §4.4 table, with and without the `;`. Also inside `(`, as an argument (`Console printLine: canvas `), in a block, and as the last line of a message. |
+| Completion leaves no trace | Diagnostics, version and classes are the same before and after `complete()`. |
+| Built-in messages | For each type in the table, every listed selector is accepted by the analyzer. |
 | Half-typed text | Every prefix of a few run programs: no throw, no crash. |
 
 **No change in `--serve`.** Before starting, save what `bobc --serve` answers for all of `git ls-files '*.bob'`: `open`
@@ -271,9 +306,10 @@ Each step builds, passes all tests and can be committed alone.
 3. **Public headers.** `include/bob/tooling/`, `Impl`, `Severity`, private linking, the C++17 client test.
 4. **Analysis order** (§4.1), with the new return values; `Server` uses them.
 5. **Paths** (§4.3), then **nesting** (§4.2).
-6. **`BOB_TOOLING_ONLY`** (§5), presets, `bobToolingTests`.
-7. **Version** (§3).
-8. **Docs and tracker.** `docs/tooling.md` (the contract, how to link), `docs/serve.md` (where the code is now),
+6. **Completion while typing** (§4.4): unfinished lines first, then the built-in table.
+7. **`BOB_TOOLING_ONLY`** (§5), presets, `bobToolingTests`.
+8. **Version** (§3).
+9. **Docs and tracker.** `docs/tooling.md` (the contract, how to link), `docs/serve.md` (where the code is now),
    `docs/building.md` (tooling-only build), `docs/grammar.md`, bob's `CLAUDE.md` layout list; tracker rows from the next
    free P12 number.
 
@@ -287,6 +323,7 @@ Follow bob's own `CLAUDE.md`. The user makes all commits. At the time of writing
 - [ ] A separate C++17 CMake project builds with the three lines in §5 and prints a file's classes.
 - [ ] `--serve` answers match the baseline, apart from listed differences.
 - [ ] `bobc` compiles an importer in a folder with a non-ASCII name.
+- [ ] Typing `Console ` on a new line offers `printLine:`, through the library and through `--serve`.
 - [ ] Opening all of bob's `.bob` files and asking diagnostics and classes for each stays under 100 ms in Release
       (about 60 ms today).
 
