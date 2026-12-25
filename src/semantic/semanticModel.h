@@ -4,6 +4,8 @@
 #include "parser/parser.h"
 #include "types.h"
 
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -860,6 +862,7 @@ public:
     std::vector<std::unique_ptr<ConstantInfo>> constants;
     // Imported modules, in load order (dependencies first).
     std::vector<std::unique_ptr<ModuleInfo>> modules;
+    std::map<std::string, ModuleInfo*, std::less<>> modulesByName;
     std::vector<std::unique_ptr<CompileTimeItem>> compileTimeItems;
     std::vector<std::unique_ptr<ConstValue>> constValues;
     // Identifiers that name a unit-level constant.

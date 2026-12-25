@@ -397,12 +397,8 @@ const RecordInfo* SemanticModel::recordNamed(std::string_view name) const
 
 ModuleInfo* SemanticModel::moduleNamed(std::string_view name) const
 {
-    for (const auto& module : modules) {
-        if (module->name == name) {
-            return module.get();
-        }
-    }
-    return nullptr;
+    const auto found = modulesByName.find(name);
+    return found == modulesByName.end() ? nullptr : found->second;
 }
 
 BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block)

@@ -238,6 +238,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         }
     }
     for (const char* extension : {".lib", ".obj"}) {
+        if (given != options_.interfaces.end()) {
+            break;   // nothing is linked against an interface given as text
+        }
         std::filesystem::path library = found;
         library.replace_extension(extension);
         if (std::filesystem::exists(library)) {
@@ -253,6 +256,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     module->program.name = module->name;
     module->type = types_.addProgram(&module->program);
     ModuleInfo* raw = module.get();
+    model_.modulesByName.emplace(module->name, raw);
     model_.modules.push_back(std::move(module));
 
     // Its own imports first (their declarations appear in its interface), with

@@ -641,32 +641,146 @@ std::string Workspace::keyOf(const std::string& path)
     return key;
 }
 
-void Workspace::open(const std::string& path, std::string text, int64_t version, std::optional<Options> options)
+namespace {
+
+struct Header {
+    std::string moduleName;
+    std::set<std::string> imports;
+};
+
+Header headerOf(const std::string& text)
 {
-    Impl::Document& document = impl_->documents_[keyOf(path)];
-    document = Impl::Document{};
+    Header header;
+    DiagnosticEngine diagnostics;
+    const parser::ParsedUnit parsed = parser::parseSource(text, diagnostics);
+    if (parsed.unit == nullptr) {
+        return header;
+    }
+    if (parsed.unit->unitKind == UnitKind::module || parsed.unit->unitKind == UnitKind::library) {
+        header.moduleName = parsed.unit->name;
+    }
+    for (const Import* import : parsed.unit->imports) {
+        header.imports.insert(import->name);
+    }
+    return header;
+}
+
+}
+
+std::vector<std::string> Workspace::open(const std::string& path, std::string text, int64_t version, std::optional<Options> options)
+{
+    const std::string key = keyOf(path);
+    Impl::Document& document = impl_->documents_[key];
+    const std::string oldName = document.moduleName;
     document.path = path;
+    document.options = options ? std::move(*options) : impl_->defaults_;
+    impl_->setText(document, std::move(text), version);
+    return impl_->dropImporters(key, {oldName, document.moduleName});
+}
+
+std::vector<std::string> Workspace::change(const std::string& path, std::string text, int64_t version)
+{
+    Impl::Document& document = impl_->document(path);
+    const std::string oldName = document.moduleName;
+    impl_->setText(document, std::move(text), version);
+    return impl_->dropImporters(keyOf(path), {oldName, document.moduleName});
+}
+
+std::vector<std::string> Workspace::close(const std::string& path)
+{
+    const std::string key = keyOf(path);
+    const Impl::Document& document = impl_->document(path);
+    std::vector<std::string> importers = impl_->dropImporters(key, {document.moduleName});
+    impl_->removeNames(key, document);
+    impl_->documents_.erase(key);
+    return importers;
+}
+
+void Workspace::Impl::addNames(const std::string& key, const Document& document)
+{
+    if (!document.moduleName.empty()) {
+        modules_[document.moduleName].insert(key);
+    }
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded}) {
+        for (const std::string& name : *names) {
+            importers_[name].insert(key);
+        }
+    }
+}
+
+void Workspace::Impl::removeNames(const std::string& key, const Document& document)
+{
+    const auto remove = [&key](std::map<std::string, std::set<std::string>>& from, const std::string& name) {
+        const auto found = from.find(name);
+        if (found != from.end()) {
+            found->second.erase(key);
+            if (found->second.empty()) {
+                from.erase(found);
+            }
+        }
+    };
+    remove(modules_, document.moduleName);
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded}) {
+        for (const std::string& name : *names) {
+            remove(importers_, name);
+        }
+    }
+}
+
+void Workspace::Impl::setText(Document& document, std::string text, int64_t version)
+{
+    Header header = headerOf(text);
+    const std::string key = keyOf(document.path);
+    removeNames(key, document);
     document.text = std::move(text);
     document.version = version;
-    document.options = options ? std::move(*options) : impl_->defaults_;
+    document.moduleName = std::move(header.moduleName);
+    document.imports = std::move(header.imports);
+    document.loaded.clear();
+    document.dropAnalysis();
+    addNames(key, document);
 }
 
-bool Workspace::change(const std::string& path, std::string text, int64_t version)
+std::vector<std::string> Workspace::Impl::dropImporters(const std::string& key, std::set<std::string> names)
 {
-    auto found = impl_->documents_.find(keyOf(path));
-    if (found == impl_->documents_.end()) {
-        return false;
+    names.erase(std::string());
+    std::vector<std::string> result;
+    std::set<std::string> done{key};
+    // Passes over the documents by key: one that follows from a document after it waits for the next pass.
+    std::set<std::string> pass;
+    std::set<std::string> nextPass;
+    std::string at;
+    const auto addImportersOf = [&](const std::string& name) {
+        const auto found = importers_.find(name);
+        if (found == importers_.end()) {
+            return;
+        }
+        for (const std::string& importer : found->second) {
+            if (done.count(importer) == 0) {
+                (importer > at ? pass : nextPass).insert(importer);
+            }
+        }
+    };
+    for (const std::string& name : names) {
+        addImportersOf(name);
     }
-    found->second.text = std::move(text);
-    found->second.version = version;
-    found->second.session.reset();
-    found->second.interfaces.clear();
-    return true;
-}
-
-bool Workspace::close(const std::string& path)
-{
-    return impl_->documents_.erase(keyOf(path)) > 0;
+    while (!pass.empty() || !nextPass.empty()) {
+        if (pass.empty()) {
+            pass.swap(nextPass);
+        }
+        at = *pass.begin();
+        pass.erase(pass.begin());
+        if (!done.insert(at).second) {
+            continue;
+        }
+        Document& importer = documents_.at(at);
+        result.push_back(importer.path);
+        importer.dropAnalysis();
+        if (!importer.moduleName.empty() && names.insert(importer.moduleName).second) {
+            addImportersOf(importer.moduleName);   // its importers see it change too
+        }
+    }
+    return result;
 }
 
 bool Workspace::isOpen(const std::string& path) const
@@ -697,88 +811,181 @@ int64_t Workspace::version(const std::string& path) const
     return impl_->document(path).version;
 }
 
-namespace {
+Workspace::Impl::Document* Workspace::Impl::provider(const std::string& name)
+{
+    const auto found = modules_.find(name);
+    return found == modules_.end() ? nullptr : &documents_.at(*found->second.rbegin());
+}
 
-// Takes the document out of the set again when its analysis throws.
-class AnalyzingGuard {
-public:
-    AnalyzingGuard(std::set<std::string>& keys, std::string key) : keys_(keys), key_(std::move(key)) { keys_.insert(key_); }
-    ~AnalyzingGuard() { finish(); }
-    AnalyzingGuard(const AnalyzingGuard&) = delete;
-    AnalyzingGuard& operator=(const AnalyzingGuard&) = delete;
+std::vector<Workspace::Impl::Document*> Workspace::Impl::importedBy(const Document& document)
+{
+    std::vector<Document*> result;
+    for (const std::set<std::string>* names : {&document.imports, &document.extraImports}) {
+        for (const std::string& name : *names) {
+            Document* imported = provider(name);
+            if (imported != nullptr && imported != &document) {
+                result.push_back(imported);
+            }
+        }
+    }
+    return result;
+}
 
-    void finish() { keys_.erase(key_); }
-
-private:
-    std::set<std::string>& keys_;
-    std::string key_;
-};
-
+// Tarjan's strongly connected components, with a list in place of recursion: a component is finished after every
+// component it imports.
+Workspace::Impl::Plan Workspace::Impl::planFor(Document& document)
+{
+    struct Visit {
+        Document* document;
+        std::vector<Document*> imported;
+        size_t next = 0;
+    };
+    struct Mark {
+        size_t index = 0;
+        size_t lowest = 0;
+        bool open = true;   // its component isn't finished
+    };
+    Plan plan;
+    std::map<const Document*, Mark> marks;
+    std::vector<Document*> component;
+    std::vector<Visit> visits;
+    const auto enter = [&](Document* entered) {
+        const size_t index = marks.size();
+        marks[entered] = Mark{index, index, true};
+        component.push_back(entered);
+        visits.push_back(Visit{entered, importedBy(*entered)});
+    };
+    enter(&document);
+    while (!visits.empty()) {
+        Visit& visit = visits.back();
+        if (visit.next < visit.imported.size()) {
+            Document* imported = visit.imported[visit.next];
+            ++visit.next;
+            const auto seen = marks.find(imported);
+            if (seen == marks.end()) {
+                enter(imported);
+            }
+            else if (seen->second.open) {
+                Mark& mark = marks[visit.document];
+                mark.lowest = std::min(mark.lowest, seen->second.index);
+            }
+            continue;
+        }
+        Document* const finished = visit.document;
+        const Mark mark = marks[finished];
+        visits.pop_back();
+        if (!visits.empty()) {
+            Mark& importer = marks[visits.back().document];
+            importer.lowest = std::min(importer.lowest, mark.lowest);
+        }
+        if (mark.lowest != mark.index) {
+            continue;
+        }
+        Document* member = nullptr;
+        while (member != finished) {
+            member = component.back();
+            component.pop_back();
+            marks[member].open = false;
+            plan.cycles[member] = mark.index;
+            // The last component is `document`'s own: the others in it don't give it their interfaces.
+            if (!visits.empty() || member == &document) {
+                plan.order.push_back(member);
+            }
+        }
+    }
+    return plan;
 }
 
 query::Session& Workspace::Impl::analyzed(Document& document)
 {
-    if (document.session == nullptr) {
-        sema::AnalyzeOptions options;
-        size_t slash = document.path.find_last_of("/\\");
-        options.modulePaths.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
-        options.modulePaths.insert(options.modulePaths.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
-        sema::parseReflectLevel(document.options.reflectMax, options.reflectMax);
-        options.freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
-        options.entrySymbol = document.options.entry;
-        if (document.options.profile == "uefi" && options.entrySymbol.empty()) {
-            options.entrySymbol = "efi_main";
-        }
-        options.contractsOff = document.options.contractsOff;
-        options.errorTraces = true;
-        AnalyzingGuard analyzing(analyzing_, keyOf(document.path));
-        if (onAnalyze_) {
-            onAnalyze_(document.path);
-        }
-        options.interfaces = openInterfaces(document);
-        document.session = query::Session::analyzeSource(document.text, document.path, std::move(options));
-        analyzing.finish();
-        document.interfaces.clear();
-        document.interfaceText.reset();
-        const Unit* unit = document.session->unit();
-        document.moduleName = unit != nullptr && (unit->unitKind == UnitKind::module || unit->unitKind == UnitKind::library) ? unit->name : "";
-        document.imports.clear();
-        if (unit != nullptr) {
-            for (const Import* import : unit->imports) {
-                document.imports.insert(import->name);   // found or not: opening it later changes this document
+    std::set<const Document*> failed;
+    while (document.session == nullptr) {
+        const Plan plan = planFor(document);
+        for (Document* next : plan.order) {
+            if (next->session != nullptr || failed.count(next) > 0) {
+                continue;
             }
-        }
-        for (const auto& module : document.session->model().modules) {
-            document.imports.insert(module->name);
+            try {
+                if (!analyze(*next, plan)) {
+                    break;
+                }
+            }
+            catch (const std::bad_alloc&) {
+                throw;
+            }
+            catch (const std::exception&) {
+                if (next == &document) {
+                    throw;
+                }
+                failed.insert(next);   // its own requests report it
+            }
         }
     }
     return *document.session;
 }
 
-std::map<std::string, sema::InterfaceText> Workspace::Impl::openInterfaces(const Document& document)
+bool Workspace::Impl::analyze(Document& document, const Plan& plan)
+{
+    sema::AnalyzeOptions options;
+    size_t slash = document.path.find_last_of("/\\");
+    options.modulePaths.push_back(slash == std::string::npos ? "." : document.path.substr(0, slash));
+    options.modulePaths.insert(options.modulePaths.end(), document.options.modulePaths.begin(), document.options.modulePaths.end());
+    sema::parseReflectLevel(document.options.reflectMax, options.reflectMax);
+    options.freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
+    options.entrySymbol = document.options.entry;
+    if (document.options.profile == "uefi" && options.entrySymbol.empty()) {
+        options.entrySymbol = "efi_main";
+    }
+    options.contractsOff = document.options.contractsOff;
+    options.errorTraces = true;
+    if (onAnalyze_) {
+        onAnalyze_(document.path);
+    }
+    std::set<const Document*> reached;
+    options.interfaces = interfacesFor(document, plan, reached);
+    std::shared_ptr<query::Session> session = query::Session::analyzeSource(document.text, document.path, std::move(options));
+
+    const std::string key = keyOf(document.path);
+    std::set<std::string> loaded;
+    bool complete = true;
+    for (const auto& module : session->model().modules) {
+        loaded.insert(module->name);
+        const Document* open = provider(module->name);
+        if (open != nullptr && reached.count(open) == 0) {
+            document.extraImports.insert(module->name);
+            complete = false;
+        }
+    }
+    removeNames(key, document);
+    document.loaded = std::move(loaded);
+    addNames(key, document);
+    if (complete) {
+        document.session = std::move(session);
+    }
+    return complete;
+}
+
+std::map<std::string, sema::InterfaceText> Workspace::Impl::interfacesFor(const Document& document, const Plan& plan,
+                                                                              std::set<const Document*>& reached)
 {
     std::map<std::string, sema::InterfaceText> result;
-    for (auto& [key, other] : documents_) {
-        if (&other == &document || analyzing_.count(key) > 0) {
+    reached = {&document};
+    std::vector<Document*> pending = importedBy(document);
+    while (!pending.empty()) {
+        Document& other = *pending.back();
+        pending.pop_back();
+        if (!reached.insert(&other).second) {
             continue;
         }
-        try {
-            analyzed(other);
-        }
-        catch (const std::bad_alloc&) {
-            throw;
-        }
-        catch (const std::exception&) {
-            continue;   // that document's own requests report it
-        }
-        const query::Session& session = *other.session;
-        if (other.moduleName.empty() || session.unit() == nullptr) {
+        const std::vector<Document*> further = importedBy(other);
+        pending.insert(pending.end(), further.begin(), further.end());
+        if (other.session == nullptr || other.session->unit() == nullptr || plan.cycles.at(&other) == plan.cycles.at(&document)) {
             continue;
         }
         if (!other.interfaceText) {
             try {
                 std::string fingerprint;
-                other.interfaceText = sema::writeInterface(session.unit(), session.model(), fingerprint, other.path);
+                other.interfaceText = sema::writeInterface(other.session->unit(), other.session->model(), fingerprint, other.path);
             }
             catch (const std::bad_alloc&) {
                 throw;
@@ -795,45 +1002,6 @@ std::map<std::string, sema::InterfaceText> Workspace::Impl::openInterfaces(const
         const size_t slash = interfacePath.find_last_of("/\\");
         interfacePath = (dot != std::string::npos && (slash == std::string::npos || dot > slash) ? interfacePath.substr(0, dot) : interfacePath) + ".bobi";
         result[other.moduleName] = sema::InterfaceText{interfacePath, *other.interfaceText, other.path};
-    }
-    return result;
-}
-
-std::vector<std::string> Workspace::importersOf(const std::string& path)
-{
-    std::set<std::string> names;
-    auto found = impl_->documents_.find(keyOf(path));
-    if (found != impl_->documents_.end()) {
-        if (!found->second.moduleName.empty()) {
-            names.insert(found->second.moduleName);   // what it was, in case an edit renamed it
-        }
-        impl_->analyzed(found->second);
-        if (!found->second.moduleName.empty()) {
-            names.insert(found->second.moduleName);
-        }
-    }
-    std::vector<std::string> result;
-    std::set<std::string> done{keyOf(path)};
-    bool more = !names.empty();
-    while (more) {
-        more = false;
-        for (auto& [key, other] : impl_->documents_) {
-            if (done.count(key) > 0) {
-                continue;
-            }
-            const bool imports = std::any_of(names.begin(), names.end(), [&other](const std::string& name) { return other.imports.count(name) > 0; });
-            if (!imports) {
-                continue;
-            }
-            done.insert(key);
-            result.push_back(other.path);
-            other.session.reset();
-            other.interfaces.clear();
-            other.interfaceText.reset();
-            if (!other.moduleName.empty() && names.insert(other.moduleName).second) {
-                more = true;   // its importers see it change too
-            }
-        }
     }
     return result;
 }

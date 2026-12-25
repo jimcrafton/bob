@@ -5,10 +5,18 @@
 
 #include <gtest/gtest.h>
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <process.h>
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -118,13 +126,11 @@ TEST(Tooling, BrokenInvariantLeavesTheWorkspaceUsable)
 
     EXPECT_THROW(workspace.diagnostics(shapes), InternalError);
     EXPECT_THROW(workspace.classes(shapes), InternalError);
-    // Its analysis goes through the broken document too.
     EXPECT_TRUE(workspace.diagnostics(app).empty());
     EXPECT_EQ(workspace.classes(app).size(), 1u);
 
     broken = false;
-    workspace.change(shapes, kModule, 2);
-    EXPECT_EQ(workspace.importersOf(shapes).size(), 0u);
+    EXPECT_TRUE(workspace.change(shapes, kModule, 2).empty());
     EXPECT_TRUE(workspace.diagnostics(shapes).empty());
     EXPECT_EQ(workspace.classes(shapes).size(), 1u);
 }
@@ -149,11 +155,277 @@ TEST(Tooling, ImporterRecoversAfterABrokenInvariant)
     EXPECT_EQ(missing[0].code, "sema.importNotFound");
 
     broken = false;
-    workspace.change(shapes, kModule, 2);
-    EXPECT_EQ(workspace.importersOf(shapes), (std::vector<std::string>{app}));
+    EXPECT_EQ(workspace.change(shapes, kModule, 2), (std::vector<std::string>{app}));
     for (const bob::tooling::Problem& problem : workspace.diagnostics(app)) {
         ADD_FAILURE() << problem.code << ": " << problem.message;
     }
+}
+
+const std::string kFolder = "C:/bobToolingNowhere/";
+
+std::string pathOf(const std::string& name)
+{
+    return kFolder + name + ".bob";
+}
+
+// Module `name` with one class, whose field's type is each imported module's class.
+std::string moduleText(const std::string& name, const std::vector<std::string>& imports, const std::string& field = "size")
+{
+    std::string text = "module " + name + ", 1.0.0\n";
+    std::string fields = field + ": int32 := 1; ";
+    for (const std::string& import : imports) {
+        text += "import " + import + ", 1.0;\n";
+        fields += import + "Part: C" + import + "; ";
+    }
+    return text + "{\n    interface { class C" + name + " { public { " + fields + "} } }\n}\n";
+}
+
+// A program that reads `field` of module `name`'s class.
+std::string programText(const std::string& name, const std::string& field = "size")
+{
+    return "program app, 1.0.0\nimport " + name + ", 1.0;\n{\n    msg main: (args: array) -> int32 { c: C" + name + "; return c " + field +
+           "; }\n}\n";
+}
+
+// The answers about a document that depend on others, as text.
+std::string answersOf(Workspace& workspace, const std::string& path)
+{
+    std::string result;
+    for (const bob::tooling::Problem& problem : workspace.diagnostics(path)) {
+        result += std::to_string(problem.range.offset) + " " + problem.code + ": " + problem.message + "\n";
+    }
+    for (const bob::tooling::TypeItem& type : workspace.classes(path)) {
+        result += type.kind + " " + type.name + "\n";
+        for (const bob::tooling::FieldItem& field : type.fields) {
+            result += "  " + field.name + ": " + field.type.module + "." + field.type.name + (field.type.resolved ? "\n" : " ?\n");
+        }
+    }
+    return result;
+}
+
+// Every order of opening and, apart from it, of asking gives each document the same answers. Returns them by name.
+std::map<std::string, std::string> sameInEveryOrder(const std::map<std::string, std::string>& texts)
+{
+    std::vector<std::string> names;
+    for (const auto& [name, text] : texts) {
+        names.push_back(name);
+    }
+    std::map<std::string, std::string> expected;
+    std::vector<std::string> opening = names;
+    do {
+        std::vector<std::string> asking = names;
+        do {
+            Workspace workspace;
+            for (const std::string& name : opening) {
+                workspace.open(pathOf(name), texts.at(name), 1);
+            }
+            for (const std::string& name : asking) {
+                const std::string answers = answersOf(workspace, pathOf(name));
+                const auto [first, added] = expected.emplace(name, answers);
+                EXPECT_EQ(answers, first->second) << name << ", first opened " << opening[0] << ", first asked " << asking[0];
+            }
+        } while (std::next_permutation(asking.begin(), asking.end()));
+    } while (std::next_permutation(opening.begin(), opening.end()));
+    return expected;
+}
+
+TEST(ToolingOrder, AModuleAndItsImporter)
+{
+    const auto answers = sameInEveryOrder({{"shapes", moduleText("shapes", {})}, {"app", programText("shapes")}});
+    EXPECT_EQ(answers.at("app"), "");
+    EXPECT_EQ(answers.at("shapes"), "class Cshapes\n  size: .int32\n");
+}
+
+TEST(ToolingOrder, AChainOfThree)
+{
+    const auto answers = sameInEveryOrder({{"a", moduleText("a", {})}, {"b", moduleText("b", {"a"})}, {"c", moduleText("c", {"b"})}});
+    EXPECT_EQ(answers.at("c"), "class Cc\n  size: .int32\n  bPart: b.Cb\n");
+}
+
+TEST(ToolingOrder, AnImportCycleEndsAndDoesNotDependOnTheOrder)
+{
+    // c is outside the cycle and imports into it.
+    const auto answers = sameInEveryOrder({{"a", moduleText("a", {"b"})}, {"b", moduleText("b", {"a"})}, {"c", moduleText("c", {"a"})}});
+    EXPECT_NE(answers.at("a").find("sema.importNotFound"), std::string::npos) << answers.at("a");
+    EXPECT_NE(answers.at("b").find("sema.importNotFound"), std::string::npos) << answers.at("b");
+    sameInEveryOrder({{"a", moduleText("a", {"a"})}, {"b", programText("a")}});
+}
+
+TEST(ToolingOrder, OfTwoWithOneNameTheLastPathWins)
+{
+    const std::string app = pathOf("app");
+    for (const bool lastFirst : {false, true}) {
+        Workspace workspace;
+        workspace.open(app, programText("shapes", "late"), 1);
+        workspace.open(kFolder + (lastFirst ? "z.bob" : "b.bob"), moduleText("shapes", {}, lastFirst ? "late" : "early"), 1);
+        workspace.open(kFolder + (lastFirst ? "b.bob" : "z.bob"), moduleText("shapes", {}, lastFirst ? "early" : "late"), 1);
+        EXPECT_EQ(answersOf(workspace, app), "");
+        EXPECT_EQ(workspace.close(kFolder + "z.bob"), (std::vector<std::string>{app}));
+        EXPECT_NE(answersOf(workspace, app), "") << "back to the other one";
+    }
+}
+
+using Paths = std::vector<std::string>;
+
+TEST(ToolingChanges, ReturnTheDocumentsThatImportThem)
+{
+    Workspace workspace;
+    const Paths none;
+    EXPECT_EQ(workspace.open(pathOf("other"), kProgram, 1), none);
+    EXPECT_EQ(workspace.open(pathOf("app"), programText("b"), 1), none);
+    EXPECT_NE(answersOf(workspace, pathOf("app")), "");
+    // Missing until now, and nothing has asked about `b` yet when `a` opens.
+    EXPECT_EQ(workspace.open(pathOf("b"), moduleText("b", {"a"}), 1), (Paths{pathOf("app")}));
+    EXPECT_EQ(workspace.open(pathOf("a"), moduleText("a", {}), 1), (Paths{pathOf("b"), pathOf("app")}));
+    EXPECT_EQ(answersOf(workspace, pathOf("app")), "");
+
+    EXPECT_EQ(workspace.change(pathOf("app"), programText("b"), 2), none);
+    // Two changes with no question between them.
+    const Paths both{pathOf("b"), pathOf("app")};
+    EXPECT_EQ(workspace.change(pathOf("a"), moduleText("a", {}, "width"), 2), both);
+    EXPECT_EQ(workspace.change(pathOf("a"), moduleText("a", {}, "height"), 3), both);
+
+    // Renamed: who imported the old name; back: who imports the new one.
+    EXPECT_EQ(workspace.change(pathOf("b"), moduleText("bb", {"a"}), 2), (Paths{pathOf("app")}));
+    EXPECT_NE(answersOf(workspace, pathOf("app")).find("sema.importNotFound"), std::string::npos);
+    EXPECT_EQ(workspace.change(pathOf("a"), moduleText("a", {}), 4), (Paths{pathOf("b")}));
+    EXPECT_EQ(workspace.change(pathOf("b"), moduleText("b", {"a"}), 3), (Paths{pathOf("app")}));
+    EXPECT_EQ(answersOf(workspace, pathOf("app")), "");
+
+    EXPECT_EQ(workspace.close(pathOf("b")), (Paths{pathOf("app")}));
+    EXPECT_NE(answersOf(workspace, pathOf("app")).find("sema.importNotFound"), std::string::npos);
+    EXPECT_EQ(workspace.close(pathOf("other")), none);
+    EXPECT_THROW(workspace.close(pathOf("other")), std::out_of_range);
+    EXPECT_THROW(workspace.change(pathOf("other"), kProgram, 2), std::out_of_range);
+}
+
+// app imports closed.bobi, which imports `inner`, which is open: its open text counts, as if app imported it.
+TEST(ToolingChanges, ReachThroughAModuleThatIsNotOpen)
+{
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "bobToolingClosed";
+    std::filesystem::create_directories(folder);
+    const std::string inner = moduleText("inner", {});
+    const std::string closed = "module closed, 1.0.0\nimport inner, 1.0;\n{\n    interface { class Cclosed { public { part: Cinner; } } }\n}\n";
+    const auto build = [&](const std::string& name, const std::string& text) {
+        bob::sema::AnalyzeOptions options;
+        options.modulePaths.push_back(folder.string());
+        const auto session = bob::query::Session::analyzeSource(text, (folder / (name + ".bob")).string(), options);
+        EXPECT_EQ(session->diagnostics().errorCount(), 0u) << session->diagnostics().format(session->file());
+        std::string fingerprint;
+        std::ofstream(folder / (name + ".bobi"), std::ios::binary) << bob::sema::writeInterface(session->unit(), session->model(), fingerprint);
+    };
+    build("inner", inner);
+    build("closed", closed);
+
+    const std::string appPath = (folder / "app.bob").string();
+    const std::string innerPath = (folder / "inner.bob").string();
+    std::vector<std::string> seen;
+    for (const bool innerFirst : {false, true}) {
+        Workspace workspace;
+        if (innerFirst) {
+            workspace.open(innerPath, inner, 1);
+            workspace.diagnostics(innerPath);
+        }
+        workspace.open(appPath, programText("closed", "part size"), 1);
+        EXPECT_EQ(answersOf(workspace, appPath), "");
+        if (!innerFirst) {
+            EXPECT_EQ(workspace.open(innerPath, inner, 1), (Paths{appPath}));
+        }
+        const std::string renamed = moduleText("inner", {}, "width");
+        EXPECT_EQ(workspace.change(innerPath, renamed, 2), (Paths{appPath}));
+        EXPECT_EQ(workspace.change(innerPath, renamed, 3), (Paths{appPath})) << "with no question in between";
+        seen.push_back(answersOf(workspace, appPath));
+        EXPECT_NE(seen.back(), "");
+        EXPECT_EQ(workspace.close(innerPath), (Paths{appPath}));
+        EXPECT_EQ(answersOf(workspace, appPath), "");
+    }
+    EXPECT_EQ(seen[0], seen[1]);
+}
+
+TEST(ToolingPlan, OnlyWhatAQuestionNeedsIsAnalyzed)
+{
+    Workspace workspace;
+    std::vector<std::string> analyzed;
+    WorkspaceInternals::of(workspace).onAnalyze_ = [&](const std::string& path) { analyzed.push_back(path); };
+    for (int i = 0; i < 1000; ++i) {
+        const std::string name = "m" + std::to_string(i);
+        workspace.open(pathOf(name), moduleText(name, {}), 1);
+    }
+    workspace.open(pathOf("app"), programText("m7"), 1);
+    EXPECT_TRUE(analyzed.empty());
+    workspace.diagnostics(pathOf("m500"));
+    EXPECT_EQ(analyzed, (Paths{pathOf("m500")}));
+    analyzed.clear();
+    workspace.diagnostics(pathOf("app"));
+    workspace.classes(pathOf("app"));
+    workspace.diagnostics(pathOf("m7"));
+    EXPECT_EQ(analyzed, (Paths{pathOf("m7"), pathOf("app")}));
+}
+
+// Runs on a thread with the stack docs/tooling.md asks of callers.
+void onToolStack(std::function<void()> run)
+{
+    const auto start = [](void* data) -> unsigned {
+        (*static_cast<std::function<void()>*>(data))();
+        return 0;
+    };
+    const uintptr_t thread = _beginthreadex(nullptr, 8 * 1024 * 1024, start, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    ASSERT_NE(thread, 0u);
+    WaitForSingleObject(reinterpret_cast<HANDLE>(thread), INFINITE);
+    CloseHandle(reinterpret_cast<HANDLE>(thread));
+}
+
+TEST(ToolingPlan, AChainOfAHundredModules)
+{
+    onToolStack([] {
+        Workspace workspace;
+        for (int i = 0; i < 100; ++i) {
+            const std::string name = "m" + std::to_string(i);
+            workspace.open(pathOf(name), moduleText(name, i > 0 ? Paths{"m" + std::to_string(i - 1)} : Paths{}), 1);
+        }
+        EXPECT_EQ(answersOf(workspace, pathOf("m99")), "class Cm99\n  size: .int32\n  m98Part: m98.Cm98\n");
+        EXPECT_EQ(workspace.change(pathOf("m0"), moduleText("m0", {}), 2).size(), 99u);
+    });
+}
+
+// Longer chains than can be analyzed in a test's time: the plan alone, and one importer loading them all.
+TEST(ToolingPlan, LongChainsArePlannedWithoutRecursion)
+{
+    onToolStack([] {
+        constexpr int kCount = 10000;
+        Workspace workspace;
+        for (int i = 0; i < kCount; ++i) {
+            const std::string name = "m" + std::to_string(i);
+            workspace.open(pathOf(name), moduleText(name, i > 0 ? Paths{"m" + std::to_string(i - 1)} : Paths{}), 1);
+        }
+        auto& impl = WorkspaceInternals::of(workspace);
+        const auto plan = impl.planFor(impl.document(pathOf("m" + std::to_string(kCount - 1))));
+        ASSERT_EQ(plan.order.size(), static_cast<size_t>(kCount));
+        for (int i = 0; i < kCount; ++i) {
+            ASSERT_EQ(plan.order[i]->moduleName, "m" + std::to_string(i));
+        }
+        EXPECT_EQ(workspace.change(pathOf("m0"), moduleText("m0", {}), 2).size(), static_cast<size_t>(kCount - 1));
+        // The first now imports the last but one: all but the last are one cycle.
+        workspace.change(pathOf("m0"), moduleText("m0", {"m" + std::to_string(kCount - 2)}), 3);
+        const auto cycle = impl.planFor(impl.document(pathOf("m5")));
+        EXPECT_EQ(cycle.order.size(), 1u);
+        EXPECT_EQ(cycle.cycles.size(), static_cast<size_t>(kCount - 1));
+    });
+}
+
+TEST(ToolingPlan, AThousandInterfacesDeepLoads)
+{
+    onToolStack([] {
+        bob::sema::AnalyzeOptions options;
+        for (int i = 0; i < 1000; ++i) {
+            const std::string name = "m" + std::to_string(i);
+            const std::string text = "@[interface: \"" + name + "\"]\n" + moduleText(name, i > 0 ? Paths{"m" + std::to_string(i - 1)} : Paths{});
+            options.interfaces[name] = bob::sema::InterfaceText{kFolder + name + ".bobi", text, pathOf(name)};
+        }
+        const auto session = bob::query::Session::analyzeSource(programText("m999"), pathOf("app"), options);
+        EXPECT_EQ(session->diagnostics().errorCount(), 0u) << session->diagnostics().format(session->file()).substr(0, 500);
+        EXPECT_EQ(session->model().modules.size(), 1000u);
+    });
 }
 
 struct Word {

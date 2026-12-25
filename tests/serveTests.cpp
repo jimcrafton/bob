@@ -155,7 +155,7 @@ TEST(ServeWorkspace, DiagnosticsCarryCodesRangesAndFixes)
     EXPECT_FALSE(workspace.outline("C:/work/p.bob").empty());
     EXPECT_TRUE(workspace.definition("C:/work/p.bob", Position{3, 10}).empty());
 
-    EXPECT_TRUE(workspace.close("C:/work/p.bob"));
+    EXPECT_TRUE(workspace.close("C:/work/p.bob").empty());
     EXPECT_FALSE(workspace.isOpen("C:/work/p.bob"));
     EXPECT_THROW(workspace.diagnostics("C:/work/p.bob"), std::out_of_range);
 }
@@ -496,15 +496,13 @@ TEST(ServeWorkspace, AnOpenModuleIsImportedAsItsTextIsNotAsItsLastBuiltInterface
     Workspace alone;
     alone.open(loosePath, app, 1, none);
     ASSERT_FALSE(alone.diagnostics(loosePath).empty());
-    alone.open(tiles.source.string(), tiles.text, 1, none);
-    ASSERT_EQ(alone.importersOf(tiles.source.string()).size(), 1u);
+    ASSERT_EQ(alone.open(tiles.source.string(), tiles.text, 1, none).size(), 1u);
     EXPECT_TRUE(alone.diagnostics(loosePath).empty());
 
     // Open the module and rename `area` without saving or building: the importer's send no longer resolves.
     std::string renamed = tiles.text;
     renamed.replace(renamed.find("area"), 4, "surface");
-    workspace.open(tiles.source.string(), renamed, 1);
-    std::vector<std::string> importers = workspace.importersOf(tiles.source.string());
+    std::vector<std::string> importers = workspace.open(tiles.source.string(), renamed, 1);
     ASSERT_EQ(importers.size(), 1u);
     EXPECT_EQ(importers[0], appPath);
     std::vector<bob::tooling::Problem> problems = workspace.diagnostics(appPath);
@@ -517,14 +515,11 @@ TEST(ServeWorkspace, AnOpenModuleIsImportedAsItsTextIsNotAsItsLastBuiltInterface
     EXPECT_TRUE(std::filesystem::equivalent(found[0].path, tiles.source)) << found[0].path;
 
     // Renamed back: clean again. Closed: the .bobi again.
-    workspace.change(tiles.source.string(), tiles.text, 2);
-    EXPECT_EQ(workspace.importersOf(tiles.source.string()).size(), 1u);
+    EXPECT_EQ(workspace.change(tiles.source.string(), tiles.text, 2).size(), 1u);
     EXPECT_TRUE(workspace.diagnostics(appPath).empty());
     workspace.change(tiles.source.string(), renamed, 3);
-    workspace.importersOf(tiles.source.string());
     EXPECT_FALSE(workspace.diagnostics(appPath).empty());
-    EXPECT_EQ(workspace.importersOf(tiles.source.string()).size(), 1u);
-    workspace.close(tiles.source.string());
+    EXPECT_EQ(workspace.close(tiles.source.string()).size(), 1u);
     EXPECT_TRUE(workspace.diagnostics(appPath).empty());
 }
 

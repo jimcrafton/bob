@@ -18,26 +18,61 @@ struct Workspace::Impl {
         std::string text;
         int64_t version = 0;
         Options options;
+        // From parsing the text alone: the module or lib it is (empty for a program) and what it imports.
+        std::string moduleName;
+        std::set<std::string> imports;
+        // From an analysis: every module it read, so also those a `.bobi` in between imports. `loaded` outlives the
+        // session (a change of one of them still concerns this document); `extraImports`, the open ones the
+        // imports alone didn't lead to, goes with the session.
+        std::set<std::string> loaded;
+        std::set<std::string> extraImports;
         std::shared_ptr<query::Session> session;
         // Imported interfaces' texts, for positions in them, by interface path.
         std::map<std::string, std::unique_ptr<SourceFile>> interfaces;
-        // From the last analysis: the module or lib it is (empty for a program), the modules it imports, and its
-        // interface as an importer sees it (made when one asks).
-        std::string moduleName;
-        std::set<std::string> imports;
+        // Its interface as an importer sees it (made when one asks); empty when it can't be written.
         std::optional<std::string> interfaceText;
+
+        void dropAnalysis()
+        {
+            session.reset();
+            interfaces.clear();
+            interfaceText.reset();
+            extraImports.clear();
+        }
+    };
+
+    // What analyzing one document takes: the documents it reaches, imported ones first, without the others in its own
+    // import cycle. `cycles`: documents that import each other have the same number.
+    struct Plan {
+        std::vector<Document*> order;
+        std::map<const Document*, size_t> cycles;
     };
 
     Document& document(const std::string& path);
+    // The open document `import name;` means, or null. Of two with one module name, the last by key.
+    Document* provider(const std::string& name);
+    std::vector<Document*> importedBy(const Document& document);
+    // Its entries in `modules_` and `importers_`; removed before its names change and added after.
+    void addNames(const std::string& key, const Document& document);
+    void removeNames(const std::string& key, const Document& document);
+    // A new text: its names, and the analysis dropped.
+    void setText(Document& document, std::string text, int64_t version);
+    // Drops the analyses of the documents that import `names`, directly or through other modules; returns their paths.
+    std::vector<std::string> dropImporters(const std::string& key, std::set<std::string> names);
+
+    Plan planFor(Document& document);
     query::Session& analyzed(Document& document);
-    // Every other open module's interface, made from its text, for `document`'s imports.
-    std::map<std::string, sema::InterfaceText> openInterfaces(const Document& document);
+    // False when it read an open module's `.bobi` because the imports hadn't led there: it needs a new plan.
+    bool analyze(Document& document, const Plan& plan);
+    // The open modules' interfaces, made from their texts, for `document`'s imports. `reached` gets all it leads to.
+    std::map<std::string, sema::InterfaceText> interfacesFor(const Document& document, const Plan& plan, std::set<const Document*>& reached);
     // Where `decl` (in `module`'s interface `file`) is in the module's source, when the source can be found.
     std::optional<Location> inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl);
 
     Options defaults_;
     std::map<std::string, Document> documents_;
-    std::set<std::string> analyzing_;   // keys of documents being analyzed (an import cycle stops there)
+    std::map<std::string, std::set<std::string>> modules_;     // module name -> the documents (keys) that are it
+    std::map<std::string, std::set<std::string>> importers_;   // module name -> the documents that import or read it
     std::function<void(const std::string& path)> onAnalyze_;   // called as each analysis starts
 };
 

@@ -351,8 +351,7 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         if (const json::Value* given = params.find("options")) {
             options = optionsFrom(*given, workspace_.defaults());
         }
-        workspace_.open(path, stringParam(params, "text"), versionParam(params), std::move(options));
-        const std::vector<std::string> importers = workspace_.importersOf(path);
+        const std::vector<std::string> importers = workspace_.open(path, stringParam(params, "text"), versionParam(params), std::move(options));
         if (!laterChange) {
             out.push_back(notification("diagnostics", diagnosticsOf(path)));
             for (const std::string& importer : importers) {
@@ -365,9 +364,8 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         throw RequestError{"serve.unknownDocument", "'" + path + "' isn't open"};
     }
     if (method == "change") {
-        workspace_.change(path, stringParam(params, "text"), versionParam(params));
-        // A later change re-analyzes them anyway; their diagnostics follow the last one.
-        const std::vector<std::string> importers = workspace_.importersOf(path);
+        // A later change concerns the same importers; their diagnostics follow the last one.
+        const std::vector<std::string> importers = workspace_.change(path, stringParam(params, "text"), versionParam(params));
         if (!laterChange) {
             out.push_back(notification("diagnostics", diagnosticsOf(path)));
             for (const std::string& importer : importers) {
@@ -377,8 +375,7 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         return json::Value();
     }
     if (method == "close") {
-        const std::vector<std::string> importers = workspace_.importersOf(path);
-        workspace_.close(path);
+        const std::vector<std::string> importers = workspace_.close(path);
         for (const std::string& importer : importers) {
             out.push_back(notification("diagnostics", diagnosticsOf(importer)));   // back to its .bobi
         }

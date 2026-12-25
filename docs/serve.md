@@ -107,6 +107,8 @@ write) and passed in `AnalyzeOptions::interfaces`.
 - When it is opened, changed or closed, the open documents that import it, directly or through another open module,
   are analyzed again and their diagnostics pushed. That includes one whose `import` wasn't found before.
 - On close they go back to the `.bobi`.
+- Modules that import each other don't see each other's open text: each reads the other's `.bobi`, or doesn't find it.
+- Of two open documents with the same module name, the one whose path sorts last is imported.
 - A unit whose interface can't be written leaves its importers on the `.bobi`.
 
 **Complete** at a position, filtered by the word typed so far (`range`, which a chosen `name` replaces):
@@ -139,4 +141,4 @@ is the old format. The driver's own errors (`bobc: error: input file ... not fou
 - `references`, `rename` (B-4), dispatch and effects views (B-5).
 - Built-in types' selectors in `complete`.
 - Incremental analysis: each change parses and analyzes the whole unit again. Each analysis also writes the interface
-  of every other open module it might import (cached per text).
+  of every open module it imports (cached per text).

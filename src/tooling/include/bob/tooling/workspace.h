@@ -29,16 +29,18 @@ public:
     void setDefaults(Options options);
     const Options& defaults() const;
 
-    // Opening an open document replaces it.
-    void open(const std::string& path, std::string text, int64_t version, std::optional<Options> options = std::nullopt);
-    // False when the path isn't open.
-    bool change(const std::string& path, std::string text, int64_t version);
-    bool close(const std::string& path);
+    // Each returns the other open documents whose answers may differ now: they import this one, directly or through
+    // other modules. Opening an open document replaces it; to change or close, the path must be open (else
+    // std::out_of_range).
+    std::vector<std::string> open(const std::string& path, std::string text, int64_t version, std::optional<Options> options = std::nullopt);
+    std::vector<std::string> change(const std::string& path, std::string text, int64_t version);
+    std::vector<std::string> close(const std::string& path);
     bool isOpen(const std::string& path) const;
     // As they were given to `open`, sorted by `keyOf`.
     std::vector<std::string> openPaths() const;
 
-    // These analyze the document if its text changed; the path must be open (else std::out_of_range).
+    // These analyze the document, and the open modules it imports, when that's needed; the path must be open (else
+    // std::out_of_range). The answers don't depend on the order documents were opened or asked about in.
     int64_t version(const std::string& path) const;
     std::vector<Problem> diagnostics(const std::string& path);
     // The document doesn't parse, so nothing was checked and `classes` comes from the syntax only.
@@ -52,11 +54,6 @@ public:
     // its superclasses and protocols, extensions, an enum's members on the type); otherwise the names in scope.
     // Filtered by the word typed so far.
     Completions complete(const std::string& path, Position position);
-
-    // The open documents whose analysis took this one's interface (an open module or lib, its text as it is now),
-    // directly or through another open module. Their analyses are dropped, so they are analyzed again against its
-    // current text. Call after open and change, and before close.
-    std::vector<std::string> importersOf(const std::string& path);
 
     // The analysis behind the answers. To use it, link bob::semantic and include its query.h.
     std::shared_ptr<const query::Session> session(const std::string& path);
