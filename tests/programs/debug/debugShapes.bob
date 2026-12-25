@@ -44,12 +44,12 @@ program debugShapes, 0.1.0
         defer {
             Console print: "";   # at: defer
         }
-        if n > 2 {
+        if n <= 2 {
+            n printString;
+        }   # at: arm end
+        else {
             return n;   # at: early
         }
-        else {
-            n printString;
-        }   # at: else end
         return 0;
     }
 

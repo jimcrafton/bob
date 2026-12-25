@@ -26,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,46 @@ struct Procedure {
         return std::any_of(lines.begin(), lines.end(), [&](const auto& entry) { return entry.second == line; });
     }
 };
+
+struct Variable {
+    std::string name;
+    std::string type;
+    bool isParameter = false;
+    // How many blocks of its procedure it is in, and which one (0: the procedure itself).
+    int depth = 0;
+    int block = 0;
+
+    bool operator==(const Variable&) const = default;
+};
+
+std::ostream& operator<<(std::ostream& out, const Variable& variable)
+{
+    return out << variable.name << ": " << variable.type << (variable.isParameter ? " (param)" : "") << " depth " << variable.depth << " block "
+               << variable.block;
+}
+
+struct Field {
+    std::string name;
+    uint64_t offset = 0;
+
+    bool operator==(const Field&) const = default;
+};
+
+std::ostream& operator<<(std::ostream& out, const Field& field)
+{
+    return out << field.name << "@" << field.offset;
+}
+
+struct StructInfo {
+    uint64_t size = 0;
+    std::vector<Field> fields;
+};
+
+// `name` in a line of llvm-pdbutil's output.
+std::string quoted(llvm::StringRef line)
+{
+    return line.split('`').second.split('`').first.str();
+}
 
 std::string readFile(const std::string& path)
 {
@@ -172,6 +213,75 @@ protected:
         return found;
     }
 
+    // The variables of the first unit's procedures, by procedure.
+    std::map<std::string, std::vector<Variable>> variables(const std::string& pdb)
+    {
+        std::map<std::string, std::vector<Variable>> found;
+        std::string text = pdbutil({"dump", "--symbols", "--modi=0", workPath(pdb)});
+        llvm::SmallVector<llvm::StringRef> lines;
+        llvm::StringRef(text).split(lines, '\n');
+        std::string procedure;
+        int depth = 0;
+        int blocks = 0;
+        std::vector<int> open;
+        for (size_t i = 0; i + 1 < lines.size(); ++i) {
+            if (lines[i].contains("PROC32 [")) {
+                procedure = lines[i].split('`').second.rsplit('`').first.str();
+                depth = 0;
+                blocks = 0;
+                open = {0};
+            }
+            else if (lines[i].contains("S_BLOCK32 [")) {
+                ++depth;
+                open.push_back(++blocks);
+            }
+            else if (lines[i].contains("S_END [") && depth > 0) {
+                --depth;
+                open.pop_back();
+            }
+            else if (lines[i].contains("S_LOCAL [")) {
+                // `S_LOCAL [size = 16] `k``, then `type=0x0013 (__int64), flags = param`.
+                llvm::StringRef type = lines[i + 1].split(" (").second.rsplit("), flags = ").first;
+                bool isParameter = lines[i + 1].rsplit("flags = ").second.contains("param");
+                found[procedure].push_back({quoted(lines[i]), type.str(), isParameter, depth, open.back()});
+            }
+        }
+        return found;
+    }
+
+    // The complete structs and unions of a PDB, by name.
+    std::map<std::string, StructInfo> structs(const std::string& pdb)
+    {
+        std::map<std::string, StructInfo> found;
+        std::map<std::string, std::vector<Field>> lists;
+        std::string text = pdbutil({"dump", "--types", workPath(pdb)});
+        llvm::SmallVector<llvm::StringRef> lines;
+        llvm::StringRef(text).split(lines, '\n');
+        std::string list;
+        std::string name;
+        std::string fieldList;
+        for (llvm::StringRef line : lines) {
+            if (line.contains(" | LF_")) {
+                list = line.contains("LF_FIELDLIST") ? line.split(" | ").first.trim().str() : "";
+                name = line.contains("LF_STRUCTURE") || line.contains("LF_UNION") ? quoted(line) : "";
+            }
+            else if (!list.empty() && line.contains("- LF_MEMBER")) {
+                Field field{quoted(line)};
+                EXPECT_FALSE(line.split("offset = ").second.split(',').first.getAsInteger(10, field.offset)) << line.str();
+                lists[list].push_back(field);
+            }
+            else if (!name.empty() && line.contains("field list: ")) {
+                fieldList = line.split("field list: ").second.trim().str();
+            }
+            else if (!name.empty() && line.contains("sizeof ") && !line.contains("forward ref")) {
+                StructInfo& info = found[name];
+                line.split("sizeof ").second.trim().getAsInteger(10, info.size);
+                info.fields = lists[fieldList];
+            }
+        }
+        return found;
+    }
+
     // The PDB the image's debug directory names ("" without one).
     std::string pdbOf(const std::string& image)
     {
@@ -216,6 +326,7 @@ protected:
     {
         std::string text = build(programPath(program), "unused", [&](bob::driver::DriverOptions& options) {
             options.debugInfo = debugInfo;
+            options.optLevel = 2;
             options.dumpLlvm = true;
         });
         llvm::SMDiagnostic error;
@@ -228,6 +339,7 @@ protected:
 };
 
 const char* const shapes = "debug/debugShapes.bob";
+const char* const values = "debug/debugValues.bob";
 
 bool hasPdbutil()
 {
@@ -269,7 +381,7 @@ TEST_F(DebugInfo, EveryMessageIsAProcedureWithItsLines)
     // A defer body has its own lines, in the message it is in.
     EXPECT_TRUE(found["pick:"].hasLine(at("defer")));
     EXPECT_TRUE(found["pick:"].hasLine(at("early")));
-    EXPECT_TRUE(found["pick:"].hasLine(at("else end")));
+    EXPECT_TRUE(found["pick:"].hasLine(at("arm end")));
 
     // The runtime's debug info is in its library: its procedures have lines too.
     ASSERT_EQ(found.count("bobStart"), 1u);
@@ -292,7 +404,89 @@ TEST_F(DebugInfo, OptimizedBuilds)
     EXPECT_FALSE(found["bobMain"].lines.empty());
 }
 
-// Without -g nothing changes: no debug sections, no PDB, and -g adds only metadata and unwind tables to the code.
+TEST_F(DebugInfo, ParametersAndLocals)
+{
+    if (!hasPdbutil()) {
+        GTEST_SKIP() << "no llvm-pdbutil";
+    }
+    build(programPath(values), "values.exe");
+    EXPECT_EQ(runExe("values.exe"), 0);
+    std::map<std::string, std::vector<Variable>> found = variables("values.pdb");
+    using Variables = std::vector<Variable>;
+    EXPECT_EQ(found["Node>>grow:"], (Variables{{"self", "Node*", true}, {"by", "int", true}, {"total", "__int64"}}));
+    EXPECT_EQ(found["Size>>area:"], (Variables{{"self", "Size&", true}, {"scale", "__int64", true}, {"result", "__int64"}}));
+    EXPECT_EQ(found["take:text:flags:maybe:"],
+              (Variables{{"size", "Size&", true}, {"text", "string&", true}, {"flags", "Flags", true}, {"maybe", "int64?&", true}}));
+    // One variable of a name in each scope.
+    EXPECT_EQ(found["scopes:"], (Variables{{"count", "int", true},
+                                           {"sum", "__int64"},
+                                           {"i", "int", false, 1, 1},
+                                           {"step", "__int64", false, 2, 2},
+                                           {"step", "string", false, 2, 3},
+                                           {"i", "int", false, 1, 4}}));
+    EXPECT_EQ(found["values"], (Variables{{"tiny", "signed char"},
+                                          {"wide", "unsigned __int64"},
+                                          {"half", "float"},
+                                          {"whole", "double"},
+                                          {"yes", "bool"},
+                                          {"letter", "char32_t"},
+                                          {"far", "__int64"},
+                                          {"part", "unsigned char"},
+                                          {"suit", "Suit"},
+                                          {"size", "Size"},
+                                          {"flags", "Flags"},
+                                          {"bits", "Bits"},
+                                          {"token", "Token"},
+                                          {"maybe", "int32?"},
+                                          {"leaf", "Leaf*"},
+                                          {"node", "Node*"},
+                                          {"named", "Named*"},
+                                          {"numbers", "array of: int32*"},
+                                          {"short", "string"},
+                                          {"long", "string"},
+                                          {"pair", "[int32, string]"},
+                                          {"ages", "dictionary of: int32*"},
+                                          {"account", "Account*"},
+                                          {"store", "Store*"}}));
+    // Shared with blocks: a reference to where it lives, in the message and in each block.
+    EXPECT_EQ(found["captures:"], (Variables{{"start", "__int64", true},
+                                             {"shared", "__int64&"},
+                                             {"copied", "int&"},
+                                             {"added", "__int64"},
+                                             {"kept", "{ -> int64 }"},
+                                             {"after", "__int64"}}));
+}
+
+TEST_F(DebugInfo, FieldsAreWhereTheCodePutsThem)
+{
+    if (!hasPdbutil()) {
+        GTEST_SKIP() << "no llvm-pdbutil";
+    }
+    build(programPath(values), "values.exe");
+    std::map<std::string, StructInfo> found = structs("values.pdb");
+    using Fields = std::vector<Field>;
+    EXPECT_EQ(found["Size"].fields, (Fields{{"w", 0}, {"h", 8}}));
+    EXPECT_EQ(found["Size"].size, 16u);
+    EXPECT_EQ(found["Leaf"].fields, (Fields{{"label", 16}, {"size", 32}, {"next", 48}, {"suit", 56}}));
+    EXPECT_EQ(found["Leaf"].size, 64u);
+    EXPECT_EQ(found["Named"].fields, Fields());
+    // After the header and the turn; after the lock.
+    EXPECT_EQ(found["Account"].fields, (Fields{{"total", 56}}));
+    EXPECT_EQ(found["Store"].fields, (Fields{{"kind", 16}, {"items", 72}}));
+    // Bit-fields share the unit at 0.
+    EXPECT_EQ(found["Flags"].fields, (Fields{{"low", 0}, {"high", 0}, {"whole", 4}}));
+    EXPECT_EQ(found["Bits"].fields, (Fields{{"word", 0}, {"real", 0}}));
+    EXPECT_EQ(found["Token"].fields, (Fields{{"tag", 0}, {"payload", 8}}));
+    EXPECT_EQ(found["Token"].size, 24u);
+    EXPECT_EQ(found["Token.payload"].fields, (Fields{{"number", 0}, {"word", 0}}));
+    EXPECT_EQ(found["int32?"].fields, (Fields{{"hasValue", 0}, {"value", 4}}));
+    EXPECT_EQ(found["[int32, string]"].fields, (Fields{{"_0", 0}, {"_1", 8}}));
+    EXPECT_EQ(found["array of: int32"].fields, (Fields{{"count", 16}, {"capacity", 24}, {"elements", 40}}));
+    EXPECT_EQ(found["string"].size, 16u);
+}
+
+// Without -g nothing changes: no debug sections and no PDB. With it, optimized code is what it was but for metadata and
+// unwind tables; unoptimized code also keeps slots for the variables that debuggers couldn't reach otherwise.
 TEST_F(DebugInfo, OnlyWithTheOption)
 {
     auto debugSections = [&](const std::string& object) {
@@ -322,8 +516,8 @@ TEST_F(DebugInfo, OnlyWithTheOption)
     EXPECT_EQ(pdbOf("without.exe"), "");
 
     llvm::LLVMContext context;
-    std::unique_ptr<llvm::Module> plain = ir(context, shapes, false);
-    std::unique_ptr<llvm::Module> debug = ir(context, shapes, true);
+    std::unique_ptr<llvm::Module> plain = ir(context, values, false);
+    std::unique_ptr<llvm::Module> debug = ir(context, values, true);
     ASSERT_TRUE(plain != nullptr && debug != nullptr);
     EXPECT_FALSE(llvm::StripDebugInfo(*plain));
     EXPECT_TRUE(llvm::StripDebugInfo(*debug));

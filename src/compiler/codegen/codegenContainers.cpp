@@ -10,7 +10,7 @@ namespace bob::codegen::detail {
 
 namespace {
 
-llvm::Type* i8(llvm::IRBuilder<>& b)
+llvm::Type* i8(llvm::IRBuilderBase& b)
 {
     return b.getInt8Ty();
 }

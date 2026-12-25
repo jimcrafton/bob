@@ -138,6 +138,9 @@ void Generator::allocateBox(const sema::LocalInfo* local)
     llvm::Value* old = builder_.CreateLoad(builder_.getPtrTy(), slot, local->name + ".oldbox");
     builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), slot);
     builder_.CreateCall(releaseFunction_, {old});
+    if (debugSlots_.count({function_, local}) != 0) {
+        pointDebugSlot(local, addressOf(local));
+    }
 }
 
 void Generator::createSlots(const std::vector<sema::LocalInfo*>& locals)
@@ -159,6 +162,11 @@ void Generator::createSlots(const std::vector<sema::LocalInfo*>& locals)
         slots_[local] = slot;
         if (sema::needsCleanup(local->type) && !local->isParameter) {
             builder_.CreateStore(llvm::Constant::getNullValue(llvmType(local->type)), slot);
+        }
+    }
+    for (const sema::LocalInfo* local : locals) {
+        if (local->scope == nullptr) {
+            describeLocal(local);
         }
     }
 }

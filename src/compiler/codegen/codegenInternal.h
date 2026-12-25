@@ -60,7 +60,8 @@ void lowerLargeAggregates(llvm::Module& module);
 class Generator {
 public:
     Generator(const sema::SemanticModel& model, llvm::LLVMContext& context, std::string dataLayout)
-        : model_(model), context_(context), builder_(context), dataLayout_(std::move(dataLayout))
+        : model_(model), context_(context), builder_(context, llvm::ConstantFolder(), llvm::IRBuilderCallbackInserter([this](llvm::Instruction* added) { noteInstruction(added); })),
+          dataLayout_(std::move(dataLayout))
     {
     }
 
@@ -85,7 +86,8 @@ private:
     // location: the statement being compiled, or the closing brace while a scope is left.
     std::unique_ptr<DebugInfo> debug_;
     // Describes `function` under `name`, and makes the line `at` starts on the current location.
-    void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false);
+    void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false,
+                          llvm::DISubroutineType* signature = nullptr);
     std::string debugName(const sema::MessageInfo* message) const;
     void locate(const Node* node);
     void locateEnd(const Node* node);
@@ -94,13 +96,48 @@ private:
     void locateAt(uint32_t offset);
     // Puts the location back when it goes.
     struct KeepLocation {
-        explicit KeepLocation(llvm::IRBuilder<>& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
+        explicit KeepLocation(llvm::IRBuilderBase& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
         ~KeepLocation() { builder.SetCurrentDebugLocation(saved); }
         KeepLocation(const KeepLocation&) = delete;
         KeepLocation& operator=(const KeepLocation&) = delete;
-        llvm::IRBuilder<>& builder;
+        llvm::IRBuilderBase& builder;
         llvm::DebugLoc saved;
     };
+    void noteInstruction(llvm::Instruction* added);
+    // The scope being compiled: the innermost open one with variables of its own, else the function.
+    llvm::DIScope* debugScope() const;
+    // Entering (after openScope) and leaving a scope: its variables are visible only in its code.
+    void openDebugScope();
+    void closeDebugScope(llvm::DIScope* closed);
+    // Tells the debugger where `local` lives, visible in the current scope.
+    void describeLocal(const sema::LocalInfo* local);
+    // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
+    // environment or in a contract's frame gets a stack slot with its address (unoptimized only).
+    void pointDebugSlot(const sema::LocalInfo* local, llvm::Value* address);
+    llvm::DISubroutineType* debugSignature(const Type* result, const std::vector<const Type*>& params);
+    // codegenDebugTypes.cpp. Offsets and sizes are those of the LLVM types bobc generates.
+    llvm::DIType* debugType(const Type* type);
+    llvm::DIType* makeDebugType(const Type* type);
+    llvm::DIType* debugPointer(llvm::DIType* pointee);
+    llvm::DIType* debugWord(const std::string& name);
+    llvm::DIType* debugObject(const Type* type, const std::string& name, const std::string& id, uint64_t size);
+    struct DebugField {
+        std::string name;
+        llvm::DIType* type;
+        uint64_t offset;   // in bytes
+        uint64_t size;
+        const ast::Node* decl = nullptr;
+        const sema::FieldInfo* bits = nullptr;   // a bit-field
+    };
+    llvm::DICompositeType* debugStruct(const std::string& name, const std::string& id, uint64_t size, bool isUnion = false);
+    void setDebugFields(llvm::DICompositeType*& type, const std::vector<DebugField>& fields, llvm::DIType* base = nullptr);
+    llvm::DIType* debugArray(const Type* element, uint64_t count);
+    llvm::DIType* debugEnum(const sema::EnumInfo* info, const std::string& name, uint32_t bits, bool isSigned);
+    std::string debugTypeId(const sema::Origin& origin, const std::string& name) const;
+    uint64_t debugSize(const Type* type);
+    std::unordered_map<const Type*, llvm::DIType*> debugTypes_;
+    llvm::DIType* debugObjectBase_ = nullptr;
+    std::map<std::pair<llvm::Function*, const sema::LocalInfo*>, llvm::AllocaInst*> debugSlots_;
 
     llvm::Type* llvmType(const Type* type);
     llvm::StructType* structType(const sema::RecordInfo* record);
@@ -177,6 +214,8 @@ private:
     struct CodeScope {
         const void* key;
         std::vector<const ast::DeferStmt*> defers;
+        // `-g`: the scope its variables are in, when it has some.
+        llvm::DIScope* debug = nullptr;
     };
     // The error a failure exit leaves with, for `defer ifFailed { [e] … }` (owned by the exit).
     struct FailingExit {
@@ -597,7 +636,7 @@ private:
 
     const sema::SemanticModel& model_;
     llvm::LLVMContext& context_;
-    llvm::IRBuilder<> builder_;
+    llvm::IRBuilder<llvm::ConstantFolder, llvm::IRBuilderCallbackInserter> builder_;
     std::string dataLayout_;
     std::unique_ptr<llvm::Module> module_;
     llvm::Function* trapFunction_ = nullptr;

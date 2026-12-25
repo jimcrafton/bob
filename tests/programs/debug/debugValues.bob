@@ -1,0 +1,160 @@
+# Built with -g by tests/debugInfoTests.cpp: variables of every kind of type, and their storage.
+program debugValues, 0.1.0
+{
+    record Size {
+        w: int32;
+        h: int64;
+    }
+
+    record Flags {
+        @[bits: 3] low: uint32;
+        @[bits: 5] high: uint32;
+        whole: uint8;
+    }
+
+    @[union] record Bits {
+        word: uint32;
+        real: real32;
+    }
+
+    enum Suit { clubs; diamonds; hearts; spades; }
+
+    enum Token {
+        number: int64;
+        word: string;
+        open;
+    }
+
+    type Meters := int64;
+    type Percent := 0 to: 100;
+
+    @[protocol] class Named {
+        msg label -> string;
+    }
+
+    class Node implements Named {
+        public {
+            label: string := "node";
+            size: Size;
+            next: Node?;
+        }
+        msg grow: (by: int32) -> int64 {
+            total := size.h + by asInt64;
+            return total;   # at: grow
+        }
+    }
+
+    class Leaf inherits Node {
+        public { suit: Suit := Suit hearts; }
+    }
+
+    # A turn between the header and the fields.
+    @[shareable] class Account {
+        public { total: int64 := 0; }
+        msg add: (n: int64) {
+            total := total + n;
+        }
+    }
+
+    # A lock in front of the value it guards.
+    class Store {
+        public { kind: int32 := 1; }
+        private { @[mutex] items: array of: int64; }
+        msg add: (n: int64) {
+            items use: { [a] a add: n; };
+        }
+    }
+
+    extends Size {
+        msg area: (scale: int64) -> int64 {
+            result := w asInt64 * h * scale;
+            return result;   # at: area
+        }
+    }
+
+    msg apply: (action: { int64 -> int64 }) to: (int64) -> int64 {
+        return action run: to;
+    }
+
+    # A debugger takes a struct parameter for its address unless it fits a register.
+    msg take: (size: Size) text: (string) flags: (Flags) maybe: (int64?) -> int64 {
+        return size.h + text bytes count + (maybe ifNil: 0);   # at: take
+    }
+
+    msg keep: (action: { -> int64 }) -> { -> int64 } {
+        return action;
+    }
+
+    msg scopes: (count: int32) -> int64 {
+        sum: int64 := 0;
+        for i in 1 to: count {
+            if i > 1 {
+                step := i asInt64 * 2;
+                sum := sum + step;
+            }
+            else {
+                step := "first";
+                sum := sum + step bytes count;
+            }
+        }
+        for i in 1 to: 2 {
+            sum := sum + i asInt64;
+        }
+        return sum;
+    }
+
+    msg captures: (start: int64) -> int64 {
+        shared := start;
+        copied := 5;
+        added := self apply: { [k: int64]
+            shared := shared + k;
+            return shared + copied;   # at: stack block
+        } to: 10;
+        kept := self keep: {
+            shared := shared + 1;
+            return shared + copied;   # at: heap block
+        };
+        after := kept run;
+        return added + after;   # at: captures
+    }
+
+    msg values -> int32 {
+        tiny: int8 := -5;
+        wide: uint64 := 7;
+        half: real32 := 0.5;
+        whole := 2.25;
+        yes := true;
+        letter := 'b';
+        far: Meters := 12;
+        part: Percent := 40;
+        suit := Suit spades;
+        size := Size w: 3 h: 4;
+        flags := Flags low: 5 high: 9 whole: 1;
+        bits := Bits word: 1;
+        token := Token number: 42;
+        maybe: int32? := 6;
+        leaf := Leaf label: "leaf" size: size;
+        node: Node? := leaf;
+        named: Named := leaf;
+        numbers := [10, 20, 30];
+        short := "short";
+        long := "a string longer than fifteen bytes";
+        pair: [int32, string] := [1, "two"];
+        ages: dictionary of: int32;
+        ages at: "bo" put: 3;
+        account: Account;
+        account add: 5;
+        store: Store;
+        store add: 5;
+        check that: (leaf grow: 2) = 6;   # at: values
+        check that: (size area: 2) = 24;
+        check that: (self take: size text: "four" flags: flags maybe: nil) = 8;
+        return tiny asInt32 + 5;
+    }
+
+    msg main -> int32 {
+        check that: (self scopes: 3) = 18;
+        check that: (self captures: 1) = 33;
+        return self values;
+    }
+}

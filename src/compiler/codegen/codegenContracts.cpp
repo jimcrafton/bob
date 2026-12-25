@@ -88,6 +88,10 @@ void Generator::emitContractFunction(const sema::MessageInfo* message, bool isPo
         if (!isPost && isBoxed(local)) {
             builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), address);
         }
+        // Pre's own scopes describe theirs; in post those aren't open.
+        if (isPost || local->scope == nullptr) {
+            describeLocal(local);
+        }
     }
     if (isPost && message->returnType->kind != TypeKind::voidType) {
         llvm::Value* result = function->getArg(next++);

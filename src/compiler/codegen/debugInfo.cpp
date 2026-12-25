@@ -8,7 +8,9 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/Support/MD5.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <vector>
 
 namespace bob::codegen::detail {
 
@@ -38,9 +40,10 @@ DebugInfo::DebugInfo(llvm::Module& module, const SourceFile& source, bool optimi
     builder_.createCompileUnit(llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C_plus_plus), file_, "bobc", optimized, "", 0);
 }
 
-void DebugInfo::describe(llvm::Function* function, const std::string& name, uint32_t offset, bool artificial)
+void DebugInfo::describe(llvm::Function* function, const std::string& name, uint32_t offset, bool artificial,
+                         llvm::DISubroutineType* signature)
 {
-    uint32_t line = source_.lineColumn(offset).line;
+    uint32_t line = this->line(offset);
     llvm::DISubprogram::DISPFlags flags = llvm::DISubprogram::SPFlagDefinition;
     if (function->hasLocalLinkage()) {
         flags |= llvm::DISubprogram::SPFlagLocalToUnit;
@@ -48,24 +51,61 @@ void DebugInfo::describe(llvm::Function* function, const std::string& name, uint
     if (optimized_) {
         flags |= llvm::DISubprogram::SPFlagOptimized;
     }
-    llvm::DISubroutineType* type = builder_.createSubroutineType(builder_.getOrCreateTypeArray({}));
+    if (signature == nullptr) {
+        signature = builder_.createSubroutineType(builder_.getOrCreateTypeArray({}));
+    }
     llvm::DINode::DIFlags nodeFlags = llvm::DINode::FlagPrototyped;
     if (artificial) {
         nodeFlags |= llvm::DINode::FlagArtificial;
     }
     // Scoped to the file, blocks too: LLVM puts an enclosing function's name in front of a CodeView
     // name ("A>>b:::[]"), so a block's name says which message it's in instead.
-    function->setSubprogram(builder_.createFunction(file_, name, function->getName(), file_, line, type, line, nodeFlags, flags));
+    function->setSubprogram(builder_.createFunction(file_, name, function->getName(), file_, line, signature, line, nodeFlags, flags));
 }
 
-llvm::DebugLoc DebugInfo::at(const llvm::Function* function, uint32_t offset) const
+llvm::DebugLoc DebugInfo::at(const llvm::Function* function, uint32_t offset, llvm::DIScope* scope) const
 {
-    llvm::DISubprogram* scope = function != nullptr ? function->getSubprogram() : nullptr;
-    if (scope == nullptr) {
+    if (function == nullptr || function->getSubprogram() == nullptr) {
         return {};
+    }
+    if (scope == nullptr) {
+        scope = function->getSubprogram();
     }
     LineColumn place = source_.lineColumn(offset);
     return llvm::DILocation::get(module_.getContext(), place.line, place.column, scope);
+}
+
+llvm::DILocalVariable* DebugInfo::variable(llvm::DIScope* scope, const std::string& name, uint32_t line, llvm::DIType* type, unsigned argument,
+                                           bool artificial)
+{
+    llvm::DINode::DIFlags flags = artificial ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
+    // Preserved when optimizing: the debugger lists it as optimized out rather than not at all.
+    if (argument != 0) {
+        return builder_.createParameterVariable(scope, name, argument, file_, line, type, optimized_, flags);
+    }
+    return builder_.createAutoVariable(scope, name, file_, line, type, optimized_, flags);
+}
+
+void DebugInfo::noteBlock(const llvm::BasicBlock* block)
+{
+    blockOrder_.try_emplace(block, blockOrder_.size());
+}
+
+void DebugInfo::orderBlocks(llvm::Function& function)
+{
+    std::vector<llvm::BasicBlock*> blocks;
+    for (llvm::BasicBlock& block : function) {
+        blocks.push_back(&block);
+    }
+    auto position = [&](const llvm::BasicBlock* block) {
+        auto found = blockOrder_.find(block);
+        return found != blockOrder_.end() ? found->second : SIZE_MAX;
+    };
+    std::stable_sort(blocks.begin() + 1, blocks.end(),
+                     [&](const llvm::BasicBlock* a, const llvm::BasicBlock* b) { return position(a) < position(b); });
+    for (size_t i = 1; i < blocks.size(); ++i) {
+        blocks[i]->moveAfter(blocks[i - 1]);
+    }
 }
 
 void DebugInfo::finish()
@@ -77,6 +117,9 @@ void DebugInfo::finish()
         // Every function can be unwound through, whatever the optimizer learns about it.
         function.setUWTableKind(llvm::UWTableKind::Async);
         llvm::DISubprogram* scope = function.getSubprogram();
+        if (scope != nullptr && !optimized_) {
+            orderBlocks(function);
+        }
         for (llvm::BasicBlock& block : function) {
             for (llvm::Instruction& instruction : block) {
                 if (scope == nullptr) {

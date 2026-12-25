@@ -895,6 +895,7 @@ void Generator::releaseLocals()
 void Generator::openScope(const void* key)
 {
     scopes_.push_back({key, {}});
+    openDebugScope();
 }
 
 void Generator::closeScope()
@@ -902,7 +903,9 @@ void Generator::closeScope()
     if (!blockTerminated()) {
         cleanScope(scopes_.size() - 1, nullptr);
     }
+    llvm::DIScope* closed = scopes_.back().debug;
     scopes_.pop_back();
+    closeDebugScope(closed);
 }
 
 void Generator::pushLoop(llvm::BasicBlock* breakTarget, llvm::BasicBlock* continueTarget)
@@ -1333,7 +1336,14 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitExternImport(message);
         return;
     }
-    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange);
+    std::vector<const Type*> paramTypes;
+    if (message->isInstance) {
+        paramTypes.push_back(message->self->type);
+    }
+    for (const sema::LocalInfo* param : message->params) {
+        paramTypes.push_back(param->type);
+    }
+    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange, false, debugSignature(message->returnType, paramTypes));
     beginFunction(functions_.at(message), message, message->locals);
     if (model_.borrowedMessages.count(message) != 0) {
         borrowedFunctions_.insert(function_);
@@ -2717,7 +2727,7 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     environment_->setName("env");
     slots_.clear();
     loops_.clear();
-    describeFunction(function_, "[] in " + debugName(message_), info->node->range);
+    describeFunction(function_, "[] in " + debugName(message_), info->node->range, false, debugSignature(blockType->result, blockType->params));
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
 
     createSlots(info->locals);
@@ -2725,6 +2735,9 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
         builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.lookup(info->params[i]));
     }
     allocateStackObjects(message_, info);
+    for (const sema::LocalInfo* local : info->captures) {
+        describeLocal(local);
+    }
 
     const sema::ForDoInfo* savedForDo = forDoBlock_;
     auto forDo = model_.forDoBlocks.find(info);
