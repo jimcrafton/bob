@@ -13,12 +13,12 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 
 | Phase | Theme | Sources | Gate | Depends on |
 |---|---|---|---|---|
-| 14 | Review fixes: examples, boot programs, cleanup-on-failure tests, likely bugs | ER §1, §3.1, §3.3–3.4, §4, §5; PC 1.6, 1.4 | — | — |
-| 15 | Setters: `p count := v` | PC 2.6 | — | — |
-| 16 | `@[noalloc]` | NA §1; PC Part 4 | D2 | — |
-| 17 | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
-| 18 | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
-| 19 | Syntax revisions | SR §1, §2, §3 | D4–D8, D16 | — |
+| 14 ✅ | Review fixes: examples, boot programs, cleanup-on-failure tests, likely bugs | ER §1, §3.1, §3.3–3.4, §4, §5; PC 1.6, 1.4 | — | — |
+| 15 ✅ | Setters: `p count := v` | PC 2.6 | — | — |
+| 16 ✅ | `@[noalloc]` | NA §1; PC Part 4 | D2 | — |
+| 17 ✅ | Tuples and multiple results | design §3.6; SR §4 | D1 | — |
+| 18 ✅ | Scoped cleanup: `destroy` and `defer` | PC 1.5; ER §2.1 | D3 | — |
+| 19 ✅ | Syntax revisions (complete 2026-12-21) | SR §1, §2, §3 | D4–D8, D16–D19 | — |
 | 20 ✅ | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
@@ -91,23 +91,23 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P18-04 | Scope exit (design §6.1) and `defer` (D3): every local is released, and every stack object destroyed, when its scope ends, by any exit (`LocalInfo::scope`, codegen's scope stack, one unwind for `return`/`fail`/section/`break`/`continue` interleaved with task groups and locks); stack placement requires aliases to stay within the scope; `defer { }` / `defer ifFailed { [e] }` (parser, `sema.deferLeaves`, `sema.deferNeverFails`, `[e]` typed after the body). **Built 2026-12-11** |
 | P18-05 | Tests (`run/destroy.bob`, `run/deferCleanup.bob`, `run/scopeExit.bob`, `run/trapDestroyCopy.bob`, Parser.Defer, Semantic.Destroy, Semantic.Defer, Modules.DestroyCrossModules); docs (semantics, grammar, bob.md). **Built 2026-12-11** |
 
-### Phase 19 — syntax revisions (gate: D4–D8)
+### Phase 19 — syntax revisions (gate: D4–D8, D16–D19; done 2026-12-21)
 | ID | Task | Source |
 |---|---|---|
 | P19-01 ✅ | **Done 2026-12-20.** Every block is a function (D4): `return` leaves the block, statement bodies leave the message, explicit `return` for a block's value; migrate `ifFailed: { return … }` uses. Migration (approved 2026-12-17): temporary diagnostics with fix-its under the current rules, `bobc --fix` over the repository plus a script for `tests/*.cpp` snippets, hand conversion of the `return`/`fail`/`break`/`continue` uses in blocks, then remove the temporary diagnostics and build the D4 semantics. **01a+01b built 2026-12-20:** `sema.blockLastValue` and `sema.leavesInlinedBlock` with fix-its (`return …;`, `if x <> nil`, `for`, `x ifNil: a`), E1's `sema.clauseValueAfterStatements`, `x ifNil: default` (E3); the repository converted (27 `.bob` files by `bobc --fix`, the `tests/*.cpp` snippets by a script, the `use:`/`Tasks run:` exits and E1 uses by hand). The value blocks of inlined sends (`ifNil:ifNotNil:`, `Tasks run:`, `use:`, `ifAbsent:`) can't say `return` until D4's meaning is in, so they move in 01c. **01c built 2026-12-20:** inlined blocks are functions (`return` leaves the block; a loop send's `return;` ends one pass), no last-expression rule (`sema.missingBlockValue`, E2 `sema.blockWithoutEffect`, both with fix-its), `break`/`continue` can't leave a block (`sema.jumpLeavesBlock`, `for` fix-it), option B `sema.returnInNilBlock`, `fail` in any block `sema.failInBlock`; the temporary codes removed; repository converted again with `bobc --fix` | SR §1.1 |
 | P19-02 ✅ | **Done 2026-12-12.** `unsafe` as a contextual keyword (`unsafe { }`, `unsafe (expr)`, `unsafe msg`), `@[unsafe]` a migration error with a fix-it, repository converted; drop the redundant wrappers in the Win32 and Direct2D examples; a test for a C-function-pointer block inheriting the region (D5; inheritance itself built in phase 9) | SR §2 |
-| P19-03 ✅ | Unit-level `msg` (D6): programs and modules drop the `extends <unit>` wrapper and the compulsory `@[static]`; old spellings migration errors with fix-its; repository, interface writer and bobimport converted; `main` unchanged. **✅ Done 2026-12-12**: `parse.unitExtends`, `parse.unitMessageStatic`; 138 `.bob` files converted by `bobc --fix`; bobimport needed no change | SR §2 |
-| P19-04 | `if` and `case` as expressions with one-expression arms (D17); `ifTrue:`/`ifFalse:`/`ifTrue:ifFalse:`/`ifFalse:ifTrue:` removed (migration errors with fix-its, repository converted) | SR §3, §6 |
-| P19-05 ✅ | Parenthesised parameter bindings `label: (name: Type)` / `label: (Type)` and one bracket rule for types (D7); old forms migration errors with fix-its; repository, interface writer and bobimport converted | SR §1.2, §1.3 |
-| P19-06 ✅ | Call-site mark for async sends (`async x foo`, missing or misplaced mark an error with a fix-it; repository converted); failure handler `ifFailed { }` without the colon (parser clause, `ifFailed:` a migration error with a fix-it, analyzer suffix splitting and `sema.ifFailedSelector` removed, repository converted); `import`/`use` rule in the docs plus "did you mean `import x`?" / "namespaces are opened with `use`" hints (D8) | SR §1.4, §1.5, §1.7 |
+| P19-03 ✅ | **Done 2026-12-12.** Unit-level `msg` (D6): programs and modules drop the `extends <unit>` wrapper and the compulsory `@[static]`; old spellings migration errors with fix-its; repository, interface writer and bobimport converted; `main` unchanged. As built: `parse.unitExtends`, `parse.unitMessageStatic`; 138 `.bob` files converted by `bobc --fix`; bobimport needed no change | SR §2 |
+| P19-04 ✅ | **Done 2026-12-20.** `if` and `case` as expressions with one-expression arms (D17); `ifTrue:`/`ifFalse:`/`ifTrue:ifFalse:`/`ifFalse:ifTrue:` removed (migration errors with fix-its, repository converted) | SR §3, §6 |
+| P19-05 ✅ | **Done 2026-12-12.** Parenthesised parameter bindings `label: (name: Type)` / `label: (Type)` and one bracket rule for types (D7); old forms migration errors with fix-its; repository, interface writer and bobimport converted | SR §1.2, §1.3 |
+| P19-06 ✅ | **Done 2026-12-12.** Call-site mark for async sends (`async x foo`, missing or misplaced mark an error with a fix-it; repository converted); failure handler `ifFailed { }` without the colon (parser clause, `ifFailed:` a migration error with a fix-it, analyzer suffix splitting and `sema.ifFailedSelector` removed, repository converted); `import`/`use` rule in the docs plus "did you mean `import x`?" / "namespaces are opened with `use`" hints (D8) | SR §1.4, §1.5, §1.7 |
 | P19-07 ✅ | **Done 2026-12-21.** A send with no declared result answers the instance the message operates on: the receiver, a block, or the class for a class-side message (D16); built-in sends too; `sema.noInstance` where there's none (unit messages, `Console`, C functions, `@[deferred]`) | design §3.6 |
-| P19-08 | Blocks as `ExecutableBlock` (D18, trial): `run`/`run:` replace `value…` (migration errors with fix-its, repository converted); labelled block types and shorthand sends; explicit context entries; `meta` block queries and the Python query API | design §5.5 |
-| P19-09 ✅ | `for … in` over a class with a `bool`-answering `do:` (D19): body lowered to a block, `break`/`continue`/`return` through it, trap on a misbehaving `do:`. **✅ Done 2026-12-20**: analyzer lowers the loop to a synthetic `do:` send (`ForStmt::lowered`), hidden subject/state/result locals, trap `loopBodyAfterStop`; `fail` and unhandled failures in the body not yet supported; 501 tests | design §5.5 |
+| P19-08 ✅ | **Done 2026-12-20.** Blocks as `ExecutableBlock` (D18): `run`/`run:` replace `value…` (migration errors with fix-its, repository converted); labelled block types and shorthand sends; explicit context entries; `meta` block queries and the Python query API | design §5.5 |
+| P19-09 ✅ | **Done 2026-12-20.** `for … in` over a class with a `bool`-answering `do:` (D19): body lowered to a block, `break`/`continue`/`return` through it, trap on a misbehaving `do:`. As built: the analyzer lowers the loop to a synthetic `do:` send (`ForStmt::lowered`), hidden subject/state/result locals, trap `loopBodyAfterStop`; `fail` and unhandled failures in the body not yet supported; 501 tests | design §5.5 |
 
-### Phase 20 — errors
+### Phase 20 — errors (done 2026-12-21)
 | ID | Task |
 |---|---|
-| P20-01 ✅ | **Done 2026-12-21**: 01a payload enums as error types; 01b the section receives every type its body fails with, entries of a `case` on `[e]` name types. Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload; the `error` section receives a union of the body's failure types, narrowed by `case` (`sema.mixedFailure` only on what the message passes on) |
+| P20-01 ✅ | **Done 2026-12-21.** 01a payload enums as error types; 01b the section receives every type its body fails with, entries of a `case` on `[e]` name types. Payload enums as error types (ER §2.5, D9): the one-type rule, managed payloads in traces, async tasks retain and release the payload; the `error` section receives a union of the body's failure types, narrowed by `case` (`sema.mixedFailure` only on what the message passes on) |
 | P20-02 ✅ | **Done 2026-12-21.** `@[fails: E]` on any message, not only protocol messages: optional, checked against the body and overrides (`sema.declaredFailure`) |
 | P20-03 ✅ | **Done 2026-12-21.** Pass-through sugar for `error { [e] fail e; }` (D10): a bare `fail;` |
 | P20-04 ✅ | **Done 2026-12-21.** The guide's idiom for errors (payload enum vs object vs class `case`); `errorHandling.bob` updated |
@@ -195,6 +195,28 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | P30-02 | Attaching foreign threads |
 | P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data) |
 
+### Tooling: `bobc --serve` (unscheduled)
+The editor server and JSON diagnostics were built for the codetools++ IDE, outside the phases, and are tracked under phase 12. What's left is unscheduled: it has no place in the order of phases 21–30 until the user slots it.
+
+**Built** (`serve.md`):
+- P12-28: `bobc --serve` with diagnostics while typing, outline, definition and hover.
+- P12-29: definitions that point into a module's source, open modules' unsaved text used by the documents that import them, `complete`, and `bobc --diagnostics=json` for batch compiles.
+- P12-30: the `classes` request for a class view.
+
+**Open in the server** (P12-28, P12-29, `serve.md` "Not yet"):
+- `references` and `rename`; dispatch and effects views.
+- Built-in types' selectors in `complete`.
+- Incremental analysis: each change analyzes the whole unit again.
+- Diagnostics from compile-time evaluation, which the server doesn't run.
+- Cancelling an analysis: one that has started runs to its end. Only a `change` still waiting in the queue is replaced by a newer one.
+
+**Open in `bobc`** (`bob-bobc-changes-for-ide.md`, which says how far each one is):
+- debug information (`-g`);
+- an imports query (`--deps`);
+- interface search order without `--make`;
+- a query for stale importers;
+- codes on the driver's own errors.
+
 ## 3. Decisions needed
 
 | # | Question | Blocks | Starting recommendation |
@@ -208,11 +230,11 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | D6 | Unit-level `msg` and `main:` | P19-03 | **Decided 2026-12-12** (user): a `msg` at unit level is the unit's own (class-side) message, replacing `extends <unit>` and the compulsory `@[static]` (migration errors with fix-its); `self` stays required; `main` keeps its declared `-> int32` (no optional result). Details in `design.md` §3.6 |
 | D7 | Parenthesised parameter bindings; one bracket rule for types | P19-05 | **Decided 2026-12-12** (user): every declaration part is `label: (name: Type)` or `label: (Type)` (name = label); outside the parentheses is the selector; brackets only group a type message inside another type (as an argument or before `?`). Built 2026-12-12 (`parse.oldParameter`, `parse.typeBrackets`). Details in `design.md` §3.6 |
 | D8 | Async mark at the call site; failure handler spelling | P19-06 | **D8.1 decided 2026-12-12** (user): an `@[async]` send is written `async x foo` (prefix; missing it, or putting it on a plain send, is an error with a fix-it); not colouring, because nothing is required of the enclosing message and waiting is never marked. Details in `design.md` §10.4 decision 2. **D8.2 decided 2026-12-12, provisional** (user): the handler is `ifFailed { [e] … }`, no colon, a clause on the send like `defer ifFailed`; colon = message part, bare word before `{` = language form; revisit after use in practice. Details in `design.md` §5.6 item 4. **D8.3 decided 2026-12-12** (user): keep `import` and `use`; state the rule ("`import` brings a module in; `use` only shortens names") in §11.5a, the book and grammar.md, with two diagnostics pointing the other way; not `open` (clashes with D15). Details in `design.md` §11.5a. Built 2026-12-12 (`sema.asyncUnmarked`, `sema.asyncMark`, `parse.oldFailureHandler`, the import/use hints). |
-| D17 | `case` as an expression under D4: how an arm gives the expression its value, when `return` in a statement body leaves the message | P19-04 | **Trial 2026-12-17** (user, option B): `if` and `case` are expressions where a value is expected, each arm exactly one expression (Swift 5.9); `else` or full coverage required; consequence: the `ifTrue:` family goes (fix-its to `if`), `ifNil:`/`ifNotNil:`/`ifNil: default` stay. **2026-12-20** (user): an `if`/`case` expression stands anywhere, parenthesised as an operand; `isFalse` replaces `not` (postfix predicate reads better than `done not`; no `isTrue`), migrated in 04c. **Built 2026-12-20:** P19-04a `if` expressions, 04b `case` expressions, 04c the `ifTrue:` family and `not` removed (migration errors with fix-its, repository converted). Open: single-expression `ifFailed { }`. Details in `design.md` §3.5 |
-| D18 | What a block is and what it understands | P19-08 | **Trial 2026-12-17** (user, provisional until used): a block is an `ExecutableBlock`, a compile-time object promoted only as far as needed; parameters / context / result; `run`, `run:` (tuple for several) replace `value…`; labelled shorthand `area width: 3 height: 4`; the context is the inferred capture tuple, extendable at creation; `self` is the owner (keeps its name, C++ `[this]`); no stored result, flag or `caller`; `meta` queries; named `ExecutableBlock` to leave room for other kinds of block. **2026-12-20** (user): C function pointers also run with `run`/`run:`; `context:` kept as the spelling; `ExecutableBlock` only in diagnostics and `meta`, not spellable in source; labelled block types are written without brackets, `{ width: int32, height: int32 -> int32 }` (brackets stay a tuple). Built 2026-12-20: 08a `run`, 08b labels and shorthand, 08c `context:` entries, 08d `meta` queries and Python `Block`. Open: extending, failing blocks, `messageFor:`. Details in `design.md` §5.5 |
-| D19 | Leaving a loop over your own collection | P19-09 | **Trial 2026-12-17** (user): `for … in` accepts a class whose `do:` block answers `bool` (Go 1.23 style); `break` answers `false`, `return` stores the value and answers `false`; running the block after `false` or after the loop traps. Pull-style `iterator`/`next` later. Details in `design.md` §5.5 |
-| D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | Discuss. **Part decided 2026-12-17** (user, reversing "no unions for errors"): the `error` section receives every type the body fails with and `case`s on it (narrowing, completeness); the message itself still fails with one type; then reconsider `fail` inside `ifFailed { }`. **2026-12-21** (phase 20 plan approved): the enum is the failure type, never a member; no parentheses (`fail LoadError status: n;`); `fail` stays allowed inside `ifFailed { }`, because the section sees neither the body's locals nor which send failed; type arms only in `error` sections for now. Details in `design.md` §5.6 item 4, decision 3 |
-| D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`) |
+| D17 | `case` as an expression under D4: how an arm gives the expression its value, when `return` in a statement body leaves the message | P19-04 | **Confirmed 2026-12-24** (user), after a trial; built. **Trial 2026-12-17** (user, option B): `if` and `case` are expressions where a value is expected, each arm exactly one expression (Swift 5.9); `else` or full coverage required; consequence: the `ifTrue:` family goes (fix-its to `if`), `ifNil:`/`ifNotNil:`/`ifNil: default` stay. **2026-12-20** (user): an `if`/`case` expression stands anywhere, parenthesised as an operand; `isFalse` replaces `not` (postfix predicate reads better than `done not`; no `isTrue`), migrated in 04c. **Built 2026-12-20:** P19-04a `if` expressions, 04b `case` expressions, 04c the `ifTrue:` family and `not` removed (migration errors with fix-its, repository converted). Open: single-expression `ifFailed { }`. Details in `design.md` §3.5 |
+| D18 | What a block is and what it understands | P19-08 | **Confirmed 2026-12-24** (user), after a trial; built. **Trial 2026-12-17** (user, provisional until used): a block is an `ExecutableBlock`, a compile-time object promoted only as far as needed; parameters / context / result; `run`, `run:` (tuple for several) replace `value…`; labelled shorthand `area width: 3 height: 4`; the context is the inferred capture tuple, extendable at creation; `self` is the owner (keeps its name, C++ `[this]`); no stored result, flag or `caller`; `meta` queries; named `ExecutableBlock` to leave room for other kinds of block. **2026-12-20** (user): C function pointers also run with `run`/`run:`; `context:` kept as the spelling; `ExecutableBlock` only in diagnostics and `meta`, not spellable in source; labelled block types are written without brackets, `{ width: int32, height: int32 -> int32 }` (brackets stay a tuple). Built 2026-12-20: 08a `run`, 08b labels and shorthand, 08c `context:` entries, 08d `meta` queries and Python `Block`. Open: extending, failing blocks, `messageFor:`. Details in `design.md` §5.5 |
+| D19 | Leaving a loop over your own collection | P19-09 | **Confirmed 2026-12-24** (user), after a trial; built. **Trial 2026-12-17** (user): `for … in` accepts a class whose `do:` block answers `bool` (Go 1.23 style); `break` answers `false`, `return` stores the value and answers `false`; running the block after `false` or after the loop traps. Pull-style `iterator`/`next` later. Details in `design.md` §5.5 |
+| D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | **Built 2026-12-21** (P20-01a payload enums as error types, P20-01b several types in an `error` section). **Part decided 2026-12-17** (user, reversing "no unions for errors"): the `error` section receives every type the body fails with and `case`s on it (narrowing, completeness); the message itself still fails with one type; then reconsider `fail` inside `ifFailed { }`. **2026-12-21** (phase 20 plan approved): the enum is the failure type, never a member; no parentheses (`fail LoadError status: n;`); `fail` stays allowed inside `ifFailed { }`, because the section sees neither the body's locals nor which send failed; type arms only in `error` sections for now. Details in `design.md` §5.6 item 4, decision 3 |
+| D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`). Built 2026-12-21 |
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | Discuss |
 | D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
 | D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
@@ -223,7 +245,8 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 - Kernel thread primitives (TH §9), as their own proposal.
 - Task cancellation (design §10.4; ER §4.5).
 - Compile-time generic containers (`RingBuffer of: T`).
-- User iterators for `for … in`; nested patterns and guards in `case`.
+- A pull-style iterator (`iterator`/`next`), for example to walk two collections in step. The push style, `for … in` over a class's own `do:` answering `bool`, is built (P19-09).
+- Nested patterns and guards in `case`.
 - Implementing a COM interface or callback object in bob.
 - `super(Protocol)`, warnings for overrides reached during `init`, covariant results, interface diffing (PC 1.7, 1.8, 1.10, 1.11).
 - PC Part 6: explanations (6.4) and reproducible builds (6.6 item 1) first; capabilities, proving no traps, record/replay, units of measure, signed modules later. Live editing isn't planned.
