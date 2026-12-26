@@ -458,7 +458,7 @@ TEST_F(DebugInfo, ParametersAndLocals)
     EXPECT_EQ(found["Node>>grow:"], (Variables{{"self", "Node*", true}, {"by", "int", true}, {"total", "__int64"}}));
     EXPECT_EQ(found["Size>>area:"], (Variables{{"self", "Size&", true}, {"scale", "__int64", true}, {"result", "__int64"}}));
     EXPECT_EQ(found["take:text:flags:maybe:"],
-              (Variables{{"size", "Size&", true}, {"text", "string&", true}, {"flags", "Flags", true}, {"maybe", "int64?&", true}}));
+              (Variables{{"size", "Size&", true}, {"text", "string&", true}, {"flags", "Flags", true}, {"maybe", "optional<int64>&", true}}));
     // One variable of a name in each scope.
     EXPECT_EQ(found["scopes:"], (Variables{{"count", "int", true},
                                            {"sum", "__int64"},
@@ -466,7 +466,7 @@ TEST_F(DebugInfo, ParametersAndLocals)
                                            {"step", "__int64", false, 2, 2},
                                            {"step", "string", false, 2, 3},
                                            {"i", "int", false, 1, 4}}));
-    EXPECT_EQ(found["values"], (Variables{{"tiny", "signed char"},
+    EXPECT_EQ(found["values"], (Variables{{"tiny", "char"},
                                           {"wide", "unsigned __int64"},
                                           {"half", "float"},
                                           {"whole", "double"},
@@ -479,15 +479,15 @@ TEST_F(DebugInfo, ParametersAndLocals)
                                           {"flags", "Flags"},
                                           {"bits", "Bits"},
                                           {"token", "Token"},
-                                          {"maybe", "int32?"},
+                                          {"maybe", "optional<int32>"},
                                           {"leaf", "Leaf*"},
                                           {"node", "Node*"},
                                           {"named", "Named*"},
-                                          {"numbers", "array of: int32*"},
+                                          {"numbers", "array<int32>"},
                                           {"short", "string"},
                                           {"long", "string"},
-                                          {"pair", "[int32, string]"},
-                                          {"ages", "dictionary of: int32*"},
+                                          {"pair", "tuple<int32, string>"},
+                                          {"ages", "dictionary<string, int32>"},
                                           {"account", "Account*"},
                                           {"store", "Store*"}}));
     // Shared with blocks: a reference to where it lives, in the message and in each block.
@@ -495,7 +495,7 @@ TEST_F(DebugInfo, ParametersAndLocals)
                                              {"shared", "__int64&"},
                                              {"copied", "int&"},
                                              {"added", "__int64"},
-                                             {"kept", "{ -> int64 }"},
+                                             {"kept", "block<int64()>"},
                                              {"after", "__int64"}}));
 }
 
@@ -521,9 +521,17 @@ TEST_F(DebugInfo, FieldsAreWhereTheCodePutsThem)
     EXPECT_EQ(found["Token"].fields, (Fields{{"tag", 0}, {"payload", 8}}));
     EXPECT_EQ(found["Token"].size, 24u);
     EXPECT_EQ(found["Token.payload"].fields, (Fields{{"number", 0}, {"word", 0}}));
-    EXPECT_EQ(found["int32?"].fields, (Fields{{"hasValue", 0}, {"value", 4}}));
-    EXPECT_EQ(found["[int32, string]"].fields, (Fields{{"_0", 0}, {"_1", 8}}));
-    EXPECT_EQ(found["array of: int32"].fields, (Fields{{"count", 16}, {"capacity", 24}, {"elements", 40}}));
+    EXPECT_EQ(found["optional<int32>"].fields, (Fields{{"hasValue", 0}, {"value", 4}}));
+    EXPECT_EQ(found["tuple<int32, string>"].fields, (Fields{{"_0", 0}, {"_1", 8}}));
+    EXPECT_EQ(found["array<int32>"].fields, (Fields{{"storage", 0}}));
+    EXPECT_EQ(found["array<int32>"].size, 8u);
+    EXPECT_EQ(found["arrayStorage<int32>"].fields, (Fields{{"count", 16}, {"capacity", 24}, {"elements", 40}}));
+    EXPECT_EQ(found["tableEntry<string, int32>"].fields, (Fields{{"hash", 0}, {"key", 8}, {"value", 24}}));
+    EXPECT_EQ(found["tableEntries<string, int32>"].fields, (Fields{{"items", 16}}));
+    EXPECT_EQ(found["objectHeader"].fields, (Fields{{"isa", 0}, {"refs", 8}, {"flags", 12}}));
+    // What each class adds.
+    EXPECT_EQ(found["Node__fields"].fields, (Fields{{"label", 16}, {"size", 32}, {"next", 48}}));
+    EXPECT_EQ(found["Leaf__fields"].fields, (Fields{{"suit", 56}}));
     EXPECT_EQ(found["string"].size, 16u);
 }
 
@@ -618,14 +626,18 @@ TEST_F(DebugInfo, NatvisOfAnImage)
     build(workPath("app.bob"), "app.exe");
     std::string text = readFile(workPath("app.natvis"));
     std::vector<std::string> types = natvisTypes(workPath("app.natvis"));
-    for (const char* name : {"Square", "Rectangle", "Point"}) {
+    for (const char* name : {"geometry.Square", "shapes.Rectangle", "geometry.Point", "Point"}) {
         EXPECT_NE(std::find(types.begin(), types.end(), name), types.end()) << name << "\n" << text;
     }
     // Each module that uses Square describes it, and the file has it once.
-    EXPECT_EQ(std::count(types.begin(), types.end(), "Square"), 1) << text;
+    EXPECT_EQ(std::count(types.begin(), types.end(), "geometry.Square"), 1) << text;
     // The program's own Point beside geometry's.
-    EXPECT_NE(text.find("<DisplayString>(a = {a})</DisplayString>"), std::string::npos) << text;
+    EXPECT_NE(text.find("<DisplayString>(a = {a,d})</DisplayString>"), std::string::npos) << text;
     EXPECT_NE(text.find("<DisplayString>(x = {x}, y = {y})</DisplayString>"), std::string::npos) << text;
+    // A protocol shows the classes of the image that implement it, whichever module they are in.
+    llvm::StringRef shape = llvm::StringRef(text).split("<Type Name=\"geometry.Shape\">").second.split("</Type>").first;
+    EXPECT_TRUE(shape.contains("isa == &amp;class_geometry_Square")) << text;
+    EXPECT_TRUE(shape.contains("isa == &amp;class_shapes_Rectangle")) << text;
     if (hasPdbutil()) {
         std::string streams = pdbutil({"dump", "--streams", workPath("app.pdb")});
         EXPECT_NE(streams.find("app.natvis"), std::string::npos) << streams;

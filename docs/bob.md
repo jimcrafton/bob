@@ -2195,6 +2195,6 @@ As of 2026-12-24, after phase 20. This list goes out of date with every phase: `
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** readable strings and collections in debuggers (Natvis); DWARF; trap locations; a check that a new DLL interface is compatible with the old.
+- **Tools:** DWARF; trap locations; a check that a new DLL interface is compatible with the old.
 - **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

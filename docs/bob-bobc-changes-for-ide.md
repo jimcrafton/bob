@@ -24,7 +24,9 @@ stops at a line, steps and shows locals with no change on its side.
   engine calls `` `file:line` `` ambiguous there. A `defer` body is such a line, and so is an inlined message at `-O2`.
   `IDebugSymbols3::GetSourceEntriesByLine` lists the places (once plain and once with `DEBUG_GSEL_INLINE_CALLSITE`), as
   `tests/debuggerTests.cpp` does.
-- Not built: Natvis, `.bobmeta` and the `.bobdb` sidecar, which build on this, and DWARF for QEMU's gdbstub
+- The PDB has Natvis for bob's types, which the engine applies by itself. Container and optional types have C++-style names
+  there (`array<int32>`), and a module's types its name (`geometry.Point`).
+- Not built: `.bobmeta` and the `.bobdb` sidecar, which build on this, and DWARF for QEMU's gdbstub
   (`bob-proposal-debugging.md` §1).
 
 ## 2. JSON diagnostics

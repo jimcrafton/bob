@@ -121,7 +121,16 @@ private:
     llvm::DIType* makeDebugType(const Type* type);
     llvm::DIType* debugPointer(llvm::DIType* pointee);
     llvm::DIType* debugWord(const std::string& name);
-    llvm::DIType* debugObject(const Type* type, const std::string& name, const std::string& id, uint64_t size);
+    llvm::DIType* debugHeader();
+    llvm::DIType* debugClassInfo();
+    llvm::DIType* debugStringBuffer();
+    llvm::DIType* debugByte();
+    llvm::DIType* debugInteger(uint32_t bits, bool isSigned);
+    llvm::DIType* debugCount();
+    llvm::DIType* debugObject(const Type* type);
+    llvm::DIType* debugContainer(const Type* type);
+    llvm::DIType* debugBitSet(const Type* type);
+    void describeClasses();
     struct DebugField {
         std::string name;
         llvm::DIType* type;
@@ -135,9 +144,17 @@ private:
     llvm::DIType* debugArray(const Type* element, uint64_t count);
     llvm::DIType* debugEnum(const sema::EnumInfo* info, const std::string& name, uint32_t bits, bool isSigned);
     std::string debugTypeId(const sema::Origin& origin, const std::string& name) const;
+    std::string debugQualified(const sema::Origin& origin, const ast::Node* decl, const std::string& name) const;
+    std::string debugTypeName(const Type* type) const;
+    std::string debugClassKey(const sema::ClassInfo* info) const;
+    std::string debugFieldExpression(const DebugField& field, const Type* type) const;
     uint64_t debugSize(const Type* type);
     std::unordered_map<const Type*, llvm::DIType*> debugTypes_;
+    // The unit is a module or a lib.
+    bool debugsModule_ = false;
     llvm::DIType* debugObjectBase_ = nullptr;
+    llvm::DIType* debugClassInfo_ = nullptr;
+    llvm::DIType* debugStringBuffer_ = nullptr;
     Natvis natvis_;
     std::map<std::pair<llvm::Function*, const sema::LocalInfo*>, llvm::AllocaInst*> debugSlots_;
 

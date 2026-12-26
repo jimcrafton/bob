@@ -7,6 +7,7 @@
 
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/ConvertUTF.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -30,21 +31,23 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 // Lives on the stack of the call it serves: not reference counted.
-class OutputText : public IDebugOutputCallbacks {
+class OutputText : public IDebugOutputCallbacksWide {
 public:
     std::string text;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** result) override
     {
-        bool known = id == __uuidof(IUnknown) || id == __uuidof(IDebugOutputCallbacks);
+        bool known = id == __uuidof(IUnknown) || id == __uuidof(IDebugOutputCallbacksWide);
         *result = known ? this : nullptr;
         return known ? S_OK : E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
-    HRESULT STDMETHODCALLTYPE Output(ULONG, PCSTR part) override
+    HRESULT STDMETHODCALLTYPE Output(ULONG, PCWSTR part) override
     {
-        text += part;
+        std::string utf8;
+        llvm::convertWideToUTF8(part, utf8);
+        text += utf8;
         return S_OK;
     }
 };
@@ -164,11 +167,45 @@ public:
     std::string command(const std::string& text)
     {
         OutputText printed;
-        client_->SetOutputCallbacks(&printed);
+        client_->SetOutputCallbacksWide(&printed);
         control_->Execute(DEBUG_OUTCTL_THIS_CLIENT, text.c_str(), DEBUG_EXECUTE_NOT_LOGGED);
         client_->FlushCallbacks();
-        client_->SetOutputCallbacks(nullptr);
+        client_->SetOutputCallbacksWide(nullptr);
         return printed.text;
+    }
+
+    // The first line of `dx <expression>` without its name and type: "{count = 3}".
+    std::string shown(const std::string& expression)
+    {
+        std::string text = command("dx " + expression);
+        return llvm::StringRef(text).split('\n').first.split(" : ").second.rsplit(" [Type: ").first.str();
+    }
+
+    // What expanding `expression` shows below that line, each as "name = value".
+    std::vector<std::string> parts(const std::string& expression)
+    {
+        std::string text = command("dx " + expression);
+        llvm::SmallVector<llvm::StringRef> lines;
+        llvm::StringRef(text).split(lines, '\n', -1, false);
+        std::vector<std::string> found;
+        for (llvm::StringRef line : llvm::drop_begin(lines)) {
+            auto [name, value] = line.rsplit(" [Type: ").first.split(" : ");
+            name = name.trim();
+            // A field of a struct: `[+0x018] title`.
+            if (name.starts_with("[+")) {
+                name = name.split(' ').second.trim();
+            }
+            if (name != "[<Raw View>]") {
+                found.push_back((name + " = " + value.trim()).str());
+            }
+        }
+        return found;
+    }
+
+    // Looks at another frame of the stack: 1 is the caller.
+    void frame(size_t index)
+    {
+        command(".frame " + std::to_string(index));
     }
 
     // The text the engine shows for a variable of the current frame, or for a field: "self.size.h". "*" is what a reference refers to.
@@ -392,6 +429,120 @@ TEST_F(Debugger, ShowsTypesByTheEmbeddedNatvis)
     EXPECT_NE(session.command("dx size").find(" : (w = 3, h = 4) [Type: Size]"), std::string::npos) << session.command("dx size");
     EXPECT_NE(session.command("dx leaf").find(" : Leaf [Type: Leaf *]"), std::string::npos) << session.command("dx leaf");
     EXPECT_NE(session.command("dv size").find("size = (w = 3, h = 4)"), std::string::npos) << session.command("dv size");
+}
+
+TEST_F(Debugger, ShowsBuiltInTypes)
+{
+    DebugSession session;
+    std::string natvis;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugNatvis", 0, [&](const std::string& exe) {
+        llvm::SmallString<260> path(exe);
+        llvm::sys::path::replace_extension(path, ".natvis");
+        natvis = std::string(path);
+    }));
+    ASSERT_TRUE(session.breakAt("debugNatvis!look:"));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    // The engine takes every entry: it says which names it can't read.
+    std::string loaded = session.command(".nvload " + natvis);
+    EXPECT_NE(loaded.find("Successfully loaded"), std::string::npos) << loaded;
+    EXPECT_EQ(loaded.find("Error"), std::string::npos) << loaded;
+    session.frame(1);
+    using Parts = std::vector<std::string>;
+
+    // An int8 first: it must not turn text into numbers (codegenDebugTypes.cpp, debugInteger).
+    EXPECT_EQ(session.shown("tiny"), "-5");
+    EXPECT_EQ(session.shown("none"), "\"\"");
+    EXPECT_EQ(session.shown("inlined"), "\"short\"");
+    EXPECT_EQ(session.shown("buffered"), "\"longer than fifteen bytes\"");
+    // `dx` prints a '.' for a character beyond Latin-1; `dv` has the text the Natvis gives.
+    EXPECT_NE(session.command("dv accents").find("accents = \"\u00e9\u2192\""), std::string::npos) << session.command("dv accents");
+    EXPECT_EQ(session.shown("accents"), "\"\u00e9.\"");
+    EXPECT_NE(session.command("dv accentsBuffered").find("= \"na\u00efve caf\u00e9, d\u00e9j\u00e0 vu \u20ac\""), std::string::npos)
+        << session.command("dv accentsBuffered");
+    EXPECT_EQ(session.parts("accents"), (Parts{"[count] = 5", "[bytes] = {count = 5}"}));
+    EXPECT_NE(session.command("dx -r2 cut").find("[2]              : 0x62"), std::string::npos) << session.command("dx -r2 cut");
+
+    EXPECT_EQ(session.shown("empty"), "{count = 0}");
+    EXPECT_EQ(session.parts("empty"), Parts());
+    EXPECT_EQ(session.shown("full"), "{count = 3}");
+    EXPECT_EQ(session.parts("full"), (Parts{"[capacity] = 4", "[0] = 10", "[1] = 20", "[2] = 30"}));
+    EXPECT_EQ(session.parts("words"), (Parts{"[capacity] = 4", "[0] = \"one\"", "[1] = \"two\""}));
+
+    // In the order of the slots, which the hashes decide. A removed entry isn't one.
+    EXPECT_EQ(session.shown("ages"), "{count = 2}");
+    Parts ages = session.parts("ages");
+    for (std::string& entry : ages) {
+        entry = llvm::StringRef(entry).split(" = ").second.str();
+    }
+    std::sort(ages.begin(), ages.end());
+    EXPECT_EQ(ages, (Parts{"\"bo\" = 7", "\"cy\" = 9"}));
+    EXPECT_EQ(session.shown("noAges"), "{count = 0}");
+    EXPECT_EQ(session.parts("noAges"), Parts());
+    EXPECT_EQ(session.parts("codes"), (Parts{"[0x0] = 404 = \"missing\""}));
+    EXPECT_EQ(session.shown("seen"), "{count = 1}");
+    EXPECT_EQ(session.parts("seen"), (Parts{"[0x0] = 7"}));
+    EXPECT_EQ(session.shown("suits"), "clubs | hearts (0x5)");
+
+    EXPECT_EQ(session.shown("maybe"), "6");
+    EXPECT_EQ(session.shown("nothing"), "nil");
+    EXPECT_EQ(session.parts("nothing"), Parts());
+    EXPECT_EQ(session.shown("maybeText"), "\"yes\"");
+
+    EXPECT_EQ(session.shown("size"), "(w = 3, h = 4)");
+    EXPECT_EQ(session.shown("odd"), "(short = 65, class = true)");
+    EXPECT_EQ(session.shown("pair"), "(1, \"two\")");
+    EXPECT_EQ(session.shown("bounds"), "(low = 1, high = 9)");
+
+    EXPECT_EQ(session.shown("point"), "point");
+    EXPECT_EQ(session.shown("circle"), "circle: (radius = 2.500000)");
+    EXPECT_EQ(session.parts("circle"), (Parts{"circle = (radius = 2.500000)"}));
+    EXPECT_EQ(session.shown("box"), "box: (w = 3, h = 4)");
+    EXPECT_EQ(session.shown("label"), "label: \"tag\"");
+    EXPECT_EQ(session.shown("doubled"), "double: 8");
+
+    EXPECT_EQ(session.shown("part"), "{count = 3}");
+    EXPECT_EQ(session.parts("part"), (Parts{"[0] = 0x7", "[1] = 0x8", "[2] = 0x9"}));
+    EXPECT_EQ(session.shown("action"), "debugNatvis![] in main+0x0");
+    EXPECT_NE(session.command("dx action").find("[environment]"), std::string::npos) << session.command("dx action");
+    // Typedefs need nothing.
+    EXPECT_EQ(session.shown("far"), "12");
+    EXPECT_EQ(session.shown("percent"), "0x28");
+}
+
+TEST_F(Debugger, ShowsAnObjectAsItsOwnClass)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugNatvis"));
+    ASSERT_TRUE(session.breakAt("debugNatvis!look:"));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    session.frame(1);
+    auto withoutAddress = [&](const std::string& expression) { return llvm::StringRef(session.shown(expression)).split(" : ").second.str(); };
+    // The fields, without [refs], which depends on what else holds the object.
+    auto fields = [&](const std::string& expression) {
+        std::vector<std::string> parts = session.parts(expression);
+        EXPECT_TRUE(std::any_of(parts.begin(), parts.end(), [](llvm::StringRef part) { return part.starts_with("[refs] = "); })) << expression;
+        llvm::erase_if(parts, [](llvm::StringRef part) { return part.starts_with("[refs] = "); });
+        return parts;
+    };
+    using Parts = std::vector<std::string>;
+    EXPECT_EQ(withoutAddress("plain"), "Animal");
+    EXPECT_EQ(fields("plain"), (Parts{"[class] = Animal", "legs = 3", "title = \"animal\""}));
+    // Two levels below the variable's type.
+    EXPECT_EQ(withoutAddress("animal"), "Puppy");
+    EXPECT_EQ(fields("animal"), (Parts{"[class] = Puppy", "legs = 4", "title = \"animal\"", "owner = \"Bo\"", "weeks = 8"}));
+    EXPECT_EQ(fields("dog"), (Parts{"[class] = Dog", "legs = 4", "title = \"animal\"", "owner = \"Al\""}));
+    EXPECT_EQ(fields("stray"), (Parts{"[class] = Stray", "legs = 3", "title = \"animal\""}));
+    EXPECT_EQ(fields("ghost"), (Parts{"[class] = Ghost", "legs = 4", "title = \"animal\"", "seen = true"}));
+    EXPECT_EQ(withoutAddress("protocol"), "Dog");
+    EXPECT_EQ(fields("protocol"), (Parts{"[class] = Dog", "legs = 4", "title = \"animal\"", "owner = \"Cy\""}));
+    EXPECT_EQ(session.shown("noDog"), "0x0");
+    std::vector<std::string> zoo = session.parts("zoo");
+    ASSERT_EQ(zoo.size(), 4u);
+    EXPECT_TRUE(llvm::StringRef(zoo[2]).ends_with(" : Puppy")) << zoo[2];
+    // A class with many below it keeps them one level down: conditions cost time in every list (codegen/natvis.cpp).
+    EXPECT_EQ(withoutAddress("busy"), "Kind17");
+    EXPECT_EQ(fields("busy"), (Parts{"[object] = Kind17", "[class] = Kind17", "id = 1"}));
+    EXPECT_NE(session.command("dx -r2 busy").find("] extra17 "), std::string::npos) << session.command("dx -r2 busy");
 }
 
 // The call that reports a trap never returns, and its frame still shows the line that failed.

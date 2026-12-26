@@ -41,6 +41,7 @@ cdb -lines prog.exe
   then `dv` for its variables). Failed contracts and `check that:` go to `prog!bobContractFailed`. At `-O2` that frame
   can show the line of the next statement.
 - **References.** `dv` shows a variable that is a reference as a pointer; `dx` shows its value.
+- **Long containers.** `dx` lists 100 elements; `dx -c 100 items` goes on from there, without the class names of objects.
 - **C++ keywords.** `dx` reads names as C++, so it can't take a variable called `short` or `long`. `dv` and `dt` can.
 - **Lines with several addresses.** `` bp `prog!file.bob:45` `` answers "Ambiguous symbol error" when a line was compiled
   in more than one place: the body of a `defer` is, once for each way out of its scope, and so is an inlined message at
@@ -69,35 +70,51 @@ sets one on each address, use the first line of the message, or the line after.
 
 The program's entry, `bobMain`, is the caller of `main`. Two blocks in one message have the same name and differ by line.
 
-**Types** are described as C++ ones, because CodeView has no code for bob:
+**Types** are described as C++ ones, because CodeView has no code for bob. The Natvis shows their values in bob's terms, in
+`dv` and `dx` alike:
 
-| bob | In the debugger |
-|---|---|
-| class | a pointer to a struct: `objectHeader`, then the fields, inherited ones first |
-| protocol | a pointer to the header only |
-| record, tuple | a struct; a tuple's unnamed elements are `_0`, `_1` |
-| `string` | both of its forms: `buffer` and `info`, or `inlineBytes` when `inlineInfo` is 128 or more |
-| array | `count`, `capacity` and `elements`, declared with one element: `dx items->elements[2]` reads further |
-| dictionary, hashtable, set | `count`, `capacity` and untyped `entries` |
-| optional | `hasValue` and `value` |
-| enum | its names; with payloads, `tag` and a union `payload` |
-| slice | `data` and `count` |
-| block | `code` and `environment` |
-| distinct type, subrange | a typedef |
+| bob | Type name | Shown as | Expanded |
+|---|---|---|---|
+| `string` | `string` | `"text"` | `[count]` and `[bytes]`, in bytes |
+| `array of: int32` | `array<int32>` | `{count = 3}` | the elements, `[capacity]` |
+| `dictionary of: int32` | `dictionary<string, int32>` | `{count = 2}` | the entries, each `"bo" = 7` |
+| `hashtable keys: int64 values: string` | `hashtable<int64, string>` | `{count = 1}` | the entries |
+| `set of: int32` | `set<int32>` | `{count = 1}` | the values |
+| `set of:` an enum | `set<Suit>` | `clubs \| hearts (0x5)` in `dx` | |
+| `int32?` | `optional<int32>` | `6` or `nil` | the value |
+| `slice of: uint8` | `slice<uint8>` | `{count = 4}` | the elements |
+| `{ int64 -> int64 }` | `block<int64(int64)>` | the function it runs, `[] in main` | `[environment]` |
+| record | `Size` | `(w = 3, h = 4)`, up to six fields | the fields |
+| `[int32, string]` | `tuple<int32, string>` | `(1, "two")` | `_0`, `_1` |
+| `[low: int32, high: int32]` | `tuple<int32 low, int32 high>` | `(low = 1, high = 9)` | the fields |
+| enum | `Suit` | its names | |
+| enum with payloads | `Form` | `circle: (radius = 2.5)`, `point` | the payload |
+| class | `Shape*` | its own class: `Circle` | its fields, `[refs]` (the reference count), `[class]` |
+| protocol | `Named*` | its own class | the same |
+| distinct type, subrange | a typedef | the value | |
 
-**Values.** With the Natvis, a record shows its fields on one line, `(w = 3, h = 4)`, up to six of them, and an object
-shows its declared class. A field named like a C++ keyword shows `?` there; expand the record to see it. A union has no
-summary.
+- **Module types** have their module's name, in the module's own frames too: `geometry.Point`, `array<geometry.Point>`.
+  Debuggers look types up by name alone, so two plain `Point`s would be mixed up. The program's types are plain.
+- **An object's own class.** A variable of a base class or protocol type shows every field of the class it holds. With many
+  subclasses (more than 16 conditions, one for each class and each class above it that adds fields), those fields are one
+  level down, in `[object]`. The debugger evaluates the conditions for every object it lists: 100 objects take 10 ms that
+  way in an image with 200 subclasses, and took 11 seconds with the conditions in place.
+- **Objects of a DLL's class** show its name and the fields of the variable's type. Conditions cover the image's own classes.
+- **Expressions** use C++ names: `size.w`, `leaf->size.h`. A container is a struct with a pointer to its `storage`, null when
+  it's empty: `numbers.storage->elements[2]`, or `numbers[2]` in `dx`. `[<Raw View>]` shows what's underneath.
+- **An `int8`** shows as C++'s `char`, number and letter: `65 'A'`.
+- **A union** has no summary: nothing says which field is in use.
 
 **Stepping.** Code the compiler adds (reference counting, thunks, object construction) has no lines, so stepping goes over
 it. The runtime does have lines, so stepping into a statement can enter a runtime function such as `bobRelease`; step out
 again.
 
 ## What doesn't work yet
-- **An object's own class.** A variable shows the fields of its declared type, not those of the subclass it holds.
-- **Readable strings, dictionaries and optionals.** They show as the structs above. That is what Natvis is for.
-- **Two types with one name.** Debuggers look a type up by its name alone. When a program and a module both have a `Pair`,
-  a field of that type can show the other one's fields.
+- **Text beyond Latin-1 in `dx`.** It prints `.` for characters such as `→` and `€`. `dv` has them, as far as cdb's console
+  can show them, and `[bytes]` has their bytes. Both stop at a NUL inside a string.
+- **Two types with one name in one unit.** Types in different namespaces of a program can share a name, and debuggers then
+  mix them up.
+- **Modules built without `-g`,** or by a `bobc` from before Natvis: their classes show the fields of the variable's type.
 - **Evaluating bob expressions.** Debuggers evaluate C++: `self->size.w`, not `self size w`.
 - **Stepping into construction.** `Shape new` goes through generated code, so step-into passes over the `init` it calls.
   Set a breakpoint in the `init`.
@@ -124,11 +141,10 @@ and lays blocks out in source order. At every level it adds unwind tables to all
 
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:
-breakpoints, the stack, variables and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
+breakpoints, the stack, variables, what the Natvis shows, and stepping. Both are skipped when the tool isn't installed ([building.md](building.md)).
 
 ## Not built
 In the order `bob-proposal-debugging.md` puts them:
-- **The rest of Natvis**: strings, containers, optionals, payload enums, blocks and an object's own class.
 - **`.bobmeta`**, a section in the image: build id, classes and interfaces, for crash handlers and tools.
 - **The `.bobdb` sidecar**: what CodeView can't say, such as blocks' home messages, dispatch and spawn sites.
 - **DWARF** for freestanding targets.

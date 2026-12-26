@@ -203,7 +203,8 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 - P12-28: `bobc --serve` with diagnostics while typing, outline, definition and hover.
 - P12-29: definitions that point into a module's source, open modules' unsaved text used by the documents that import them, `complete`, and `bobc --diagnostics=json` for batch compiles.
 - P12-30: the `classes` request for a class view.
-- P12-38: debug information, `bobc -g` (`debugging.md`). Natvis, `.bobmeta`, the `.bobdb` sidecar (`bob-proposal-debugging.md`) and DWARF are open.
+- P12-38: debug information, `bobc -g` (`debugging.md`).
+- P12-40: Natvis for bob's types, embedded in the PDB. `.bobmeta`, the `.bobdb` sidecar (`bob-proposal-debugging.md`) and DWARF are open.
 
 **Open in the server** (P12-28, P12-29, `serve.md` "Not yet"):
 - `references` and `rename`; dispatch and effects views.

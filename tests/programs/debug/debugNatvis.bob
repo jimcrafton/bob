@@ -1,0 +1,133 @@
+# Built with -g by tests/debuggerTests.cpp: a value of every kind Natvis describes, looked at from `look:`'s caller.
+program debugNatvis, 0.1.0
+{
+    record Size { w: int32; h: int32; }
+
+    # Fields a C++ expression can't name.
+    record Odd { short: int8; class: bool; }
+
+    enum Suit { clubs; diamonds; hearts; spades; }
+
+    enum Form {
+        point;
+        circle: [radius: real64];
+        box: Size;
+        label: string;
+        double: int32;
+    }
+
+    type Meters := int64;
+    type Percent := 0 to: 100;
+
+    @[protocol] class Named {
+        msg name -> string;
+    }
+
+    class Animal implements Named {
+        public {
+            legs: int32 := 4;
+            title: string := "animal";
+        }
+        msg name -> string { return title; }
+    }
+
+    class Dog inherits Animal {
+        public { owner: string := "Bo"; }
+    }
+
+    class Puppy inherits Dog {
+        public { weeks: int32 := 6; }
+    }
+
+    # Adds no fields.
+    class Stray inherits Animal {
+        msg name -> string { return "stray"; }
+    }
+
+    # The runtime doesn't know its name.
+    @[reflect: none] class Ghost inherits Animal {
+        public { seen: bool := true; }
+    }
+
+    # More subclasses than an object's entry has conditions for.
+    class Kind { public { id: int32 := 0; } }
+    class Kind1 inherits Kind { public { extra1: int32 := 1; } }
+    class Kind2 inherits Kind { public { extra2: int32 := 2; } }
+    class Kind3 inherits Kind { public { extra3: int32 := 3; } }
+    class Kind4 inherits Kind { public { extra4: int32 := 4; } }
+    class Kind5 inherits Kind { public { extra5: int32 := 5; } }
+    class Kind6 inherits Kind { public { extra6: int32 := 6; } }
+    class Kind7 inherits Kind { public { extra7: int32 := 7; } }
+    class Kind8 inherits Kind { public { extra8: int32 := 8; } }
+    class Kind9 inherits Kind { public { extra9: int32 := 9; } }
+    class Kind10 inherits Kind { public { extra10: int32 := 10; } }
+    class Kind11 inherits Kind { public { extra11: int32 := 11; } }
+    class Kind12 inherits Kind { public { extra12: int32 := 12; } }
+    class Kind13 inherits Kind { public { extra13: int32 := 13; } }
+    class Kind14 inherits Kind { public { extra14: int32 := 14; } }
+    class Kind15 inherits Kind { public { extra15: int32 := 15; } }
+    class Kind16 inherits Kind { public { extra16: int32 := 16; } }
+    class Kind17 inherits Kind { public { extra17: int32 := 17; } }
+    class Kind18 inherits Kind { public { extra18: int32 := 18; } }
+
+    msg look: (n: int64) -> int64 {
+        return n;
+    }
+
+    msg main -> int32 {
+        tiny: int8 := -5;
+        none := "";
+        inlined := "short";
+        buffered := "longer than fifteen bytes";
+        accents := "é→";
+        accentsBuffered := "naïve café, déjà vu €";
+        cut := "a\0b";
+        empty: array of: int32;
+        full := [10, 20, 30];
+        words := ["one", "two"];
+        ages: dictionary of: int32;
+        ages at: "ann" put: 31;
+        ages at: "bo" put: 7;
+        ages at: "cy" put: 9;
+        ages removeKey: "ann";
+        noAges: dictionary of: int32;
+        codes: hashtable keys: int64 values: string;
+        codes at: 404 put: "missing";
+        seen: set of: int32 := [7];
+        suits: set of: Suit := [Suit clubs, Suit hearts];
+        noSuits: set of: Suit;
+        maybe: int32? := 6;
+        nothing: int32?;
+        maybeText: string? := "yes";
+        size := Size w: 3 h: 4;
+        odd := Odd short: 65 class: true;
+        pair: [int32, string] := [1, "two"];
+        bounds: [low: int32, high: int32] := [low: 1, high: 9];
+        point := Form point;
+        circle := Form circle: [radius: 2.5];
+        box := Form box: size;
+        label := Form label: "tag";
+        doubled := Form double: 8;
+        bytes: array of: uint8 by: [0 to: 3] := [7, 8, 9, 10];
+        part := unsafe ((bytes address asPointer: uint8) slice: 3);
+        far: Meters := 12;
+        percent: Percent := 40;
+        times := 3;
+        action := { [n: int64] return n * times; };
+        plain := Animal legs: 3;
+        animal: Animal := Puppy weeks: 8;
+        dog: Dog := Dog owner: "Al";
+        stray: Animal := Stray legs: 3;
+        ghost: Animal := Ghost seen: true;
+        protocol: Named := Dog owner: "Cy";
+        noDog: Dog?;
+        zoo: array of: Animal := [plain, animal, dog];
+        busy: Kind := Kind17 id: 1;
+        total := self look: (action run: 2);   # at: look
+        total := total + part count + none bytes count + inlined bytes count + buffered bytes count + accents bytes count + accentsBuffered bytes count;
+        total := total + cut bytes count + empty count + full count + words count + ages count + noAges count + codes count + seen count;
+        total := total + suits count + noSuits count + (maybe ifNil: 0) + (nothing ifNil: 0) + (maybeText ifNil: "") bytes count;
+        total := total + size.w + odd.short asInt32;
+        return 0;
+    }
+}

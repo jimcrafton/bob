@@ -140,7 +140,7 @@ VS (Concord) and WinDbg extensions stay useful later for people who do not use c
 
 ## 7. Order of work
 
-1. Generated Natvis, readable frame display names, block names (5.1, 5.2) in CodeView. Load the Natvis in `cppdebug`.
+1. **Built 2026-12-25:** generated Natvis, readable frame display names, block names (5.1, 5.2) in CodeView (`debugging.md`). `cppdebug` needs no change: dbgeng loads the Natvis from the PDB. `@[debugDisplay:]` isn't built.
 2. The `.bobmeta` header with `IDEN` and `CLAS`, and the ABI and interface check in both loaders. The sidecar with `METH`, `BLKS`, `SITS`. A sidecar reader in `cppdebug`.
 3. Error return traces (5.3), together with the errors proposal.
 4. Power asserts (5.8) and the flight recorder (5.9). Independent and quick.
@@ -153,5 +153,5 @@ VS (Concord) and WinDbg extensions stay useful later for people who do not use c
 
 - LLVM emitting CodeView and DWARF from one module for a COFF target.
 - **Answered 2026-12-25:** names containing `>>` and `:` survive the PDB and dbgeng. A lookup needs them quoted: `bp @!"prog!Shape>>areaOf:"` (`debugging.md`).
-- Whether lld-link `/NATVIS:` embedding is picked up by dbgeng, or whether `cppdebug` must `.nvload` the file.
+- **Answered 2026-12-25:** dbgeng applies the Natvis lld-link embeds with `/NATVIS:`, with no `.nvload`.
 - How the allocator could enumerate live blocks (5.5).

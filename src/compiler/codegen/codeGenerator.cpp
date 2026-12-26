@@ -21,6 +21,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     }
     if (shared_.debugSource != nullptr) {
         debug_ = std::make_unique<DebugInfo>(*module_, *shared_.debugSource, shared_.optimized);
+        debugsModule_ = unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library;
     }
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* voidType = builder_.getVoidTy();
@@ -80,6 +81,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     capMemoryAlignment(*module_);
     applyDllStorage(unit);
     if (debug_ != nullptr) {
+        describeClasses();
         debug_->finish();
         natvis_.emit(*module_);
     }

@@ -97,12 +97,7 @@ std::optional<std::string> writeNatvis(const std::vector<std::string>& inputs, c
     if (error) {
         return "cannot write '" + path + "': " + error.message();
     }
-    file << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-            "<AutoVisualizer xmlns=\"http://schemas.microsoft.com/vstudio/debugger/natvis/2010\">\n";
-    for (const std::string& entry : collector.entries()) {
-        file << entry;
-    }
-    file << "</AutoVisualizer>\n";
+    file << codegen::natvisDocument(collector.entries());
     return std::nullopt;
 }
 
