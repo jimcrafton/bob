@@ -1104,7 +1104,7 @@ std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
 const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
-    if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred")) {
+    if (isPayloadEnum(receiver) && (selector == "value" || selector == "ordinal" || selector == "succ" || selector == "pred" || selector == "incr" || selector == "decr")) {
         error(send->selectorRange, "sema.notOrdinal", notOrdinalReason(receiver->enumInfo, "'" + selector + "'"));
         return types_.error();
     }

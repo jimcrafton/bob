@@ -397,7 +397,9 @@ private:
     bool checkMutatingDecl(const MessageDecl* decl, const Type* type, bool isStatic);
     void refuseMutating(const MessageDecl* decl);
     void checkSelfAssignment(const Assignment* assignment);
-    void checkMutatedPlace(const Node* send, const Node* receiver, const MessageInfo* target);
+    void checkMutatedPlace(const Node* send, const Node* receiver, const std::string& selector, const Type* changes);
+    // `n incr`, `n decr: 2` on a number, subrange or enum; null when it's another send.
+    const Type* checkStep(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments);
     std::string placeProblem(const Node* node) const;
     // `position` in `p position moveBy: 3`: finds how the changed value is stored
     // (SemanticModel::writeBacks). Answers why it can't be, or "".

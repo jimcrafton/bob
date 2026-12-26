@@ -156,7 +156,8 @@ llvm::Value* Generator::emitLockSend(const Node* node, const sema::SendInfo& sen
         };
         if (op == "atomic add:" || op == "atomic subtract:") {
             bool add = op == "atomic add:";
-            llvm::Value* amount = emitAs(keyword->arguments[0], type);
+            // `hits incr` has no amount.
+            llvm::Value* amount = keyword != nullptr ? emitAs(keyword->arguments[0], type) : llvm::ConstantInt::get(llvmType(type), 1);
             llvm::Value* old = builder_.CreateAtomicRMW(add ? llvm::AtomicRMWInst::Add : llvm::AtomicRMWInst::Sub, address, amount, align,
                                                         llvm::AtomicOrdering::SequentiallyConsistent);
             bool isSigned = sema::canonical(type)->isSigned;

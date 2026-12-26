@@ -407,7 +407,8 @@ private:
             node = node->parent;
         }
         const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_.sendOf(node->parent) : nullptr;
-        return send != nullptr && sema::changesReceiver(*send);
+        // `hits add: 1` and the others on an @[atomic] field.
+        return send != nullptr && (sema::changesReceiver(*send) || (send->kind == sema::SendKind::lockOperation && send->op.rfind("atomic ", 0) == 0));
     }
 
     static bool isType(const Node* decl)

@@ -365,6 +365,8 @@ private:
     llvm::Value* emitLiteral(const Node* node);
 
     llvm::Value* arithmetic(char op, llvm::Value* a, llvm::Value* b, const Type* type, OverflowMode mode);
+    llvm::Value* emitStep(const Node* node, const sema::SendInfo& send);
+    llvm::Value* neighbour(llvm::Value* value, const Type* type, const sema::EnumInfo* info, bool next);
     llvm::Value* divide(char op, llvm::Value* a, llvm::Value* b, const Type* type, OverflowMode mode);
     llvm::Value* negate(llvm::Value* value, const Type* type, OverflowMode mode);
     llvm::Value* compare(const std::string& op, llvm::Value* a, llvm::Value* b, const Type* type);

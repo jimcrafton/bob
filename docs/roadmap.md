@@ -22,7 +22,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 20 ✅ | Errors: payload enums as error types, `@[fails:]` everywhere | ER §2.4–2.5; SR §3 | D9, D10 | 18 |
 | 21 ✅ | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 ✅ | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
-| 23 | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
+| 23 ✅ | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
 | 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
 | 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
 | 26 | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
@@ -134,7 +134,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P23-01 ✅ | **a done 2026-12-26:** variables, fields and fixed-array elements (semantics.md, "Messages that change a value"). **b done 2026-12-26:** accessors (read once, changed, stored with the setter; a public field in place), `add:` and the other container messages through them, and setters on values. `@[mutating]` on value-type messages: the receiver is a place, `self` by address, write-back through accessor sends with the receiver evaluated once; an error on classes |
-| P23-02 | `incr`/`decr` (and `incr:`) as ordinary messages; atomic fields map to the atomic add; enum and subrange bounds; refused from outside a `@[shareable]` object |
+| P23-02 ✅ | **Done 2026-12-26** (semantics.md, "`incr` and `decr`"); built in for now, P29-04 moves them into the core. `incr`/`decr` (and `incr:`) as ordinary messages; atomic fields map to the atomic add; enum and subrange bounds; refused from outside a `@[shareable]` object |
 
 ### Phase 24 — class-side inheritance and overrides
 | ID | Task |

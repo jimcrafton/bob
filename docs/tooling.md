@@ -94,7 +94,7 @@ Each document's uses are recorded when it's analyzed (`src/tooling/uses.cpp`) an
 **Kinds.** `declaration`, `override` and `implements` are declarations; `includeDeclaration = false` leaves out only the
 first. `read` and `write` are of variables, fields, constants and enum members; `send` is of messages, and of what a public
 field generates: `p count`, `p count := v`, and `count:` in `Point count: 1`. What a send changes is written too: `xs` in
-`xs add: 1`, `p` in `p moveBy: 1` when `moveBy:` is `@[mutating]`. `typeUse` is a written type, `import` a name
+`xs add: 1`, `n` in `n incr`, `p` in `p moveBy: 1` when `moveBy:` is `@[mutating]`. `typeUse` is a written type, `import` a name
 in a `use x { A, B };` list.
 
 **Ranges.** `parts` has a range for each piece of the name, and `location.range` is the first. `at: 1 put: x` has two, with

@@ -479,6 +479,7 @@ enum class SendKind : uint8_t {
     minimum,
     maximum,
     wrapArithmetic,
+    step,              // `n incr`, `n decr: 2`: changes the receiver; `op` is + or -, operandType its type
     saturateArithmetic,
     staticCall,
     recordConstructor,

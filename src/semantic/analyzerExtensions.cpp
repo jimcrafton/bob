@@ -348,7 +348,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
     }
     model_.sends[send->id].target = target;
     if (target->isMutating) {
-        checkMutatedPlace(send, sendReceiver(send), target);
+        checkMutatedPlace(send, sendReceiver(send), target->selector, target->self->type);
     }
     // An extension that runs inside a @[shareable] object's turn: the call takes it.
     const ClassInfo* owner = isClass(type) ? type->classInfo : nullptr;

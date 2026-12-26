@@ -38,6 +38,8 @@
 "xor"
 "unsafe"
 "@[mutating] "
+" incr"
+" decr: "
 "self := "
 "error"
 "pre"

@@ -320,7 +320,7 @@ void Analyzer::checkChangedContainer(const Node* receiver, const std::string& se
     }
 }
 
-void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const MessageInfo* target)
+void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const std::string& selector, const Type* changes)
 {
     const Type* type = model_.typeOf(receiver);
     if (type == types_.error()) {
@@ -328,19 +328,55 @@ void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const M
     }
     auto accessor = nodeCast<UnarySend>(unwrapAttributes(receiver));
     std::string problem = accessor != nullptr ? prepareWriteBack(accessor) : placeProblem(receiver);
-    if (problem.empty() && canonical(type) != canonical(target->self->type)) {
-        problem = "it changes a '" + typeName(target->self->type) + "', and this holds a '" + typeName(type) + "'";
+    if (problem.empty() && canonical(type) != canonical(changes)) {
+        problem = "it changes a '" + typeName(changes) + "', and this holds a '" + typeName(type) + "'";
     }
     if (!problem.empty()) {
-        error(receiver, "sema.notAssignable", "'" + target->selector + "' changes what it's sent to, but " + problem);
+        error(receiver, "sema.notAssignable", "'" + selector + "' changes what it's sent to, but " + problem);
         return;
     }
     const Node* place = model_.changedPlace(receiver);
     if (inPlainContract() && (valueSelf(rootNode(place)) != nullptr || rootsAtObjectField(place) || reachesThroughPointer(place))) {
         error(send, "sema.contractChanges",
-              "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + target->selector +
+              "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + selector +
                   "' may only change a local here");
     }
+}
+
+const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments)
+{
+    const bool up = selector == "incr" || selector == "incr:";
+    if (!up && selector != "decr" && selector != "decr:") {
+        return nullptr;
+    }
+    const Type* type = canonical(receiver);
+    const bool isEnumStep = isOrdinal(type);
+    const bool isNumber = isNumeric(type) || (isSubrange(type) && isInteger(type->inner));
+    if (!isEnumStep && !isNumber) {
+        return nullptr;
+    }
+    const Node* place = sendReceiver(send);
+    if (isEnumStep && !arguments.empty()) {
+        check(arguments[0], nullptr);
+        error(send, "sema.unknownMessage",
+              "'" + selector + "' is for numbers; an enum goes one member at a time, with '" + selector.substr(0, selector.size() - 1) + "'");
+        return types_.error();
+    }
+    if (!arguments.empty()) {
+        checkArgument(arguments[0], isSubrange(type) ? type->inner : receiver);
+    }
+    if (const FieldInfo* field = referencedField(place); field != nullptr && field->isAtomic && isInteger(type)) {
+        if (context_.compileTime) {
+            error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
+        }
+        addSend(send, SendKind::lockOperation, up ? "atomic add:" : "atomic subtract:", field->type, field->type);
+        model_.sends[send->id].field = field;
+        return field->type;
+    }
+    checkMutatedPlace(send, place, selector, receiver);
+    addSend(send, SendKind::step, up ? "+" : "-", receiver, types_.voidType());
+    model_.sends[send->id].enumInfo = isEnumStep ? type->enumInfo : nullptr;
+    return types_.voidType();
 }
 
 }

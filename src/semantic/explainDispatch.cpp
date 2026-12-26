@@ -60,6 +60,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::absolute:
     case SendKind::squareRoot:
         return "tier 0, intrinsic " + type + " (overflow: " + overflowName(send.overflow) + ")";
+    case SendKind::step:
+        return "tier 0, intrinsic " + type + " (overflow: " + overflowName(send.overflow) + "), which changes its receiver in place";
     case SendKind::wrapArithmetic:
         return "tier 0, intrinsic " + type + " (always wraps)";
     case SendKind::saturateArithmetic:

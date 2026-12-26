@@ -518,6 +518,7 @@ bool changesReceiver(const SendInfo& send)
     case SendKind::containerRemove:
     case SendKind::arrayRemoveLast:
     case SendKind::bitSetMutate:
+    case SendKind::step:
         return true;
     case SendKind::extensionCall:
         return send.target != nullptr && send.target->isMutating;

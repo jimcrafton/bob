@@ -233,7 +233,7 @@ std::vector<BuiltinMessages> makeTable()
         {"enum", kClassSide, kGroup, [](const Type* t) { return isEnum(t) || isPayloadEnum(t); }, {{"count", "", "int32"}}},
         {"subrange", kClassSide, kGroup, [](const Type* t) { return isSubrange(t); }, {{"count", "", "int64"}, {"size", "", "int64"}}},
         {"enum", kInstance, kGroup, [](const Type* t) { return isOrdinal(t); },
-         {{"value", "", "raw"}, {"ordinal", "", "int32"}, {"succ", "", "Self"}, {"pred", "", "Self"}}},
+         {{"value", "", "raw"}, {"ordinal", "", "int32"}, {"succ", "", "Self"}, {"pred", "", "Self"}, {"incr", "", ""}, {"decr", "", ""}}},
         {"enum", kInstance, kGroup, [](const Type* t) { return isOrdinal(t) || isPayloadEnum(t); }, {{"name", "", "string"}}},
         {"enum with payloads", kInstance, kGroup, [](const Type* t) { return isPayloadEnum(t); }, {{"is:", "member", "bool"}}},
         {"distinct type or handle", kClassSide, kGroup,
@@ -245,7 +245,13 @@ std::vector<BuiltinMessages> makeTable()
         {"Duration", kInstance, kGroup, isDuration, {{"asNanoseconds", "", "int64"}}},
 
         // ---- numbers
-        {"number", kInstance, kGroup, isNumberLike, {{"abs", "", "Self"}, {"min:", "Self", "Self"}, {"max:", "Self", "Self"}}},
+        {"number", kInstance, kGroup, isNumberLike, {{"abs", "", "Self"},
+          {"min:", "Self", "Self"},
+          {"max:", "Self", "Self"},
+          {"incr", "", ""},
+          {"decr", "", ""},
+          {"incr:", "Self", ""},
+          {"decr:", "Self", ""}}},
         {"signed number", kInstance, kGroup, [](const Type* t) { return isNumberLike(t) && (isReal(t) || numberOf(t)->isSigned); },
          {{"negated", "", "Self"}}},
         {"real", kInstance, kGroup, [](const Type* t) { return isReal(t); }, {{"sqrt", "", "Self"}}},

@@ -1881,7 +1881,7 @@ TEST(Semantic, BoundInterruptHandlers)
                                "class Device {\n"
                                "    public { name: string; }\n"
                                "    private { @[atomic] ticks: uint64; @[mutex] log: array of: int64; }\n"
-                               "    @[interrupt] msg irq: " + frame + " { ticks add: 1; }\n"
+                               "    @[interrupt] msg irq: " + frame + " { ticks add: 1; ticks incr; }\n"
                                "    @[interrupt, static] msg fault: " + frame + " { }\n"
                                "}\n";
     auto clean = analyzeMain("d: Device;\ne := d interruptEntry: \"irq\";\nf := Device interruptEntry: \"fault\";\nreturn 0;", "", device);
@@ -1900,6 +1900,12 @@ TEST(Semantic, BoundInterruptHandlers)
         {"d: Device; e := d interruptEntry: \"fault\"; return 0;", "", "sema.unboundInterrupt", "is a @[static] handler"},
         {"return 0;", "class Bad { public { name: string; } @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { n := name; } }",
          "sema.interruptUnsafe", "uses the field 'name', which the interrupted code may be in the middle of changing"},
+        {"return 0;", "class Bad { public { n: int32; } @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { n incr; } }",
+         "sema.interruptUnsafe", "uses the field 'n'"},
+        // `self size incr` also sends `size :=`, which waits for a lock; the getter alone is fine.
+        {"return 0;", "class Bad { private { @[mutex] sum: int32; } msg size -> int32 { return 1; } msg size := (v: int32) { sum use: { [s] s := v; }; }\n"
+                      "    @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { self size incr; } }",
+         "sema.interruptCannotWait", "waits for a lock"},
         {"return 0;", "class Bad { private { @[mutex] log: array of: int64; } @[interrupt] msg irq: (frame: pointer to: InterruptFrame) { log use: { [l] }; } }",
          "sema.interruptCannotWait", "waits for a lock"},
         {"return 0;", "class Bad { private { @[spinLock] n: uint64; } }", "sema.invalidSpinLock", "only a freestanding program may do"},
@@ -2717,6 +2723,62 @@ TEST(Semantic, ChangesThroughAccessors)
     EXPECT_EQ(kept->model.stackOnlyLocals.count(localNamed(*kept, "k")), 0u);
     auto read = analyzeMain("r: Registry; k := Keeper home: r; return k count;", "", items + keeps);
     EXPECT_EQ(read->model.stackOnlyLocals.count(localNamed(*read, "k")), 1u) << read->text();
+}
+
+TEST(Semantic, IncrAndDecr)
+{
+    const std::string items = "enum Color { red; green; }\nenum Shape { dot; circle: int32; }\ntype Percent := 0 to: 100;\n"
+                              "class Stats { public { @[atomic] hits: int64; @[atomic] on: Color; count: int32; } private { @[mutex] sum: int32; }\n"
+                              "    msg both { hits incr; self.hits decr: 2; count incr; sum use: { [v] v incr; }; } }\n"
+                              "@[shareable] class Shared { public { n: int32; } }\n";
+    auto clean = analyzeMain("n := 1; a := n incr; b := n decr: 2; r: real64 := 1.0; r incr; pct: Percent := 1; pct incr: 5; c := Color red; d := c incr; "
+                             "s: Stats; s count incr; h := s hits incr; u: uint8 := 1; u incr: 3; return 0;", "", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(localNamed(*clean, "a")->type, clean->model.types.int32());
+    EXPECT_EQ(localNamed(*clean, "h")->type, clean->model.types.int64());
+    EXPECT_EQ(bob::sema::typeName(localNamed(*clean, "d")->type), "Color");
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"5 incr; return 0;", "", "sema.notAssignable", "isn't stored anywhere"},
+        {"for i in 1 to: 3 { i incr; } return 0;", "", "sema.notAssignable", "'i' is a loop variable"},
+        {"return 0;", "msg f: (n: int32) { n incr; }", "sema.notAssignable", "'n' is a parameter"},
+        {"xs := [1, 2]; (xs at: 0) incr; return 0;", "", "sema.notAssignable", "store it with 'at:put:'"},
+        {"n := 1; n incr: 2.5; return 0;", "", "sema.typeMismatch", ""},
+        {"n: int8 := 1; m: int64 := 1; n incr: m; return 0;", "", "sema.typeMismatch", ""},
+        {"c := Color red; c incr: 2; return 0;", "", "sema.unknownMessage", "goes one member at a time, with 'incr'"},
+        {"c := Shape dot; c incr; return 0;", "", "sema.notOrdinal", "'incr'"},
+        {"t := \"a\"; t incr; return 0;", "", "sema.unknownMessage", ""},
+        {"b := true; b incr; return 0;", "", "sema.unknownMessage", ""},
+        {"return 0;", "class O { private { n: int32?; } msg m { n incr; } }", "sema.optionalReceiver", ""},
+        {"s: Stats; s on incr; return 0;", "", "sema.notAssignable", "'on' is @[atomic]"},
+        {"s: Shared; s n incr; return 0;", "", "sema.notAssignable", "would be two turns"},
+        {"n := 1; t := { n incr; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'n'"},
+        {"return 0;", "class C { public { n: int32; } msg m { pre { n incr; } } }", "sema.contractChanges", "may only change a local here"},
+        {"return 0;", "extends int32 { @[mutating] msg incr { self := self + 1; } }", "sema.extensionClash", "already understands 'incr'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", items + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+
+    const char* fine[] = {
+        // Records and classes may have their own.
+        "record P { x: int32; } extends P { @[mutating] msg incr { x incr; } @[mutating] msg incr: (n: int32) { x incr: n; } }",
+        "class C { public { n: int32; } msg incr { n incr; } msg use: (o: C) { o incr; o n incr; self incr; } }",
+        "extends int32 { @[mutating] msg up { self incr; } }",
+        "@[noalloc] msg quiet: (s: Stats) { n := 1; n incr; s count incr; s hits incr; }",
+    };
+    for (const char* extra : fine) {
+        auto a = analyzeMain("return 0;", "", items + extra);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << extra << "\n" << a->text();
+    }
 }
 
 TEST(Semantic, ReflectionLevelDefaultsAndTheBuildCap)

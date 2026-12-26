@@ -505,6 +505,25 @@ TEST(References, SendsThatChangeTheirReceiver)
     EXPECT_EQ(three.references("locals", "right2"), (Lines{"locals:5 send right2", "locals:5 declaration right2"}));
 }
 
+TEST(References, IncrIsAWrite)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Tally { private { @[atomic] hits: int64; } msg note { hits incr; hits add: 2; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        many := 1;\n"
+                             "        many incr;\n"
+                             "        many decr: many;\n"
+                             "        return many;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "many"),
+              (Lines{"locals:5 declaration many", "locals:6 write many", "locals:7 write many", "locals:7 read many", "locals:8 read many"}));
+    EXPECT_EQ(three.references("locals", "hits"), (Lines{"locals:3 declaration hits", "locals:3 write hits", "locals:3 write hits"}));
+}
+
 TEST(References, ChangesThroughAccessors)
 {
     Three three({});

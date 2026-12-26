@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace {
@@ -2096,6 +2097,47 @@ TEST_F(Modules, ExtensionsAcrossModules)
     EXPECT_NE(build("reader.bob", output), 0);
     EXPECT_NE(output.find("only its own module can make it implement a protocol"), std::string::npos) << output;
     EXPECT_NE(output.find("'Counter' already understands 'bump'"), std::string::npos) << output;
+}
+
+// `i incr` is `i := i + 1`: the same optimized code, in every overflow mode.
+TEST_F(Modules, IncrIsTheAssignmentWrittenOut)
+{
+    auto optimized = [&](const std::string& mode, bool written) {
+        const auto step = [&](const std::string& place, const std::string& by) {
+            const std::string op = by[0] == '-' ? "decr" : "incr";
+            const std::string amount = by.substr(1);
+            return written ? place + " := " + place + " " + by[0] + " " + amount + "; " : place + " " + op + (amount == "1" ? "; " : ": " + amount + "; ");
+        };
+        write("steps.bob", "@[overflow: " + mode + "] program steps, 1.0.0\n{\n"
+                           "    class Tally { public { count: int32; ratio: real64; } msg add: (n: int32) { " + step("count", "+1") + step("count", "-n") + "} }\n"
+                           "    msg sum: (n: int32) -> int64 { t: int64; i := 0; while i < n { " + step("i", "+1") + step("t", "+3") + "} return t; }\n"
+                           "    msg down: (n: uint8) -> uint8 { m := n; " + step("m", "-1") + "return m; }\n"
+                           "    msg main: (args: array) -> int32 {\n"
+                           "        a: Tally; a add: args count asInt32; n := args count asInt32;\n"
+                           "        return (self sum: n) asInt32 + a count + (self down: n asUInt8) asInt32;\n    }\n}\n");
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath("steps.bob");
+        options.outputPath = workPath("steps.obj");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = 2;
+        options.compileOnly = true;
+        std::string printed;
+        std::string errors;
+        llvm::raw_string_ostream out(printed);
+        llvm::raw_string_ostream err(errors);
+        bob::driver::Driver driver(out, err);
+        EXPECT_EQ(driver.run(options), 0) << errors;
+        auto object = llvm::MemoryBuffer::getFile(workPath("steps.obj"));
+        return object ? (*object)->getBuffer().str() : std::string();
+    };
+    std::set<std::string> different;
+    for (const char* mode : {"trap", "wrap", "saturate"}) {
+        const std::string sent = optimized(mode, false);
+        EXPECT_FALSE(sent.empty());
+        EXPECT_TRUE(sent == optimized(mode, true)) << mode;
+        different.insert(sent);
+    }
+    EXPECT_EQ(different.size(), 3u);   // so the comparison does see a difference
 }
 
 // Failures across modules (design §5.6 item 4, stage 2): the interface writes what each

@@ -3984,6 +3984,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (const Type* result = checkExtensionSend(send, receiver, selector, {}, send->selectorRange)) {
         return result;
     }
+    if (const Type* result = checkStep(send, receiver, selector, {})) {
+        return result;
+    }
     if (const Type* result = checkPortUnary(send, receiver, expected)) {
         return result;
     }
@@ -4363,6 +4366,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         return result;
     }
     if (const Type* result = checkExtensionSend(send, receiver, selector, send->arguments, selectorRange)) {
+        return result;
+    }
+    if (const Type* result = checkStep(send, receiver, selector, send->arguments)) {
         return result;
     }
     if (const Type* result = checkPortKeyword(send, receiver)) {

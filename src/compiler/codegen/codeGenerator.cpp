@@ -2349,6 +2349,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         llvm::Value* right = emitAs(rhs, type);
         return arithmetic(send.op[0], left, right, type, mode);
     }
+    case SendKind::step:
+        return emitStep(node, send);
     case SendKind::bitwise: {
         auto binary = static_cast<const BinarySend*>(node);
         llvm::Value* a = emitAs(binary->receiver, type);

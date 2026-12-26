@@ -321,7 +321,7 @@ Mutating messages are written with it (`self := self + 1`), so making it a messa
 `:=` on an accessor send *is* a message (the setter, 2.6). So: assignment to a variable or field is primitive, and everything else is a message.
 
 ## Mutating messages
-**Built on variables and fields 2026-12-26 (P23-01a; semantics.md, "Messages that change a value").** Accessors and value setters are next (P23-01b), then `incr`/`decr` (P23-02).
+**Built 2026-12-26 (phase 23; semantics.md, "Messages that change a value"):** variables and fields, accessors and value setters, and `incr`/`decr`, which are built into the compiler until phase 29.
 
 **Today.** Inside a value-type extension, `self` is a copy. Built-in containers already have mutating sends (`a add: x`, `a at: i put: v`), whose receiver must be a variable or field (`sema.notAssignable`, `analyzerContainers.cpp:160`). Users can't declare such messages.
 

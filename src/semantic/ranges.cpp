@@ -223,6 +223,18 @@ std::optional<IntegerRange> integerRange(const ast::Node* node, const SemanticMo
 
 bool cannotOverflow(const ast::Node* node, const SemanticModel& model)
 {
+    if (const SendInfo* step = model.sendOf(node); step != nullptr && step->kind == SendKind::step) {
+        // Computed in the base of a subrange, whose own bounds are tested after.
+        auto keyword = ast::nodeCast<ast::KeywordSend>(node);
+        std::optional<IntegerRange> from = typeRange(step->operandType);
+        std::optional<IntegerRange> by = keyword != nullptr ? rangeOf(keyword->arguments[0], model, 1) : IntegerRange{1, 1};
+        std::optional<IntegerRange> base = typeRange(decay(step->operandType));
+        IntegerRange to;
+        return from && by && base &&
+               (step->op == "+" ? add(from->low, by->low, to.low) && add(from->high, by->high, to.high)
+                                : subtract(from->low, by->high, to.low) && subtract(from->high, by->low, to.high)) &&
+               to.within(base->low, base->high);
+    }
     const SendInfo* send = integerArithmetic(node, model);
     if (send == nullptr) {
         return false;

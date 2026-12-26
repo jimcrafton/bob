@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: no next or previous member
+program incrPastEnum, 0.1.0
+{
+    enum Color { red; green; }
+    type Percent := 0 to: 100;
+    msg main: (args: array) -> int32 {
+        c := Color green; c incr;
+        return 0;
+    }
+}

@@ -379,7 +379,8 @@ Every send has a receiver. Inside a message you send to yourself with `self`: `s
 count := 0;                # declares count, inferred int32
 total: int64;              # declares total, zero
 ratio: real64 := 0.5;      # declares with a type and a value
-count := count + 1;        # assigns
+count := count + 5;        # assigns
+count incr;                # adds 1; `count decr` takes 1 away
 ```
 Assigning to a name that doesn't exist yet declares it, with the type of the value. The type is then fixed: `count := "hi"` later is a type error. A few rules keep typos from creating variables:
 - the right side can't use the variable it declares, so `cuont := cuont + 1;` is "undeclared `cuont`";
@@ -430,7 +431,7 @@ if n > 50 and count = 10 {
 }
 
 while i < 3 {
-    i := i + 1;
+    i incr;
 }
 
 for i in 1 to: 10 {            # 1 to 10 inclusive
@@ -438,7 +439,7 @@ for i in 1 to: 10 {            # 1 to 10 inclusive
 }
 
 loop {                         # until a break
-    i := i - 1;
+    i decr;
     if i = 0 {
         break;
     }
@@ -461,7 +462,7 @@ Smalltalk's `ifTrue:`, `ifFalse:` and `ifTrue:ifFalse:` are gone, and so is `not
 
 A few Smalltalk-style messages remain where they're useful:
 ```
-5 timesRepeat: { v := v + 1; };
+5 timesRepeat: { v incr; };
 1 to: 3 do: { [i] v := v + i; };
 ```
 With literal blocks these compile to the same loops as the statements. The braces are blocks, though: `break` and `continue` can't leave them, and `return;` only ends one pass. When you need those, write a `for`.
@@ -579,7 +580,7 @@ The labels belong to the type, so the literal's own names (`w`, `h`) are only na
 Yes: give it a context when you make it. The entries are variables only the block sees, set once, when the block is made:
 ```
 msg counter -> { -> int32 } {
-    return { count := count + 1; return count; } context: [count: 0];
+    return { count incr; return count; } context: [count: 0];
 }
 
 c := self counter;
@@ -592,7 +593,7 @@ Each block `counter` makes has its own `count`, and it lasts as long as the bloc
 By reference. A block sees and changes the variables around it, and the change is visible outside:
 ```
 count := 0;
-bump := { count := count + 1; };
+bump := { count incr; };
 bump run;
 bump run;            # count is 2
 ```
@@ -606,7 +607,7 @@ class Button {
     msg press -> int32 { return onPress run; }
 }
 clicks := 0;
-b := Button onPress: { clicks := clicks + 1; return clicks; };
+b := Button onPress: { clicks incr; return clicks; };
 
 ops: array of: Transform;
 ops add: { [x] return x + 1; };
@@ -928,7 +929,7 @@ case t of {
     Token none, Token open, Token close: { }
 }
 
-if t is: Token open { depth := depth + 1; }
+if t is: Token open { depth incr; }
 (t word) ifNotNil: { [w] Console printLine: w; }  # each payload member is a query: t word is a string?
 ```
 `case` must cover every member or have an `else`, so adding a member makes every incomplete `case` stop compiling. An entry with several labels can bind only if they all carry the same type.
@@ -1113,7 +1114,7 @@ The instance it operates on. If a message doesn't declare a result, the value of
 ```
 class Counter {
     public { n: int32; }
-    msg bump { n := n + 1; }
+    msg bump { n incr; }
     @[static] msg hello { Console printLine: "hello"; }
 }
 
@@ -1210,6 +1211,16 @@ extends Size {
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
 An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. To change the receiver, say so (next question). An extension can't declare a binary operator either (`sema.cannotExtend`).
+
+### Is there a `++` or `+=`?
+Messages do that: `incr` and `decr` change a number in place, by 1 or by an amount.
+```
+i incr;                # i := i + 1
+total incr: 5;         # total := total + 5
+box count decr;        # through an accessor too
+last := i incr;        # answers the new value
+```
+They overflow just as `+` and `-` do, and compile to the same code. A subrange traps at its bounds. An enum moves to its next or previous member (`light incr`), without an amount. On an `@[atomic]` integer it's one atomic step. The receiver must be something that can change, so `5 incr` and `(xs at: 0) incr` on an array are errors.
 
 ### How do I write a message that changes a number or record?
 Mark it `@[mutating]`. Then `self` is the variable the message was sent to, not a copy:
@@ -1685,7 +1696,7 @@ class Stats {
     }
 }
 ```
-- **`@[atomic]`** holds an integer, `bool`, enum or pointer. Every read and write is atomic. Updates go through `add:`, `subtract:`, `exchange:` and `compare:swap:`. Writing `hits := hits + 1` is an error, because it's two steps.
+- **`@[atomic]`** holds an integer, `bool`, enum or pointer. Every read and write is atomic. Updates go through `incr`, `decr`, `add:`, `subtract:`, `exchange:` and `compare:swap:`. Writing `hits := hits + 1` is an error, because it's two steps.
 - **`@[mutex]`** holds any shareable value, and can only be reached inside `use: { [v] … }`, which holds the lock while the block runs and unlocks on every way out. You can't forget to lock it, or keep a reference past the unlock.
 - **`waitUntil: { [v] return condition; } then: { [v] … }`** on a mutex field is the condition variable: it waits, without holding the lock, until the condition is true, then runs the second block with the lock held.
 - **`Semaphore count: n`** limits how many tasks do something at once: `gate use: { … }`, or `acquire` and `release`.
@@ -1971,8 +1982,8 @@ class Timer {
         @[spinLock] last: Ticks;
     }
     @[interrupt] unsafe msg fire: (frame: pointer to: InterruptFrame) {
-        ticks add: 1;
-        last use: { [t] t.count := t.count + 1; };
+        ticks incr;
+        last use: { [t] t.count incr; };
         self report;                            # deferred: runs later, outside the interrupt
         Apic endOfInterrupt;
     }

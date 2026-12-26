@@ -394,6 +394,7 @@ There's no `new` (design §4.3a).
 | `Color count` | `int32` constant |
 | `c value` / `c ordinal` | storage integer / `int32` |
 | `c succ`, `c pred` | next or previous member; traps past the ends (`no next or previous member`) |
+| `c incr`, `c decr` | changes `c` to the next or previous member ([more](#incr-and-decr-p23-02)) |
 | `c name`, `c printString` | the member's name (an immortal string, nothing allocated) |
 | `Color fromValue: n` | `Color?`: nil when no member has that value |
 | `for c in Color { }`, `for c in Color red to: Color blue { }`, `Color do: { [c] }` | loops over members in order |
@@ -1245,14 +1246,14 @@ class Stats {                                    # shareable: every field is @[a
 - **`@[atomic]`** holds an integer, `bool`, enum or pointer (`sema.invalidAtomic` otherwise).
   - Every read and `:=` is a sequentially consistent atomic load or store. `bool` is a byte in memory.
   - **One-step updates:**
-    - `f add: n` and `f subtract: n` (integers) answer the new value and trap on overflow;
+    - `f add: n` and `f subtract: n` (integers) answer the new value and trap on overflow; `f incr`, `f decr`, `f incr: n` and `f decr: n` are the same;
     - `f exchange: v` answers the old value;
     - `f compare: expected swap: new` answers whether it swapped.
     
     They work on a bare field, on `o.f`, and through a public accessor (`stats hits add: 1`).
   - **A two-step update** (`hits := hits + 1`, `s hits: s hits + 1`, anything that reads the field it assigns) is `sema.atomicUpdate`, pointing to `add:`.
   - Other messages see the loaded value.
-  - **Reading gives a value, not the cell.** The field is a cell only while it's the receiver of one of the four updates above. Anywhere else, naming it loads it once:
+  - **Reading gives a value, not the cell.** The field is a cell only while it's the receiver of one of the updates above. Anywhere else, naming it loads it once:
     ```
     x := stats hits;        # x is an ordinary int64: the value at this moment
     x add: 1;               # sema.unknownMessage: x is a copy, not the field
@@ -1471,6 +1472,17 @@ q := p moveBy: 1;   # q is p's new value
 - **Narrowing** is kept: after `if n <> nil`, `n double` leaves `n` a value.
 - **Code.** `self` is a pointer parameter (`LocalInfo::byAddress`, `MessageInfo::isMutating`), so once inlined `n double` is the assignment written out. A bit-field, a field of a `@[packed]` record and one behind a `volatilePointer` have no address to give: they're changed in a copy that is stored back when the message returns.
 - **Interfaces** write `@[mutating]`. Debuggers show `self` as a reference.
+
+### `incr` and `decr` (P23-02)
+`n incr`, `n decr`, `n incr: 5`, `n decr: 5` change a number where it's stored. They're built in, and follow the rules above for what can be changed: variables, fields, fixed-array elements and accessors (`p count incr: 5`).
+- **Numbers:** any integer, real or distinct number type (a `Duration` by a `Duration`). The amount is of the receiver's type. `n incr` is `n := n + 1`, with the same overflow mode (`@[overflow: …]`) and the same optimized code.
+- **Integer subranges:** worked out in the base type, which the amount has too, and then checked against the bounds, as `pct := pct + 5` is.
+- **Enums and enum subranges** go to the next or previous member, like `succ` and `pred`, and trap past the ends. `incr:` and `decr:` on one are `sema.unknownMessage`. Enums with payloads have no order (`sema.notOrdinal`).
+- **`@[atomic]` integer fields:** one atomic step, exactly `add:` and `subtract:`. So it traps on overflow in every overflow mode, and answers the new value.
+- **Elsewhere** the answer is the updated value too.
+- `(xs at: i) incr` on an array or hashtable is `sema.notAssignable`; use `at:put:`.
+- An extension can't add these names to a type that has them (`sema.extensionClash`). Records, classes and payload enums can have their own.
+- **Code:** `SendKind::step`, with `+` or `-` in `op` (`Generator::emitStep`); on an atomic field, the lock operation `atomic add:` or `atomic subtract:`.
 
 ## Error handling (design §5.6 item 4, stages 1–2)
 ```

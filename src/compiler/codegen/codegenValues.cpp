@@ -694,6 +694,45 @@ llvm::Value* Generator::narrowToSubrange(llvm::Value* value, const Type* from, c
 // ---------------------------------------------------------------------------
 // enums
 
+// The next member, or the one before; traps past the ends.
+llvm::Value* Generator::neighbour(llvm::Value* value, const Type* type, const sema::EnumInfo* info, bool next)
+{
+    llvm::Value* ordinal = enumOrdinal(value, info);
+    int64_t low = sema::isSubrange(type) ? type->low : 0;
+    int64_t high = sema::isSubrange(type) ? type->high : static_cast<int64_t>(info->members.size()) - 1;
+    trapIf(builder_.CreateICmpEQ(ordinal, builder_.getInt32(static_cast<uint32_t>(next ? high : low))), abi::TrapReason::ordinalOutOfRange);
+    return enumMember(builder_.CreateAdd(ordinal, builder_.getInt32(next ? 1 : static_cast<uint32_t>(-1))), info);
+}
+
+llvm::Value* Generator::emitStep(const Node* node, const sema::SendInfo& send)
+{
+    const Node* receiver = sema::sendReceiver(node);
+    auto keyword = nodeCast<KeywordSend>(node);
+    const Type* type = sema::canonical(send.operandType);
+    ChangedPlace place = openPlace(receiver);
+    if (send.enumInfo != nullptr) {
+        beginChange(place);
+        llvm::Value* value = builder_.CreateLoad(llvmType(type), place.address);
+        builder_.CreateStore(neighbour(value, type, send.enumInfo, send.op == "+"), place.address);
+        endChange(place, receiver);
+        return nullptr;
+    }
+    const Type* base = sema::isSubrange(type) ? sema::canonical(type->inner) : type;
+    llvm::Value* amount = keyword != nullptr         ? emitAs(keyword->arguments[0], base)
+                          : sema::isFloating(base) ? llvm::ConstantFP::get(llvmType(base), 1.0)
+                                                   : llvm::ConstantInt::get(llvmType(base), 1);
+    beginChange(place);
+    llvm::Value* value = coerce(builder_.CreateLoad(llvmType(type), place.address), type, base);
+    OverflowMode mode = sema::cannotOverflow(node, model_) ? OverflowMode::wrap : send.overflow;
+    value = arithmetic(send.op[0], value, amount, base, mode);
+    if (base != type) {
+        value = narrowToSubrange(value, base, type, true);
+    }
+    builder_.CreateStore(value, place.address);
+    endChange(place, receiver);
+    return nullptr;
+}
+
 llvm::GlobalVariable* Generator::enumValues(const sema::EnumInfo* info)
 {
     auto it = enumValueTables_.find(info);
@@ -846,12 +885,7 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
     }
     case SendKind::enumSucc:
     case SendKind::enumPred: {
-        bool succ = send.kind == SendKind::enumSucc;
-        llvm::Value* ordinal = enumOrdinal(emitAs(unary->receiver, type), send.enumInfo);
-        int64_t low = sema::isSubrange(type) ? type->low : 0;
-        int64_t high = sema::isSubrange(type) ? type->high : static_cast<int64_t>(send.enumInfo->members.size()) - 1;
-        trapIf(builder_.CreateICmpEQ(ordinal, builder_.getInt32(static_cast<uint32_t>(succ ? high : low))), abi::TrapReason::ordinalOutOfRange);
-        return enumMember(builder_.CreateAdd(ordinal, builder_.getInt32(succ ? 1 : static_cast<uint32_t>(-1))), send.enumInfo);
+        return neighbour(emitAs(unary->receiver, type), type, send.enumInfo, send.kind == SendKind::enumSucc);
     }
     case SendKind::enumFromValue: {
         llvm::Value* value = emitAs(keyword->arguments[0], send.enumInfo->storage);

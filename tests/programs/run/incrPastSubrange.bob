@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: out of range
+program incrPastSubrange, 0.1.0
+{
+    enum Color { red; green; }
+    type Percent := 0 to: 100;
+    msg main: (args: array) -> int32 {
+        p: Percent := 100; p incr;
+        return 0;
+    }
+}
