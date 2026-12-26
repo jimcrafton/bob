@@ -273,6 +273,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("owner", [](const Message& x) { return classOf(x.session, x.info->owner); }, "Its class, or None for the program's")
         .def_property_readonly("is_instance", [](const Message& x) { return x.info->isInstance; }, "False for @[static] (class-side) messages")
         .def_property_readonly("is_private", [](const Message& x) { return x.info->isPrivate; })
+        .def_property_readonly("is_mutating", [](const Message& x) { return x.info->isMutating; },
+                               "@[mutating]: it changes the variable or field it's sent to")
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })

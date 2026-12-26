@@ -113,7 +113,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";
     case SendKind::extensionCall:
-        return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'";
+        return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'" +
+               (send.target->isMutating ? ", which changes its receiver in place" : "");
     case SendKind::superCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector + "' (super)";
     case SendKind::vtableCall:

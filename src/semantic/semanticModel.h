@@ -130,6 +130,8 @@ struct LocalInfo {
     const BlockInfo* owner = nullptr;
     // Some block captures it by reference (loads of references are then retained).
     bool captured = false;
+    // The `self` of a @[mutating] message: its storage is the caller's, passed by address.
+    bool byAddress = false;
     // The statement list (or for loop) whose end releases it; null = the message's own scope.
     const void* scope = nullptr;
     // `@[align: n] buffer: …;`: the least alignment of the variable's storage (0 = its type's).
@@ -167,6 +169,8 @@ struct MessageInfo {
     // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
     // answers `Task of: returnType`. Only for class-side messages and value receivers.
     bool isAsync = false;
+    // `@[mutating]` on an extension message of a value type: `self` is the caller's variable or field.
+    bool isMutating = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).
     const struct ExtensionInfo* extension = nullptr;
 
@@ -737,6 +741,8 @@ struct SendInfo {
 
 // The node a send is sent to; null when `send` isn't one.
 const ast::Node* sendReceiver(const ast::Node* send);
+// Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
+bool changesReceiver(const SendInfo& send);
 
 // One case label as an inclusive range of the subject's values, stored as
 // two's-complement bit patterns and compared with the subject's signedness.
@@ -915,6 +921,9 @@ public:
     // reads are borrowed (+0) and the generator emits no retain or release in them.
     std::unordered_set<const MessageInfo*> borrowedMessages;
     std::unordered_set<const BlockInfo*> borrowedBlocks;
+    // Reads of a variable that a later part of the same expression changes (`f: s with: s clear`):
+    // each keeps its value alive until the statement ends.
+    std::unordered_set<ast::NodeId> heldReads;
     // Capture-free block literals that become plain C functions (design §6.6).
     std::unordered_set<const BlockInfo*> cFunctionBlocks;
     // Blocks sent `start` (design §10.4): heap closures that copy what they

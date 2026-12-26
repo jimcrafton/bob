@@ -37,6 +37,8 @@
 "shr"
 "xor"
 "unsafe"
+"@[mutating] "
+"self := "
 "error"
 "pre"
 "post"

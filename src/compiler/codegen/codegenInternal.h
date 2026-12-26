@@ -115,7 +115,7 @@ private:
     // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
     // environment or in a contract's frame gets a stack slot with its address (unoptimized only).
     void pointDebugSlot(const sema::LocalInfo* local, llvm::Value* address);
-    llvm::DISubroutineType* debugSignature(const Type* result, const std::vector<const Type*>& params);
+    llvm::DISubroutineType* debugSignature(const Type* result, const std::vector<const Type*>& params, bool firstByAddress = false);
     // codegenDebugTypes.cpp. Offsets and sizes are those of the LLVM types bobc generates.
     llvm::DIType* debugType(const Type* type);
     llvm::DIType* makeDebugType(const Type* type);
@@ -639,6 +639,15 @@ private:
     // Whether a field place (`p.x`, `r.a.b`) is reached through a volatilePointer; `align` is its alignment.
     bool placeAccess(const Node* place, llvm::Align& align) const;
     bool throughPointer(const Node* place) const;
+    // What a @[mutating] send changes. A bit-field, or a volatile or unaligned field, is changed
+    // in a copy (`address`) that closePlace stores back at `home`.
+    struct ChangedPlace {
+        llvm::Value* address = nullptr;
+        llvm::Value* home = nullptr;
+        const Node* node = nullptr;
+    };
+    ChangedPlace openPlace(const Node* receiver);
+    void closePlace(const ChangedPlace& place);
     llvm::Function* fieldOffsetFunction();
     llvm::Value* emitContainerSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitArrayLiteral(const ArrayLiteral* literal, const sema::SendInfo& send);

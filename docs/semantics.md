@@ -80,7 +80,7 @@ A send whose message declares no result answers the instance the message operate
   - a class-side message of a class: the class, a `Class`, as `Counter class` gives. `Class` has no class-side messages yet, so `(Counter hello) hello` is `sema.unknownMessage` (P24-04);
   - running a block with no result: the block;
   - a built-in message (`xs add: 3`, `at:put:`, `do:`, `timesRepeat:`, `f write: s`, `t wait` on a bare `Task`, `slots acquire`): the receiver.
-- **Value types.** A record or other value type answers the copy that was `self`. A container or bit set answers its value after the change, independent of the variable from then on; `(xs add: 1) add: 2` is still `sema.notAssignable`. `xs do: { … }` answers the collection the loop ran over, even if the body assigned `xs`.
+- **Value types.** A record or other value type answers the copy that was `self`, or after a `@[mutating]` message the updated value. A container or bit set answers its value after the change, independent of the variable from then on; `(xs add: 1) add: 2` is still `sema.notAssignable`. `xs do: { … }` answers the collection the loop ran over, even if the body assigned `xs`.
 - **`sema.noInstance`:** the value is used but there's nothing to answer: a unit's own message, a class-side message of a type that isn't a class, `Console printLine:` and the like, a C function with no result, a `@[deferred]` message. An `@[async]` send answers its `Task` as before.
 - **Unchanged:** an in-place block that must give a value needs `return` (`sema.missingBlockValue`), `check that:` is a statement, and `perform:` answers only what the context asks for.
 - **Failing sends.** With the value used, the `ifFailed { }` clause gives a value of the receiver's type or leaves, as for any send with a result.
@@ -568,7 +568,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 
 **Fixed-array types and elements** (P11-18)
 - A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
-- A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of self's object (`(items at: 2).x := 20`, and plainly `pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
+- A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of an object (`(items at: 2).x := 20`, and plainly `pos.x := 1`, `other.pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
 
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
@@ -581,6 +581,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - Containers are values. `b := a` shares one buffer until either variable changes it, which copies it first.
 - An empty container is a null pointer, so declaring one allocates nothing.
 - Mutating sends need a variable or field as the receiver (`sema.notAssignable`).
+- An argument or operand read before a later part of the same expression changes the variable keeps the value it had: `f: xs with: (xs add: 3) count` passes `xs` without the 3 (`SemanticModel::heldReads`).
 - `for` and `do:` keep their own reference to the container while they run, so the body can reassign the variable safely.
 
 | Messages | Containers |
@@ -1427,7 +1428,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - The same selector from two extensions of T is `sema.redeclared`.
 - **Inside an instance message:**
   - `self` is the receiver, of type T.
-  - In a record extension, bare field names read `self`'s fields. Assigning one is `sema.assignToReadOnly`: `self` is a copy.
+  - In a record extension, bare field names read `self`'s fields. Assigning one, or `self`, is `sema.assignToReadOnly`: `self` is a copy, unless the message is `@[mutating]` (next section).
   - In an imported class's extension, bare names reach its public fields (read and write). Private fields aren't visible.
   - In a `@[static]` message, `self` is T's class side (`self unit`, `self square: 2`).
 - **Sends:**
@@ -1440,6 +1441,28 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - Exported extension messages are written to the interface as `extends <T> { … }`, with T qualified (`extends textkit.Span`).
   - Their parameter and result types, and T itself, must be interface types (`sema.privateInInterface`).
   - Extensions in `implementation` are private to the module.
+
+## Messages that change a value (`@[mutating]`, phase 23)
+```
+extends Point { @[mutating] msg moveBy: (d: int32) { x := x + d; y := y + d; } }
+extends int32 { @[mutating] msg double { self := self * 2; } }
+
+p moveBy: 3;        # p changed
+b.corner.x double;  # so did a field of a field
+q := p moveBy: 1;   # q is p's new value
+```
+- **`self` is the receiver's own storage**, a variable or field of the sender, not a copy. Bare field names, `self.x := v` and `self := v` assign to it. `self := v` on any other `self` is `sema.assignToReadOnly`. A block in the message shares it.
+- **Where the attribute goes:** an instance message of an extension of a value type. On a message of an object, a unit or a protocol, with `@[static]` or with `@[async]` it's `sema.invalidMutating`.
+- **What can be sent one:** a variable, a field (of `self`, of another object of the class, of a record, or through a pointer), or an element of a fixed array of one of those. Anything else is `sema.notAssignable`, with the reason: a parameter, a loop variable or a block parameter, a constant, an answer of a message (an accessor's too), an element of an array or hashtable, `self` in a message that isn't `@[mutating]`. So is an `@[atomic]` field, which would be read and written in two steps. The receiver's type must be exactly T: a handle whose *base* has the message is refused, since the variable would end up holding a base handle.
+- **No result** answers the value after the change (D16), as `add:` does. Sending another one to that answer is `sema.notAssignable`.
+- **A failure** leaves what was changed before it.
+- **Order and sharing.** The receiver's place is worked out before the arguments. An argument that reads the same variable passes the value it had then: `f: s with: s clear` passes the old text. If the message changes the same variable or field some other way (through an object it's given), `self` sees it.
+- **Blocks and tasks.** A block that uses `self` and may outlive the message is `sema.mutatingSelfEscapes`: the storage belongs to the sender. In a started block such a send to a captured variable is `sema.startedBlockAssigns`, like assigning it.
+- **Contracts.** In a plain `pre` or `post` it's `sema.contractChanges`, unless it changes a local.
+- **Effects.** The body counts as the sender's: one that assigns a string isn't `@[noalloc]`.
+- **Narrowing** is kept: after `if n <> nil`, `n double` leaves `n` a value.
+- **Code.** `self` is a pointer parameter (`LocalInfo::byAddress`, `MessageInfo::isMutating`), so once inlined `n double` is the assignment written out. A bit-field, a field of a `@[packed]` record and one behind a `volatilePointer` have no address to give: they're changed in a copy that is stored back when the message returns.
+- **Interfaces** write `@[mutating]`. Debuggers show `self` as a reference.
 
 ## Error handling (design §5.6 item 4, stages 1–2)
 ```

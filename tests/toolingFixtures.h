@@ -38,7 +38,7 @@ inline bob::tooling::Position positionOf(const std::string& text, const std::str
             ++position.line;
             position.column = 1;
         }
-        else {
+        else if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {   // a character's first byte
             ++position.column;
         }
     }

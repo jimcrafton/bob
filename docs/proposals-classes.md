@@ -321,6 +321,8 @@ Mutating messages are written with it (`self := self + 1`), so making it a messa
 `:=` on an accessor send *is* a message (the setter, 2.6). So: assignment to a variable or field is primitive, and everything else is a message.
 
 ## Mutating messages
+**Built on variables and fields 2026-12-26 (P23-01a; semantics.md, "Messages that change a value").** Accessors and value setters are next (P23-01b), then `incr`/`decr` (P23-02).
+
 **Today.** Inside a value-type extension, `self` is a copy. Built-in containers already have mutating sends (`a add: x`, `a at: i put: v`), whose receiver must be a variable or field (`sema.notAssignable`, `analyzerContainers.cpp:160`). Users can't declare such messages.
 
 **Proposal:** `@[mutating]` messages receive their receiver as a place (Swift's `mutating`, Pascal's `var self`).
@@ -340,7 +342,7 @@ p count incr: 5;
   - on `@[atomic]` fields, `incr` maps to the atomic add;
   - from outside a `@[shareable]` object it's refused (two turns);
   - enums and subranges check their bounds, as `succ` does.
-- **What a no-result mutating message answers (D16).** D16 says a send with no declared result answers its receiver. Recommended for P23: a `@[mutating]` message answers the receiver's **updated value**, so `x := i incr` gives the new value. The alternative is to add `@[mutating]` to D16's exceptions (`init`, `destroy`, C and interrupt messages). Decide before P23.
+- **What a no-result mutating message answers (D16).** D16 says a send with no declared result answers its receiver. Recommended for P23: a `@[mutating]` message answers the receiver's **updated value**, so `x := i incr` gives the new value. The alternative is to add `@[mutating]` to D16's exceptions (`init`, `destroy`, C and interrupt messages). Decide before P23. **Decided 2026-12-26: the updated value.**
 - **`incr`/`decr` are ordinary messages,** not keywords or contextual words, and users can declare their own. With an amount, the syntax is `x incr: 5`, because a unary message can't take an argument.
 
 ## The core

@@ -93,7 +93,8 @@ Each document's uses are recorded when it's analyzed (`src/tooling/uses.cpp`) an
 
 **Kinds.** `declaration`, `override` and `implements` are declarations; `includeDeclaration = false` leaves out only the
 first. `read` and `write` are of variables, fields, constants and enum members; `send` is of messages, and of what a public
-field generates: `p count`, `p count := v`, and `count:` in `Point count: 1`. `typeUse` is a written type, `import` a name
+field generates: `p count`, `p count := v`, and `count:` in `Point count: 1`. What a send changes is written too: `xs` in
+`xs add: 1`, `p` in `p moveBy: 1` when `moveBy:` is `@[mutating]`. `typeUse` is a written type, `import` a name
 in a `use x { A, B };` list.
 
 **Ranges.** `parts` has a range for each piece of the name, and `location.range` is the first. `at: 1 put: x` has two, with
@@ -316,7 +317,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `interface depends source reflector` (an interface's header) `static compiletime constant async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+1. role: `interface depends source reflector` (an interface's header) `static compiletime constant mutating async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;

@@ -326,6 +326,9 @@ private:
         if (message.compileTimeOnly) {
             attributes.push_back("compiletime");
         }
+        if (message.isMutating) {
+            attributes.push_back("mutating");
+        }
         if (message.isAsync) {
             attributes.push_back("async");
         }

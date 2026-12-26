@@ -1,0 +1,214 @@
+# expect-exit: 0
+# @[mutating] messages: `self` is the caller's variable or field, not a copy.
+program mutating, 0.1.0
+{
+    record Point { x: int32; y: int32; }
+    record Segment { from: Point; to: Point; }
+    @[packed] record Packed { tag: uint8; size: int32; many: array of: int32 by: [0 to: 2]; }
+    @[packed] record Loose { tag: uint8; at: Point; }
+    record Flags { @[bits: 3] mode: uint32; @[bits: 5] level: uint32; }
+    enum Light { red; amber; green; }
+    enum Shape { dot; circle: int32; label: string; }
+    enum MoveError { negative; }
+    type Percent := 0 to: 100;
+
+    extends Point {
+        @[mutating] msg moveBy: (d: int32) { x := x + d; self.y := self.y + d; }
+        @[mutating] msg moveTwice: (d: int32) { self moveBy: d; self moveBy: d; }
+        @[mutating] msg clear { self := Point x: 0 y: 0; }
+        @[mutating] msg takeX -> int32 { was := x; x := 0; return was; }
+        @[mutating] msg goTo: (d: int32) {
+            x := d;
+            if d < 0 { fail MoveError negative; }
+            y := d;
+        }
+        @[mutating] msg eachUp: (block: { int32 }) {
+            for i in 1 to: 3 { x := x + 1; block run: x; }
+        }
+        msg sum -> int32 { return x + y; }
+    }
+    extends Loose { @[mutating] msg shift { at moveBy: 3; at.x bump; at.y bump; } }
+    extends int32 {
+        @[mutating] msg bump { self := self + 1; }
+        @[mutating] msg bump: (n: int32) { self := self + n; }
+        @[mutating] msg times: (n: int32) do: (block: { }) {
+            step := { self := self + 1; block run; };
+            for i in 1 to: n { step run; }
+        }
+    }
+    extends uint32 { @[mutating] msg up { self := self + 1; } }
+    extends Percent { @[mutating] msg raise { self := self + 1; } }
+    extends Light { @[mutating] msg next { self := self succ; } }
+    extends Shape {
+        # The case's binding outlives the value it came from.
+        @[mutating] msg grow {
+            case self of {
+                Shape dot:    { self := Shape circle: 1; }
+                Shape circle: { [r] self := Shape label: "was a circle of a radius that is \(r)"; }
+                Shape label:  { [text] self := Shape dot; self := Shape label: text + "!"; }
+            }
+        }
+    }
+    extends string {
+        @[mutating] msg clear { self := ""; }
+        @[mutating] msg wrap: (with: string) { self := with + self; self := self + with; }
+        # The holder changes the same field while `self` is in use.
+        @[mutating] msg renameIn: (holder: Holder) seen: (block: { string }) {
+            self show: { holder rename: "renamed, and too long to be stored inline"; } seen: block;
+            self := self + "!";
+        }
+        msg show: (first: { }) seen: (block: { string }) { first run; block run: self; }
+    }
+
+    class Holder {
+        public { at: Point; count: int32; name: string; path: Segment; }
+        msg go {
+            at moveBy: 3;
+            self.at moveBy: 1;
+            count bump;
+            count bump: 5;
+            path.to moveBy: 7;
+        }
+        msg pushOther: (other: Holder) {
+            other.at moveBy: 100;
+            other.path.from moveBy: 9;
+            other.path.from.x := 8;
+            self.path.from.y := 6;
+        }
+        # The owner lets go of its holder while the holder's field is about to change.
+        msg moveIn: (owner: Owner) -> int32 {
+            moved := (owner held).at moveBy: owner replace;
+            return moved.x;
+        }
+        msg rename: (to: string) { name := to; }
+        msg renameSelf -> string {
+            seen := "";
+            name := "a name that is too long to be stored inline";
+            name renameIn: self seen: { [s] seen := s; };
+            return seen;
+        }
+    }
+
+    class Owner {
+        public { held: Holder; }
+        msg replace -> int32 { fresh: Holder; held := fresh; return 5; }
+    }
+
+    msg join: (a: string) with: (b: string) -> string { return a + "/" + b; }
+    msg count: (list: array of: int64) then: (n: int64) -> int64 { return (list count) * 100000 + n; }
+
+    msg main: (args: array) -> int32 {
+        p := Point x: 1 y: 2;
+        p moveBy: 10;
+        check that: p.x = 11 and p.y = 12;
+        p moveTwice: 1;
+        check that: p.x = 13 and p sum = 27;
+        q := p moveBy: 1;   # answers the updated value
+        p clear;
+        check that: q.x = 14 and q.y = 15 and p.x = 0 and p.y = 0;
+        taken := q takeX;
+        check that: taken = 14 and q.x = 0;
+
+        n := 4;
+        n bump;
+        m := n bump: 10;
+        n bump;
+        check that: n = 16 and m = 15;
+        total := 0;
+        n times: 3 do: { total := total + 2; };
+        check that: n = 19 and total = 6;
+
+        s: Segment;
+        s.to moveBy: 2;
+        s.to.x bump: 40;
+        check that: s.from.x = 0 and s.to.x = 42 and s.to.y = 2;
+
+        grid: array of: Point by: [0 to: 2];
+        (grid at: 1) moveBy: 5;
+        (grid at: 1).x bump;
+        check that: (grid at: 0).x = 0 and (grid at: 1).x = 6 and (grid at: 1).y = 5;
+
+        # Changed in a copy that is stored back: unaligned, and part of a word.
+        tight: Packed;
+        tight.size bump: 77;
+        after := tight.size bump;
+        check that: tight.tag = 0 and tight.size = 78 and after = 78;
+        (tight.many at: 1) bump: 9;
+        check that: (tight.many at: 0) = 0 and (tight.many at: 1) = 9;
+        loose: Loose;
+        loose shift;
+        loose.at.x bump;
+        check that: loose.at.x = 5 and loose.at.y = 4;
+        flags: Flags;
+        flags.mode := 7;
+        flags.level up;
+        flags.level up;
+        check that: flags.mode = 7 and flags.level = 2;
+
+        unsafe {
+            place := p address;
+            place.y bump: 3;
+        }
+        check that: p.y = 3;
+
+        h: Holder; other: Holder;
+        h go;
+        h pushOther: other;
+        check that: h at sum = 8 and h count = 6;
+        check that: (h path).to.x = 7 and (h path).from.y = 6;
+        check that: (other at).x = 100 and (other path).from.x = 8 and (other path).from.y = 9;
+
+        owner: Owner;
+        check that: (h moveIn: owner) = 5 and (owner held at).x = 0;
+
+        percent: Percent := 98;
+        percent raise;
+        percent raise;
+        light := Light red;
+        light next;
+        check that: percent = 100 and light = Light amber;
+
+        shape := Shape dot;
+        shape grow;
+        check that: shape = (Shape circle: 1);
+        shape grow;
+        shape grow;
+        check that: shape = (Shape label: "was a circle of a radius that is 1!");
+
+        # What was passed before the change keeps its value.
+        text := "this text is long enough to live on the heap";
+        check that: (self join: text with: (text wrap: "**")) = "this text is long enough to live on the heap/**this text is long enough to live on the heap**";
+        check that: (self join: text with: text clear) = "**this text is long enough to live on the heap**/";
+        long := "another text that is long enough for the heap ";
+        long wrap: long;
+        check that: long = "another text that is long enough for the heap another text that is long enough for the heap another text that is long enough for the heap ";
+        list: array of: int64;
+        for i in 1 to: 64 {
+            check that: (self count: list then: (list add: i asInt64) count) = (i asInt64 - 1) * 100000 + i asInt64;
+        }
+        check that: h renameSelf = "a name that is too long to be stored inline";
+        check that: h name = "renamed, and too long to be stored inline!";
+
+        # A failure keeps what was changed before it.
+        t := Point x: 5 y: 5;
+        t goTo: 9 ifFailed { check that: false; };
+        failed := false;
+        t goTo: -4 ifFailed { failed := true; };
+        check that: failed and t.x = -4 and t.y = 9;
+
+        maybe: int32? := 3;
+        if maybe <> nil {
+            maybe bump;
+            check that: maybe = 4;
+        }
+
+        seen := 0;
+        p eachUp: { [v] seen := seen + v; };
+        check that: seen = 6 and p.x = 3;
+        total := 1;
+        later := { total bump: 100; };
+        later run;
+        check that: total = 101;
+        return 0;
+    }
+}

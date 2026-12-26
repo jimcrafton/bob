@@ -144,6 +144,10 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
             return;
         }
     }
+    bool mutating = hasAttribute(decl, "mutating");
+    if (mutating && !checkMutatingDecl(decl, type, isStatic)) {
+        return;
+    }
     auto& table = isStatic ? extension->classMethods : extension->methods;
     auto existing = table.find(decl->selector);
     if (existing != table.end()) {
@@ -167,8 +171,9 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->decl = decl;
     message->extension = extension;
     message->isInstance = !isStatic;
+    message->isMutating = mutating;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -189,7 +194,10 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
         self->name = "self";
         self->type = type;
         self->isParameter = true;
-        self->readOnly = true;
+        self->readOnly = !mutating;
+        self->byAddress = mutating;
+        // Whoever owns the storage may change it while a message this one sends runs.
+        self->captured = mutating;
         message->self = self.get();
         message->locals.push_back(self.get());
         model_.locals.push_back(std::move(self));
@@ -338,6 +346,9 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
         addSend(send, SendKind::classStaticCall, selector, nullptr, result);
     }
     model_.sends[send->id].target = target;
+    if (target->isMutating) {
+        checkMutatedPlace(send, sendReceiver(send), target);
+    }
     // An extension that runs inside a @[shareable] object's turn: the call takes it.
     const ClassInfo* owner = isClass(type) ? type->classInfo : nullptr;
     if (target->isInstance && owner != nullptr && owner->isShareable && owner->extensionsInside) {

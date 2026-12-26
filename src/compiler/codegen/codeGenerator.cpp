@@ -392,8 +392,8 @@ llvm::FunctionType* Generator::methodType(const sema::MessageInfo* message)
 {
     std::vector<llvm::Type*> params;
     if (message->isInstance) {
-        // An extension message on a value type takes self by value.
-        params.push_back(message->extension != nullptr ? llvmType(message->self->type) : builder_.getPtrTy());
+        // An extension message on a value type takes self by value, unless it changes it.
+        params.push_back(message->extension != nullptr && !message->isMutating ? llvmType(message->self->type) : builder_.getPtrTy());
     }
     for (const sema::LocalInfo* param : message->params) {
         params.push_back(llvmType(param->type));
@@ -801,7 +801,8 @@ bool Generator::producesOwned(const Node* node) const
             return true;
         }
         const sema::LocalInfo* local = model_.localOf(node);
-        return local != nullptr && ((local->captured && !isStackOnly(local)) || local->ownership != sema::Ownership::strong);
+        return local != nullptr && ((local->captured && !isStackOnly(local)) || local->ownership != sema::Ownership::strong ||
+                                    model_.heldReads.count(node->id) != 0);
     }
     if (node->kind == NodeKind::selfExpr) {
         const sema::LocalInfo* self = model_.localOf(node);
@@ -1346,14 +1347,17 @@ void Generator::emitMessage(const sema::MessageInfo* message)
     for (const sema::LocalInfo* param : message->params) {
         paramTypes.push_back(param->type);
     }
-    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange, false, debugSignature(message->returnType, paramTypes));
+    describeFunction(functions_.at(message), debugName(message), message->decl->selectorRange, false,
+                    debugSignature(message->returnType, paramTypes, message->isMutating));
     beginFunction(functions_.at(message), message, message->locals);
     if (model_.borrowedMessages.count(message) != 0) {
         borrowedFunctions_.insert(function_);
     }
     unsigned offset = 0;
     if (message->isInstance) {
-        builder_.CreateStore(function_->getArg(0), slots_.lookup(message->self));
+        if (!message->isMutating) {
+            builder_.CreateStore(function_->getArg(0), slots_.lookup(message->self));
+        }
         offset = 1;
     }
     for (size_t i = 0; i < message->params.size(); ++i) {
@@ -2029,6 +2033,10 @@ llvm::Value* Generator::emitAddress(const Node* expression)
     if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.address != nullptr) {
         return held->second.address;
     }
+    if (expression->kind == NodeKind::selfExpr) {
+        const sema::LocalInfo* self = model_.localOf(expression);
+        return self != nullptr && !sema::isClass(self->type) ? addressOf(self) : nullptr;
+    }
     if (expression->kind == NodeKind::identifier) {
         auto field = model_.selfFieldRefs.find(expression->id);
         if (field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
@@ -2274,6 +2282,11 @@ llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo
     case SendKind::bitSetMutate:
         held.address = emitAddress(receiver);
         break;
+    case SendKind::extensionCall:
+        if (send.target->isMutating) {
+            break;   // the send opens the place it changes
+        }
+        [[fallthrough]];
     default:
         if (held.type->kind == TypeKind::meta) {
             held.value = classGlobals_.at(held.type->instance->classInfo);
@@ -2543,11 +2556,23 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
             receiver = keyword->receiver;
             arguments = keyword->arguments;
         }
-        std::vector<llvm::Value*> args{emitAs(receiver, type)};
+        ChangedPlace place;
+        if (send.target->isMutating) {
+            place = openPlace(receiver);
+        }
+        std::vector<llvm::Value*> args{send.target->isMutating ? place.address : emitAs(receiver, type)};
         for (size_t i = 0; i < send.target->params.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
         }
         appendFailureSlot(send.target, args);
+        if (send.target->isMutating) {
+            llvm::Value* result = builder_.CreateCall(callee(send.target), args);
+            closePlace(place);
+            if (auto held = heldReceivers_.find(receiver); held != heldReceivers_.end()) {
+                held->second.address = place.address;
+            }
+            return result;
+        }
         bool turn = send.takesTurn && !send.target->isAsync;
         if (turn) {
             enterTurn(args[0], send.classInfo, send.target->selector);

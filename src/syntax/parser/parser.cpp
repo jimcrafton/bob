@@ -1468,7 +1468,7 @@ Node* Parser::parseExpressionStatement(uint32_t begin)
         if (expression->kind == NodeKind::arrayLiteral || expression->kind == NodeKind::tupleLiteral) {
             fail(expression->range, "parse.invalidPattern", "a destructuring pattern holds only names: '[x, y] := …', '[count: n, name: _] := …'");
         }
-        if (expression->kind != NodeKind::identifier && expression->kind != NodeKind::fieldAccess) {
+        if (expression->kind != NodeKind::identifier && expression->kind != NodeKind::fieldAccess && expression->kind != NodeKind::selfExpr) {
             fail(expression->range, "parse.invalidAssignmentTarget", "only a variable, a field or a unary send (a setter) can be assigned to");
         }
         advance();

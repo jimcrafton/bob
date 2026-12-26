@@ -210,7 +210,7 @@ void Generator::pointDebugSlot(const sema::LocalInfo* local, llvm::Value* addres
     builder_.CreateStore(address, slot);
 }
 
-llvm::DISubroutineType* Generator::debugSignature(const Type* result, const std::vector<const Type*>& params)
+llvm::DISubroutineType* Generator::debugSignature(const Type* result, const std::vector<const Type*>& params, bool firstByAddress)
 {
     if (debug_ == nullptr) {
         return nullptr;
@@ -218,6 +218,9 @@ llvm::DISubroutineType* Generator::debugSignature(const Type* result, const std:
     std::vector<llvm::Metadata*> types{debugType(result)};
     for (const Type* param : params) {
         types.push_back(debugType(param));
+    }
+    if (firstByAddress) {
+        types[1] = debug_->builder().createReferenceType(llvm::dwarf::DW_TAG_reference_type, debugType(params.front()), 64);
     }
     return debug_->builder().createSubroutineType(debug_->builder().getOrCreateTypeArray(types));
 }

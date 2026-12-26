@@ -678,7 +678,7 @@ extends Counter { msg bumpTwice { self bump; self bump; } }    # a class of an i
   
   Two extensions adding the same selector to the same type are `sema.redeclared`.
 - **`self`:**
-  - In a record extension, `self` is a copy. Fields are read by bare name but can't be assigned (`sema.assignToReadOnly`), so a message answers a new value instead.
+  - In a record extension, `self` is a copy. Fields are read by bare name but can't be assigned (`sema.assignToReadOnly`), so a message answers a new value instead. **[Built 2026-12-26, P23-01a]** A `@[mutating]` message changes the receiver where it's stored (semantics.md, "Messages that change a value"); with no result it answers the updated value (D16, decided with the phase 23 plan).
   - In an imported class's extension, bare names reach the class's public fields.
 - **Dispatch.** Added messages are always direct calls (tier 1), so they never affect the closed-hierarchy analysis (§5.4). A subclass understands its superclass's extension messages.
 - **A class of the same unit** takes its extensions as its own messages, so they can override, use private fields, and add protocol conformance (`extends Point implements Describable`). An imported class can't gain a protocol from another module, because its witness tables are built in its own module.

@@ -392,6 +392,17 @@ private:
     void bindCasePayload(const BlockLiteral* body, const std::vector<const EnumMemberInfo*>& labels, const EnumInfo* info);
     const EnumMemberInfo* payloadEnumMember(const Node* node, const Type* enumType, bool caseLabel);
     bool isAssignableTarget(const Node* node) const;
+    // @[mutating] messages (analyzerPlaces.cpp): where the attribute may go, `self := v`, and
+    // whether what one is sent to can be changed (empty: yes, otherwise why not).
+    bool checkMutatingDecl(const MessageDecl* decl, const Type* type, bool isStatic);
+    void refuseMutating(const MessageDecl* decl);
+    void checkSelfAssignment(const Assignment* assignment);
+    void checkMutatedPlace(const Node* send, const Node* receiver, const MessageInfo* target);
+    std::string placeProblem(const Node* node) const;
+    // The `self` a node names or reads a field of, in an extension of a value type; else null.
+    const LocalInfo* valueSelf(const Node* node) const;
+    // Fills SemanticModel::heldReads.
+    void findHeldReads();
     // The type an untyped literal adopts from what is expected (unwrapping T?).
     const Type* literalExpectation(const Type* expected, bool isRealLiteral) const;
 

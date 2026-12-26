@@ -968,6 +968,15 @@ TEST(Parser, InvalidAssignmentTarget)
     EXPECT_NE(parsed->diagnosticsText().find("parse.invalidAssignmentTarget"), std::string::npos);
 }
 
+TEST(Parser, SelfIsAnAssignmentTarget)
+{
+    auto parsed = parse("{ self := 3;\nself.x := 4; }");
+    EXPECT_EQ(parsed->diagnostics.errorCount(), 0u) << parsed->diagnosticsText();
+    auto assignment = bob::ast::nodeCast<bob::ast::Assignment>(parsed->unit.unit->items[0]);
+    ASSERT_NE(assignment, nullptr);
+    EXPECT_EQ(assignment->target->kind, bob::ast::NodeKind::selfExpr);
+}
+
 // `r sel := v` is the setter send `sel:=` with `r` as its receiver (phase 15); a setter is
 // declared the way it's sent. `name :=` on a new line is still the next statement.
 TEST(Parser, SettersAreSendsOfAssignSelectors)

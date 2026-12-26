@@ -457,6 +457,9 @@ TEST_F(DebugInfo, ParametersAndLocals)
     using Variables = std::vector<Variable>;
     EXPECT_EQ(found["Node>>grow:"], (Variables{{"self", "Node*", true}, {"by", "int", true}, {"total", "__int64"}}));
     EXPECT_EQ(found["Size>>area:"], (Variables{{"self", "Size&", true}, {"scale", "__int64", true}, {"result", "__int64"}}));
+    // A @[mutating] message's `self` is the caller's variable, whatever its size.
+    EXPECT_EQ(found["Size>>widen:"], (Variables{{"self", "Size&", true}, {"by", "int", true}}));
+    EXPECT_EQ(found["int64>>bump:"], (Variables{{"self", "__int64&", true}, {"by", "__int64", true}}));
     EXPECT_EQ(found["take:text:flags:maybe:"],
               (Variables{{"size", "Size&", true}, {"text", "string&", true}, {"flags", "Flags", true}, {"maybe", "optional<int64>&", true}}));
     // One variable of a name in each scope.

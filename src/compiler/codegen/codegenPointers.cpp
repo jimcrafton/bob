@@ -21,13 +21,28 @@ bool Generator::placeAccess(const Node* place, llvm::Align& align) const
 {
     bool isVolatile = false;
     bool packed = false;
-    for (const Node* node = place; auto access = nodeCast<FieldAccess>(node); node = access->receiver) {
+    const Node* root = place;
+    for (;;) {
+        // An element of a fixed array is part of what holds the array.
+        if (auto element = nodeCast<KeywordSend>(root); element != nullptr && element->selector == "at:" &&
+                                                        sema::canonical(model_.typeOf(element->receiver))->kind == TypeKind::fixedArray) {
+            root = element->receiver;
+            continue;
+        }
+        auto access = nodeCast<FieldAccess>(root);
+        if (access == nullptr) {
+            break;
+        }
+        root = access->receiver;
         const Type* base = sema::canonical(model_.typeOf(access->receiver));
         if (sema::isPointer(base)) {
             isVolatile = isVolatile || base->isVolatile;
             base = base->inner;
         }
         packed = packed || (base->kind == TypeKind::record && base->record->packed);
+    }
+    if (auto self = model_.selfFieldRefs.find(root->id); self != model_.selfFieldRefs.end() && self->second->owner == nullptr) {
+        packed = packed || sema::canonical(message_->self->type)->record->packed;
     }
     align = llvm::Align(packed ? 1 : sema::alignmentOf(model_.typeOf(place)));
     return isVolatile;
@@ -37,6 +52,43 @@ bool Generator::throughPointer(const Node* place) const
 {
     auto access = nodeCast<FieldAccess>(place);
     return access != nullptr && (sema::isPointer(model_.typeOf(access->receiver)) || throughPointer(access->receiver));
+}
+
+Generator::ChangedPlace Generator::openPlace(const Node* receiver)
+{
+    while (auto attributed = nodeCast<AttributedExpr>(receiver)) {
+        receiver = attributed->expression;
+    }
+    ChangedPlace place;
+    place.node = receiver;
+    place.address = emitAddress(receiver);
+    const Type* type = model_.typeOf(receiver);
+    const sema::FieldInfo* field = assignedField(receiver);
+    llvm::Align align;
+    bool isVolatile = placeAccess(receiver, align);
+    if ((field != nullptr && field->bitWidth != 0) || isVolatile || align.value() < sema::alignmentOf(type)) {
+        place.home = place.address;
+        llvm::Value* value = builder_.CreateAlignedLoad(llvmType(type), place.home, align, isVolatile);
+        place.address = entryAlloca(llvmType(type), "changed");
+        builder_.CreateStore(field != nullptr && field->bitWidth != 0 ? extractBits(value, field) : value, place.address);
+    }
+    return place;
+}
+
+void Generator::closePlace(const ChangedPlace& place)
+{
+    if (place.home == nullptr) {
+        return;
+    }
+    llvm::Type* type = llvmType(model_.typeOf(place.node));
+    const sema::FieldInfo* field = assignedField(place.node);
+    llvm::Align align;
+    bool isVolatile = placeAccess(place.node, align);
+    llvm::Value* value = builder_.CreateLoad(type, place.address);
+    if (field != nullptr && field->bitWidth != 0) {
+        value = insertBits(builder_.CreateAlignedLoad(type, place.home, align, isVolatile), field, value);
+    }
+    builder_.CreateAlignedStore(value, place.home, align, isVolatile);
 }
 
 llvm::Value* Generator::emitPointerSend(const Node* node, const sema::SendInfo& send)

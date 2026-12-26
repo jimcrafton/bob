@@ -149,6 +149,10 @@ void Generator::createSlots(const std::vector<sema::LocalInfo*>& locals)
         if (!sema::isValueType(local->type)) {
             continue;
         }
+        if (local->byAddress) {
+            slots_[local] = function_->getArg(0);
+            continue;
+        }
         if (isBoxed(local)) {
             llvm::AllocaInst* slot = builder_.CreateAlloca(builder_.getPtrTy(), nullptr, local->name + ".slot");
             slots_[local] = slot;

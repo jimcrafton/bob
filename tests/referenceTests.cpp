@@ -478,6 +478,33 @@ TEST(References, EveryKindOfLocal)
               (Lines{"locals:3 declaration Bad", "locals:5 typeUse Bad", "locals:16 typeUse Bad", "locals:16 typeUse Bad", "locals:27 typeUse Bad"}));
 }
 
+// A send that changes its receiver writes it, whoever declared the message.
+TEST(References, SendsThatChangeTheirReceiver)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    record Spot { x: int32; }\n"
+                             "    extends int32 { @[mutating] msg up { self := self + 1; } msg same -> int32 { return self; } }\n"
+                             "    extends Spot { @[mutating] msg right { x up; self right2; } @[mutating] msg right2 { x := x + 1; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        spot: Spot;\n"
+                             "        spot right;\n"
+                             "        spot.x up;\n"
+                             "        many := [1];\n"
+                             "        many add: 2;\n"
+                             "        return spot.x same;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "spot"),
+              (Lines{"locals:7 declaration spot", "locals:8 write spot", "locals:9 read spot", "locals:12 read spot"}));
+    EXPECT_EQ(three.references("locals", "x:"),
+              (Lines{"locals:3 declaration x", "locals:5 write x", "locals:5 write x", "locals:5 read x", "locals:9 write x", "locals:12 read x"}));
+    EXPECT_EQ(three.references("locals", "many"), (Lines{"locals:10 declaration many", "locals:11 write many"}));
+    EXPECT_EQ(three.references("locals", "right2"), (Lines{"locals:5 send right2", "locals:5 declaration right2"}));
+}
+
 // Nothing runs compile-time code here, so importers get a constant's type without its value.
 TEST(References, ConstantsOfAnOpenModuleKeepTheirTypes)
 {

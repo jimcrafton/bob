@@ -220,6 +220,7 @@ void Analyzer::run(const Unit* unit)
     resolveBlockMeta();
     if (diagnostics_.errorCount() == 0) {
         analyzeEscapes(model_, diagnostics_);
+        findHeldReads();
         answerBlockMeta();
         checkCapturedAlignment();
         for (const auto& message : model_.messages) {
@@ -949,11 +950,12 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
+    refuseMutating(decl);
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
     message->origin = info->origin;
@@ -1698,8 +1700,9 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
+    refuseMutating(decl);
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();
@@ -2611,12 +2614,16 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 {
     if (inPlainContract()) {
         auto identifier = nodeCast<Identifier>(assignment->target);
-        bool field = assignment->target->kind == NodeKind::fieldAccess ||
+        bool field = assignment->target->kind == NodeKind::fieldAccess || assignment->target->kind == NodeKind::selfExpr ||
                      (identifier != nullptr && lookupLocal(identifier->name) == nullptr && selfField(identifier->name) != nullptr);
         if (field) {
             error(assignment->target, "sema.contractChanges",
                   "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; assign locals only");
         }
+    }
+    if (assignment->target->kind == NodeKind::selfExpr) {
+        checkSelfAssignment(assignment);
+        return;
     }
     if (auto identifier = nodeCast<Identifier>(assignment->target)) {
         if (LocalInfo* local = lookupLocal(identifier->name)) {
@@ -2652,9 +2659,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             model_.selfFieldRefs[identifier->id] = field;
             remember(identifier, field->type);
             checkOutsideFieldName(identifier, field);
-            if (field->owner == nullptr) {
+            if (const LocalInfo* self = valueSelf(identifier); self != nullptr && self->readOnly) {
                 error(identifier, "sema.assignToReadOnly",
-                      "'" + identifier->name + "' is a field of self, a copy of the record, so an extension can't change it; return a new value instead");
+                      "'" + identifier->name + "' is a field of 'self', which is a copy of the record here; make the message @[mutating] to change "
+                      "the receiver, or answer a new value");
             }
             checkMutexUse(identifier, field);
             const Type* valueType = check(assignment->value, field->type);
@@ -5496,7 +5504,7 @@ LocalInfo* Analyzer::lookupLocal(const std::string& name)
 
 const Node* Analyzer::rootNode(const Node* node) const
 {
-    if (auto access = nodeCast<FieldAccess>(node)) {
+    if (auto access = nodeCast<FieldAccess>(node); access != nullptr && !isClass(model_.typeOf(access->receiver))) {
         return rootNode(access->receiver);
     }
     if (auto keyword = nodeCast<KeywordSend>(node); keyword != nullptr && keyword->selector == "at:") {
@@ -5510,13 +5518,21 @@ const Node* Analyzer::rootNode(const Node* node) const
 
 const LocalInfo* Analyzer::rootLocal(const Node* node) const
 {
-    auto identifier = nodeCast<Identifier>(rootNode(node));
+    const Node* root = rootNode(node);
+    if (const LocalInfo* self = valueSelf(root)) {
+        return self;
+    }
+    auto identifier = nodeCast<Identifier>(root);
     return identifier != nullptr ? model_.localOf(identifier) : nullptr;
 }
 
 bool Analyzer::rootsAtObjectField(const Node* node) const
 {
-    auto identifier = nodeCast<Identifier>(rootNode(node));
+    const Node* root = rootNode(node);
+    if (root->kind == NodeKind::fieldAccess) {
+        return true;   // of an object: rootNode goes through a record's
+    }
+    auto identifier = nodeCast<Identifier>(root);
     if (identifier == nullptr) {
         return false;
     }

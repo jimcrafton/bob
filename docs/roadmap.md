@@ -133,7 +133,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 23 — mutating messages
 | ID | Task |
 |---|---|
-| P23-01 | `@[mutating]` on value-type messages: the receiver is a place, `self` by address, write-back through accessor sends with the receiver evaluated once; an error on classes |
+| P23-01 (a ✅) | **a done 2026-12-26:** variables, fields and fixed-array elements (semantics.md, "Messages that change a value"). **b next:** accessors, `add:` through them, and setters on values. `@[mutating]` on value-type messages: the receiver is a place, `self` by address, write-back through accessor sends with the receiver evaluated once; an error on classes |
 | P23-02 | `incr`/`decr` (and `incr:`) as ordinary messages; atomic fields map to the atomic add; enum and subrange bounds; refused from outside a `@[shareable]` object |
 
 ### Phase 24 — class-side inheritance and overrides

@@ -489,6 +489,22 @@ const ast::Node* sendReceiver(const ast::Node* send)
     return nullptr;
 }
 
+bool changesReceiver(const SendInfo& send)
+{
+    switch (send.kind) {
+    case SendKind::containerAdd:
+    case SendKind::containerAtPut:
+    case SendKind::containerRemove:
+    case SendKind::arrayRemoveLast:
+    case SendKind::bitSetMutate:
+        return true;
+    case SendKind::extensionCall:
+        return send.target != nullptr && send.target->isMutating;
+    default:
+        return false;
+    }
+}
+
 std::string capturedName(const LocalInfo* local)
 {
     // `" context<send id>.<entry>"`, so it never clashes with a name that can be written.

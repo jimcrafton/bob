@@ -1190,10 +1190,15 @@ bool Analyzer::isAssignableTarget(const Node* node) const
 {
     if (auto identifier = nodeCast<Identifier>(node)) {
         if (auto field = model_.selfFieldRefs.find(identifier->id); field != model_.selfFieldRefs.end()) {
-            return field->second->owner != nullptr;
+            const LocalInfo* self = valueSelf(identifier);
+            return self == nullptr || !self->readOnly;
         }
         const LocalInfo* local = model_.localOf(identifier);
         return local != nullptr && !local->readOnly;
+    }
+    if (node->kind == NodeKind::selfExpr) {
+        const LocalInfo* self = valueSelf(node);
+        return self != nullptr && !self->readOnly;
     }
     if (auto access = nodeCast<FieldAccess>(node)) {
         if (isClass(model_.typeOf(access->receiver))) {

@@ -76,6 +76,12 @@ check(labels is not None and not labels.is_noalloc and not labels.may_allocate, 
 main = [m for m in effects.messages if m.selector == "main:"] if effects.ok else []
 check(len(main) == 1 and main[0].may_allocate and main[0].allocation_reason.startswith("main: "), "main may allocate, with a reason")
 
+# A @[mutating] message (phase 23), and its value once changed.
+changing = bob.analyze_source('program p, 1.0.0 { extends int32 { @[mutating] msg up { self := self + 1; } } '
+                              'msg main: (args: array) -> int32 { n := 1; m := n up; return m; } }')
+ups = [s for s in changing.sends if s.selector == "up"] if changing.ok else []
+check(len(ups) == 1 and ups[0].target.is_mutating and ups[0].answers_receiver, "'up' changes its receiver and answers it")
+
 # A payload enum (phase 13): its payload members and their types.
 tokens = bob.analyze_source('program p, 1.0.0 { enum Token { number: int64; open; } '
                             'msg main: (args: array) -> int32 { t := Token number: 1; return 0; } }')

@@ -377,9 +377,17 @@ TEST_F(Debugger, ReadsReferences)
 {
     DebugSession session;
     ASSERT_NO_FATAL_FAILURE(start(session, "debugValues"));
-    for (const char* mark : {"stack block", "heap block", "take"}) {
+    for (const char* mark : {"widen", "bump", "stack block", "heap block", "take"}) {
         ASSERT_TRUE(session.breakAt("debugValues.bob", marked(mark))) << mark;
     }
+    // What a @[mutating] message has changed so far.
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    EXPECT_EQ(session.stack()[0], "Size>>widen:");
+    EXPECT_EQ(session.value("self.w"), "0n5");
+    EXPECT_EQ(session.value("self.h"), "0n2");
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    EXPECT_EQ(session.stack()[0], "int64>>bump:");
+    EXPECT_EQ(session.value("self.*"), "0n13");
     ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
     EXPECT_EQ(session.stack()[0], "[] in captures:");
     EXPECT_EQ(session.value("k"), "0n10");

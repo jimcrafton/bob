@@ -1058,7 +1058,7 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited and `@[mutating]` messages on value types. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1209,7 +1209,24 @@ extends Size {
 ```
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
-An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. Containers' `add:` changes its receiver, but that's built into the compiler; a `@[mutating]` attribute to let you write such messages is decided but not built. An extension can't declare a binary operator either (`sema.cannotExtend`).
+An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. To change the receiver, say so (next question). An extension can't declare a binary operator either (`sema.cannotExtend`).
+
+### How do I write a message that changes a number or record?
+Mark it `@[mutating]`. Then `self` is the variable the message was sent to, not a copy:
+```
+extends Size {
+    @[mutating] msg growBy: (n: int32) { w := w + n; h := h + n; }
+    @[mutating] msg clear { self := Size w: 0 h: 0; }
+}
+```
+```
+s := Size w: 2 h: 3;
+s growBy: 1;           # s is 3 by 4
+t := s growBy: 1;      # t is the new s, 4 by 5
+```
+The receiver has to be something that can change: a variable, a field, or an element of a fixed array. `(Size w: 1 h: 1) growBy: 1` and `size growBy: 1` on a parameter are errors (`sema.notAssignable`), and so, for now, is `box size growBy: 1`, where the accessor `size` answers a copy. Inside the class, `size growBy: 1` changes the field itself.
+
+This is Swift's `mutating` and C++'s non-`const` member function. Classes don't need it: any message can change its object.
 
 ### Can I define operators like `+` and `<` for my own types?
 On a class, yes: a binary message is declared like a keyword message with an operator for its selector.
@@ -2056,6 +2073,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.typeMismatch` | wrong type; the message says which conversion to write |
 | `sema.unknownMessage` | the receiver doesn't understand the selector; often lists what it does |
 | `sema.assignToReadOnly` | a parameter, loop variable or `self` copy can't be assigned |
+| `sema.notAssignable` | a message that changes its receiver, sent to something that can't change (a parameter, a constant, an answer) |
 | `sema.missingReturn` | a path doesn't return a value |
 | `sema.missingBlockValue` | a block that must give a value reaches its end without `return` |
 | `sema.jumpLeavesBlock`, `sema.failInBlock` | `break`, `continue` or `fail` in a block, which can't leave it |
@@ -2124,6 +2142,7 @@ In canonical order (the order `--lint=fix` writes them):
 | `static` | message | class-side | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
 | `constant` | unit-level declaration | a compile-time constant | 7 |
+| `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
 | `async` | message | sending starts a task | 12 |
 | `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
 | `deferred` | message | queued from an interrupt, run later | 15 |
@@ -2188,7 +2207,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** inherited class-side messages, `@[mutating]` messages, a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** inherited class-side messages, a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

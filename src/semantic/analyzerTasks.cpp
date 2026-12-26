@@ -25,19 +25,6 @@ const DurationUnit durationUnits[] = {
     {"seconds", 1000000000},
 };
 
-bool mutatesReceiver(SendKind kind)
-{
-    switch (kind) {
-    case SendKind::containerAdd:
-    case SendKind::containerAtPut:
-    case SendKind::containerRemove:
-    case SendKind::arrayRemoveLast:
-        return true;
-    default:
-        return false;
-    }
-}
-
 }
 
 std::string Analyzer::notShareable(const Type* type)
@@ -133,12 +120,6 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                       "; pass the values it needs instead");
         }
     }
-    auto rootLocal = [&](const Node* node) -> const LocalInfo* {
-        while (auto access = nodeCast<FieldAccess>(node)) {
-            node = access->receiver;
-        }
-        return model_.localOf(node);
-    };
     auto isCaptured = [&](const LocalInfo* local) {
         return local != nullptr && std::find(info->captures.begin(), info->captures.end(), local) != info->captures.end();
     };
@@ -175,15 +156,9 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                   "a started block runs outside the turn of @[shareable] '" + send->second.field->owner->name +
                       "', so it can't change '" + send->second.field->name + "'; send 'self' a message that does");
         }
-        if (send != model_.sends.end() && mutatesReceiver(send->second.kind)) {
-            const Node* receiver = nullptr;
-            if (auto keyword = nodeCast<KeywordSend>(node)) {
-                receiver = keyword->receiver;
-            }
-            else if (auto unary = nodeCast<UnarySend>(node)) {
-                receiver = unary->receiver;
-            }
-            const LocalInfo* target = receiver != nullptr ? rootLocal(receiver) : nullptr;
+        if (send != model_.sends.end() && changesReceiver(send->second)) {
+            const Node* receiver = sendReceiver(node);
+            const LocalInfo* target = rootLocal(receiver);
             if (isCaptured(target)) {
                 error(receiver, "sema.startedBlockAssigns",
                       "a started block works on its own copy of '" + target->name +

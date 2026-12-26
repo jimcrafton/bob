@@ -70,6 +70,17 @@ program debugValues, 0.1.0
             result := w asInt64 * h * scale;
             return result;   # at: area
         }
+        @[mutating] msg widen: (by: int32) {
+            w := w + by;
+            h := h + 1;   # at: widen
+        }
+    }
+
+    extends int64 {
+        @[mutating] msg bump: (by: int64) {
+            self := self + by;
+            by printString;   # at: bump
+        }
     }
 
     msg apply: (action: { int64 -> int64 }) to: (int64) -> int64 {
@@ -152,7 +163,15 @@ program debugValues, 0.1.0
         return tiny asInt32 + 5;
     }
 
+    msg changes {
+        size := Size w: 1 h: 2;
+        size widen: 4;
+        total: int64 := 10;
+        total bump: 3;
+    }
+
     msg main -> int32 {
+        self changes;
         check that: (self scopes: 3) = 18;
         check that: (self captures: 1) = 33;
         return self values;

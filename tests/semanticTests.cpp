@@ -2554,6 +2554,97 @@ TEST(Semantic, Extensions)
     }
 }
 
+// `@[mutating]` (phase 23): what may be sent one, and that every check which looks for
+// assignments sees the send as one.
+TEST(Semantic, MutatingMessages)
+{
+    const std::string items = "record Point { x: int32; y: int32; }\n"
+                              "@[constant] origin := Point x: 0 y: 0;\n"
+                              "class Box { public { at: Point; @[atomic] hits: int32; } msg push: (o: Box) { at move: 1; o.at move: 1; self.at.x := 2; o.at.y := 3; } }\n"
+                              "extends Point {\n"
+                              "    @[mutating] msg move: (d: int32) { x := x + d; self.y := self.y + d; }\n"
+                              "    @[mutating] msg twice { self move: 1; { x := 4; } run; for i in 1 to: 2 { self := Point x: i y: i; } }\n"
+                              "    @[mutating] msg take -> int32 { return x; }\n"
+                              "}\n"
+                              "extends int32 { @[mutating] msg bump { self := self + 1; } }\n";
+    auto clean = analyzeMain("a := origin; q := a move: 2; n := a take; a.x bump; b: Box; b push: b; return q.x + n;", "", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*clean, "q")->type), "Point");
+    EXPECT_EQ(localNamed(*clean, "n")->type, clean->model.types.int32());
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"origin move: 1; return 0;", "", "sema.notAssignable", "'origin' is a constant"},
+        {"(Point x: 1 y: 2) move: 1; return 0;", "", "sema.notAssignable", "a value that isn't stored anywhere"},
+        {"5 bump; return 0;", "", "sema.notAssignable", "a value that isn't stored anywhere"},
+        {"for i in 1 to: 3 { i bump; } return 0;", "", "sema.notAssignable", "'i' is a loop variable"},
+        {"f := { [k: int32] k bump; }; return 0;", "", "sema.notAssignable", "'k' is a block parameter"},
+        {"b: Box; b at move: 1; return 0;", "", "sema.notAssignable", "'at' answers a copy"},
+        {"xs := [1, 2]; (xs at: 0) bump; return 0;", "", "sema.notAssignable", "store it with 'at:put:'"},
+        {"a := origin; (a move: 1) move: 1; return 0;", "", "sema.notAssignable", "changes what it's sent to"},
+        {"return 0;", "msg f: (p: Point) { p move: 1; }", "sema.notAssignable", "'p' is a parameter"},
+        {"return 0;", "msg f: (p: Point) { p.x bump; }", "sema.notAssignable", "'p' is a parameter"},
+        {"return 0;", "extends Point { msg still { self move: 1; } }", "sema.notAssignable", "make this message @[mutating] too"},
+        {"return 0;", "extends Point { msg still { x bump; } }", "sema.notAssignable", "make this message @[mutating] too"},
+        {"return 0;", "extends Point { msg still { self := origin; } }", "sema.assignToReadOnly", "'self' is a copy here"},
+        {"return 0;", "extends Point { msg still { self.x := 1; } }", "sema.assignToReadOnly", "'self' is read-only"},
+        {"return 0;", "class C { msg m { self := C new; } }", "sema.assignToReadOnly", "'self' can't be assigned"},
+        {"return 0;", "extends Point { @[mutating] msg wrong { self := 5; } }", "sema.typeMismatch", ""},
+        {"return 0;", "class D { public { @[atomic] n: int32; } msg m { n bump; } }", "sema.notAssignable", "'n' is @[atomic]"},
+        // Where the attribute may go.
+        {"return 0;", "class C { @[mutating] msg m { } }", "sema.invalidMutating", "any message of an object can change the object"},
+        {"return 0;", "@[mutating] msg free { }", "sema.invalidMutating", "messages an extension adds to a value"},
+        {"return 0;", "@[protocol] class P { @[mutating] msg m; }", "sema.invalidMutating", ""},
+        {"return 0;", "extends Box { @[mutating] msg m { } }", "sema.invalidMutating", ""},
+        {"return 0;", "extends Point { @[static, mutating] msg m { } }", "sema.invalidMutating", "class-side"},
+        {"return 0;", "extends Point { @[mutating, async] msg m { } }", "sema.invalidMutating", "on another thread"},
+        // Handles: the base's message would store a base handle in the variable.
+        {"d: Derived; d swap; return 0;",
+         "type Base := opaque;\ntype Derived := opaque inherits Base;\nextends Base { @[mutating] msg swap { self := self; } }", "sema.notAssignable",
+         "it changes a 'Base', and this holds a 'Derived'"},
+        // A block that outlives the message.
+        {"return 0;", "class Keeper { public { f: { } := { }; } msg keep: (g: { }) { f := g; } }\n"
+                      "extends int32 { @[mutating] msg hold: (k: Keeper) { k keep: { self := 1; }; } }",
+         "sema.mutatingSelfEscapes", "copy what the block needs"},
+        {"return 0;", "class Keeper { public { f: { } := { }; } msg keep: (g: { }) { f := g; } }\n"
+                      "extends Point { @[mutating] msg hold: (k: Keeper) { k keep: { n := x; }; } }",
+         "sema.mutatingSelfEscapes", "may run after the @[mutating] message has ended"},
+        // Tasks work on copies.
+        {"n := 1; t := { n bump; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'n'"},
+        {"a := origin; t := { a.x bump; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'a'"},
+        {"return 0;", "extends Point { @[mutating] msg later { t := { x := 1; } start; } }", "sema.startedBlockAssigns", "own copy of 'self'"},
+        {"return 0;", "extends Point { @[mutating] msg later { t := { self move: 1; } start; } }", "sema.startedBlockAssigns", "own copy of 'self'"},
+        // Contracts only check.
+        {"return 0;", "class C { public { at: Point; } msg m { pre { at move: 1; } } }", "sema.contractChanges", "may only change a local here"},
+        {"return 0;", "extends Point { @[mutating] msg m { pre { self := origin; } } }", "sema.contractChanges", ""},
+        {"return 0;", "extends Point { @[mutating] msg m { post { self move: 1; } } }", "sema.contractChanges", "may only change a local here"},
+        // The effect of the message is the sender's.
+        {"return 0;", "extends string { @[mutating] msg drop { self := \"\"; } }\n@[noalloc] msg f { s := \"a\"; s drop; }", "sema.noalloc.allocates",
+         "assigns 'self' again"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", items + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+
+    const char* fine[] = {
+        // What is proven stays proven: a value can't become nil, and a loop variable can't be sent one.
+        "n: int32? := 3; if n <> nil { n bump; m: int32 := n; } return 0;",
+        "s: array of: Point by: [0 to: 3]; (s at: 1) move: 1; (s at: 1).x bump; return 0;",
+        "a := origin; t := { q := a; q move: 1; return q.x; } start; return t wait;",
+    };
+    for (const char* body : fine) {
+        auto a = analyzeMain(body, "", items + "@[noalloc] msg quick -> int32 { q := origin; q move: 1; q.x bump; return q.x; }");
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ReflectionLevelDefaultsAndTheBuildCap)
 {
     bob::sema::AnalyzeOptions capped;

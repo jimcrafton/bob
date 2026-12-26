@@ -1,0 +1,19 @@
+program seed
+{
+    record Point { x: int32; y: int32; }
+    class Box { public { at: Point; @[atomic] hits: int32; name: string; } msg go: (o: Box) { at move: 1; o.at.x bump; name clear; } }
+    extends Point { @[mutating] msg move: (d: int32) { x := x + d; self.y := d; self := self; { self clear; } run; } @[mutating] msg clear { x bump; } }
+    extends int32 { @[mutating] msg bump { self := self + 1; } }
+    extends string { @[mutating] msg clear { self := ""; } msg with: (s: string) -> string { return self + s; } }
+    msg main: (args: array) -> int32 {
+        p: Point;
+        q := p move: 2;
+        s := "a";
+        s := s with: s clear;
+        a: array of: Point by: [0 to: 3];
+        (a at: 1) move: 1;
+        t := { p move: 1; } start;
+        (p move: 1) move: q;
+        return p.x bump;
+    }
+}

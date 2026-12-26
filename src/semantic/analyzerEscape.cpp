@@ -1272,7 +1272,14 @@ private:
                 continue;
             }
             for (const LocalInfo* captured : block->captures) {
-                if (!captured->readOnly) {
+                if (captured->byAddress) {
+                    std::string why;
+                    blockEscapes(model_, block.get(), &why);
+                    diagnostics_.error(block->node->range, "sema.mutatingSelfEscapes",
+                                       "this block may run after the @[mutating] message has ended (" + why +
+                                           "), when the variable 'self' stands for may be gone; copy what the block needs into a variable first");
+                }
+                else if (!captured->readOnly) {
                     model_.boxedLocals.insert(captured);
                 }
             }

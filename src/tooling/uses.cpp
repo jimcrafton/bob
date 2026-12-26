@@ -396,10 +396,14 @@ private:
         return found == map.end() ? typename Map::mapped_type{} : found->second;
     }
 
-    static bool isWritten(const Node* node)
+    // Assigned, or sent a message that changes it (`xs add: 1`, a @[mutating] one).
+    bool isWritten(const Node* node) const
     {
-        auto assignment = nodeCast<Assignment>(node->parent);
-        return assignment != nullptr && assignment->target == node;
+        if (auto assignment = nodeCast<Assignment>(node->parent)) {
+            return assignment->target == node;
+        }
+        const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_.sendOf(node->parent) : nullptr;
+        return send != nullptr && sema::changesReceiver(*send);
     }
 
     static bool isType(const Node* decl)
