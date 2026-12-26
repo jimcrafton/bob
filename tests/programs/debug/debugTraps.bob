@@ -1,0 +1,13 @@
+# Built with -g by tests/debuggerTests.cpp: a check that fails with a statement after it.
+program debugTraps, 0.1.0
+{
+    msg half: (n: int32) -> int32 {
+        check that: n > 9;   # at: trap
+        return n / 2;
+    }
+
+    msg main -> int32 {
+        whole := self half: 5;   # at: caller
+        return whole;
+    }
+}
