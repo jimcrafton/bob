@@ -49,6 +49,11 @@ public:
     // Every class, protocol, record and enum the document declares, in source order, for a class view.
     std::vector<TypeItem> classes(const std::string& path);
     std::vector<Location> definition(const std::string& path, Position position);
+    // Every use, in the open documents, of what the name at the position stands for. A message stands for its whole
+    // family: what it overrides, what overrides it, the protocol messages it implements and their other
+    // implementations, and the fields whose accessors take part. Without `includeDeclaration`, those of kind
+    // `declaration` are left out.
+    References references(const std::string& path, Position position, bool includeDeclaration);
     std::optional<Hover> hover(const std::string& path, Position position);
     // After a receiver and a space (`item |`, `item co|`): the selectors of the receiver's static type (a class and
     // its superclasses and protocols, extensions, an enum's members on the type); otherwise the names in scope.

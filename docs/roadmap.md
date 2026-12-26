@@ -207,7 +207,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 - P12-40: Natvis for bob's types, embedded in the PDB. `.bobmeta`, the `.bobdb` sidecar (`bob-proposal-debugging.md`) and DWARF are open.
 
 **Open in the server** (P12-28, P12-29, `serve.md` "Not yet"):
-- `references` and `rename`; dispatch and effects views.
+- `references` (built in `bobTooling`, P12-41, not a request yet) and `rename`; dispatch and effects views.
 - Built-in types' selectors in `complete`.
 - Incremental analysis: each change analyzes the whole unit again.
 - Diagnostics from compile-time evaluation, which the server doesn't run.

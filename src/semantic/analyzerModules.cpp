@@ -461,6 +461,24 @@ std::optional<Analyzer::SpaceTarget> Analyzer::resolveSpacePath(const std::strin
     return std::nullopt;
 }
 
+const Node* Analyzer::declarationNode(const Declaration& declared)
+{
+    return declared.record != nullptr      ? static_cast<const Node*>(declared.record->decl)
+           : declared.classInfo != nullptr ? static_cast<const Node*>(declared.classInfo->decl)
+           : declared.enumInfo != nullptr  ? static_cast<const Node*>(declared.enumInfo->decl)
+           : declared.named != nullptr     ? static_cast<const Node*>(declared.named->decl)
+           : declared.constant != nullptr  ? declared.constant->decl
+                                           : nullptr;
+}
+
+void Analyzer::noteName(const Node* name, const Declaration& declared)
+{
+    const Node* declaration = declarationNode(declared);
+    if (name->id != 0 && declaration != nullptr && lookupModule_ == nullptr && !importing()) {
+        model_.nameDeclarations[name->id] = declaration;
+    }
+}
+
 std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
 {
     std::string name = declaration.record != nullptr      ? declaration.record->name
@@ -610,10 +628,15 @@ void Analyzer::resolveUses(const Unit* unit)
 void Analyzer::checkUseNames()
 {
     for (const UseInfo& use : uses_) {
+        std::vector<const Node*>& declarations = model_.useDeclarations[use.node->id];
         for (size_t i = 0; i < use.node->names.size(); ++i) {
             bool present = false;
+            declarations.push_back(nullptr);
             for (const Declaration& declaration : declarationsNamed(use.node->names[i])) {
-                present = present || (declaration.origin->module == use.target.module && declaration.origin->space == use.target.space);
+                if (!present && declaration.origin->module == use.target.module && declaration.origin->space == use.target.space) {
+                    present = true;
+                    declarations.back() = declarationNode(declaration);
+                }
             }
             if (!present) {
                 error(use.node->nameRanges[i], "sema.unknownMember", "namespace '" + use.node->path + "' has no '" + use.node->names[i] + "'");

@@ -320,7 +320,8 @@ each, then `diagnostics`, `outline` and `classes` for each. After each step comp
 differences allowed are ones that §4 explains; list them in the tracker note.
 
 ## 7. Not part of this
-- `references`, `rename` and edit planning: next, in `bobTooling`, so `--serve`, Python and codetools all get them.
+- `references` is built in `bobTooling` (`docs/tooling.md`, "References, and the symbols behind them"). `prepareRename`,
+  `rename` and all three in `--serve` are next.
 - Python bindings of `Workspace`. The plain structs keep that easy.
 - Incremental analysis inside a document, and skipping importers when a module's interface text didn't change.
 - Cancelling an analysis that is running.

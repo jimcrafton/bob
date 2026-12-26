@@ -119,6 +119,8 @@ struct LocalInfo {
     const Type* type = nullptr;
     Ownership ownership = Ownership::strong;
     const ast::Node* decl = nullptr;
+    // Where its name is written in the declaration; empty for `self` and hidden locals.
+    SourceRange nameRange;
     bool isParameter = false;
     bool readOnly = false;
     // The `[e]` of an `error` section or a `defer ifFailed`, whose `case` can name types.
@@ -835,6 +837,11 @@ public:
     std::unordered_map<ast::NodeId, const Type*> expressionTypes;
     // What each written type (and each part of one) stands for; the error type when it didn't resolve.
     std::unordered_map<ast::NodeId, const Type*> typeNodes;
+    // The unit's own written names of types and constants (a TypeName, an Identifier, a qualified FieldAccess): the
+    // declaration each resolved to, an alias's own and not what it stands for. It may be in an imported interface.
+    std::unordered_map<ast::NodeId, const ast::Node*> nameDeclarations;
+    // The same for a `use x { A, B }` line's names, in order; null for one that isn't there.
+    std::unordered_map<ast::NodeId, std::vector<const ast::Node*>> useDeclarations;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
     std::unordered_map<ast::NodeId, const LocalInfo*> localRefs;
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md

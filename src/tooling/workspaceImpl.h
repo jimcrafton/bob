@@ -2,6 +2,7 @@
 
 #include "bob/tooling/workspace.h"
 #include "query.h"
+#include "uses.h"
 
 #include <functional>
 #include <map>
@@ -34,6 +35,8 @@ struct Workspace::Impl {
         std::set<std::string> loaded;
         std::set<std::string> extraImports;
         std::shared_ptr<query::Session> session;
+        // Made with the session, and there while it is.
+        std::optional<UseIndex> uses;
         // Imported interfaces' texts, for positions in them, by interface path.
         std::map<std::string, std::unique_ptr<SourceFile>> interfaces;
         // Its interface as an importer sees it (made when one asks); empty when it can't be written.
@@ -44,6 +47,7 @@ struct Workspace::Impl {
         void dropAnalysis()
         {
             session.reset();
+            uses.reset();
             interfaces.clear();
             interfaceText.reset();
             extraImports.clear();
@@ -84,6 +88,13 @@ struct Workspace::Impl {
     std::shared_ptr<query::Session> forCompletion(Document& document, uint32_t wordBegin, uint32_t wordEnd);
     // The open modules' interfaces, made from their texts, for `document`'s imports. `reached` gets all it leads to.
     std::map<std::string, sema::InterfaceText> interfacesFor(const Document& document, const Plan& plan, std::set<const Document*>& reached);
+    struct Searched {
+        Document* document;
+        std::string identity;
+    };
+    // What a document's own symbols are of, for the others: its module, or what stands for it when no `import` can.
+    std::string identityOf(const Document& document);
+    std::vector<UseIndex::Symbol> familyOf(UseIndex::Symbol symbol, const std::vector<Searched>& searched);
     // Where `decl` (in `module`'s interface `file`) is in the module's source, when the source can be found.
     std::optional<Location> inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl);
 

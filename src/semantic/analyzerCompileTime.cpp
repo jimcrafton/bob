@@ -91,7 +91,9 @@ void Analyzer::declareConstant(const Node* declaration)
         nameRange = decl->nameRange;
         typeNode = decl->type;
         value = decl->initializer;
-        if (value == nullptr) {
+        // In an interface a tool gives, @[initialized] stands in for a value nobody worked out; code needs the value.
+        const bool known = importing() && options_.interfaces.count(unitModule_->name) != 0 && hasAttribute(decl, "initialized");
+        if (value == nullptr && !known) {
             error(decl->nameRange, "sema.invalidConstant", "constant '" + name + "' needs a value: '@[constant] " + name + ": T := value;'");
             return;
         }
@@ -101,14 +103,13 @@ void Analyzer::declareConstant(const Node* declaration)
         return;
     }
     for (const Attribute* attribute : declaration->attributes) {
+        if (value == nullptr && attribute->name == "initialized") {
+            continue;
+        }
         if (attribute->name != "constant" || attribute->value != nullptr) {
             misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a constant");
         }
     }
-    auto item = std::make_unique<CompileTimeItem>();
-    item->kind = CompileTimeItem::Kind::constant;
-    item->node = declaration;
-    item->code = stripCompileTime(value);
     auto constant = std::make_unique<ConstantInfo>();
     constant->name = name;
     constant->decl = declaration;
@@ -116,8 +117,14 @@ void Analyzer::declareConstant(const Node* declaration)
     constant->nameRange = nameRange;
     constant->typeNode = typeNode;
     constant->value = value;
-    constant->item = item.get();
-    model_.compileTimeItems.push_back(std::move(item));
+    if (value != nullptr) {
+        auto item = std::make_unique<CompileTimeItem>();
+        item->kind = CompileTimeItem::Kind::constant;
+        item->node = declaration;
+        item->code = stripCompileTime(value);
+        constant->item = item.get();
+        model_.compileTimeItems.push_back(std::move(item));
+    }
     model_.constants.push_back(std::move(constant));
 }
 
@@ -196,6 +203,11 @@ void Analyzer::checkConstant(ConstantInfo* constant)
     DepthScope depth(*this, constant->nameRange);
     if (!depth) {
         constant->type = types_.error();
+        constant->state = 2;
+        return;
+    }
+    if (constant->value == nullptr) {
+        constant->type = resolveType(constant->typeNode);
         constant->state = 2;
         return;
     }

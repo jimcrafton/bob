@@ -633,8 +633,10 @@ bool Analyzer::typeConstant(const Node* node, const Type*& type, int64_t& value)
     }
     if (auto send = nodeCast<UnarySend>(node)) {
         std::string receiverName = dottedName(send->receiver);
-        EnumInfo* info = !receiverName.empty() ? lookupName(receiverName).enumInfo : nullptr;
+        const Declaration declared = !receiverName.empty() ? lookupName(receiverName) : Declaration{};
+        EnumInfo* info = declared.enumInfo;
         if (info != nullptr) {
+            noteName(send->receiver, declared);
             resolveEnum(info);
             if (info->hasPayloads) {
                 error(send, "sema.notOrdinal", notOrdinalReason(info, "subranges"));

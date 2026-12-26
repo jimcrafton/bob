@@ -43,7 +43,8 @@ for (const std::string& other : workspace.change("D:/project/shapes.bob", newTex
     // `other` imports shapes: its answers may differ now, so ask for its diagnostics again
 }
 ```
-What each question answers is described in [serve.md](serve.md#methods), which has the same ones.
+What each question answers is described in [serve.md](serve.md#methods), which has the same ones, except `references`:
+it's described [below](#references-and-the-symbols-behind-them), and `--serve` doesn't have it yet.
 
 ## The contract
 - **Text and paths** are UTF-8, in and out. Lines and columns are 1-based and columns count code points; offsets are UTF-8
@@ -72,6 +73,55 @@ What each question answers is described in [serve.md](serve.md#methods), which h
 - **Versions.** `kApiVersion` goes up when the public headers change incompatibly. `frontEndId()` is a hash of the
   libraries' sources; `bobc --version` prints its own on the second line. When a tool's differs from a project's `bobc`,
   the two may disagree about a program. It's a reason for a warning only: a changed comment changes the id too.
+
+## References, and the symbols behind them
+```cpp
+bob::tooling::References found = workspace.references(path, position, /*includeDeclaration*/ true);
+for (const bob::tooling::Reference& use : found.references) {
+    // use.location, use.kind, use.parts
+}
+// found.notSearched: modules that may have more, but aren't open as source
+// found.notAnalyzed: open documents that may have more, but don't parse
+```
+The answer covers the open documents and is the same from the declaration and from any use. It's empty where no
+declaration is named: a built-in, a keyword, a comment, the text of a string (the code in `\(…)` counts).
+
+**A symbol** is a declaration, identified the same way in every document that uses it: its module and its path in there.
+Locals, parameters (a block's too), fields, messages, types (classes, protocols, records, enums, aliases, distinct types),
+enum members and constants are symbols. `self`, tuple and block labels, and the names of modules and namespaces aren't.
+Each document's uses are recorded when it's analyzed (`src/tooling/uses.cpp`) and kept until it changes.
+
+**Kinds.** `declaration`, `override` and `implements` are declarations; `includeDeclaration = false` leaves out only the
+first. `read` and `write` are of variables, fields, constants and enum members; `send` is of messages, and of what a public
+field generates: `p count`, `p count := v`, and `count:` in `Point count: 1`. `typeUse` is a written type, `import` a name
+in a `use x { A, B };` list.
+
+**Ranges.** `parts` has a range for each piece of the name, and `location.range` is the first. `at: 1 put: x` has two, with
+their colons. A setter's range is `count`, without the `:=`. `for x in list` sends `do:` to an object without writing it:
+that reference has `implied = true` and the range of `list`.
+
+**Messages come in families**, which have to keep one name, and a message stands for all of its own:
+- what it overrides and what overrides it;
+- the protocol requirement it implements, with every other implementation, inherited ones included. A send to a protocol
+  type is a use of the requirement. A protocol that refines another belongs with it;
+- a public field and the accessors it generates, and custom ones that replace them;
+- a public field that meets a protocol's requirement (`msg count -> int32;` and `count: int32`), with the requirement's
+  family: the field is an `implements`.
+
+These are on their own: a class-side message (they aren't inherited), a private field beside a message with its name, a
+getter and a setter without a field, and a message that `extends` adds to a type of another module or a built-in one. A
+message added by `extends` to a type of the same unit is that type's own.
+
+On `msg at: (int32)` the label is also the parameter's name; asked there, the answer is the message's. In the body it's the
+parameter's.
+
+**What isn't searched** is named, never left out silently. `notSearched` lists the modules read from a `.bobi` that declare
+part of the family or are built on one that does. `notAnalyzed` lists the open documents that have a syntax error and
+import such a module. Both are empty for what other modules can't use.
+
+**Constants of open modules.** Tools don't run compile-time code, so a constant's value isn't known. The interface text an
+open module gives its importers has `@[constant, initialized] NAME: T;` for one that isn't a bare literal: its type without
+its value. `bobc` never writes that and rejects it in a file (`sema.invalidConstant`).
 
 ## The analysis behind the answers
 `Workspace::session(path)` gives the `bob::query::Session`: the syntax tree and semantic model described below. To use it,

@@ -241,6 +241,7 @@ const Type* Analyzer::failsAttributeType(const Attribute* attribute)
     typeName.name = identifier->name + name;
     typeName.range = attribute->value->range;
     const Type* type = resolveType(&typeName);
+    noteName(attribute->value, lookupName(typeName.name));
     if (type == types_.error()) {
         return nullptr;
     }
@@ -691,6 +692,7 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
             BlockInfo* block = newBlockInfo(body, true);
             LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
             narrowed->readOnly = true;
+            narrowed->nameRange = caught->nameRange;   // written once, as the section's
             block->params.push_back(narrowed);
             context_.caught = context_.caught == caught ? narrowed : context_.caught;
         }

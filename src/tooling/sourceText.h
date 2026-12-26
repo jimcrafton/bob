@@ -4,6 +4,7 @@
 #include "bob/tooling/types.h"
 #include "source/sourceFile.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -11,6 +12,8 @@
 namespace bob::tooling {
 
 Range rangeIn(const SourceFile& file, SourceRange range);
+// Null when there is no such line.
+std::optional<uint32_t> offsetOf(const SourceFile& file, Position position);
 std::string textOf(std::string_view text, const ast::Node* node);
 bool hasAttribute(const ast::Node* node, std::string_view name);
 

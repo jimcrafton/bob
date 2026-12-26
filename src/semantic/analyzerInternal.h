@@ -438,6 +438,9 @@ private:
     Declaration lookupName(const std::string& name) { return lookupName(name, SourceRange{}); }
     std::vector<Declaration> declarationsNamed(const std::string& name) const;
     const Type* declarationValue(const Declaration& declared, const Node* node);
+    static const Node* declarationNode(const Declaration& declared);
+    // Records in `model_.nameDeclarations` what a name in the unit's own source means.
+    void noteName(const Node* name, const Declaration& declared);
     // `a`, `a.b.c` written as an identifier or a chain of field accesses on one; else "".
     static std::string dottedName(const Node* node);
     std::optional<SpaceTarget> resolveSpacePath(const std::string& path) const;

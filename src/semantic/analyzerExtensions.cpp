@@ -30,9 +30,11 @@ void Analyzer::declareExtensions()
         LookupScope scope(*this, Origin{pending.module, false, pending.space});
         const ExtendsDecl* decl = pending.decl;
         auto target = nodeCast<TypeName>(decl->target);
-        ClassInfo* info = target != nullptr ? lookupName(target->name).classInfo : nullptr;
+        const Declaration declared = target != nullptr ? lookupName(target->name) : Declaration{};
+        ClassInfo* info = declared.classInfo;
         if (info != nullptr && info->origin.module == unitModule_) {
             model_.typeNodes[target->id] = info->type;
+            noteName(target, declared);
             addProtocols(info, decl->protocols);
             declareClassMembers(info, decl->members);
             continue;

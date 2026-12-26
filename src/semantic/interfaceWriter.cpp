@@ -569,6 +569,7 @@ private:
     void writeConstant(const ConstantInfo& constant)
     {
         if (constant.item == nullptr || constant.item->value == nullptr) {
+            writeUnevaluated(constant);
             return;
         }
         // A bare-literal constant stays one, so importers' uses adapt to context too.
@@ -578,6 +579,30 @@ private:
         }
         out_ << "    @[constant] " << constant.name << ": " << spell(constant.type, false) << " := " << literal(*constant.item->value, constant.type)
              << ";\n";
+    }
+
+    // Tools analyze without running compile-time code, so what a constant is worth isn't known; its type is.
+    void writeUnevaluated(const ConstantInfo& constant)
+    {
+        if (constant.type == nullptr || constant.type->kind == TypeKind::error) {
+            return;
+        }
+        if (!constant.untyped) {
+            out_ << "    @[constant, initialized] " << constant.name << ": " << spell(constant.type, false) << ";\n";
+            return;
+        }
+        const ast::Node* value = constant.value;
+        auto unary = ast::nodeCast<ast::UnarySend>(value);   // `5 negated`
+        if (unary != nullptr) {
+            value = unary->receiver;
+        }
+        auto integer = ast::nodeCast<ast::IntegerLiteral>(value);
+        auto real = ast::nodeCast<ast::RealLiteral>(value);
+        std::string text = integer != nullptr ? integer->text : real != nullptr ? real->text : std::string();
+        if (unary != nullptr) {
+            text = text.rfind('-', 0) == 0 ? text.substr(1) : "-" + text;
+        }
+        out_ << "    @[constant] " << constant.name << " := " << text << ";\n";
     }
 
     const ast::Unit* unit_;

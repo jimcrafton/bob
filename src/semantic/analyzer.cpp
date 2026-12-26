@@ -859,6 +859,7 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
         local->name = param->name;
         local->type = type;
         local->decl = param;
+        local->nameRange = param->nameRange;
         local->isParameter = true;
         local->readOnly = true;
         local->index = static_cast<uint32_t>(message->locals.size());
@@ -1729,6 +1730,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
         local->name = param->name;
         local->type = type;
         local->decl = param;
+        local->nameRange = param->nameRange;
         local->isParameter = true;
         local->readOnly = true;
         local->index = static_cast<uint32_t>(message->locals.size());
@@ -1820,6 +1822,7 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
             ensureBuiltinType(name->name, name);
             declared = lookupName(name->name);
         }
+        noteName(name, declared);
         if (declared.record != nullptr) {
             return declared.record->type;
         }
@@ -3052,7 +3055,7 @@ void Analyzer::checkFor(const ForStmt* statement)
         }
     }
     // A pattern's tuple lives in a hidden loop variable that its names are read from.
-    LocalInfo* local = declareLocal(statement->pattern.empty() ? statement->variable : "for pattern", elementType, statement,
+    LocalInfo* local = declareLocal(statement->pattern.empty() ? statement->variable : " for.pattern", elementType, statement,
                                     statement->variableRange);
     local->readOnly = true;
     model_.localRefs[statement->id] = local;
@@ -3812,6 +3815,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
 // class-side sends (`Point x: 1 y: 2`, `Color red`).
 const Type* Analyzer::declarationValue(const Declaration& declared, const Node* node)
 {
+    noteName(node, declared);
     if (ConstantInfo* constant = declared.constant) {
         checkConstant(constant);
         model_.constantRefs[node->id] = constant;
@@ -4936,6 +4940,7 @@ const Type* Analyzer::checkBlockContext(const KeywordSend* send, const Type* exp
         }
         info.names.push_back(name);
         info.locals.push_back(declareLocal(" context" + std::to_string(send->id) + "." + name, type, send, at));
+        info.locals.back()->nameRange = at;
         info.initializers.push_back(entries->elements[i]);
     }
     pushScope();
@@ -5454,6 +5459,9 @@ LocalInfo* Analyzer::declareLocal(const std::string& name, const Type* type, con
     local->name = name;
     local->type = type;
     local->decl = decl;
+    if (!name.empty() && name.front() != ' ') {   // a hidden local's starts with a space
+        local->nameRange = {nameRange.begin, nameRange.begin + static_cast<uint32_t>(name.size())};
+    }
     local->owner = context_.block;
     local->scope = scopeOwners_.empty() ? nullptr : scopeOwners_.back();
     local->index = static_cast<uint32_t>(context_.locals->size());

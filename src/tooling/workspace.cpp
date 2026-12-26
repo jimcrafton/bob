@@ -29,6 +29,25 @@ Range rangeIn(const SourceFile& file, SourceRange range)
     return Range{{start.line, start.column}, {end.line, end.column}, range.begin, range.end};
 }
 
+std::optional<uint32_t> offsetOf(const SourceFile& file, Position position)
+{
+    std::string_view line = file.lineText(position.line);
+    if (line.data() == nullptr || position.column == 0) {
+        return std::nullopt;
+    }
+    uint32_t offset = static_cast<uint32_t>(line.data() - file.text().data());
+    uint32_t column = 1;
+    size_t i = 0;
+    while (column < position.column && i < line.size()) {
+        ++i;
+        while (i < line.size() && (static_cast<unsigned char>(line[i]) & 0xC0) == 0x80) {
+            ++i;
+        }
+        ++column;
+    }
+    return offset + static_cast<uint32_t>(i);
+}
+
 std::string textOf(std::string_view text, const Node* node)
 {
     if (node == nullptr || node->range.end > text.size() || node->range.begin > node->range.end) {
@@ -48,25 +67,6 @@ bool hasAttribute(const Node* node, std::string_view name)
 }
 
 namespace {
-
-std::optional<uint32_t> offsetOf(const SourceFile& file, Position position)
-{
-    std::string_view line = file.lineText(position.line);
-    if (line.data() == nullptr || position.column == 0) {
-        return std::nullopt;
-    }
-    uint32_t offset = static_cast<uint32_t>(line.data() - file.text().data());
-    uint32_t column = 1;
-    size_t i = 0;
-    while (column < position.column && i < line.size()) {
-        ++i;
-        while (i < line.size() && (static_cast<unsigned char>(line[i]) & 0xC0) == 0x80) {
-            ++i;
-        }
-        ++column;
-    }
-    return offset + static_cast<uint32_t>(i);
-}
 
 bool contains(SourceRange range, uint32_t offset)
 {
@@ -994,6 +994,7 @@ bool Workspace::Impl::analyze(Document& document, const Plan& plan)
     document.loaded = std::move(loaded);
     addNames(key, document);
     if (missed.empty()) {
+        document.uses = usesOf(*session);
         document.session = std::move(session);
         return true;
     }

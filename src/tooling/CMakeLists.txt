@@ -19,7 +19,9 @@ add_library(bobTooling STATIC
     workspace.cpp
     classes.cpp
     problems.cpp
+    references.cpp
     repair.cpp
+    uses.cpp
     "${bobVersionSource}"
 )
 

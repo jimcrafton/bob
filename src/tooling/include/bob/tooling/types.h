@@ -82,6 +82,32 @@ struct Location {
     std::optional<Range> interfaceRange;
 };
 
+enum class ReferenceKind {
+    declaration,
+    read,         // of a variable, field, constant or enum member
+    write,
+    send,         // of a message, or of what a field generates: its getter, its setter, its part of `Point x: 1 y: 2`
+    override,     // the declaration of a message that replaces a superclass's, a protocol's default or a field's accessor
+    implements,   // the declaration of a message or field that meets a protocol's requirement
+    typeUse,
+    import,       // in a `use x { A, B };` list
+};
+
+// `location.range` is the first of `parts`, the pieces the name is written in: `at: 1 put: x` has two.
+struct Reference {
+    Location location;
+    ReferenceKind kind = ReferenceKind::read;
+    std::vector<Range> parts;
+    // The name isn't written there: `for x in list` sends `do:`, and the range is that of `list`.
+    bool implied = false;
+};
+
+struct References {
+    std::vector<Reference> references;        // by path, then position
+    std::vector<std::string> notSearched;     // modules read from a `.bobi` that may have more
+    std::vector<std::string> notAnalyzed;     // open documents that may have more, but don't parse
+};
+
 struct Hover {
     Range range;
     std::string text;
