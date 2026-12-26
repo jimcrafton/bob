@@ -241,6 +241,14 @@ std::string explainDispatch(const SemanticModel& model, const ast::AstArena& are
         uint32_t offset = selectorOffset(node);
         lines.push_back({offset, position(offset) + "'" + selectorOf(node) + "' -> " + description});
     }
+    for (const auto& [id, setter] : model.writeBacks) {
+        const Node* node = arena.byId(id);
+        if (node != nullptr && setter != nullptr) {
+            uint32_t offset = selectorOffset(node);
+            lines.push_back({offset, position(offset) + "'" + setter->selector + "' (stores the changed value) -> " +
+                                         describeDispatch(*model.sendOf(setter), model)});
+        }
+    }
     // Where each object a message creates lives.
     for (const auto& [id, classInfo] : model.defaultObjects) {
         const Node* node = arena.byId(id);

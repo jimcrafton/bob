@@ -489,6 +489,27 @@ const ast::Node* sendReceiver(const ast::Node* send)
     return nullptr;
 }
 
+const ast::KeywordSend* SemanticModel::writeBackOf(const ast::Node* accessor) const
+{
+    auto found = writeBacks.find(accessor->id);
+    return found != writeBacks.end() ? found->second : nullptr;
+}
+
+const ast::Node* SemanticModel::changedPlace(const ast::Node* place) const
+{
+    for (;;) {
+        if (auto attributed = ast::nodeCast<ast::AttributedExpr>(place)) {
+            place = attributed->expression;
+            continue;
+        }
+        auto accessor = ast::nodeCast<ast::UnarySend>(place);
+        if (accessor == nullptr || writeBacks.count(accessor->id) == 0 || isClass(typeOf(accessor->receiver))) {
+            return place;
+        }
+        place = accessor->receiver;
+    }
+}
+
 bool changesReceiver(const SendInfo& send)
 {
     switch (send.kind) {

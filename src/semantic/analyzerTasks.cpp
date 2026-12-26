@@ -156,9 +156,17 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
                   "a started block runs outside the turn of @[shareable] '" + send->second.field->owner->name +
                       "', so it can't change '" + send->second.field->name + "'; send 'self' a message that does");
         }
+        if (auto unary = nodeCast<UnarySend>(node); unary != nullptr && model_.writeBacks.count(node->id) != 0) {
+            const Type* holder = canonical(model_.typeOf(unary->receiver));
+            if (isClass(holder) && holder->classInfo->isShareable) {
+                error(node, "sema.readOnlyField",
+                      "a started block runs outside the turn of @[shareable] '" + holder->classInfo->name + "', so it can't change '" +
+                          unary->selector + "'; send 'self' a message that does");
+            }
+        }
         if (send != model_.sends.end() && changesReceiver(send->second)) {
             const Node* receiver = sendReceiver(node);
-            const LocalInfo* target = rootLocal(receiver);
+            const LocalInfo* target = rootLocal(model_.changedPlace(receiver));
             if (isCaptured(target)) {
                 error(receiver, "sema.startedBlockAssigns",
                       "a started block works on its own copy of '" + target->name +

@@ -924,6 +924,13 @@ public:
     // Reads of a variable that a later part of the same expression changes (`f: s with: s clear`):
     // each keeps its value alive until the statement ends.
     std::unordered_set<ast::NodeId> heldReads;
+    // Accessor sends whose answer a send changes (`p` in `p position moveBy: 3` is evaluated once):
+    // the synthetic setter send that stores it, or null when the field is changed in place.
+    std::unordered_map<ast::NodeId, const ast::KeywordSend*> writeBacks;
+    const ast::KeywordSend* writeBackOf(const ast::Node* accessor) const;
+    // The variable, field or element that changing `place` changes: past the accessors of values
+    // (`r width double` changes `r`).
+    const ast::Node* changedPlace(const ast::Node* place) const;
     // Capture-free block literals that become plain C functions (design §6.6).
     std::unordered_set<const BlockInfo*> cFunctionBlocks;
     // Blocks sent `start` (design §10.4): heap closures that copy what they

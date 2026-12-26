@@ -2040,7 +2040,9 @@ TEST_F(Modules, ExtensionsAcrossModules)
     write("textkit.bob", "module textkit, 1.0.0\n{\n    interface {\n"
                          "        record Span { first: int32; length: int32; }\n"
                          "        class Counter { public { count: int32; } msg bump { count := count + 1; } }\n"
-                         "        extends Span { msg limit -> int32 { return first + length; } @[mutating] msg grow: (n: int32) { length := length + n; } }\n"
+                         "        extends Span { msg limit -> int32 { return first + length; } @[mutating] msg grow: (n: int32) { length := length + n; }\n"
+                         "            msg end -> int32 { return first + length; } msg end := (n: int32) { length := n - first; } }\n"
+                         "        class Marked { public { at: Span; } private { own: Span; } msg span -> Span { return own; } msg span := (s: Span) { own := s; } }\n"
                          "        extends string {\n"
                          "            msg shout -> string { return self whispered + \"!\"; }\n"
                          "            @[static] msg banner: (s: string) -> string { return \"** \" + s + \" **\"; }\n"
@@ -2054,6 +2056,7 @@ TEST_F(Modules, ExtensionsAcrossModules)
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("extends textkit.Span {\n        msg limit -> int32;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[mutating] msg grow: (n: int32);"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg end := (n: int32);"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[static] msg banner: (s: string) -> string;"), std::string::npos) << bobi;
     EXPECT_EQ(bobi.find("whispered"), std::string::npos) << bobi;
 
@@ -2062,11 +2065,20 @@ TEST_F(Modules, ExtensionsAcrossModules)
                              "        msg bumpTwice { self bump; self bump; }\n"
                              "        msg isBig -> bool { return count > 1; }\n"
                              "    }\n"
+                             "    extends int32 { @[mutating] msg up { self := self + 1; } }\n"
                              "    msg main: (args: array) -> int32 {\n";
     write("reader.bob", head + "        s := Span first: 2 length: 1;\n"
                                "        s grow: 2;\n"
                                "        c := Counter count: 0;\n"
                                "        c bumpTwice;\n"
+                               "        s end := 9;\n"
+                               "        s end up;\n"
+                               "        m: Marked;\n"
+                               "        m at grow: 3;\n"
+                               "        m span grow: 4;\n"
+                               "        m span end up;\n"
+                               "        if s.length <> 8 or (m at).length <> 3 or (m span).length <> 5 { return 2; }\n"
+                               "        s end := 5;\n"
                                "        ok := s limit = 5 and \"hi\" shout = \"hi!\" and (string banner: \"x\") = \"** x **\";\n"
                                "        return if ok and c isBig and c count = 2 { 0 } else { 1 };\n"
                                "    }\n}\n");

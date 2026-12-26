@@ -505,6 +505,37 @@ TEST(References, SendsThatChangeTheirReceiver)
     EXPECT_EQ(three.references("locals", "right2"), (Lines{"locals:5 send right2", "locals:5 declaration right2"}));
 }
 
+TEST(References, ChangesThroughAccessors)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    record Spot { x: int32; }\n"
+                             "    extends int32 { @[mutating] msg up { self := self + 1; } }\n"
+                             "    extends Spot { msg wide -> int32 { return x; } msg wide := (n: int32) { x := n; } }\n"
+                             "    class Box { private { n: int32; } msg size -> int32 { return n; } msg size := (v: int32) { n := v; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        spot: Spot;\n"
+                             "        spot wide up;\n"
+                             "        spot wide := 4;\n"
+                             "        box: Box;\n"
+                             "        box size up;\n"
+                             "        return box size + spot.x;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "spot"),
+              (Lines{"locals:8 declaration spot", "locals:9 write spot", "locals:10 write spot", "locals:13 read spot"}));
+    // `box size up` needs the getter and the setter to have one name, so they're renamed together.
+    const Lines size{"locals:6 declaration size", "locals:6 declaration size", "locals:12 send size", "locals:13 send size"};
+    EXPECT_EQ(three.references("locals", "size ->"), size);
+    EXPECT_EQ(three.references("locals", "size :="), size);
+    const bob::tooling::Rename renamed = three.workspace.rename(at("locals"), fixtures::positionOf(text, "size ->"), "extent");
+    ASSERT_FALSE(renamed.refusal.has_value()) << renamed.refusal->message;
+    ASSERT_EQ(renamed.files.size(), 1u);
+    EXPECT_EQ(renamed.files[0].edits.size(), 4u);
+}
+
 // Nothing runs compile-time code here, so importers get a constant's type without its value.
 TEST(References, ConstantsOfAnOpenModuleKeepTheirTypes)
 {

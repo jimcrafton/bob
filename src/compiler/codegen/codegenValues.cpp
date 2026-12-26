@@ -960,10 +960,12 @@ llvm::Value* Generator::emitBitSetSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::bitSetMutate: {
         auto keyword = static_cast<const KeywordSend*>(node);
-        llvm::Value* address = emitAddress(keyword->receiver);
+        ChangedPlace place = openContainer(keyword->receiver);
         llvm::Value* bit = bitOf(emitAs(keyword->arguments[0], type->inner), type);
-        llvm::Value* set = builder_.CreateLoad(mask, address);
-        builder_.CreateStore(send.op == "add:" ? builder_.CreateOr(set, bit) : builder_.CreateAnd(set, builder_.CreateNot(bit)), address);
+        beginChange(place);
+        llvm::Value* set = builder_.CreateLoad(mask, place.address);
+        builder_.CreateStore(send.op == "add:" ? builder_.CreateOr(set, bit) : builder_.CreateAnd(set, builder_.CreateNot(bit)), place.address);
+        endChange(place, keyword->receiver);
         return nullptr;
     }
     default:

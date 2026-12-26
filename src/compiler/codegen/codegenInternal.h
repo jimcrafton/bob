@@ -645,14 +645,22 @@ private:
         llvm::Value* address = nullptr;
         llvm::Value* home = nullptr;
         const Node* node = nullptr;
+        // `p position moveBy: 3`: what `position` was sent to, already evaluated. The value is in
+        // `address` between beginChange and endChange, which sends the setter.
+        const ast::UnarySend* accessor = nullptr;
+        std::shared_ptr<ChangedPlace> holder;
     };
+    // Works out where the receiver is (before the send's arguments), makes `address` ready
+    // (after them), and stores what has no address of its own back.
     ChangedPlace openPlace(const Node* receiver);
-    void closePlace(const ChangedPlace& place);
+    void beginChange(ChangedPlace& place);
+    void endChange(ChangedPlace& place, const Node* receiver);
+    // The same for a container, which is changed where it is even in packed or volatile memory.
+    ChangedPlace openContainer(const Node* receiver);
     llvm::Function* fieldOffsetFunction();
     llvm::Value* emitContainerSend(const Node* node, const sema::SendInfo& send);
     llvm::Value* emitArrayLiteral(const ArrayLiteral* literal, const sema::SendInfo& send);
     // The address of a container variable/field for a mutating send; null if none.
-    llvm::Value* mutableSlot(const Node* receiver);
     llvm::Value* arrayCount(llvm::Value* array);
     llvm::Value* arrayElementAddress(llvm::Value* array, llvm::Value* index, const Type* element);
     llvm::Value* checkedIndex(llvm::Value* index, const Type* indexType, llvm::Value* count);

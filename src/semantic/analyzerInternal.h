@@ -399,6 +399,14 @@ private:
     void checkSelfAssignment(const Assignment* assignment);
     void checkMutatedPlace(const Node* send, const Node* receiver, const MessageInfo* target);
     std::string placeProblem(const Node* node) const;
+    // `position` in `p position moveBy: 3`: finds how the changed value is stored
+    // (SemanticModel::writeBacks). Answers why it can't be, or "".
+    std::string prepareWriteBack(const UnarySend* accessor);
+    // The receiver of a built-in send that changes it, such as `add:`.
+    void checkChangedContainer(const Node* receiver, const std::string& selector, const char* what);
+    MessageInfo* extensionMessage(const Type* receiver, const std::string& selector) const;
+    // Stand-ins for the value a write-back passes to the setter.
+    std::unordered_set<NodeId> changedValues_;
     // The `self` a node names or reads a field of, in an extension of a value type; else null.
     const LocalInfo* valueSelf(const Node* node) const;
     // Fills SemanticModel::heldReads.

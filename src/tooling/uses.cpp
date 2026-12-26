@@ -402,6 +402,10 @@ private:
         if (auto assignment = nodeCast<Assignment>(node->parent)) {
             return assignment->target == node;
         }
+        // `r width up`, with `r` a value, changes `r`.
+        while (node->parent != nullptr && model_.writeBacks.count(node->parent->id) != 0 && !sema::isClass(model_.typeOf(node))) {
+            node = node->parent;
+        }
         const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_.sendOf(node->parent) : nullptr;
         return send != nullptr && sema::changesReceiver(*send);
     }
@@ -561,6 +565,20 @@ private:
             return;
         }
         const sema::SendInfo& send = found->second;
+        if (const KeywordSend* stores = model_.writeBackOf(node)) {
+            const sema::SendInfo& stored = *model_.sendOf(stores);
+            const std::optional<uint32_t> setterSymbol = stored.target != nullptr ? symbolOf(stored.target) : symbolOf(stored.field->decl);
+            const std::optional<uint32_t> getterSymbol = send.target != nullptr  ? symbolOf(send.target)
+                                                         : send.field != nullptr ? symbolOf(send.field->decl)
+                                                                                 : std::nullopt;
+            // This send needs both to have one name.
+            if (getterSymbol && setterSymbol && *getterSymbol != *setterSymbol) {
+                link(getterSymbol, setterSymbol);
+            }
+            else if (!getterSymbol) {
+                add(setterSymbol, ReferenceKind::send, {startOf(parts.front(), selector)}, true);
+            }
+        }
         const bool setter = selector.size() > 2 && selector.compare(selector.size() - 2, 2, ":=") == 0;
         if (send.target != nullptr) {
             // Not `Kernel interruptEntry: "timer"`, whose target is the handler.

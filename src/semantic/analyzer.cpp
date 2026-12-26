@@ -3541,6 +3541,9 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
     if (!depth) {
         return remember(node, type);
     }
+    if (changedValues_.count(node->id) != 0) {
+        return model_.typeOf(node);
+    }
     switch (node->kind) {
     case NodeKind::integerLiteral:
         type = checkIntegerLiteral(static_cast<const IntegerLiteral*>(node), expected);

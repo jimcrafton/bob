@@ -54,41 +54,125 @@ bool Generator::throughPointer(const Node* place) const
     return access != nullptr && (sema::isPointer(model_.typeOf(access->receiver)) || throughPointer(access->receiver));
 }
 
+Generator::ChangedPlace Generator::openContainer(const Node* receiver)
+{
+    while (auto attributed = nodeCast<AttributedExpr>(receiver)) {
+        receiver = attributed->expression;
+    }
+    if (model_.writeBacks.count(receiver->id) != 0) {
+        return openPlace(receiver);
+    }
+    ChangedPlace place;
+    place.address = emitAddress(receiver);
+    return place;
+}
+
 Generator::ChangedPlace Generator::openPlace(const Node* receiver)
 {
     while (auto attributed = nodeCast<AttributedExpr>(receiver)) {
         receiver = attributed->expression;
     }
     ChangedPlace place;
+    // Already open: the setter of a value is sent to the place its getter was.
+    if (auto held = heldReceivers_.find(receiver); held != heldReceivers_.end() && held->second.address != nullptr) {
+        place.address = held->second.address;
+        return place;
+    }
+    if (model_.writeBacks.count(receiver->id) != 0) {
+        place.accessor = static_cast<const UnarySend*>(receiver);
+        const Node* object = place.accessor->receiver;
+        const Type* type = model_.typeOf(object);
+        if (!sema::isClass(type)) {
+            place.holder = std::make_shared<ChangedPlace>(openPlace(object));
+        }
+        else if (object->kind != NodeKind::superExpr) {
+            HeldReceiver held;
+            held.value = emitAs(object, nullptr);
+            held.type = type;
+            heldReceivers_[object] = held;
+        }
+        return place;
+    }
     place.node = receiver;
     place.address = emitAddress(receiver);
-    const Type* type = model_.typeOf(receiver);
     const sema::FieldInfo* field = assignedField(receiver);
     llvm::Align align;
     bool isVolatile = placeAccess(receiver, align);
-    if ((field != nullptr && field->bitWidth != 0) || isVolatile || align.value() < sema::alignmentOf(type)) {
+    if ((field != nullptr && field->bitWidth != 0) || isVolatile || align.value() < sema::alignmentOf(model_.typeOf(receiver))) {
         place.home = place.address;
-        llvm::Value* value = builder_.CreateAlignedLoad(llvmType(type), place.home, align, isVolatile);
-        place.address = entryAlloca(llvmType(type), "changed");
-        builder_.CreateStore(field != nullptr && field->bitWidth != 0 ? extractBits(value, field) : value, place.address);
     }
     return place;
 }
 
-void Generator::closePlace(const ChangedPlace& place)
+void Generator::beginChange(ChangedPlace& place)
 {
+    if (place.accessor != nullptr) {
+        const Node* object = place.accessor->receiver;
+        const Type* type = model_.typeOf(place.accessor);
+        if (place.holder != nullptr) {
+            beginChange(*place.holder);
+            HeldReceiver held;
+            held.address = place.holder->address;
+            held.type = model_.typeOf(object);
+            heldReceivers_[object] = held;
+        }
+        if (model_.writeBackOf(place.accessor) == nullptr) {
+            place.address = fieldAddress(emitAs(object, nullptr), model_.sendOf(place.accessor)->field);
+            return;
+        }
+        llvm::Value* value = emit(place.accessor);
+        place.address = entryAlloca(llvmType(type), "changed");
+        builder_.CreateStore(value, place.address);
+        return;
+    }
     if (place.home == nullptr) {
         return;
     }
-    llvm::Type* type = llvmType(model_.typeOf(place.node));
+    const Type* type = model_.typeOf(place.node);
     const sema::FieldInfo* field = assignedField(place.node);
     llvm::Align align;
     bool isVolatile = placeAccess(place.node, align);
-    llvm::Value* value = builder_.CreateLoad(type, place.address);
-    if (field != nullptr && field->bitWidth != 0) {
-        value = insertBits(builder_.CreateAlignedLoad(type, place.home, align, isVolatile), field, value);
+    llvm::Value* value = builder_.CreateAlignedLoad(llvmType(type), place.home, align, isVolatile);
+    place.address = entryAlloca(llvmType(type), "changed");
+    builder_.CreateStore(field != nullptr && field->bitWidth != 0 ? extractBits(value, field) : value, place.address);
+}
+
+void Generator::endChange(ChangedPlace& place, const Node* receiver)
+{
+    if (place.accessor != nullptr) {
+        const Node* object = place.accessor->receiver;
+        if (const KeywordSend* setter = model_.writeBackOf(place.accessor)) {
+            const Type* type = model_.typeOf(place.accessor);
+            HeldReceiver changed;
+            changed.address = place.address;
+            changed.type = type;
+            heldReceivers_[setter->arguments[0]] = changed;
+            emitSend(setter, *model_.sendOf(setter));
+            heldReceivers_.erase(setter->arguments[0]);
+            if (sema::needsCleanup(type)) {
+                addTemporary(builder_.CreateLoad(llvmType(type), place.address), type);
+            }
+        }
+        if (place.holder != nullptr) {
+            endChange(*place.holder, object);
+        }
+        heldReceivers_.erase(object);
     }
-    builder_.CreateAlignedStore(value, place.home, align, isVolatile);
+    else if (place.home != nullptr) {
+        llvm::Type* type = llvmType(model_.typeOf(place.node));
+        const sema::FieldInfo* field = assignedField(place.node);
+        llvm::Align align;
+        bool isVolatile = placeAccess(place.node, align);
+        llvm::Value* value = builder_.CreateLoad(type, place.address);
+        if (field != nullptr && field->bitWidth != 0) {
+            value = insertBits(builder_.CreateAlignedLoad(type, place.home, align, isVolatile), field, value);
+        }
+        builder_.CreateAlignedStore(value, place.home, align, isVolatile);
+    }
+    // A send that answers its receiver answers the changed value.
+    if (auto held = heldReceivers_.find(receiver); held != heldReceivers_.end()) {
+        held->second.address = place.address;
+    }
 }
 
 llvm::Value* Generator::emitPointerSend(const Node* node, const sema::SendInfo& send)

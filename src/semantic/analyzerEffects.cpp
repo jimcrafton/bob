@@ -371,6 +371,9 @@ private:
             if (const SendInfo* send = model_.sendOf(node)) {
                 sendEffect(node, *send);
             }
+            if (const KeywordSend* setter = model_.writeBackOf(node)) {
+                sendEffect(setter, *model_.sendOf(setter));
+            }
             break;
         default:
             break;

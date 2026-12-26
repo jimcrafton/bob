@@ -106,11 +106,12 @@ that reference has `implied = true` and the range of `list`.
 - the protocol requirement it implements, with every other implementation, inherited ones included. A send to a protocol
   type is a use of the requirement. A protocol that refines another belongs with it;
 - a public field and the accessors it generates, and custom ones that replace them;
+- a getter and a setter that one send needs both of (`p position moveBy: 3`, where `moveBy:` changes its receiver);
 - a public field that meets a protocol's requirement (`msg count -> int32;` and `count: int32`), with the requirement's
   family: the field is an `implements`.
 
 These are on their own: a class-side message (they aren't inherited), a private field beside a message with its name, a
-getter and a setter without a field, and a message that `extends` adds to a type of another module or a built-in one. A
+getter and a setter without a field that no send needs both of, and a message that `extends` adds to a type of another module or a built-in one. A
 message added by `extends` to a type of the same unit is that type's own.
 
 On `msg at: (int32)` the label is also the parameter's name; asked there, the answer is the message's. In the body it's the
@@ -158,7 +159,7 @@ together while the program runs can't be noticed.
 | `rename.keyword` | it's a reserved word | the word |
 | `rename.builtIn` | nothing in bob source declares it: a built-in, a label, a module or namespace, or a name that can't be resolved | the word |
 | `rename.special` | bob gives the name its meaning: `main:`, `init`, `destroy`, `copy`, operators, a C function without `@[symbol: "..."]`; also for a new name such as `init` or `class` | the declaration |
-| `rename.implicitUse` | a `for` over an object sends `do:` without writing it | what the `for` goes over |
+| `rename.implicitUse` | the name is sent without being written: `do:` by a `for` over an object, or a setter that stores a changed value | what the `for` goes over, or the accessor |
 | `rename.syntaxError` | a document that may use it doesn't parse | the first error |
 | `rename.notAnalyzed` | an open document that may use it can't import its module: modules that import each other | the first error |
 | `rename.notSource` | a module that has or may use it isn't open as source | its `.bobi` |

@@ -2139,6 +2139,9 @@ llvm::Value* Generator::emit(const Node* expression)
     if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.value != nullptr) {
         return held->second.value;
     }
+    else if (held != heldReceivers_.end() && held->second.address != nullptr) {
+        return builder_.CreateLoad(llvmType(held->second.type), held->second.address);
+    }
     switch (expression->kind) {
     case NodeKind::integerLiteral:
     case NodeKind::realLiteral:
@@ -2275,29 +2278,15 @@ llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo
     const Node* receiver = sema::sendReceiver(node);
     HeldReceiver held;
     held.type = model_.typeOf(receiver);
-    switch (send.kind) {
-    case SendKind::containerAdd:
-    case SendKind::containerAtPut:
-    case SendKind::containerRemove:
-    case SendKind::bitSetMutate:
-        held.address = emitAddress(receiver);
-        break;
-    case SendKind::extensionCall:
-        if (send.target->isMutating) {
-            break;   // the send opens the place it changes
-        }
-        [[fallthrough]];
-    default:
-        if (held.type->kind == TypeKind::meta) {
-            held.value = classGlobals_.at(held.type->instance->classInfo);
-            held.type = send.answers;
-            break;
-        }
-        if (send.kind == SendKind::superCall) {
-            held.value = selfValue();
-            held.type = send.answers;
-            break;
-        }
+    if (held.type->kind == TypeKind::meta) {
+        held.value = classGlobals_.at(held.type->instance->classInfo);
+        held.type = send.answers;
+    }
+    else if (send.kind == SendKind::superCall) {
+        held.value = selfValue();
+        held.type = send.answers;
+    }
+    else if (!sema::changesReceiver(send)) {   // one that does opens the place itself (openPlace)
         held.value = emit(receiver);
         // An inlined loop's body may assign the variable, so the loop's receiver is kept too.
         bool loops = send.kind == SendKind::inlineDo || send.kind == SendKind::inlineEnumDo;
@@ -2308,7 +2297,6 @@ llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo
             retainValue(held.value, held.type);
             addTemporary(held.value, held.type);
         }
-        break;
     }
     heldReceivers_[receiver] = held;
     llvm::Value* value = emitSendOrFail(node, send);
@@ -2560,17 +2548,18 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         if (send.target->isMutating) {
             place = openPlace(receiver);
         }
-        std::vector<llvm::Value*> args{send.target->isMutating ? place.address : emitAs(receiver, type)};
+        std::vector<llvm::Value*> args{send.target->isMutating ? nullptr : emitAs(receiver, type)};
         for (size_t i = 0; i < send.target->params.size(); ++i) {
             args.push_back(emitAs(arguments[i], send.target->params[i]->type));
+        }
+        if (send.target->isMutating) {
+            beginChange(place);
+            args[0] = place.address;
         }
         appendFailureSlot(send.target, args);
         if (send.target->isMutating) {
             llvm::Value* result = builder_.CreateCall(callee(send.target), args);
-            closePlace(place);
-            if (auto held = heldReceivers_.find(receiver); held != heldReceivers_.end()) {
-                held->second.address = place.address;
-            }
+            endChange(place, receiver);
             return result;
         }
         bool turn = send.takesTurn && !send.target->isAsync;

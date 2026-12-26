@@ -1,0 +1,243 @@
+# expect-exit: 0
+# Values changed through accessors: read, changed, and stored with the setter.
+program mutatingAccessors, 0.1.0
+{
+    record Point { x: int32; y: int32; }
+    record Size { w: int32; h: int32; }
+    record Area { size: Size; tags: Tags; }
+    @[alias] type Tags := array of: int32 by: [0 to: 2];
+    enum Color { red; green; blue; }
+    enum MoveError { negative; }
+
+    extends Point {
+        @[mutating] msg moveBy: (d: int32) { x := x + d; y := y + d; }
+        @[mutating] msg takeX -> int32 { was := x; x := 0; return was; }
+        @[mutating] msg goTo: (d: int32) {
+            x := d;
+            if d < 0 { fail MoveError negative; }
+            y := d;
+        }
+    }
+    extends int32 { @[mutating] msg bump { self := self + 1; } }
+    extends string { @[mutating] msg wrap: (with: string) { self := with + self + with; } }
+
+    # A setter always changes the value it's sent to.
+    extends Size {
+        msg width -> int32 { return w; }
+        msg width := (n: int32) { w := n; }
+        msg double := (n: int32) { w := n * 2; h := n * 2; }
+    }
+    extends Area {
+        msg box -> Size { return size; }
+        msg box := (s: Size) { size := s; }
+        msg labels -> Tags { return tags; }
+        msg labels := (t: Tags) { tags := t; }
+    }
+    extends int32 {
+        msg low -> int32 { return self and 255; }
+        msg low := (n: int32) { self := (self and -256) or n; }
+    }
+
+    extends string {
+        msg tail -> string { return self; }
+        msg tail := (t: string) { self := self + "/" + t; }
+    }
+
+    class Plain {
+        public { at: Point; name: string; items: array of: string; ages: dictionary of: int32; colors: set of: Color; area: Area; grid: array of: int32 by: [0 to: 3]; }
+    }
+
+    class Counted {
+        public { reads: int32; writes: int32; }
+        private { spot: Point; text: string; list: array of: string; table: dictionary of: int32; picked: set of: Color; }
+        msg position -> Point { reads bump; return spot; }
+        msg position := (p: Point) { writes bump; spot := p; }
+        msg title -> string { reads bump; return text; }
+        msg title := (t: string) { writes bump; text := t; }
+        msg items -> array of: string { reads bump; return list; }
+        msg items := (l: array of: string) { writes bump; list := l; }
+        msg ages -> dictionary of: int32 { return table; }
+        msg ages := (t: dictionary of: int32) { table := t; }
+        msg colors -> set of: Color { return picked; }
+        msg colors := (c: set of: Color) { picked := c; }
+        msg shift { self position moveBy: 100; }
+    }
+    class Louder inherits Counted {
+        msg position := (p: Point) { super position := p; writes bump; }
+        msg shiftSuper { super position moveBy: 1; }
+    }
+
+    # Only the getter, or only the setter, is written by hand.
+    class Half {
+        public { value: int32; other: int32; sets: int32; }
+        msg value -> int32 { return 40; }
+        msg other := (n: int32) { sets bump; other := n; }
+    }
+
+    @[protocol] class Placed {
+        msg position -> Point;
+        msg position := (p: Point);
+    }
+    class Pin implements Placed { public { position: Point; } }
+    class Loud implements Placed {
+        public { spot: Point; sets: int32; }
+        msg position -> Point { return spot; }
+        msg position := (p: Point) { sets bump; spot := p; }
+    }
+
+    # The setter keeps the object, so it can't live on the stack.
+    class Registry { public { last: Keeper?; } }
+    class Keeper {
+        public { home: Registry; }
+        private { n: int32; }
+        msg count -> int32 { return n; }
+        msg count := (v: int32) { n := v; home last := self; }
+    }
+
+    class Source {
+        public { asked: int32; counted: Counted; plain: Plain; }
+        msg next -> Counted { asked bump; return counted; }
+        msg nextPlain -> Plain { asked bump; return plain; }
+        msg replace -> int32 { fresh: Plain; plain := fresh; return 7; }
+        msg index -> int32 { asked bump; return 1; }
+    }
+
+    msg keepOne: (home: Registry) { k := Keeper home: home; k count bump; k count bump; }
+    msg make: (n: int32) -> string { return "a string that is too long to be stored inline, number \(n)"; }
+    msg name: (n: int32) -> string { if n < 0 { fail MoveError negative; } return self make: n; }
+    msg early: (c: Counted) -> int32 {
+        c items add: (self name: -1 ifFailed { return 5; });
+        return 6;
+    }
+
+    msg main: (args: array) -> int32 {
+        # Generated accessors: the field changes in place.
+        p: Plain;
+        p at moveBy: 3;
+        q := p at moveBy: 1;
+        check that: q.x = 4 and (p at).y = 4;
+        check that: p at takeX = 4 and (p at).x = 0;
+        p name wrap: (self make: 1);
+        p name wrap: "*";
+        check that: p name = "*\(self make: 1)\(self make: 1)*";
+        for i in 1 to: 50 { p items add: (self make: i); }
+        p items at: 0 put: "first";
+        last := p items removeLast;
+        check that: p items count = 49 and last = (self make: 50) and (p items at: 0) = "first";
+        p ages at: "ann" put: 30;
+        p ages at: "bo" put: 4;
+        p ages removeKey: "ann";
+        p colors add: Color blue;
+        p grid at: 2 put: 9;
+        check that: p ages count = 1 and (p colors includes: Color blue) and (p grid at: 2) = 9;
+
+        # Written by hand: one read and one write each.
+        c: Counted;
+        c position moveBy: 2;
+        r := c position moveBy: 1;
+        check that: r.x = 3 and c reads = 2 and c writes = 2;
+        c shift;
+        check that: (c position).x = 103;
+        c title wrap: (self make: 2);
+        c title wrap: (self make: 3);
+        check that: (c title) = "\(self make: 3)\(self make: 2)\(self make: 2)\(self make: 3)";
+        before := c items;
+        for i in 1 to: 50 { c items add: (self make: i); }
+        kept := c items add: "end";
+        check that: before count = 0 and kept count = 51 and c items removeLast = "end" and c items count = 50;
+        c items at: 3 put: (self make: 99);
+        check that: (c items at: 3) = (self make: 99) and (kept at: 3) = (self make: 4);
+        c ages at: (self make: 1) put: 5;
+        c ages at: "x" put: 6;
+        c ages removeKey: "x";
+        c colors add: Color red;
+        c colors remove: Color red;
+        c colors add: Color green;
+        check that: c ages count = 1 and (c colors includes: Color green) and (c colors includes: Color red) = false;
+
+        # What the arguments change isn't lost.
+        d: Counted;
+        d position moveBy: ({ d position := Point x: 50 y: 60; return 1; } run);
+        check that: (d position).x = 51 and (d position).y = 61;
+        d items add: ({ d items add: "inner"; return "outer"; } run);
+        check that: d items count = 2 and (d items at: 1) = "outer";
+        check that: (self early: d) = 5 and d items count = 2;
+
+        # Overridden, through super, through a protocol.
+        loud: Counted := Louder reads: 0 writes: 0;
+        loud position moveBy: 4;
+        check that: loud writes = 2 and (loud position).x = 4;
+        louder: Louder;
+        louder shiftSuper;
+        check that: louder writes = 1 and (louder position).x = 1;
+        pin: Pin;
+        placed: Placed := pin;
+        placed position moveBy: 6;
+        check that: (pin position).x = 6;
+        other: Loud;
+        placed := other;
+        placed position moveBy: 7;
+        check that: (other position).x = 7 and other sets = 1;
+
+        half: Half;
+        half value bump;
+        half other bump;
+        half other bump;
+        check that: half other = 2 and half sets = 2;
+
+        # The object is worked out once, and lives as long as the send.
+        s: Source;
+        s next position moveBy: 1;
+        s next items add: "one";
+        s nextPlain at moveBy: 1;
+        s nextPlain items add: "one";
+        check that: s asked = 4 and (s counted position).x = 1 and s counted items count = 1;
+        check that: (s nextPlain at moveBy: s replace).x = 8;
+        check that: (s plain at).x = 0;
+        registry: Registry;
+        self keepOne: registry;
+        registry last ifNotNil: { [k] check that: k count = 2; } ifNil: { check that: false; };
+        registry last := nil;
+
+        # Setters on values.
+        size := Size w: 1 h: 2;
+        size width := 10;
+        size width bump;
+        check that: size.w = 11 and size.h = 2;
+        size double := 4;
+        check that: size.w = 8 and size.h = 8;
+        area: Area;
+        area box width := 3;
+        area box width bump;
+        area labels at: 1 put: 6;
+        area labels at: 2 put: 7;
+        check that: area.size.w = 4 and (area.tags at: 1) = 6 and (area.tags at: 2) = 7;
+        p area box width bump;
+        p area box width := (p area box width) * 5;
+        p area labels at: 0 put: 8;
+        check that: (p area).size.w = 5 and ((p area).tags at: 0) = 8;
+        sizes: array of: Size by: [0 to: 2];
+        s asked := 0;
+        (sizes at: s index) width bump;
+        check that: s asked = 1 and (sizes at: 1).w = 1;
+        n := 513;
+        n low := 7;
+        n low bump;
+        check that: n = 520;
+
+        path := self make: 1;
+        path tail := "x";
+        path tail wrap: "*";
+        check that: path = "\(self make: 1)/x/*\(self make: 1)/x*";
+        c title := "t";
+        c title tail wrap: (self make: 2);
+        check that: c title = "t/\(self make: 2)t\(self make: 2)";
+
+        # What was changed before a failure is stored.
+        c position goTo: 9 ifFailed { check that: false; };
+        failed := false;
+        c position goTo: -4 ifFailed { failed := true; };
+        check that: failed and (c position).x = -4 and (c position).y = 9;
+        return 0;
+    }
+}

@@ -286,11 +286,6 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
 // ---------------------------------------------------------------------------
 // container helpers
 
-llvm::Value* Generator::mutableSlot(const Node* receiver)
-{
-    return emitAddress(receiver);
-}
-
 llvm::Value* Generator::arrayCount(llvm::Value* array)
 {
     llvm::BasicBlock* before = builder_.GetInsertBlock();
@@ -561,25 +556,33 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
     }
     case SendKind::containerAtPut: {
         if (type->kind == TypeKind::fixedArray) {
-            llvm::Value* address = emitAddress(receiver);
+            ChangedPlace place = openContainer(receiver);
             llvm::Value* index = fixedIndex(emitAs(keyword->arguments[0], type->key), type);
             llvm::Value* value = emitOwnedAs(keyword->arguments[1], type->inner);
-            storeReference(builder_.CreateInBoundsGEP(llvmType(type), address, {builder_.getInt64(0), index}), value, type->inner);
+            beginChange(place);
+            storeReference(builder_.CreateInBoundsGEP(llvmType(type), place.address, {builder_.getInt64(0), index}), value, type->inner);
+            endChange(place, receiver);
             return nullptr;
         }
-        llvm::Value* slot = mutableSlot(receiver);
+        ChangedPlace place = openContainer(receiver);
         if (type->kind == TypeKind::array) {
             const Type* indexType = model_.typeOf(keyword->arguments[0]);
-            llvm::Value* index = checkedIndex(emitAs(keyword->arguments[0], indexType), indexType, arrayCount(builder_.CreateLoad(ptr, slot)));
+            llvm::Value* position = emitAs(keyword->arguments[0], indexType);
             llvm::Value* value = emitOwnedAs(keyword->arguments[1], type->inner);
-            llvm::Value* data = builder_.CreateCall(runtimeFunction("bobArrayMakeUnique", ptr, {ptr, ptr}), {slot, elementDescriptor(type->inner)});
+            beginChange(place);
+            // Checked last: the value's code may have made the array shorter.
+            llvm::Value* index = checkedIndex(position, indexType, arrayCount(builder_.CreateLoad(ptr, place.address)));
+            llvm::Value* data = builder_.CreateCall(runtimeFunction("bobArrayMakeUnique", ptr, {ptr, ptr}), {place.address, elementDescriptor(type->inner)});
             storeReference(builder_.CreateInBoundsGEP(llvmType(type->inner), data, {index}), value, type->inner);
+            endChange(place, receiver);
             return nullptr;
         }
         llvm::Value* key = spill(emitOwnedAs(keyword->arguments[0], keyType(type)), "key");
         llvm::Value* value = spill(emitOwnedAs(keyword->arguments[1], type->inner), "value");
+        beginChange(place);
         builder_.CreateCall(runtimeFunction("bobTableAtPut", voidType, {ptr, ptr, ptr, ptr, ptr}),
-                            {slot, key, value, elementDescriptor(keyType(type)), valueDescriptor(type)});
+                            {place.address, key, value, elementDescriptor(keyType(type)), valueDescriptor(type)});
+        endChange(place, receiver);
         return nullptr;
     }
     case SendKind::containerIncludes: {
@@ -594,22 +597,26 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         return builder_.CreateICmpNE(found, none);
     }
     case SendKind::containerAdd: {
-        llvm::Value* slot = mutableSlot(receiver);
+        ChangedPlace place = openContainer(receiver);
         llvm::Value* element = spill(emitOwnedAs(keyword->arguments[0], type->inner), "element");
+        beginChange(place);
         if (type->kind == TypeKind::array) {
-            builder_.CreateCall(runtimeFunction("bobArrayPush", voidType, {ptr, ptr, ptr}), {slot, element, elementDescriptor(type->inner)});
+            builder_.CreateCall(runtimeFunction("bobArrayPush", voidType, {ptr, ptr, ptr}), {place.address, element, elementDescriptor(type->inner)});
         }
         else {
             builder_.CreateCall(runtimeFunction("bobTableAtPut", voidType, {ptr, ptr, ptr, ptr, ptr}),
-                                {slot, element, none, elementDescriptor(type->inner), none});
+                                {place.address, element, none, elementDescriptor(type->inner), none});
         }
+        endChange(place, receiver);
         return nullptr;
     }
     case SendKind::containerRemove: {
-        llvm::Value* slot = mutableSlot(receiver);
+        ChangedPlace place = openContainer(receiver);
         llvm::Value* key = spill(emitAs(keyword->arguments[0], keyType(type)), "key");
+        beginChange(place);
         builder_.CreateCall(runtimeFunction("bobTableRemove", builder_.getInt8Ty(), {ptr, ptr, ptr, ptr}),
-                            {slot, key, elementDescriptor(keyType(type)), valueDescriptor(type)});
+                            {place.address, key, elementDescriptor(keyType(type)), valueDescriptor(type)});
+        endChange(place, receiver);
         return nullptr;
     }
     case SendKind::arrayFirst:
@@ -621,9 +628,11 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         return loadOwned(arrayElementAddress(array, index, type->inner), type->inner);
     }
     case SendKind::arrayRemoveLast: {
-        llvm::Value* slot = mutableSlot(receiver);
+        ChangedPlace place = openContainer(receiver);
+        beginChange(place);
         llvm::AllocaInst* out = entryAlloca(llvmType(type->inner), "removed");
-        builder_.CreateCall(runtimeFunction("bobArrayRemoveLast", voidType, {ptr, ptr, ptr}), {slot, out, elementDescriptor(type->inner)});
+        builder_.CreateCall(runtimeFunction("bobArrayRemoveLast", voidType, {ptr, ptr, ptr}), {place.address, out, elementDescriptor(type->inner)});
+        endChange(place, receiver);
         return builder_.CreateLoad(llvmType(type->inner), out);
     }
     case SendKind::dictionaryKeys:

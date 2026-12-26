@@ -613,7 +613,7 @@ const Type* Analyzer::checkContainerUnary(const UnarySend* send, const Type* rec
             return types_.error();
         }
         if (selector == "removeLast") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
         }
         SendKind kind = selector == "first" ? SendKind::arrayFirst : selector == "last" ? SendKind::arrayLast : SendKind::arrayRemoveLast;
         addSend(send, kind, selector, type, element);
@@ -663,7 +663,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             if (selector == "at:put:") {
                 integerIndex(args[0]);
             }
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* element = elementOf(type, send, false);
             if (element == nullptr) {
                 const Type* value = check(valueNode, nullptr);
@@ -702,7 +702,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
         if (selector == "at:put:") {
             checkArgument(args[0], type->key);
             checkArgument(args[1], type->inner);
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             return record(SendKind::containerAtPut, types_.voidType());
         }
     }
@@ -717,7 +717,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             return check(node, nullptr);
         };
         if (selector == "at:put:") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* key = checkKey(args[0]);
             const Type* value = elementOf(type, send, false);
             if (value == nullptr) {
@@ -752,7 +752,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
         }
         if (selector == "removeKey:") {
             checkKey(args[0]);
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             return record(SendKind::containerRemove, types_.voidType());
         }
         if (selector == "keysDo:" || selector == "do:") {
@@ -786,7 +786,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
     }
     if (type->kind == TypeKind::set && !isBitSet(type)) {
         if (selector == "add:" || selector == "remove:") {
-            requireMutable(send->receiver, selector);
+            checkChangedContainer(send->receiver, selector, "container");
             const Type* element = elementOf(type, send, false);
             if (element == nullptr) {
                 settleContainer(type, nullptr, check(args[0], nullptr), args[0]);

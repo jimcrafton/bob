@@ -777,7 +777,7 @@ std::optional<RenameRefusal> Workspace::Impl::refusalOf(const Uses& uses, const 
     }
     for (const Site& site : uses.sites) {
         if (site.use->implied) {
-            return RenameRefusal{"rename.implicitUse", "a 'for' over an object sends " + quoted(old.whole) + " without writing it", placeIn(*site.document, site.use->parts.front())};
+            return RenameRefusal{"rename.implicitUse", quoted(old.whole) + " is sent here without being written, by a 'for' over an object or to store a changed value", placeIn(*site.document, site.use->parts.front())};
         }
     }
     for (const UseIndex::Symbol& symbol : uses.family) {

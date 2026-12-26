@@ -75,9 +75,9 @@ private:
         if (send == nullptr || !changesReceiver(*send)) {
             return nullptr;
         }
-        const Node* place = unwrapAttributes(sendReceiver(node));
+        const Node* place = model_.changedPlace(sendReceiver(node));
         while (auto access = nodeCast<FieldAccess>(place)) {
-            place = unwrapAttributes(access->receiver);
+            place = model_.changedPlace(access->receiver);
         }
         return place->kind == NodeKind::identifier && model_.selfFieldRefs.count(place->id) == 0 ? model_.localOf(place) : nullptr;
     }
@@ -220,13 +220,114 @@ std::string Analyzer::placeProblem(const Node* node) const
     return "this is a value that isn't stored anywhere";
 }
 
+std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
+{
+    const std::string name = "'" + accessor->selector + "'";
+    const std::string setter = accessor->selector + ":=";
+    const Node* holder = accessor->receiver;
+    const Type* type = canonical(model_.typeOf(holder));
+    const SendInfo* found = model_.sendOf(accessor);
+    if (type == types_.error() || found == nullptr) {
+        return "";
+    }
+    const SendInfo getter = *found;
+    ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
+    const MessageInfo* target = extensionMessage(type, setter);
+    if (target == nullptr && info != nullptr) {
+        target = info->lookup(setter);
+    }
+    const FieldInfo* field = target == nullptr && info != nullptr && !info->isProtocol ? info->field(accessor->selector) : nullptr;
+    if (field != nullptr && !field->isPublic && !canAccessField(field)) {
+        field = nullptr;
+    }
+    if (target == nullptr && field == nullptr) {
+        std::string why = name + " answers a copy";
+        if (type->kind != TypeKind::meta) {
+            why += ", and '" + typeName(type) + "' has no setter '" + accessor->selector + " :=' to store it with";
+        }
+        return why + "; change it in a variable";
+    }
+    if (info != nullptr && info->isShareable && !insideShareable(holder, info)) {
+        return "'" + info->name + "' is @[shareable], and from outside the read and the write would be two turns, with another task's change "
+               "lost in between; do it in a message of '" + info->name + "'";
+    }
+    if ((field != nullptr && field->isAtomic) || (getter.field != nullptr && getter.field->isAtomic)) {
+        return name + " is @[atomic], and this would read it and write it in two steps";
+    }
+    if (getter.target != nullptr && getter.target->isMutating) {
+        return name + " itself changes what it's sent to; send them one at a time";
+    }
+    if (getter.target != nullptr && sendFailure(accessor, getter.target) != nullptr) {
+        return name + " can fail; read it into a variable first";
+    }
+    const Type* taken = field != nullptr ? field->type : target->params.front()->type;
+    const Type* answered = model_.typeOf(accessor);
+    if (canonical(taken) != canonical(answered) && !canWiden(answered, taken)) {
+        return name + " answers a '" + typeName(answered) + "', and its setter takes a '" + typeName(taken) + "'";
+    }
+    if (info != nullptr && inPlainContract()) {
+        error(accessor, "sema.contractChanges",
+              "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; this changes " + name + " of an object");
+        return "";
+    }
+    if (field != nullptr && getter.kind == SendKind::fieldGet && getter.field == field) {
+        model_.writeBacks[accessor->id] = nullptr;
+        return "";
+    }
+
+    ast::AstArena& arena = model_.syntheticNodes;
+    auto value = arena.make<Identifier>(accessor->selectorRange);
+    value->name = accessor->selector;
+    auto send = arena.make<KeywordSend>(accessor->selectorRange);
+    send->receiver = const_cast<Node*>(holder);
+    send->selector = setter;
+    send->partRanges.push_back(accessor->selectorRange);
+    send->arguments.push_back(value);
+    send->parent = accessor->parent;
+    value->parent = send;
+    changedValues_.insert(value->id);
+    remember(value, answered);
+
+    const Node* savedSend = handledSend_;
+    const Type* savedFailure = handledFailure_;
+    handledSend_ = send;
+    handledFailure_ = nullptr;
+    if (checkExtensionSend(send, type, setter, send->arguments, accessor->selectorRange) == nullptr) {
+        checkInstanceSend(send, holder, type, setter, send->arguments, accessor->selectorRange);
+    }
+    const Type* failure = handledFailure_;
+    handledSend_ = savedSend;
+    handledFailure_ = savedFailure;
+    if (failure != nullptr) {
+        return "its setter '" + accessor->selector + " :=' can fail; change it in a variable and set that";
+    }
+    model_.writeBacks[accessor->id] = send;
+    return "";
+}
+
+void Analyzer::checkChangedContainer(const Node* receiver, const std::string& selector, const char* what)
+{
+    auto accessor = nodeCast<UnarySend>(unwrapAttributes(receiver));
+    if (accessor == nullptr) {
+        if (!isAssignableTarget(receiver)) {
+            error(receiver, "sema.notAssignable", "'" + selector + "' changes the " + what + ", so its receiver must be a variable or field");
+        }
+        return;
+    }
+    std::string problem = prepareWriteBack(accessor);
+    if (!problem.empty()) {
+        error(receiver, "sema.notAssignable", "'" + selector + "' changes the " + what + ", but " + problem);
+    }
+}
+
 void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const MessageInfo* target)
 {
     const Type* type = model_.typeOf(receiver);
     if (type == types_.error()) {
         return;
     }
-    std::string problem = placeProblem(receiver);
+    auto accessor = nodeCast<UnarySend>(unwrapAttributes(receiver));
+    std::string problem = accessor != nullptr ? prepareWriteBack(accessor) : placeProblem(receiver);
     if (problem.empty() && canonical(type) != canonical(target->self->type)) {
         problem = "it changes a '" + typeName(target->self->type) + "', and this holds a '" + typeName(type) + "'";
     }
@@ -234,7 +335,7 @@ void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const M
         error(receiver, "sema.notAssignable", "'" + target->selector + "' changes what it's sent to, but " + problem);
         return;
     }
-    const Node* place = unwrapAttributes(receiver);
+    const Node* place = model_.changedPlace(receiver);
     if (inPlainContract() && (valueSelf(rootNode(place)) != nullptr || rootsAtObjectField(place) || reachesThroughPointer(place))) {
         error(send, "sema.contractChanges",
               "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + target->selector +

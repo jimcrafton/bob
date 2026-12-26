@@ -747,7 +747,9 @@ TEST(Semantic, Setters)
         {"return 0;", "class Bad { msg n := (v: int64) -> int64 { return v; } }", "sema.invalidSetter", "a setter answers nothing"},
         {"return 0;", "class Bad { @[static] msg n := (v: int64) { } }", "sema.invalidSetter", "an instance message"},
         {"return 0;", "class Bad { @[deferred] msg n := (v: int64) { } }", "sema.invalidSetter", "can't be @[deferred]"},
-        {"return 0;", "extends int64 { msg twice := (v: int64) { } }", "sema.unsupported", "a setter on a value type"},
+        {"return 0;", "extends int64 { @[static] msg twice := (v: int64) { } }", "sema.invalidSetter", "an instance message"},
+        {"return 0;", "extends int64 { msg twice := (v: int64) -> int64 { return v; } }", "sema.invalidSetter", "a setter answers nothing"},
+        {"return 0;", "record R { n: int64; } extends R { msg n := (v: int64) { } }", "sema.extensionClash", "already understands"},
         {"return 0;", "class Wrong implements Framed { public { frame: int32; } }", "sema.missingRequiredMessage", "'frame:='"},
         {"return 0;", "class Shy implements Framed { private { frame: int64; } }", "sema.missingRequiredMessage", "'frame'"},
         {"p: pointer to: int32 := unsafe (8 asPointer);\nunsafe { p contents: 1; }\nreturn 0;", "", "sema.setterSyntax",
@@ -2584,7 +2586,7 @@ TEST(Semantic, MutatingMessages)
         {"5 bump; return 0;", "", "sema.notAssignable", "a value that isn't stored anywhere"},
         {"for i in 1 to: 3 { i bump; } return 0;", "", "sema.notAssignable", "'i' is a loop variable"},
         {"f := { [k: int32] k bump; }; return 0;", "", "sema.notAssignable", "'k' is a block parameter"},
-        {"b: Box; b at move: 1; return 0;", "", "sema.notAssignable", "'at' answers a copy"},
+        {"b: Box; (b at).x bump; return 0;", "", "sema.notAssignable", "'at' answers a copy"},
         {"xs := [1, 2]; (xs at: 0) bump; return 0;", "", "sema.notAssignable", "store it with 'at:put:'"},
         {"a := origin; (a move: 1) move: 1; return 0;", "", "sema.notAssignable", "changes what it's sent to"},
         {"return 0;", "msg f: (p: Point) { p move: 1; }", "sema.notAssignable", "'p' is a parameter"},
@@ -2643,6 +2645,78 @@ TEST(Semantic, MutatingMessages)
         auto a = analyzeMain(body, "", items + "@[noalloc] msg quick -> int32 { q := origin; q move: 1; q.x bump; return q.x; }");
         EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
     }
+}
+
+TEST(Semantic, ChangesThroughAccessors)
+{
+    const std::string items = "record Point { x: int32; y: int32; }\n"
+                              "extends Point { @[mutating] msg move: (d: int32) { x := x + d; } msg wide -> int32 { return x; } msg wide := (n: int32) { x := n; }\n"
+                              "    msg name -> string { return \"p\"; } msg name := (s: string) { x := s bytes count asInt32; } }\n"
+                              "extends int32 { @[mutating] msg bump { self := self + 1; } }\n"
+                              "enum E { bad; }\n"
+                              "class Box { public { at: Point; list: array of: int64; @[atomic] hits: int32; } private { secret: int32; }\n"
+                              "    msg only -> int32 { return 1; } msg wider -> int64 { return 1; } msg wider := (n: int32) { }\n"
+                              "    msg risky -> int32 { return 1; } msg risky := (n: int32) { if n < 0 { fail E bad; } }\n"
+                              "    msg loads -> int32 { if secret < 0 { fail E bad; } return 1; } msg loads := (n: int32) { }\n"
+                              "    msg reach: (o: Box) { o secret bump; self at move: 1; } }\n"
+                              "@[shareable] class Shared { public { n: int32; xs: array of: int64; } msg own { self n bump; self xs add: 1; } }\n";
+    auto clean = analyzeMain("b: Box; q := b at move: 2; b list add: 3; ys := b list add: 4; b at wide bump; a := q; a wide := 5; a wide bump; a name := \"abc\"; "
+                             "return q.x + ys count asInt32;", "", items);
+    EXPECT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*clean, "q")->type), "Point");
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"b: Box; b only bump; return 0;", "", "sema.notAssignable", "has no setter 'only :='"},
+        {"b: Box; b secret bump; return 0;", "", "sema.privateField", ""},
+        {"b: Box; b hits bump; return 0;", "", "sema.notAssignable", "'hits' is @[atomic]"},
+        {"b: Box; b risky bump; return 0;", "", "sema.notAssignable", "its setter 'risky :=' can fail"},
+        {"return 0;", "msg f: (b: Box) { b loads bump; error { } }", "sema.notAssignable", "'loads' can fail"},
+        {"b: Box; b wider up; return 0;", "extends int64 { @[mutating] msg up { self := 1; } }", "sema.notAssignable", "its setter takes a 'int32'"},
+        {"b: Box; b at at move: 1; return 0;", "", "sema.unknownMessage", ""},
+        {"b: Box; (b list at: 0) up; return 0;", "extends int64 { @[mutating] msg up { self := 1; } }", "sema.notAssignable", "'at:put:'"},
+        {"s: Shared; s n bump; return 0;", "", "sema.notAssignable", "would be two turns"},
+        {"s: Shared; s xs add: 1; return 0;", "", "sema.notAssignable", "would be two turns"},
+        {"return 0;", "msg f: (p: Point) { p wide := 1; }", "sema.notAssignable", "'p' is a parameter"},
+        {"return 0;", "msg f: (p: Point) { p wide bump; }", "sema.notAssignable", "'p' is a parameter"},
+        {"(Point x: 1 y: 2) wide := 3; return 0;", "", "sema.notAssignable", "isn't stored anywhere"},
+        {"a := Point x: 1 y: 2; t := { a wide := 3; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'a'"},
+        {"a := Point x: 1 y: 2; t := { a wide bump; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'a'"},
+        {"return 0;", "@[shareable] class S { public { n: int32; } msg m { t := { self n bump; } start; } }", "sema.readOnlyField", "can't change 'n'"},
+        {"return 0;", "class C { public { b: Box; } msg m { pre { b at move: 1; } } }", "sema.contractChanges", "this changes 'at' of an object"},
+        {"return 0;", "class C { public { b: Box; } msg m { pre { b list add: 1; } } }", "sema.contractChanges", ""},
+        {"return 0;", "class C { private { s: string; } msg n -> int32 { return 1; } msg n := (v: int32) { s := s + \"a\"; } }\n"
+                      "@[noalloc] msg f: (c: C) { c n bump; }", "sema.noalloc.allocates", ""},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", items + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+
+    const char* fine[] = {
+        "a := Point x: 1 y: 2; t := { q := a; q wide bump; return q.x; } start; return t wait;",
+        "s: Shared; s own; return 0;",
+        "b: Box; c := b; c at move: 1; (c at) wide bump; return 0;",
+    };
+    for (const char* body : fine) {
+        auto a = analyzeMain(body, "", items + "@[noalloc] msg quick: (b: Box) { b at move: 1; b at wide bump; }");
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+    }
+
+    // The setter keeps its object, so the object isn't on the stack.
+    const std::string keeps = "class Registry { public { last: Keeper?; } }\n"
+                              "class Keeper { public { home: Registry; } msg count -> int32 { return 1; } msg count := (v: int32) { home last := self; } }\n";
+    auto kept = analyzeMain("r: Registry; k := Keeper home: r; k count bump; return 0;", "", items + keeps);
+    EXPECT_EQ(kept->diagnostics.errorCount(), 0u) << kept->text();
+    EXPECT_EQ(kept->model.stackOnlyLocals.count(localNamed(*kept, "k")), 0u);
+    auto read = analyzeMain("r: Registry; k := Keeper home: r; return k count;", "", items + keeps);
+    EXPECT_EQ(read->model.stackOnlyLocals.count(localNamed(*read, "k")), 1u) << read->text();
 }
 
 TEST(Semantic, ReflectionLevelDefaultsAndTheBuildCap)

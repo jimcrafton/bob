@@ -1224,7 +1224,18 @@ s := Size w: 2 h: 3;
 s growBy: 1;           # s is 3 by 4
 t := s growBy: 1;      # t is the new s, 4 by 5
 ```
-The receiver has to be something that can change: a variable, a field, or an element of a fixed array. `(Size w: 1 h: 1) growBy: 1` and `size growBy: 1` on a parameter are errors (`sema.notAssignable`), and so, for now, is `box size growBy: 1`, where the accessor `size` answers a copy. Inside the class, `size growBy: 1` changes the field itself.
+The receiver has to be something that can change: a variable, a field, or an element of a fixed array. `(Size w: 1 h: 1) growBy: 1` and `size growBy: 1` on a parameter are errors (`sema.notAssignable`).
+
+An object's accessors work too: `box size growBy: 1` changes the `size` of `box`, and `bag items add: 3` adds to its `items`. With a public field, the field changes in place. With a getter and setter you wrote, bob runs the getter, changes the value and runs the setter; for a container that copies it each time, so don't do it in a long loop. A getter with no setter is an error, and so is changing a `@[shareable]` object this way from outside: give its class a message that does it.
+
+A value can have setters as well. They always change the value they're sent to, so they need no attribute:
+```
+extends Size {
+    msg width -> int32 { return w; }
+    msg width := (n: int32) { w := n; }
+}
+```
+`s width := 5` then sets it.
 
 This is Swift's `mutating` and C++'s non-`const` member function. Classes don't need it: any message can change its object.
 

@@ -136,10 +136,6 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
         return;
     }
     if (decl->messageKind == MessageKind::setter) {
-        if (!isClass(type)) {
-            unsupported(decl, "a setter on a value type (its 'self' is a copy)", "@[mutating], phase 23");
-            return;
-        }
         if (!checkSetterDecl(decl, isStatic)) {
             return;
         }
@@ -148,6 +144,8 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     if (mutating && !checkMutatingDecl(decl, type, isStatic)) {
         return;
     }
+    // A value's setter changes the value it's sent to; what else would it set?
+    mutating = mutating || (decl->messageKind == MessageKind::setter && !isClass(type));
     auto& table = isStatic ? extension->classMethods : extension->methods;
     auto existing = table.find(decl->selector);
     if (existing != table.end()) {
@@ -259,7 +257,7 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
     }
     switch (type->kind) {
     case TypeKind::record:
-        return type->record->field(selector) != nullptr;
+        return type->record->field(isSetterSelector(selector) ? setterField(selector) : selector) != nullptr;
     case TypeKind::enumType:
     case TypeKind::subrange:
         return selector == "to:" || (isSubrange(type) && isInteger(type->inner) && explainedForNumbers.count(selector) != 0);
@@ -295,6 +293,35 @@ const FieldInfo* Analyzer::extensionSelfField(const MessageInfo* message, const 
     return nullptr;
 }
 
+MessageInfo* Analyzer::extensionMessage(const Type* receiver, const std::string& selector) const
+{
+    const Type* type = canonical(receiver);
+    if (type->kind == TypeKind::meta && type->instance != nullptr) {
+        if (const ExtensionInfo* extension = model_.extensionOf(canonical(type->instance))) {
+            auto it = extension->classMethods.find(selector);
+            return it != extension->classMethods.end() ? it->second : nullptr;
+        }
+        return nullptr;
+    }
+    // A subclass inherits its superclass's extension messages, and a handle its base's.
+    const ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
+    for (const Type* candidate = type; candidate != nullptr;) {
+        if (const ExtensionInfo* extension = model_.extensionOf(candidate)) {
+            auto it = extension->methods.find(selector);
+            if (it != extension->methods.end()) {
+                return it->second;
+            }
+        }
+        if (isOpaque(candidate)) {
+            candidate = candidate->inner != nullptr ? canonical(candidate->inner) : nullptr;
+            continue;
+        }
+        info = info != nullptr ? info->superclass : nullptr;
+        candidate = info != nullptr ? info->type : nullptr;
+    }
+    return nullptr;
+}
+
 const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
                                          SourceRange selectorRange)
 {
@@ -303,33 +330,7 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
         return nullptr;
     }
     const Type* type = canonical(receiver);
-    auto find = [&](const std::string& wanted) -> MessageInfo* {
-        if (type->kind == TypeKind::meta && type->instance != nullptr) {
-            if (const ExtensionInfo* extension = model_.extensionOf(canonical(type->instance))) {
-                auto it = extension->classMethods.find(wanted);
-                return it != extension->classMethods.end() ? it->second : nullptr;
-            }
-            return nullptr;
-        }
-        // A subclass inherits its superclass's extension messages, and a handle its base's.
-        const ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
-        for (const Type* candidate = type; candidate != nullptr;) {
-            if (const ExtensionInfo* extension = model_.extensionOf(candidate)) {
-                auto it = extension->methods.find(wanted);
-                if (it != extension->methods.end()) {
-                    return it->second;
-                }
-            }
-            if (isOpaque(candidate)) {
-                candidate = candidate->inner != nullptr ? canonical(candidate->inner) : nullptr;
-                continue;
-            }
-            info = info != nullptr ? info->superclass : nullptr;
-            candidate = info != nullptr ? info->type : nullptr;
-        }
-        return nullptr;
-    };
-    MessageInfo* target = find(selector);
+    MessageInfo* target = extensionMessage(type, selector);
     if (target == nullptr) {
         return nullptr;
     }

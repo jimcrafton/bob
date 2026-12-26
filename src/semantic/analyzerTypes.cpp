@@ -1227,9 +1227,7 @@ const Type* Analyzer::checkValueKeyword(const KeywordSend* send, const Type* rec
         }
         if (selector == "add:" || selector == "remove:") {
             checkArgument(send->arguments[0], element);
-            if (!isAssignableTarget(send->receiver)) {
-                error(send->receiver, "sema.notAssignable", "'" + selector + "' changes the set, so it needs a variable or field");
-            }
+            checkChangedContainer(send->receiver, selector, "set");
             addSend(send, SendKind::bitSetMutate, selector, receiver, types_.voidType());
             return types_.voidType();
         }

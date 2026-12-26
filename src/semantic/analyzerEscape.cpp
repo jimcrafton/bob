@@ -532,6 +532,18 @@ private:
         return result;
     }
 
+    // The setter that stores an accessor's changed value is sent to the same object.
+    bool writeBackKeeps(const Node* accessor) const
+    {
+        const KeywordSend* setter = model_.writeBackOf(accessor);
+        const SendInfo* send = setter != nullptr ? model_.sendOf(setter) : nullptr;
+        if (send == nullptr || send->target == nullptr) {
+            return false;
+        }
+        std::vector<const MessageInfo*> targets = implementations(*send);
+        return targets.empty() || std::any_of(targets.begin(), targets.end(), [](const MessageInfo* target) { return target->selfEscapes; });
+    }
+
     void walkSend(const Node* node, const Effect& effect)
     {
         const Node* receiver = nullptr;
@@ -613,7 +625,7 @@ private:
             std::vector<const MessageInfo*> targets = implementations(*send);
             // An @[async] send copies its arguments into the task.
             bool async = send->target != nullptr && send->target->isAsync;
-            bool selfKept = targets.empty() || async;
+            bool selfKept = targets.empty() || async || writeBackKeeps(node);
             std::vector<bool> kept(arguments.size(), targets.empty() || async);
             for (const MessageInfo* target : targets) {
                 selfKept = selfKept || target->selfEscapes;
@@ -634,6 +646,8 @@ private:
             return;
         }
         case SendKind::fieldGet:
+            walkExpression(receiver, writeBackKeeps(node) ? escapeEffect("the receiver of a message that keeps it") : noEffect());
+            return;
         case SendKind::classOf:
         case SendKind::objectIsOnStack:
         case SendKind::className:

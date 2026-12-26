@@ -120,6 +120,11 @@ private:
         if (node == nullptr) {
             return std::nullopt;
         }
+        if (const KeywordSend* setter = model_.writeBackOf(node); setter != nullptr && fieldAt(setter) != nullptr) {
+            if (auto violation = sharing(setter)) {
+                return violation;
+            }
+        }
         auto send = model_.sends.find(node->id);
         if (send != model_.sends.end() && send->second.kind == SendKind::lockOperation &&
             (send->second.op.rfind("mutex ", 0) == 0 || send->second.op.rfind("semaphore ", 0) == 0)) {
@@ -146,9 +151,12 @@ private:
     {
         auto send = model_.sends.find(node->id);
         if (send != model_.sends.end()) {
-            return sendViolation(node, send->second);
+            if (auto violation = sendViolation(node, send->second)) {
+                return violation;
+            }
         }
-        return std::nullopt;
+        const KeywordSend* setter = model_.writeBackOf(node);
+        return setter != nullptr ? sendViolation(node, *model_.sendOf(setter)) : std::nullopt;
     }
 
     std::optional<InterruptViolation> through(const MessageInfo* target)
