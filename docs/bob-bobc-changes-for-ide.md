@@ -1,13 +1,13 @@
 # bobc changes the IDE needs
 
-Status, checked against the code 2026-12-24: items 2 and 7 are built, items 3, 4 and 5 partly (`bobc --make`,
-2026-12-22), items 1 and 6 not yet. Proposed 2026-12-20, collected while building bob support in the codetools++ IDE
+Status, checked against the code 2026-12-25: items 1, 2 and 7 are built, items 3, 4 and 5 partly (`bobc --make`,
+2026-12-22), item 6 not yet. Proposed 2026-12-20, collected while building bob support in the codetools++ IDE
 (cpp_codetools, `docs/ide-bob-plan.md`, phases B-0 to B-2, against bob `abc8ef9`). Each item is something the IDE had
 to work around. What's left is unscheduled (`roadmap.md`, "Tooling").
 
 | # | Change | Why | Priority | Status |
 |---|---|---|---|---|
-| 1 | Debug info (`-g`) | No PDB or line tables today, so no breakpoints, stepping or locals. Blocks B-6 and `bob-proposal-debugging.md`. | High | Not built |
+| 1 | Debug info (`-g`) | Breakpoints, stepping and locals. Blocked B-6 and `bob-proposal-debugging.md`. | High | Built 2026-12-25 (P12-38) |
 | 2 | JSON diagnostics | Fix-its have no location; the IDE parses text. | High | Built 2026-12-21 (P12-28, P12-29) |
 | 3 | An imports query (`--deps`) | The IDE re-derives imports from its own lexer outline and copies bobc's lookup order. | Medium | Partly: `--depfile`, no query |
 | 4 | Interface search order | A stale `.bobi` beside the sources hides the one the build just wrote. | Medium (a trap) | Partly: fixed with `--make` |
@@ -16,12 +16,16 @@ to work around. What's left is unscheduled (`roadmap.md`, "Tooling").
 | 7 | `bobc --serve` (docs/serve.md) | The front end for the IDE while typing: diagnostics (fix-its with ranges, which also covers most of #2 for editors), outline, definition, hover. | Done | Built 2026-12-21 (P12-28 to P12-30) |
 
 ## 1. Debug info
-**Not built:** there is no `-g`, `bobc` makes no debug metadata, and it doesn't pass `/DEBUG` to lld-link.
-- `-g` (implied by a debug profile): CodeView line tables, functions, locals and types from LLVM's debug metadata,
-  and `/DEBUG` to lld-link so a PDB is written beside the image with the `RSDS` record.
-- This is the baseline `bob-proposal-debugging.md` §1 assumes ("CodeView + PDB"); it doesn't exist yet. Natvis,
-  `.bobmeta` and the `.bobdb` sidecar build on it.
-- Freestanding and UEFI targets: DWARF as well, for QEMU's gdbstub (§1 of the debugging proposal).
+**Built 2026-12-25:** `bobc -g` ([debugging.md](debugging.md)): CodeView line tables, functions, locals and types, and a
+PDB beside every image, `--profile=uefi` and `freestanding` included. codetools' `cppdebug_mcp` launches such a program,
+stops at a line, steps and shows locals with no change on its side.
+- There is no debug profile that implies `-g`; the IDE passes it itself.
+- For the IDE to do: a source breakpoint on a line compiled in several places stays pending and never stops, because the
+  engine calls `` `file:line` `` ambiguous there. A `defer` body is such a line, and so is an inlined message at `-O2`.
+  `IDebugSymbols3::GetSourceEntriesByLine` lists the places (once plain and once with `DEBUG_GSEL_INLINE_CALLSITE`), as
+  `tests/debuggerTests.cpp` does.
+- Not built: Natvis, `.bobmeta` and the `.bobdb` sidecar, which build on this, and DWARF for QEMU's gdbstub
+  (`bob-proposal-debugging.md` §1).
 
 ## 2. JSON diagnostics
 **Built 2026-12-21:** `--diagnostics=json` (P12-29), and pushed by `--serve` while typing (P12-28). Two differences from

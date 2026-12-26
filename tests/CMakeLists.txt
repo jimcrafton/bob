@@ -79,6 +79,7 @@ bobAddToolingClient(bobToolingClient17 bob::tooling)
 add_executable(bobTests
     astTests.cpp
     debugInfoTests.cpp
+    debuggerTests.cpp
     driverOptionsTests.cpp
     endToEndTests.cpp
     freestandingTests.cpp
@@ -118,6 +119,11 @@ find_program(BOB_TEST_PDBUTIL llvm-pdbutil HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/
 if(NOT BOB_TEST_PDBUTIL)
     set(BOB_TEST_PDBUTIL "")
 endif()
+# Runs `bobc -g` programs under dbgeng, from the Windows SDK's Debugging Tools (optional too).
+find_path(BOB_TEST_DEBUGGERS_DIR dbgeng.dll PATHS "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64" NO_DEFAULT_PATH)
+if(NOT BOB_TEST_DEBUGGERS_DIR)
+    set(BOB_TEST_DEBUGGERS_DIR "")
+endif()
 target_compile_definitions(bobTests PRIVATE
     BOB_TEST_RUNTIME_DIR="${BOB_OUTPUT_DIR}"
     ${bobToolingTestDefinitions}
@@ -125,6 +131,7 @@ target_compile_definitions(bobTests PRIVATE
     BOB_TEST_INTERRUPT_OBJECT="$<TARGET_OBJECTS:bobTestInterruptAsm>"
     BOB_TEST_CLANG="${BOB_TEST_CLANG}"
     BOB_TEST_PDBUTIL="${BOB_TEST_PDBUTIL}"
+    BOB_TEST_DEBUGGERS_DIR="${BOB_TEST_DEBUGGERS_DIR}"
     BOB_TEST_WIN32_METADATA="${BOB_WIN32_METADATA}"
 )
 # Modules.MakeCompilesModulesInParallel starts bobc for each module.

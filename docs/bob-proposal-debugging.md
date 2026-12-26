@@ -152,6 +152,6 @@ VS (Concord) and WinDbg extensions stay useful later for people who do not use c
 ## 8. To verify first
 
 - LLVM emitting CodeView and DWARF from one module for a COFF target.
-- How bobc names functions in CodeView today, and whether display names containing `>>` and `:` survive the PDB and dbgeng's symbol lookup.
+- **Answered 2026-12-25:** names containing `>>` and `:` survive the PDB and dbgeng. A lookup needs them quoted: `bp @!"prog!Shape>>areaOf:"` (`debugging.md`).
 - Whether lld-link `/NATVIS:` embedding is picked up by dbgeng, or whether `cppdebug` must `.nvload` the file.
 - How the allocator could enumerate live blocks (5.5).

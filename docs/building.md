@@ -87,6 +87,7 @@ A `program` unit compiles to an executable (phase 2: primitives, records, static
 bobc prog.bob                      # → prog.exe
 bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
 bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
+bobc -g prog.bob                   # → prog.exe + prog.pdb, for a debugger (docs/debugging.md)
 bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
@@ -117,6 +118,8 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
+`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). It works with every `-O` level, `--dll` and `--profile`.
+
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 
 ### Make mode
@@ -139,7 +142,7 @@ bobc --make -v app.bob                       # say what is compiled and why, and
 
   Fingerprints decide, not file times. A change to a module's implementation only rebuilds that module, and its `.bobi` is left untouched (`bobc` never rewrites an interface with the same text), so nothing that imports it is rebuilt.
 - **Parallel.** A module compiles as soon as everything it imports is built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
-- **Options.** Modules are compiled with the program's `-O`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces` and toolchain options. `--subsystem`, `--dll` and `-c` apply only to the input.
+- **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces` and toolchain options. `--subsystem`, `--dll` and `-c` apply only to the input.
 - **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.
 - **Cycles.** Two modules that import each other are an error naming the circle: "modules can't import each other in a circle: 'a' imports 'b' imports 'a'".
 
@@ -153,6 +156,8 @@ The grammar is in `docs/grammar.md`, the type rules in `docs/semantics.md`. Runt
 `Freestanding.UefiHelloBootsUnderQemu` builds `tests/programs/uefi/uefiHello.bob` (and the module it imports, `tests/programs/boot/pcBoot.bob`) with `--profile=uefi` and boots it under QEMU with OVMF. It looks for `qemu-system-x86_64` on PATH, then in `C:\Program Files\qemu`, and for `share\edk2-x86_64-code.fd` next to it. Without them the test is skipped. QEMU is optional: install it from qemu.org (the Windows build ships the edk2 firmware).
 
 `Freestanding.BootLoaderStartsTheKernel` builds `tests/programs/boot/kernel.bob` (`--profile=freestanding --entry=kernelStart`) and `bootLoader.bob` (`--profile=uefi`). It boots them together under QEMU: the bob loader loads the bob kernel, which takes real timer interrupts. `docs/boot.md` walks through both and shows how to run them by hand.
+
+The tests of `-g` build `tests/programs/debug/*.bob`. `DebugInfo.*` reads the PDBs with `llvm-pdbutil`, looked for in the LLVM installation. `Debugger.*` runs the programs under `dbgeng.dll` from the Windows SDK's "Debugging Tools for Windows" (`C:\Program Files (x86)\Windows Kits\10\Debuggers\x64`; `-DBOB_TEST_DEBUGGERS_DIR=` for another place). Both tools are optional; what needs a missing one is skipped. Lines the tests use are marked `# at: <name>` in the programs.
 
 bobimport's COM front end reads `3rdparty/win32metadata/Windows.Win32.winmd` (untracked; MIT-licensed metadata, `sdk_license.txt` beside it). When the file is missing, configuring downloads the NuGet package `Microsoft.Windows.SDK.Win32Metadata` (the version in `BOB_WIN32_METADATA_VERSION`, top-level `CMakeLists.txt`) and extracts it there. `-DBOB_FETCH_WIN32_METADATA=OFF` stops the download; without the file, `Import.MetadataBindsComInterfaces` and `Import.Direct2DWindowProgram` are skipped. The reader, `3rdparty/winmd` (microsoft/winmd, MIT), is tracked.
 

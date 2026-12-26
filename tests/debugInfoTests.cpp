@@ -579,6 +579,12 @@ TEST_F(DebugInfo, IrInput)
     EXPECT_TRUE(procedures("shapes.pdb")["Shape>>areaOf:scale:"].hasLine(markedLine(shapes, "area")));
 }
 
+TEST_F(DebugInfo, WindowsPrograms)
+{
+    build(programPath(shapes), "gui.exe", [](bob::driver::DriverOptions& options) { options.windowsSubsystem = true; });
+    expectPdb("gui.exe", "gui.pdb");
+}
+
 TEST_F(DebugInfo, DllsAndFreestandingImages)
 {
     if (!hasPdbutil()) {

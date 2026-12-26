@@ -52,7 +52,8 @@ llvm::CodeGenOptLevel codeGenLevel(int optLevel)
     }
 }
 
-std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::string& error, const std::string& cpu = "baseline")
+std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::string& error, const std::string& cpu = "baseline",
+                                                         bool debugInfo = false)
 {
     initializeTargets();
     llvm::Triple triple(windowsTargetTriple);
@@ -73,6 +74,9 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(int optLevel, std::stri
         cpuName = "x86-64-" + cpu;
     }
     llvm::TargetOptions options;
+    // An instruction after a call that never returns (a trap): its return address is on the call's line, where a
+    // debugger's stack looks, and not on the next statement's.
+    options.TrapUnreachable = debugInfo && optLevel == 0;
     std::unique_ptr<llvm::TargetMachine> machine(
         target->createTargetMachine(triple, cpuName, features, options, llvm::Reloc::PIC_, std::nullopt, codeGenLevel(optLevel)));
     if (!machine) {
@@ -128,10 +132,10 @@ std::optional<std::string> prepareModule(llvm::Module& module)
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu)
+std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo)
 {
     std::string error;
-    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error, cpu);
+    std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error, cpu, debugInfo);
     if (!machine) {
         return error;
     }
@@ -162,7 +166,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel, const std::string& cpu)
+std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo)
 {
     llvm::LLVMContext context;
     llvm::SMDiagnostic diagnostic;
@@ -173,7 +177,7 @@ std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const
         diagnostic.print("bobc", stream, false);
         return message;
     }
-    if (std::optional<std::string> error = emitObjectFile(*module, objectPath, optLevel, cpu)) {
+    if (std::optional<std::string> error = emitObjectFile(*module, objectPath, optLevel, cpu, debugInfo)) {
         return irPath + ": " + *error;
     }
     return std::nullopt;

@@ -20,10 +20,10 @@ bool isTargetCpu(const std::string& cpu);
 // Sets the target triple and data layout, verifies the module, runs the
 // optimization pipeline for `optLevel` (0-3) and writes a COFF object for `cpu`.
 std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel,
-                                          const std::string& cpu = "baseline");
+                                          const std::string& cpu = "baseline", bool debugInfo = false);
 
 std::optional<std::string> emitObjectFromIrFile(const std::string& irPath, const std::string& objectPath, int optLevel,
-                                                const std::string& cpu = "baseline");
+                                                const std::string& cpu = "baseline", bool debugInfo = false);
 
 // Sets triple and data layout only (for --dump-llvm).
 std::optional<std::string> prepareModule(llvm::Module& module);

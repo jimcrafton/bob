@@ -1981,8 +1981,10 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ## Part 16: Debugging and tools
 
 ### Can I use a debugger?
-Not at the source level yet: `bobc` writes no debug information (no PDB), so a debugger sees functions by name but not bob's lines or variables. What bob gives you instead:
-- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where, so the next tool is a `check that:` or a contract near the suspect: those print their condition and their place when they fail.
+Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Strings, dictionaries and optionals still show as raw structs. `debugging.md` has the commands and the limits.
+
+What bob gives you without one:
+- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: put a breakpoint on `bobRuntimeTrap` in a debugger, or a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
 - **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` clause prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
@@ -2193,6 +2195,6 @@ As of 2026-12-24, after phase 20. This list goes out of date with every phase: `
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** debug information for source-level debugging; trap locations; a check that a new DLL interface is compatible with the old.
+- **Tools:** readable strings and collections in debuggers (Natvis); DWARF; trap locations; a check that a new DLL interface is compatible with the old.
 - **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).
