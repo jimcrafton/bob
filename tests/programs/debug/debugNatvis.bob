@@ -70,6 +70,22 @@ program debugNatvis, 0.1.0
     class Kind17 inherits Kind { public { extra17: int32 := 17; } }
     class Kind18 inherits Kind { public { extra18: int32 := 18; } }
 
+    # The same names in two namespaces.
+    namespace net {
+        record Header { length: int32; }
+        class Socket implements Named {
+            public { port: int32 := 80; }
+            msg name -> string { return "net"; }
+        }
+    }
+    namespace net.tcp {
+        record Header { window: int32; flags: int32; }
+        class Socket implements Named {
+            public { state: string := "open"; }
+            msg name -> string { return "tcp"; }
+        }
+    }
+
     msg look: (n: int64) -> int64 {
         return n;
     }
@@ -123,6 +139,11 @@ program debugNatvis, 0.1.0
         noDog: Dog?;
         zoo: array of: Animal := [plain, animal, dog];
         busy: Kind := Kind17 id: 1;
+        header := net.Header length: 20;
+        tcpHeader := net.tcp.Header window: 64 flags: 1;
+        socket := net.Socket port: 8080;
+        tcpSocket: Named := net.tcp.Socket state: "closed";
+        sockets: array of: net.Socket := [socket];
         total := self look: (action run: 2);   # at: look
         total := total + part count + none bytes count + inlined bytes count + buffered bytes count + accents bytes count + accentsBuffered bytes count;
         total := total + cut bytes count + empty count + full count + words count + ages count + noAges count + codes count + seen count;

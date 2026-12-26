@@ -40,11 +40,11 @@ uint64_t Generator::debugSize(const Type* type)
 }
 
 // Debuggers look a type up by its name alone, so a module's types have the module's name in theirs, in its own frames too:
-// `other.Pair`. The program's, and those the compiler makes, are plain.
+// `other.Pair`. So do a program's in a namespace: `net.Socket`. Its others, and those the compiler makes, are plain.
 std::string Generator::debugQualified(const sema::Origin& origin, const ast::Node* decl, const std::string& name) const
 {
     if (origin.module == nullptr && (!debugsModule_ || decl == nullptr)) {
-        return name;
+        return origin.space.empty() ? name : origin.space + "." + name;
     }
     return debugTypeId(origin, name);
 }
@@ -322,9 +322,6 @@ llvm::DIType* Generator::debugCount()
 std::string Generator::debugClassKey(const sema::ClassInfo* info) const
 {
     std::string key = debugQualified(info->origin, info->decl, info->name);
-    if (key == info->name && !info->origin.space.empty()) {
-        key = info->origin.space + "." + key;
-    }
     std::replace(key.begin(), key.end(), '.', '_');
     return key;
 }

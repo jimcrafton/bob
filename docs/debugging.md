@@ -94,7 +94,8 @@ The program's entry, `bobMain`, is the caller of `main`. Two blocks in one messa
 | distinct type, subrange | a typedef | the value | |
 
 - **Module types** have their module's name, in the module's own frames too: `geometry.Point`, `array<geometry.Point>`.
-  Debuggers look types up by name alone, so two plain `Point`s would be mixed up. The program's types are plain.
+  Debuggers look types up by name alone, so two plain `Point`s would be mixed up. So do a program's types in a
+  namespace: `net.tcp.Socket`. Its other types are plain. The summary of an object is the class's own name, `Socket`.
 - **An object's own class.** A variable of a base class or protocol type shows every field of the class it holds. With many
   subclasses (more than 16 conditions, one for each class and each class above it that adds fields), those fields are one
   level down, in `[object]`. The debugger evaluates the conditions for every object it lists: 100 objects take 10 ms that
@@ -112,8 +113,6 @@ again.
 ## What doesn't work yet
 - **Text beyond Latin-1 in `dx`.** It prints `.` for characters such as `→` and `€`. `dv` has them, as far as cdb's console
   can show them, and `[bytes]` has their bytes. Both stop at a NUL inside a string.
-- **Two types with one name in one unit.** Types in different namespaces of a program can share a name, and debuggers then
-  mix them up.
 - **Modules built without `-g`,** or by a `bobc` from before Natvis: their classes show the fields of the variable's type.
 - **Evaluating bob expressions.** Debuggers evaluate C++: `self->size.w`, not `self size w`.
 - **Stepping into construction.** `Shape new` goes through generated code, so step-into passes over the `init` it calls.

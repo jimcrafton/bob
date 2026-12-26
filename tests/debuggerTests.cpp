@@ -545,6 +545,29 @@ TEST_F(Debugger, ShowsAnObjectAsItsOwnClass)
     EXPECT_NE(session.command("dx -r2 busy").find("] extra17 "), std::string::npos) << session.command("dx -r2 busy");
 }
 
+// Types of one name in two namespaces of a program keep their own fields.
+TEST_F(Debugger, TellsNamespacesApart)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugNatvis"));
+    ASSERT_TRUE(session.breakAt("debugNatvis!look:"));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    session.frame(1);
+    EXPECT_EQ(session.shown("header"), "(length = 20)");
+    EXPECT_EQ(session.shown("tcpHeader"), "(window = 64, flags = 1)");
+    auto has = [&](const std::string& command, const char* text) {
+        std::string printed = session.command(command);
+        EXPECT_NE(printed.find(text), std::string::npos) << printed;
+    };
+    has("dx tcpHeader", "[Type: net.tcp.Header]");
+    has("dx socket", "[Type: net.Socket *]");
+    has("dx socket", "port             : 8080");
+    has("dx sockets", "[Type: array<net.Socket>]");
+    // Through a protocol, by the class each object has.
+    has("dx tcpSocket", "state            : \"closed\"");
+    EXPECT_EQ(session.command("dx tcpSocket").find("port "), std::string::npos) << session.command("dx tcpSocket");
+}
+
 // The call that reports a trap never returns, and its frame still shows the line that failed.
 TEST_F(Debugger, StopsWhereAProgramTraps)
 {
