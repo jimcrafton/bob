@@ -95,6 +95,23 @@ struct Workspace::Impl {
     // What a document's own symbols are of, for the others: its module, or what stands for it when no `import` can.
     std::string identityOf(const Document& document);
     std::vector<UseIndex::Symbol> familyOf(UseIndex::Symbol symbol, const std::vector<Searched>& searched);
+    struct Site {
+        Document* document;
+        const UseIndex::Use* use;
+    };
+    // Every use of a symbol's family, and what couldn't be looked through (types.h, References).
+    struct Uses {
+        std::vector<UseIndex::Symbol> family;   // `module` is an identity
+        std::vector<Searched> searched;
+        std::vector<Site> sites;
+        std::vector<std::string> notSearched;
+        std::vector<Document*> notAnalyzed;
+    };
+    Uses findUses(Document& document, const UseIndex::Use& use);
+    // Why `at` can't get another name, whatever that is.
+    std::optional<RenameRefusal> refusalOf(const Uses& uses, const Document& document, const UseIndex::Use& at);
+    // What stands where nothing that has a declaration does.
+    static RenameRefusal nothingAt(const Document& document, std::optional<uint32_t> offset);
     // Where `decl` (in `module`'s interface `file`) is in the module's source, when the source can be found.
     std::optional<Location> inSource(const Document& document, const sema::ModuleInfo& module, const SourceFile& file, const ast::Node* decl);
 
@@ -105,8 +122,9 @@ struct Workspace::Impl {
     std::function<void(const std::string& path)> onAnalyze_;   // called as each analysis starts
 };
 
-// For bob's own tests: public clients see only Workspace.
+// For this library's files and bob's own tests: public clients see only Workspace.
 struct WorkspaceInternals {
+    using Impl = Workspace::Impl;
     static Workspace::Impl& of(Workspace& workspace) { return *workspace.impl_; }
 };
 

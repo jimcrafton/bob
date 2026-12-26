@@ -86,6 +86,96 @@ std::vector<UseIndex::Symbol> Workspace::Impl::familyOf(UseIndex::Symbol symbol,
     return family;
 }
 
+Workspace::Impl::Uses Workspace::Impl::findUses(Document& document, const UseIndex::Use& use)
+{
+    Uses result;
+    UseIndex::Symbol symbol = document.uses->symbols[use.symbol];
+    if (symbol.module.empty()) {
+        symbol.module = identityOf(document);
+    }
+    result.searched.push_back({&document, identityOf(document)});
+    result.family = familyOf(symbol, result.searched);
+    if (std::any_of(result.family.begin(), result.family.end(), [](const UseIndex::Symbol& each) { return each.shared; })) {
+        result.searched.clear();
+        std::vector<Document*> failed;
+        for (auto& [key, other] : documents_) {
+            try {
+                if (!analyzed(other).hasSyntaxError()) {
+                    result.searched.push_back({&other, identityOf(other)});
+                    continue;
+                }
+            }
+            catch (const std::bad_alloc&) {
+                throw;
+            }
+            catch (const std::exception&) {
+                // A bug in bob, which that document's own requests report.
+            }
+            failed.push_back(&other);
+        }
+        result.family = familyOf(symbol, result.searched);
+        std::set<std::string> homes;
+        for (const UseIndex::Symbol& each : result.family) {
+            homes.insert(each.module);
+        }
+        ModuleGraph graph;
+        for (const Searched& each : result.searched) {
+            for (const auto& [module, dependencies] : each.document->uses->modules) {
+                if (provider(module) == nullptr) {
+                    graph.add(module, dependencies);
+                }
+            }
+        }
+        for (const auto& [key, other] : documents_) {
+            if (!other.moduleName.empty()) {
+                graph.add(other.moduleName, {other.imports.begin(), other.imports.end()});
+            }
+        }
+        for (const auto& [module, dependencies] : graph.modules()) {
+            if (provider(module) == nullptr && graph.reaches(module, homes)) {
+                result.notSearched.push_back(module);
+            }
+        }
+        // Modules that import each other don't see each other's names: what they'd use of it isn't known.
+        for (const Searched& each : result.searched) {
+            std::set<std::string> others = homes;
+            others.erase(each.identity);
+            const std::map<std::string, std::vector<std::string>>& read = each.document->uses->modules;
+            if (std::any_of(each.document->imports.begin(), each.document->imports.end(),
+                            [&](const std::string& module) { return read.count(module) == 0 && provider(module) != nullptr && !others.empty() && graph.reaches(module, others); })) {
+                result.notAnalyzed.push_back(each.document);
+            }
+        }
+        for (Document* other : failed) {
+            const bool concerned = homes.count(identityOf(*other)) > 0 ||
+                                   std::any_of(other->imports.begin(), other->imports.end(),
+                                               [&](const std::string& module) { return graph.reaches(module, homes); });
+            if (concerned) {
+                result.notAnalyzed.push_back(other);
+            }
+        }
+    }
+    for (const Searched& each : result.searched) {
+        const UseIndex& uses = *each.document->uses;
+        std::set<uint32_t> wanted;
+        for (const UseIndex::Symbol& member : result.family) {
+            const auto id = uses.byKey.find(UseIndex::keyOf(member.module == each.identity ? std::string() : member.module, member.name));
+            if (id != uses.byKey.end()) {
+                wanted.insert(id->second);
+            }
+        }
+        if (wanted.empty()) {
+            continue;
+        }
+        for (const UseIndex::Use& found : uses.uses) {
+            if (wanted.count(found.symbol) > 0) {
+                result.sites.push_back({each.document, &found});
+            }
+        }
+    }
+    return result;
+}
+
 References Workspace::references(const std::string& path, Position position, bool includeDeclaration)
 {
     Impl::Document& document = impl_->document(path);
@@ -100,87 +190,22 @@ References Workspace::references(const std::string& path, Position position, boo
     if (at == nullptr) {
         return result;
     }
-    UseIndex::Symbol symbol = document.uses->symbols[at->symbol];
-    if (symbol.module.empty()) {
-        symbol.module = impl_->identityOf(document);
+    Impl::Uses uses = impl_->findUses(document, *at);
+    result.notSearched = std::move(uses.notSearched);
+    for (const Impl::Document* other : uses.notAnalyzed) {
+        result.notAnalyzed.push_back(other->path);
     }
-    std::vector<Impl::Searched> searched{{&document, impl_->identityOf(document)}};
-    std::vector<UseIndex::Symbol> family = impl_->familyOf(symbol, searched);
-    if (std::any_of(family.begin(), family.end(), [](const UseIndex::Symbol& each) { return each.shared; })) {
-        searched.clear();
-        std::vector<Impl::Document*> failed;
-        for (auto& [key, other] : impl_->documents_) {
-            try {
-                if (!impl_->analyzed(other).hasSyntaxError()) {
-                    searched.push_back({&other, impl_->identityOf(other)});
-                    continue;
-                }
-            }
-            catch (const std::bad_alloc&) {
-                throw;
-            }
-            catch (const std::exception&) {
-                // A bug in bob, which that document's own requests report.
-            }
-            failed.push_back(&other);
-        }
-        family = impl_->familyOf(symbol, searched);
-        std::set<std::string> homes;
-        for (const UseIndex::Symbol& each : family) {
-            homes.insert(each.module);
-        }
-        ModuleGraph graph;
-        for (const Impl::Searched& each : searched) {
-            for (const auto& [module, dependencies] : each.document->uses->modules) {
-                if (impl_->provider(module) == nullptr) {
-                    graph.add(module, dependencies);
-                }
-            }
-        }
-        for (const auto& [key, other] : impl_->documents_) {
-            if (!other.moduleName.empty()) {
-                graph.add(other.moduleName, {other.imports.begin(), other.imports.end()});
-            }
-        }
-        for (const auto& [module, dependencies] : graph.modules()) {
-            if (impl_->provider(module) == nullptr && graph.reaches(module, homes)) {
-                result.notSearched.push_back(module);
-            }
-        }
-        for (const Impl::Document* other : failed) {
-            const bool concerned = homes.count(impl_->identityOf(*other)) > 0 ||
-                                   std::any_of(other->imports.begin(), other->imports.end(),
-                                               [&](const std::string& module) { return graph.reaches(module, homes); });
-            if (concerned) {
-                result.notAnalyzed.push_back(other->path);
-            }
-        }
-    }
-    for (const Impl::Searched& each : searched) {
-        const UseIndex& uses = *each.document->uses;
-        std::set<uint32_t> wanted;
-        for (const UseIndex::Symbol& member : family) {
-            const auto id = uses.byKey.find(UseIndex::keyOf(member.module == each.identity ? std::string() : member.module, member.name));
-            if (id != uses.byKey.end()) {
-                wanted.insert(id->second);
-            }
-        }
-        if (wanted.empty()) {
+    for (const Impl::Site& site : uses.sites) {
+        if (site.use->kind == ReferenceKind::declaration && !includeDeclaration) {
             continue;
         }
-        const SourceFile& file = each.document->session->file();
-        for (const UseIndex::Use& use : uses.uses) {
-            if (wanted.count(use.symbol) == 0 || (use.kind == ReferenceKind::declaration && !includeDeclaration)) {
-                continue;
-            }
-            Reference& reference = result.references.emplace_back();
-            reference.kind = use.kind;
-            reference.implied = use.implied;
-            for (const SourceRange& part : use.parts) {
-                reference.parts.push_back(rangeIn(file, part));
-            }
-            reference.location = Location{each.document->path, reference.parts.front(), {}, std::nullopt};
+        Reference& reference = result.references.emplace_back();
+        reference.kind = site.use->kind;
+        reference.implied = site.use->implied;
+        for (const SourceRange& part : site.use->parts) {
+            reference.parts.push_back(rangeIn(site.document->session->file(), part));
         }
+        reference.location = Location{site.document->path, reference.parts.front(), {}, std::nullopt};
     }
     return result;
 }

@@ -237,7 +237,93 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "hover", "complete", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
+
+const char* kindName(ReferenceKind kind)
+{
+    switch (kind) {
+    case ReferenceKind::declaration:
+        return "declaration";
+    case ReferenceKind::read:
+        return "read";
+    case ReferenceKind::write:
+        return "write";
+    case ReferenceKind::send:
+        return "send";
+    case ReferenceKind::override:
+        return "override";
+    case ReferenceKind::implements:
+        return "implements";
+    case ReferenceKind::typeUse:
+        return "typeUse";
+    case ReferenceKind::import:
+        return "import";
+    }
+    return "";
+}
+
+json::Value toJson(const RenameRefusal& refusal)
+{
+    json::Value result = json::Value::object();
+    result.set("code", refusal.code);
+    result.set("message", refusal.message);
+    if (refusal.location) {
+        json::Value& location = result.set("location", json::Value::object());
+        location.set("path", refusal.location->path);
+        location.set("range", toJson(refusal.location->range));
+    }
+    return result;
+}
+
+json::Value toJson(const References& found)
+{
+    json::Value result = json::Value::object();
+    json::Value& references = result.set("references", json::Value::array());
+    for (const Reference& reference : found.references) {
+        json::Value& entry = references.push(json::Value::object());
+        entry.set("path", reference.location.path);
+        entry.set("range", toJson(reference.location.range));
+        entry.set("kind", kindName(reference.kind));
+        json::Value& parts = entry.set("parts", json::Value::array());
+        for (const Range& part : reference.parts) {
+            parts.push(toJson(part));
+        }
+        if (reference.implied) {
+            entry.set("implied", true);
+        }
+    }
+    json::Value& notSearched = result.set("notSearched", json::Value::array());
+    for (const std::string& module : found.notSearched) {
+        notSearched.push(module);
+    }
+    json::Value& notAnalyzed = result.set("notAnalyzed", json::Value::array());
+    for (const std::string& path : found.notAnalyzed) {
+        notAnalyzed.push(path);
+    }
+    return result;
+}
+
+json::Value toJson(const Rename& rename)
+{
+    json::Value result = json::Value::object();
+    if (rename.refusal) {
+        result.set("refusal", toJson(*rename.refusal));
+        return result;
+    }
+    json::Value& files = result.set("files", json::Value::array());
+    for (const FileEdits& file : rename.files) {
+        json::Value& entry = files.push(json::Value::object());
+        entry.set("path", file.path);
+        entry.set("version", file.version);
+        json::Value& edits = entry.set("edits", json::Value::array());
+        for (const TextEdit& edit : file.edits) {
+            json::Value& item = edits.push(json::Value::object());
+            item.set("range", toJson(edit.range));
+            item.set("newText", edit.newText);
+        }
+    }
+    return result;
+}
 
 // The document a queued message changes, if it changes one.
 std::optional<std::string> changedPath(const json::Value& message)
@@ -433,6 +519,28 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         json::Value result = toJson(workspace_.complete(path, positionParam(params)));
         result.set("version", workspace_.version(path));
         return result;
+    }
+    if (method == "references") {
+        const json::Value* include = params.find("includeDeclaration");
+        if (include != nullptr && !include->isBool()) {
+            throw RequestError{"serve.request", "'includeDeclaration' must be true or false"};
+        }
+        return toJson(workspace_.references(path, positionParam(params), include == nullptr || include->asBool()));
+    }
+    if (method == "prepareRename") {
+        const PrepareRename prepared = workspace_.prepareRename(path, positionParam(params));
+        json::Value result = json::Value::object();
+        if (prepared.target) {
+            result.set("range", toJson(prepared.target->range));
+            result.set("placeholder", prepared.target->placeholder);
+        }
+        else if (prepared.refusal) {
+            result.set("refusal", toJson(*prepared.refusal));
+        }
+        return result;
+    }
+    if (method == "rename") {
+        return toJson(workspace_.rename(path, positionParam(params), stringParam(params, "newName")));
     }
     throw RequestError{"serve.unknownMethod", "unknown method '" + method + "'"};
 }

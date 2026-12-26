@@ -1,4 +1,5 @@
 #include "server.h"
+#include "referenceFixtures.h"
 #include "toolingFixtures.h"
 
 #include "driver/driver.h"
@@ -279,6 +280,65 @@ TEST(ServeServer, DriverTakesServeWithoutAnInput)
     std::optional<std::string> error = bob::driver::parseDriverArguments(both, withInput);
     ASSERT_TRUE(error);
     EXPECT_NE(error->find("--serve takes no input"), std::string::npos);
+}
+
+TEST(ServeServer, ReferencesAndRenameAnswerAsJson)
+{
+    Three open;
+    const std::string shapes = fixtures::at("shapes");
+    const std::string app = fixtures::at("app");
+    const auto ask = [&](const std::string& path, const std::string& text, const std::string& word) { return at(path, positionOf(text, word)); };
+    json::Value withoutDeclaration = ask(shapes, kShapes, "from: (");
+    withoutDeclaration.set("includeDeclaration", false);
+    json::Value wrong = ask(shapes, kShapes, "from: (");
+    wrong.set("includeDeclaration", "yes");
+    json::Value rename = ask(shapes, kShapes, "from: (");
+    rename.set("newName", "start:end:every:");
+    json::Value collision = ask(shapes, kShapes, "label");
+    collision.set("newName", "twice");
+    const std::vector<json::Value> lines =
+        runServer(request(1, "references", ask(shapes, kShapes, "from: (")) + request(2, "references", withoutDeclaration) + request(3, "references", wrong) +
+                      request(4, "references", ask(shapes, kShapes, "do:")) + request(5, "prepareRename", ask(app, kApp, "to: 9")) +
+                      request(6, "prepareRename", ask(app, kApp, "LIMIT Shape")) + request(7, "rename", rename) + request(8, "rename", collision) +
+                      request(9, "rename", ask(app, kApp, "to: 9")) + request(10, "initialize", json::Value::object()),
+                  open.workspace);
+    ASSERT_EQ(lines.size(), 10u);
+    const std::vector<json::Value>& references = lines[0].find("result")->find("references")->items();
+    ASSERT_EQ(references.size(), 2u);
+    EXPECT_EQ(references[0].find("path")->asString(), app);
+    EXPECT_EQ(references[0].find("kind")->asString(), "send");
+    EXPECT_EQ(references[0].find("parts")->items().size(), 3u);
+    EXPECT_EQ(references[0].find("range")->find("line")->asNumber(), 30);
+    EXPECT_EQ(references[0].find("implied"), nullptr);
+    EXPECT_EQ(references[1].find("kind")->asString(), "declaration");
+    EXPECT_TRUE(lines[0].find("result")->find("notSearched")->items().empty());
+    EXPECT_TRUE(lines[0].find("result")->find("notAnalyzed")->items().empty());
+    EXPECT_EQ(lines[1].find("result")->find("references")->items().size(), 1u);
+    EXPECT_EQ(lines[2].find("error")->find("code")->asString(), "serve.request");
+    EXPECT_TRUE(lines[3].find("result")->find("references")->items()[0].find("implied")->asBool());
+
+    EXPECT_EQ(lines[4].find("result")->find("placeholder")->asString(), "from:to:step:");
+    EXPECT_EQ(lines[4].find("result")->find("range")->find("line")->asNumber(), 30);
+    EXPECT_EQ(lines[5].find("result")->find("refusal")->find("code")->asString(), "rename.inText");
+
+    const std::vector<json::Value>& files = lines[6].find("result")->find("files")->items();
+    ASSERT_EQ(files.size(), 2u);
+    EXPECT_EQ(files[0].find("path")->asString(), app);
+    EXPECT_EQ(files[0].find("version")->asNumber(), 1);
+    ASSERT_EQ(files[0].find("edits")->items().size(), 3u);
+    EXPECT_EQ(files[0].find("edits")->items()[2].find("newText")->asString(), "every:");
+    EXPECT_EQ(files[1].find("edits")->items().size(), 4u);   // and `from: ` in front of the first parameter's type
+    const json::Value* refusal = lines[7].find("result")->find("refusal");
+    ASSERT_NE(refusal, nullptr);
+    EXPECT_EQ(lines[7].find("result")->find("files"), nullptr);
+    EXPECT_EQ(refusal->find("code")->asString(), "rename.collision");
+    EXPECT_EQ(refusal->find("location")->find("path")->asString(), shapes);
+    EXPECT_EQ(refusal->find("location")->find("range")->find("line")->asNumber(), 19);
+    EXPECT_EQ(lines[8].find("error")->find("code")->asString(), "serve.request");
+    const std::vector<json::Value>& methods = lines[9].find("result")->find("methods")->items();
+    for (const char* name : {"references", "prepareRename", "rename"}) {
+        EXPECT_TRUE(std::any_of(methods.begin(), methods.end(), [&](const json::Value& method) { return method.asString() == name; })) << name;
+    }
 }
 
 TEST(ServeServer, ClassesAnswersAsJson)

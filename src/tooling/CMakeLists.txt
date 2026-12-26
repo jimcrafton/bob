@@ -20,6 +20,7 @@ add_library(bobTooling STATIC
     classes.cpp
     problems.cpp
     references.cpp
+    rename.cpp
     repair.cpp
     uses.cpp
     "${bobVersionSource}"

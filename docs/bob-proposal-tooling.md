@@ -320,8 +320,9 @@ each, then `diagnostics`, `outline` and `classes` for each. After each step comp
 differences allowed are ones that §4 explains; list them in the tracker note.
 
 ## 7. Not part of this
-- `references` is built in `bobTooling` (`docs/tooling.md`, "References, and the symbols behind them"). `prepareRename`,
-  `rename` and all three in `--serve` are next.
+- `references`, `prepareRename` and `rename`: built since, in `bobTooling` and `--serve` (`docs/tooling.md`, "References,
+  and the symbols behind them" and "Rename"). Changing a message's number of keywords (change signature), extracting and
+  moving code are still open.
 - Python bindings of `Workspace`. The plain structs keep that easy.
 - Incremental analysis inside a document, and skipping importers when a module's interface text didn't change.
 - Cancelling an analysis that is running.

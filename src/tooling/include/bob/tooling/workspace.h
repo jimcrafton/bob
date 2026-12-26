@@ -54,6 +54,11 @@ public:
     // implementations, and the fields whose accessors take part. Without `includeDeclaration`, those of kind
     // `declaration` are left out.
     References references(const std::string& path, Position position, bool includeDeclaration);
+    // The name at the position, as something `rename` can change.
+    PrepareRename prepareRename(const std::string& path, Position position);
+    // What to change so that everything `references` lists has `newName`, and every name still means what it did: the
+    // result is analyzed before it's given. A keyword message's name is all of it, `at:put:`. Changes no document.
+    Rename rename(const std::string& path, Position position, const std::string& newName);
     std::optional<Hover> hover(const std::string& path, Position position);
     // After a receiver and a space (`item |`, `item co|`): the selectors of the receiver's static type (a class and
     // its superclasses and protocols, extensions, an enum's members on the type); otherwise the names in scope.

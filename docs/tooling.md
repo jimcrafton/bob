@@ -43,8 +43,8 @@ for (const std::string& other : workspace.change("D:/project/shapes.bob", newTex
     // `other` imports shapes: its answers may differ now, so ask for its diagnostics again
 }
 ```
-What each question answers is described in [serve.md](serve.md#methods), which has the same ones, except `references`:
-it's described [below](#references-and-the-symbols-behind-them), and `--serve` doesn't have it yet.
+What each question answers is described in [serve.md](serve.md#methods), which has the same ones.
+[References](#references-and-the-symbols-behind-them) and [rename](#rename) are described below.
 
 ## The contract
 - **Text and paths** are UTF-8, in and out. Lines and columns are 1-based and columns count code points; offsets are UTF-8
@@ -117,11 +117,68 @@ parameter's.
 
 **What isn't searched** is named, never left out silently. `notSearched` lists the modules read from a `.bobi` that declare
 part of the family or are built on one that does. `notAnalyzed` lists the open documents that have a syntax error and
-import such a module. Both are empty for what other modules can't use.
+import such a module, or that import it without being able to see it: modules that import each other. Both are empty for
+what other modules can't use.
 
 **Constants of open modules.** Tools don't run compile-time code, so a constant's value isn't known. The interface text an
 open module gives its importers has `@[constant, initialized] NAME: T;` for one that isn't a bare literal: its type without
 its value. `bobc` never writes that and rejects it in a file (`sema.invalidConstant`).
+
+## Rename
+```cpp
+bob::tooling::PrepareRename name = workspace.prepareRename(path, position);   // name.target or name.refusal
+bob::tooling::Rename rename = workspace.rename(path, position, "start:end:");
+if (!rename.refusal) {
+    for (const bob::tooling::FileEdits& file : rename.files) {
+        // file.path, file.version, file.edits: sorted, apart, all counted from the text as it is
+    }
+}
+```
+`rename` gives a new name to everything `references` lists, and changes no document itself. The answer is every edit or a
+refusal, never some of the edits.
+
+**How it's checked.** The edits are applied to a private copy of the open documents, and the ones concerned are analyzed
+again. Every name must then stand for the same declaration as before, and there may be no new diagnostic. So a rename never
+gives texts that say something else, whatever the reason would have been. One name may hide another if no use changes its
+meaning.
+
+**A keyword message** is renamed as a whole: `at:put:` to `place:value:`. The number of keywords stays. A parameter named by
+its label keeps its own name when something uses it: `msg at: (int32)` becomes `msg place: (at: int32)`. Renaming that
+parameter gives it a name of its own in the same way and leaves the message alone.
+
+**Text isn't touched:** comments and strings stay. Where the compiler reads a name from a string (`interruptEntry: "irq"`,
+`perform: "area" on:`) the check above notices and the rename is refused, with the string as its location. A string put
+together while the program runs can't be noticed.
+
+| Code | Refused because | Location |
+|---|---|---|
+| `rename.nothing` | there's no name at the position | |
+| `rename.inText` | it's in a comment or a string | the comment or string |
+| `rename.keyword` | it's a reserved word | the word |
+| `rename.builtIn` | nothing in bob source declares it: a built-in, a label, a module or namespace, or a name that can't be resolved | the word |
+| `rename.special` | bob gives the name its meaning: `main:`, `init`, `destroy`, `copy`, operators, a C function without `@[symbol: "..."]`; also for a new name such as `init` or `class` | the declaration |
+| `rename.implicitUse` | a `for` over an object sends `do:` without writing it | what the `for` goes over |
+| `rename.syntaxError` | a document that may use it doesn't parse | the first error |
+| `rename.notAnalyzed` | an open document that may use it can't import its module: modules that import each other | the first error |
+| `rename.notSource` | a module that has or may use it isn't open as source | its `.bobi` |
+| `rename.invalidName` | the new name isn't one: not a word, a reserved word, a type without a capital letter, a keyword without its colon | |
+| `rename.keywordCount` | the new name has more or fewer keywords | |
+| `rename.collision` | the new name is taken: in the same scope, class, enum or unit, anywhere up or down the hierarchy of a class in the family, for a type also in a module that imports it, or by a variable or field that a use would then mean | the other declaration |
+| `rename.changesMeaning` | something else wouldn't mean the same, or would be an error, which the message gives | the first such place |
+
+**What it can't know.** Files that aren't open: a program that imports the module, and prebuilt modules no open document
+reads. A client that knows the project opens those that import the module first. In a document with errors other than
+syntax errors, a name that couldn't be resolved isn't a use of anything.
+
+**Time.** Measured 2026-12-26 in Release with every program under `tests/programs` open (169 files, 380 KB), for the most used
+message other modules can use (20 uses in 5 files):
+
+| Request | Time |
+|---|---|
+| `references`, the first: analyzes every open document | 68 ms |
+| of that, recording the uses of all of them | 10 ms |
+| `references` again | 0.12 ms |
+| `rename` | 23 ms |
 
 ## The analysis behind the answers
 `Workspace::session(path)` gives the `bob::query::Session`: the syntax tree and semantic model described below. To use it,

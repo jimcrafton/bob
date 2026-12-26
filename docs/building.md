@@ -169,7 +169,7 @@ Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 ## Fuzzing
 `tests/fuzz` is a CMake project of its own: a libFuzzer target over `bob::tooling` (open, diagnostics, classes, outline,
-complete, hover, definition). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
+complete, hover, definition, references, rename). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
 (`_MSVC_STL_HARDENING=1`), which the libraries that tools link must not have: a failed check is a `__fastfail`, which
 nothing can catch. It needs LLVM's `clang-cl` (19 is tested) and no LLVM libraries. From a VS developer prompt, with
 `clang-cl` on the path:

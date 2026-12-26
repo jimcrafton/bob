@@ -1,7 +1,10 @@
 #include "bob/tooling/workspace.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -14,6 +17,7 @@ using bob::tooling::Workspace;
 
 const std::string kSeparator = "#----\n";
 constexpr int kPositions = 4;
+const char* const kNames[] = {"a", "count", "x", "Point", "at:", "at:put:", "draw:", "Renamed", "renamed", "do:", "string", "self", "class", "zq:zr:"};
 
 uint64_t hashOf(const std::string& text)
 {
@@ -37,6 +41,82 @@ Position positionAt(const std::string& text, size_t offset)
         }
     }
     return result;
+}
+
+void require(bool condition)
+{
+    if (!condition) {
+        std::abort();
+    }
+}
+
+size_t errorsIn(Workspace& workspace)
+{
+    size_t errors = 0;
+    for (const std::string& path : workspace.openPaths()) {
+        for (const auto& problem : workspace.diagnostics(path)) {
+            errors += problem.severity == bob::tooling::Severity::error ? 1 : 0;
+        }
+    }
+    return errors;
+}
+
+// What a rename gives must apply, and leave as many errors and as many references as there were.
+void renameAt(Workspace& workspace, const std::vector<std::string>& paths, const std::vector<std::string>& texts, size_t document, size_t offset,
+              uint64_t random)
+{
+    const std::string& path = paths[document];
+    const Position position = positionAt(texts[document], offset);
+    const auto found = workspace.references(path, position, true);
+    const auto prepared = workspace.prepareRename(path, position);
+    require(prepared.target.has_value() != prepared.refusal.has_value());
+    std::string name = kNames[random % std::size(kNames)];
+    if (prepared.target && random % 3 != 0) {
+        name = prepared.target->placeholder;
+        name.insert(name.back() == ':' ? name.size() - 1 : name.size(), "Z");
+    }
+    const auto rename = workspace.rename(path, position, name);
+    require(!prepared.refusal || rename.refusal);
+    require(!rename.refusal || rename.files.empty());
+    if (rename.files.empty()) {
+        return;
+    }
+    Workspace after;
+    std::map<std::string, std::string> changed;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        changed[paths[i]] = texts[i];
+    }
+    size_t moved = offset;
+    for (const auto& file : rename.files) {
+        std::string& text = changed.at(file.path);
+        uint32_t end = static_cast<uint32_t>(text.size());
+        for (auto edit = file.edits.rbegin(); edit != file.edits.rend(); ++edit) {
+            require(edit->range.offset <= edit->range.endOffset && edit->range.endOffset <= end);
+            end = edit->range.offset;
+            text.replace(edit->range.offset, edit->range.endOffset - edit->range.offset, edit->newText);
+        }
+        if (file.path == path) {
+            for (const auto& edit : file.edits) {
+                if (edit.range.endOffset <= offset) {
+                    moved += edit.newText.size() - (edit.range.endOffset - edit.range.offset);
+                }
+                else {
+                    moved -= edit.range.offset < offset ? offset - edit.range.offset : 0;
+                    break;
+                }
+            }
+        }
+    }
+    for (const auto& [name, text] : changed) {
+        after.open(name, text, 1);
+    }
+    require(errorsIn(after) == errorsIn(workspace));
+    // At a label that names the parameter too, a position can come to be the message's.
+    const auto again = after.references(path, positionAt(changed.at(path), std::min(moved, changed.at(path).size())), true);
+    const bool renamedParameter = std::any_of(rename.files.begin(), rename.files.end(), [](const auto& file) {
+        return std::any_of(file.edits.begin(), file.edits.end(), [](const auto& edit) { return edit.range.offset == edit.range.endOffset; });
+    });
+    require(renamedParameter || again.references.size() == found.references.size());
 }
 
 }
@@ -73,11 +153,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
             workspace.complete(paths[i], position);
             workspace.hover(paths[i], position);
             workspace.definition(paths[i], position);
+            renameAt(workspace, paths, texts, i, offset, random >> 12);
         }
         // Typed up to there: the text ends at the caret.
         const std::string typed = texts[i].substr(0, static_cast<size_t>((random >> 20) % (texts[i].size() + 1)));
         workspace.change(paths[i], typed, 2);
         workspace.complete(paths[i], positionAt(typed, typed.size()));
+        texts[i] = typed;
     }
     return 0;
 }

@@ -23,6 +23,7 @@ endfunction()
 set(bobToolingTestSources
     completionTests.cpp
     referenceTests.cpp
+    renameTests.cpp
     toolingTests.cpp
     workspaceTests.cpp
 )

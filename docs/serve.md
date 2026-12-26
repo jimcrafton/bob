@@ -1,8 +1,8 @@
 # `bobc --serve`: the front end as a server
 
 Status: built 2026-12-21 (documents, diagnostics, outline, definition into module sources, hover, open modules as
-importers' interfaces, complete); `classes` 2026-12-24; on top of `bobTooling` since 2026-12-25. Asked for by the codetools++
-IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
+importers' interfaces, complete); `classes` 2026-12-24; on top of `bobTooling` since 2026-12-25; `references` and `rename`
+2026-12-26. Asked for by the codetools++ IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 
 `bobc --serve` reads requests on stdin and writes answers on stdout, one JSON object per line (UTF-8, `\n`; a
 `\r` before it is ignored). It parses and analyzes with `bobSyntax` and `bobSemantic` only: no code generation and no
@@ -41,6 +41,9 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 | `definition` | `path`, `line`, `column` | `{"locations": [{"path", "range", "interface"?}...]}`, empty when nothing is there |
 | `hover` | `path`, `line`, `column` | `{"range", "text"}` or `null` |
 | `complete` | `path`, `line`, `column` | `{"version", "range", "receiver", "items": [{"name", "kind", "detail"}...]}` |
+| `references` | `path`, `line`, `column`, `includeDeclaration` (default `true`) | `{"references": [reference...], "notSearched": [module...], "notAnalyzed": [path...]}` |
+| `prepareRename` | `path`, `line`, `column` | `{"range", "placeholder"}` or `{"refusal"}` |
+| `rename` | `path`, `line`, `column`, `newName` | `{"files": [{"path", "version", "edits": [{"range", "newText"}...]}...]}` or `{"refusal"}` |
 | `shutdown` | none | `null` |
 | `exit` | none | (the server ends) |
 
@@ -132,6 +135,20 @@ write) and passed in `AnalyzeOptions::interfaces`.
 - Not listed: `meta`, `address`, a class's `class`, `isOnStack` and accessors, and an enum name's `count`, `first`, `last`,
   `fromValue:` and `do:`. Nothing is listed when no copy parses, or in a string or comment of a text with a syntax error.
 
+**References** lists every use, in the open documents, of what the name under the position stands for; a message stands for
+its whole family ([tooling.md](tooling.md#references-and-the-symbols-behind-them) says what that is, and what each kind
+means). A reference is `{"path", "range", "kind", "parts": [range...]}`. `kind` is `declaration`, `read`, `write`, `send`,
+`override`, `implements`, `typeUse` or `import`. `parts` are the pieces of the name (`at: 1 put: x` has two) and `range` is
+the first. `"implied": true` marks a `do:` that a `for` sends without writing it. `notSearched` names modules that may have
+more but aren't open as source, `notAnalyzed` open documents that may but have a syntax error or can't import the module.
+
+**Rename** ([tooling.md](tooling.md#rename) has the rules). `prepareRename` gives the piece of the name at the position and,
+as `placeholder`, the whole name, which is also what `newName` takes: `at:put:` for a keyword message. `rename` changes no
+document. It gives every edit or none: `files` in order of path, each with the `version` its edits are for, the edits
+sorted and apart, all counted from that text. No files means the name is the same. A refusal is `{"code", "message",
+"location": {"path", "range"}}`, the location only when something particular is in the way. It's a result, not an error of
+the request.
+
 ## `bobc --diagnostics=json`
 For batch compiles: diagnostics go to stderr as one JSON object per line, written by the same code as the server's
 (`tooling::problemsOf`, `serve::diagnosticLines`). Each is `{"path", "range", "severity", "code", "message", "fixes":
@@ -148,6 +165,6 @@ is the old format. The driver's own errors (`bobc: error: input file ... not fou
 `serve.unknownDocument` (a path that wasn't opened). An error never ends the server.
 
 ## Not yet
-- `references`, `rename` (B-4), dispatch and effects views (B-5).
+- Dispatch and effects views (B-5).
 - Incremental analysis: each change parses and analyzes the whole unit again. Each analysis also writes the interface
   of every open module it imports (cached per text).

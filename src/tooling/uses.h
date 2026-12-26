@@ -1,10 +1,13 @@
 #pragma once
 
+#include "ast/ast.h"
 #include "bob/tooling/types.h"
 #include "query.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,6 +21,7 @@ struct UseIndex {
         std::string module;    // empty: this document's own
         std::string name;      // its path in there: `net.Socket`, `net.Socket#port`, `net.Socket>>send:to:`, a local's `@offset`
         bool shared = false;   // other modules can use it
+        const ast::Node* decl = nullptr;   // null for a local; lives as long as the document's session
     };
     struct Use {
         uint32_t symbol = 0;
@@ -33,6 +37,9 @@ struct UseIndex {
     std::unordered_map<uint32_t, std::vector<uint32_t>> links;
     // Every module the analysis read, and those each was built with.
     std::map<std::string, std::vector<std::string>> modules;
+    std::map<std::string, std::string> interfacePaths;   // of those, by name
+    // Parameters named by their label (`at: (int32)`): where the label begins -> where a name of their own would go.
+    std::unordered_map<uint32_t, uint32_t> namedByLabel;
 
     static std::string keyOf(const std::string& module, const std::string& name) { return module + '\n' + name; }
     // The use whose name is at `offset` (or ends there), or null.
@@ -40,5 +47,19 @@ struct UseIndex {
 };
 
 UseIndex usesOf(const query::Session& session);
+
+class UseCollector;
+
+// The symbols of any declaration a session knows, used or not.
+class SymbolNames {
+public:
+    explicit SymbolNames(const query::Session& session);
+    ~SymbolNames();
+    // Null for what bob itself declares.
+    std::optional<UseIndex::Symbol> of(const ast::Node* decl);
+
+private:
+    std::unique_ptr<UseCollector> collector_;
+};
 
 }

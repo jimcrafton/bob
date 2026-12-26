@@ -26,14 +26,14 @@ std::string fieldOf(const std::string& accessor)
     return accessor.substr(0, end);
 }
 
+}
+
 class UseCollector {
 public:
-    explicit UseCollector(const query::Session& session) : session_(session), model_(session.model()), text_(session.file().text()) {}
-
-    UseIndex collect()
+    explicit UseCollector(const query::Session& session) : session_(session), model_(session.model()), text_(session.file().text())
     {
         if (session_.unit() == nullptr || session_.hasSyntaxError()) {
-            return std::move(index_);
+            return;
         }
         units_[session_.unit()] = "";
         for (const auto& module : model_.modules) {
@@ -41,9 +41,23 @@ public:
             for (const auto& [name, fingerprint] : module->dependencies) {
                 dependencies.push_back(name);
             }
+            index_.interfacePaths[module->name] = module->interfacePath;
             if (module->parsed != nullptr && module->parsed->unit != nullptr) {
                 units_[module->parsed->unit] = module->name;
             }
+        }
+    }
+
+    std::optional<UseIndex::Symbol> symbolFor(const Node* decl)
+    {
+        const std::optional<uint32_t> id = symbolOf(decl);
+        return id ? std::optional<UseIndex::Symbol>(index_.symbols[*id]) : std::nullopt;
+    }
+
+    UseIndex collect()
+    {
+        if (session_.unit() == nullptr || session_.hasSyntaxError()) {
+            return std::move(index_);
         }
         linkMessages();
         for (const auto& constant : model_.constants) {
@@ -89,11 +103,11 @@ private:
         return {range.end - static_cast<uint32_t>(size), range.end};
     }
 
-    uint32_t symbol(const std::string& module, std::string name, bool shared)
+    uint32_t symbol(const std::string& module, std::string name, bool shared, const Node* decl = nullptr)
     {
         const auto [found, added] = index_.byKey.emplace(UseIndex::keyOf(module, name), static_cast<uint32_t>(index_.symbols.size()));
         if (added) {
-            index_.symbols.push_back(UseIndex::Symbol{module, std::move(name), shared || !module.empty()});
+            index_.symbols.push_back(UseIndex::Symbol{module, std::move(name), shared || !module.empty(), decl});
         }
         return found->second;
     }
@@ -265,19 +279,19 @@ private:
         }
         const bool shared = around != nullptr ? owner.shared && !isPrivateMember(decl) : isShared(decl);
         if (auto message = nodeCast<MessageDecl>(decl)) {
-            return symbol(module->second, owner.path + (around != nullptr && isStatic(message) ? " class>>" : ">>") + message->selector, shared);
+            return symbol(module->second, owner.path + (around != nullptr && isStatic(message) ? " class>>" : ">>") + message->selector, shared, decl);
         }
         if (auto field = nodeCast<FieldDecl>(decl)) {
-            return symbol(module->second, owner.path + "#" + field->name, shared);
+            return symbol(module->second, owner.path + "#" + field->name, shared, decl);
         }
         if (auto member = nodeCast<EnumMember>(decl)) {
-            return symbol(module->second, owner.path + "#" + member->name, shared);
+            return symbol(module->second, owner.path + "#" + member->name, shared, decl);
         }
         const std::string path = pathOf(decl);
         if (path.empty()) {
             return std::nullopt;
         }
-        return symbol(module->second, path, shared);
+        return symbol(module->second, path, shared, decl);
     }
 
     static bool isPrivateMember(const Node* decl)
@@ -437,9 +451,17 @@ private:
         case NodeKind::messageDecl:
             addDeclaration(node, partsOf(static_cast<const MessageDecl*>(node)));
             break;
-        case NodeKind::messageParam:
-            addLocal(valueOf(model_.localRefs, node), static_cast<const MessageParam*>(node)->nameRange, false);
+        case NodeKind::messageParam: {
+            auto param = static_cast<const MessageParam*>(node);
+            addLocal(valueOf(model_.localRefs, node), param->nameRange, false);
+            if (param->type != nullptr && !param->label.empty() && param->nameRange.begin == param->labelRange.begin) {
+                const size_t bracket = text_.rfind('(', param->type->range.begin > 0 ? param->type->range.begin - 1 : 0);
+                if (bracket != std::string_view::npos && bracket >= param->labelRange.end) {
+                    index_.namedByLabel[param->labelRange.begin] = static_cast<uint32_t>(bracket + 1);
+                }
+            }
             break;
+        }
         case NodeKind::blockParam:
             addLocal(valueOf(model_.localRefs, node), node->range, false);
             break;
@@ -607,8 +629,6 @@ private:
     std::unordered_map<const Node*, ReferenceKind> relations_;
 };
 
-}
-
 const UseIndex::Use* UseIndex::at(uint32_t offset) const
 {
     for (const uint32_t place : {offset, offset > 0 ? offset - 1 : offset}) {
@@ -629,6 +649,17 @@ const UseIndex::Use* UseIndex::at(uint32_t offset) const
 UseIndex usesOf(const query::Session& session)
 {
     return UseCollector(session).collect();
+}
+
+SymbolNames::SymbolNames(const query::Session& session) : collector_(std::make_unique<UseCollector>(session))
+{
+}
+
+SymbolNames::~SymbolNames() = default;
+
+std::optional<UseIndex::Symbol> SymbolNames::of(const Node* decl)
+{
+    return collector_->symbolFor(decl);
 }
 
 }

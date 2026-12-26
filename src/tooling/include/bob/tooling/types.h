@@ -105,7 +105,44 @@ struct Reference {
 struct References {
     std::vector<Reference> references;        // by path, then position
     std::vector<std::string> notSearched;     // modules read from a `.bobi` that may have more
-    std::vector<std::string> notAnalyzed;     // open documents that may have more, but don't parse
+    std::vector<std::string> notAnalyzed;     // open documents that may have more: they don't parse, or can't import it
+};
+
+// Why a name can't be changed (docs/tooling.md, "Rename", has the codes), and what stands in the way.
+struct RenameRefusal {
+    std::string code;
+    std::string message;
+    std::optional<Location> location;
+};
+
+// `range` is the piece of the name at the position; `placeholder` the whole of it, as `rename` takes it (`at:put:`).
+struct RenameTarget {
+    Range range;
+    std::string placeholder;
+};
+
+// One of the two is set.
+struct PrepareRename {
+    std::optional<RenameTarget> target;
+    std::optional<RenameRefusal> refusal;
+};
+
+struct TextEdit {
+    Range range;
+    std::string newText;
+};
+
+// `version` is that of the text the edits are for. They're sorted, don't overlap, and all count from that text.
+struct FileEdits {
+    std::string path;
+    int64_t version = 0;
+    std::vector<TextEdit> edits;
+};
+
+// Every edit, or a refusal and none.
+struct Rename {
+    std::vector<FileEdits> files;
+    std::optional<RenameRefusal> refusal;
 };
 
 struct Hover {
