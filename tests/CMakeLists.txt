@@ -102,7 +102,7 @@ add_executable(bobTests
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime/core")
 # workspaceImpl.h, for the hook that sees each analysis start.
 target_include_directories(bobTests PRIVATE "${PROJECT_SOURCE_DIR}/src/tooling")
-target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main)
+target_link_libraries(bobTests PRIVATE bobCompiler bobImport bobServe bobToolingClient17 GTest::gtest_main xmllite shlwapi)
 # As for bobCompiler: C4702 fires inside inlined LLVM headers (llvm/ADT/bit.h).
 target_compile_options(bobTests PRIVATE /wd4702)
 # An assembled object for bobc to link (design §6.7: code that needs real assembly).

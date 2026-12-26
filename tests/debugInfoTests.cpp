@@ -15,12 +15,20 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Object/COFF.h>
+#include <llvm/Support/ConvertUTF.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
+
+#define NOMINMAX
+#include <windows.h>
+
+#include <shlwapi.h>
+#include <wrl/client.h>
+#include <xmllite.h>
 
 #include <algorithm>
 #include <functional>
@@ -100,6 +108,38 @@ std::string readFile(const std::string& path)
 {
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path);
     return buffer ? std::string((*buffer)->getBuffer()) : std::string();
+}
+
+bool hasPdbutil()
+{
+    return llvm::StringRef(BOB_TEST_PDBUTIL) != "";
+}
+
+// The names of the <Type> elements of a file, which has to be well-formed XML.
+std::vector<std::string> natvisTypes(const std::string& path)
+{
+    std::vector<std::string> types;
+    Microsoft::WRL::ComPtr<IStream> stream;
+    Microsoft::WRL::ComPtr<IXmlReader> reader;
+    if (FAILED(SHCreateStreamOnFileA(path.c_str(), STGM_READ, stream.GetAddressOf())) ||
+        FAILED(CreateXmlReader(__uuidof(IXmlReader), reinterpret_cast<void**>(reader.GetAddressOf()), nullptr)) || FAILED(reader->SetInput(stream.Get()))) {
+        ADD_FAILURE() << "can't read " << path;
+        return types;
+    }
+    XmlNodeType kind = XmlNodeType_None;
+    HRESULT result = S_OK;
+    while ((result = reader->Read(&kind)) == S_OK) {
+        const wchar_t* text = nullptr;
+        if (kind != XmlNodeType_Element || FAILED(reader->GetLocalName(&text, nullptr)) || std::wstring(text) != L"Type" ||
+            reader->MoveToAttributeByName(L"Name", nullptr) != S_OK || FAILED(reader->GetValue(&text, nullptr))) {
+            continue;
+        }
+        std::string name;
+        llvm::convertWideToUTF8(text, name);
+        types.push_back(name);
+    }
+    EXPECT_EQ(result, S_FALSE) << path << " isn't well-formed";
+    return types;
 }
 
 class DebugInfo : public ::testing::Test {
@@ -305,6 +345,13 @@ protected:
         EXPECT_TRUE(llvm::sys::fs::exists(workPath(pdb))) << pdb;
         std::string named = pdbOf(image);
         EXPECT_TRUE(llvm::sys::fs::equivalent(named, workPath(pdb))) << image << " names '" << named << "'";
+        // The Natvis is beside it and in it.
+        std::string natvis = llvm::sys::path::stem(pdb).str() + ".natvis";
+        natvisTypes(workPath(natvis));
+        if (hasPdbutil()) {
+            std::string streams = pdbutil({"dump", "--streams", workPath(pdb)});
+            EXPECT_NE(streams.find(llvm::StringRef(natvis).lower()), std::string::npos) << streams;
+        }
     }
 
     // The line of a program marked `# at: <mark>`.
@@ -340,11 +387,6 @@ protected:
 
 const char* const shapes = "debug/debugShapes.bob";
 const char* const values = "debug/debugValues.bob";
-
-bool hasPdbutil()
-{
-    return llvm::StringRef(BOB_TEST_PDBUTIL) != "";
-}
 
 }
 
@@ -498,7 +540,7 @@ TEST_F(DebugInfo, OnlyWithTheOption)
         }
         for (const llvm::object::SectionRef& section : file->getBinary()->sections()) {
             llvm::StringRef name = llvm::cantFail(section.getName());
-            if (name.starts_with(".debug")) {
+            if (name.starts_with(".debug") || name == ".natvis") {
                 names.push_back(name.str());
             }
         }
@@ -513,6 +555,7 @@ TEST_F(DebugInfo, OnlyWithTheOption)
     EXPECT_EQ(debugSections("without.obj"), std::vector<std::string>());
     build(programPath(shapes), "without.exe", [](bob::driver::DriverOptions& options) { options.debugInfo = false; });
     EXPECT_FALSE(llvm::sys::fs::exists(workPath("without.pdb")));
+    EXPECT_FALSE(llvm::sys::fs::exists(workPath("without.natvis")));
     EXPECT_EQ(pdbOf("without.exe"), "");
 
     llvm::LLVMContext context;
@@ -558,6 +601,34 @@ TEST_F(DebugInfo, Modules)
     for (const char* name : {"Square>>area", "manhattan:to:", "[] in scaler:", "Rectangle>>area", "main:"}) {
         EXPECT_EQ(found.count(name), 1u) << name;
         EXPECT_FALSE(found[name].lines.empty()) << name;
+    }
+}
+
+// One Natvis file for the image, with the types of its modules, whose sources the link doesn't need.
+TEST_F(DebugInfo, NatvisOfAnImage)
+{
+    for (const char* name : {"geometry.bob", "shapes.bob", "app.bob"}) {
+        ASSERT_FALSE(llvm::sys::fs::copy_file(programPath(std::string("modules/") + name), workPath(name)));
+    }
+    build(workPath("geometry.bob"), "geometry.lib");
+    build(workPath("shapes.bob"), "shapes.lib");
+    EXPECT_FALSE(llvm::sys::fs::exists(workPath("geometry.natvis")));
+    ASSERT_FALSE(llvm::sys::fs::remove(workPath("geometry.bob")));
+    ASSERT_FALSE(llvm::sys::fs::remove(workPath("shapes.bob")));
+    build(workPath("app.bob"), "app.exe");
+    std::string text = readFile(workPath("app.natvis"));
+    std::vector<std::string> types = natvisTypes(workPath("app.natvis"));
+    for (const char* name : {"Square", "Rectangle", "Point"}) {
+        EXPECT_NE(std::find(types.begin(), types.end(), name), types.end()) << name << "\n" << text;
+    }
+    // Each module that uses Square describes it, and the file has it once.
+    EXPECT_EQ(std::count(types.begin(), types.end(), "Square"), 1) << text;
+    // The program's own Point beside geometry's.
+    EXPECT_NE(text.find("<DisplayString>(a = {a})</DisplayString>"), std::string::npos) << text;
+    EXPECT_NE(text.find("<DisplayString>(x = {x}, y = {y})</DisplayString>"), std::string::npos) << text;
+    if (hasPdbutil()) {
+        std::string streams = pdbutil({"dump", "--streams", workPath("app.pdb")});
+        EXPECT_NE(streams.find("app.natvis"), std::string::npos) << streams;
     }
 }
 

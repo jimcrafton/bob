@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -27,6 +28,26 @@
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+// Lives on the stack of the call it serves: not reference counted.
+class OutputText : public IDebugOutputCallbacks {
+public:
+    std::string text;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** result) override
+    {
+        bool known = id == __uuidof(IUnknown) || id == __uuidof(IDebugOutputCallbacks);
+        *result = known ? this : nullptr;
+        return known ? S_OK : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE Output(ULONG, PCSTR part) override
+    {
+        text += part;
+        return S_OK;
+    }
+};
 
 // One program under the engine, from its first instruction. Everything runs on the test's thread.
 class DebugSession {
@@ -139,6 +160,17 @@ public:
         return names;
     }
 
+    // What a command of the engine's prints: `dx size`.
+    std::string command(const std::string& text)
+    {
+        OutputText printed;
+        client_->SetOutputCallbacks(&printed);
+        control_->Execute(DEBUG_OUTCTL_THIS_CLIENT, text.c_str(), DEBUG_EXECUTE_NOT_LOGGED);
+        client_->FlushCallbacks();
+        client_->SetOutputCallbacks(nullptr);
+        return printed.text;
+    }
+
     // The text the engine shows for a variable of the current frame, or for a field: "self.size.h". "*" is what a reference refers to.
     std::string value(const std::string& path)
     {
@@ -236,7 +268,7 @@ protected:
     }
 
     // Builds tests/programs/debug/<name>.bob with -g and stops at its start.
-    void start(DebugSession& session, const std::string& name, int optLevel = 0)
+    void start(DebugSession& session, const std::string& name, int optLevel = 0, const std::function<void(const std::string&)>& beforeStart = {})
     {
         source_ = std::string(BOB_TEST_PROGRAMS_DIR) + "/debug/" + name + ".bob";
         bob::driver::DriverOptions options;
@@ -249,6 +281,9 @@ protected:
         llvm::raw_string_ostream out(output);
         bob::driver::Driver driver(out, out);
         ASSERT_EQ(driver.run(options), 0) << output;
+        if (beforeStart) {
+            beforeStart(options.outputPath);
+        }
         ASSERT_EQ(session.start(options.outputPath, std::string(workDir_)), S_OK);
     }
 
@@ -341,6 +376,22 @@ TEST_F(Debugger, StepsOverAndIntoStatements)
     ASSERT_TRUE(session.breakAt("debugShapes!pick:"));
     ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
     EXPECT_EQ(session.stack()[0], "pick:");
+}
+
+// The Natvis bobc writes, read from the PDB alone: debuggers need no setup.
+TEST_F(Debugger, ShowsTypesByTheEmbeddedNatvis)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugValues", 0, [](const std::string& exe) {
+        llvm::SmallString<260> natvis(exe);
+        llvm::sys::path::replace_extension(natvis, ".natvis");
+        ASSERT_FALSE(llvm::sys::fs::remove(natvis, false));
+    }));
+    ASSERT_TRUE(session.breakAt("debugValues.bob", marked("values")));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    EXPECT_NE(session.command("dx size").find(" : (w = 3, h = 4) [Type: Size]"), std::string::npos) << session.command("dx size");
+    EXPECT_NE(session.command("dx leaf").find(" : Leaf [Type: Leaf *]"), std::string::npos) << session.command("dx leaf");
+    EXPECT_NE(session.command("dv size").find("size = (w = 3, h = 4)"), std::string::npos) << session.command("dv size");
 }
 
 // The call that reports a trap never returns, and its frame still shows the line that failed.

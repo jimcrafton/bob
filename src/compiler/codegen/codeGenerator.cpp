@@ -81,6 +81,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     applyDllStorage(unit);
     if (debug_ != nullptr) {
         debug_->finish();
+        natvis_.emit(*module_);
     }
     return std::move(module_);
 }

@@ -5,6 +5,7 @@
 
 #include "codegen/codeGenerator.h"
 #include "codegen/debugInfo.h"
+#include "codegen/natvis.h"
 
 #include "abi.h"
 #include "objectModel.h"
@@ -137,6 +138,7 @@ private:
     uint64_t debugSize(const Type* type);
     std::unordered_map<const Type*, llvm::DIType*> debugTypes_;
     llvm::DIType* debugObjectBase_ = nullptr;
+    Natvis natvis_;
     std::map<std::pair<llvm::Function*, const sema::LocalInfo*>, llvm::AllocaInst*> debugSlots_;
 
     llvm::Type* llvmType(const Type* type);

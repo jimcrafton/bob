@@ -237,6 +237,14 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
                               field.bitWidth != 0 ? &field : nullptr});
         }
         setDebugFields(value, fields);
+        // A union doesn't say which of its fields is the one in use.
+        if (!record->isUnion) {
+            std::vector<std::string> names;
+            for (const DebugField& field : fields) {
+                names.push_back(field.name);
+            }
+            natvis_.record(name, names);
+        }
         return value;
     }
     case TypeKind::payloadEnum: {
@@ -258,6 +266,7 @@ llvm::DIType* Generator::makeDebugType(const Type* type)
     }
     case TypeKind::classType: {
         const sema::ClassInfo* info = type->classInfo;
+        natvis_.object(info->name);
         uint64_t size = info->isProtocol ? abi::objectHeaderSize : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(objectType(info)));
         return debugObject(type, info->name, info->unitName + "." + info->name, size);
     }

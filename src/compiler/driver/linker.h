@@ -27,6 +27,8 @@ struct LinkJob {
     bool sharedRuntime = false;
     // `bobc -g`: a PDB beside the image, which names it.
     bool debugInfo = false;
+    // Goes into that PDB: how a debugger shows the types.
+    std::string natvisPath;
 
     std::vector<std::string> buildArguments(const ToolchainPaths& paths) const;
 };

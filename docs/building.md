@@ -87,7 +87,7 @@ A `program` unit compiles to an executable (phase 2: primitives, records, static
 bobc prog.bob                      # → prog.exe
 bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
 bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
-bobc -g prog.bob                   # → prog.exe + prog.pdb, for a debugger (docs/debugging.md)
+bobc -g prog.bob                   # → prog.exe + prog.pdb (+ prog.natvis), for a debugger (docs/debugging.md)
 bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
@@ -118,7 +118,7 @@ bobc -c geometry.bob               # → geometry.obj + geometry.bobi
 bobc shapes.bob                    # a lib importing geometry: finds geometry.bobi next to shapes.bob
 bobc app.bob --module-path=libs    # also searches libs\ for interfaces; links each module's .lib
 ```
-`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). It works with every `-O` level, `--dll` and `--profile`.
+`-g` puts debug information in each object or `.lib`, and a PDB beside every image linked, named after it (`-o out\app.exe` → `out\app.pdb`). Beside it goes `out\app.natvis`, how debuggers show the image's types; the PDB has a copy, so nothing needs the file. It works with every `-O` level, `--dll` and `--profile`.
 
 After changing only a module's implementation, rebuild just that module. If its interface changed, `bobc` says which dependents to recompile ("'shapes' was compiled against a different interface of 'geometry'"). `tests/programs/modules` has a working example.
 

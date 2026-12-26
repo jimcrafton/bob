@@ -10,6 +10,7 @@
 #include "lint/lint.h"
 #include "driver/importLibrary.h"
 #include "driver/linker.h"
+#include "driver/natvisFile.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 #include "parser/parser.h"
@@ -697,7 +698,14 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
             configure(job);
         }
         std::string commandLine;
-        std::optional<std::string> linkError = runLink(job, paths, &commandLine);
+        std::optional<std::string> linkError;
+        if (job.debugInfo) {
+            job.natvisPath = replaceExtension(outputPath, ".natvis");
+            linkError = writeNatvis(job.objects, job.natvisPath);
+        }
+        if (!linkError) {
+            linkError = runLink(job, paths, &commandLine);
+        }
         if (options.verbose) {
             err_ << commandLine << "\n";
         }

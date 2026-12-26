@@ -37,6 +37,7 @@ std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) co
     if (debugInfo) {
         args.push_back("/debug:full");
         args.push_back("/pdb:" + replaceExtension(outputPath, ".pdb"));
+        args.push_back("/natvis:" + natvisPath);
         // /debug keeps code nothing uses; without -g it goes, so it goes here too. Identical
         // functions stay apart, so each address has one name.
         args.push_back("/opt:ref");
