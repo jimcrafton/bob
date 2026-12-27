@@ -656,6 +656,7 @@ private:
             return;
         case SendKind::classOf:
         case SendKind::objectIsOnStack:
+        case SendKind::objectSupports:
         case SendKind::className:
         case SendKind::classSuperclass:
         case SendKind::classIsKindOf:

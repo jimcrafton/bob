@@ -134,6 +134,12 @@ check(plain is not None and plain.init is None and plain.destroy is None, "Plain
 destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
 check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
 
+# `supports:` names what it asks about, and a narrowed read has the type its send needs.
+asking = bob.analyze_source('program q, 1.0.0 { @[protocol] class Barker { msg bark; } class A { } class D inherits A implements Barker { msg bark { } } '
+                            'msg f: (a: A) { if a supports: Barker { a bark; } } msg main: (args: array) -> int32 { return 0; } }')
+kinds = [(s.kind, s.selector) for s in asking.sends] if asking.ok else []
+check(("objectSupports", "supports:") in kinds and ("dynamicSend", "bark") in kinds, "a supports: test and the send it allows: " + str(kinds))
+
 # Class values: `Class of: C` names C, and a send to one has its target.
 classes = bob.analyze_source('program p, 1.0.0 { class A { public { n: int32; } @[static] msg kind -> int32 { return 1; } } '
                              'class B inherits A { @[static, override] msg kind -> int32 { return 2; } } '

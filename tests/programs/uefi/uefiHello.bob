@@ -15,6 +15,18 @@ import pcBoot;
         unsafe msg halt: (reason: int32) { Qemu exit: reason asUInt32; }
     }
 
+    @[protocol] class Barker { msg bark -> string; }
+    class Animal { }
+    class Dog inherits Animal implements Barker { msg bark -> string { return "woof"; } }
+    class Husky inherits Dog { }
+
+    msg describe: (a: Animal) -> string {
+        if a supports: Husky {
+            return "husky";
+        }
+        return if a supports: Barker { a bark } else { "quiet" };
+    }
+
     @[extern: "C"] msg efi_main: (image: uintptr) table: (pointer to: SystemTable) -> uintptr {
         reserved := false;
         unsafe {
@@ -35,6 +47,11 @@ import pcBoot;
             total := total + item;
         }
         Serial send: "sum " + total printString + " of " + items count printString + "\n";
+
+        husky: Husky;
+        dog: Dog;
+        animal: Animal;
+        Serial send: "supports " + (self describe: husky) + " " + (self describe: dog) + " " + (self describe: animal) + "\n";
 
         # Index out of range: the runtime writes its message through `write:`, then calls `halt: 8`.
         if (items at: 5000) = 0 {

@@ -52,6 +52,9 @@ struct InlinedBlock {
     ForDoInfo* forDo = nullptr;
 };
 
+// The locals narrowed at a point, each with the classes and protocols its object is known to support.
+using NarrowSet = std::unordered_map<const LocalInfo*, std::vector<const Type*>>;
+
 // Where the statements being checked run: the message body or a block function.
 // Inlined blocks keep the context of the code around them.
 struct FunctionContext {
@@ -87,21 +90,27 @@ struct FunctionContext {
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
     const LocalInfo* guardLocal = nullptr;
-    // Flow narrowing (docs/semantics.md "Optionals"): the optional locals known to hold a
-    // value here; the names never narrowed in this message (assigned by a block that runs
-    // as its own function, or whose address is taken); and, per enclosing send with block
-    // arguments, the state each of its inlined blocks starts from.
-    std::unordered_set<const LocalInfo*> narrowed;
+    // Flow narrowing (docs/semantics.md "Flow narrowing"): the locals known to hold a value here,
+    // and what `supports:` proved of their objects; the names never narrowed in this message
+    // (assigned by a block that runs as its own function, or whose address is taken); and, per
+    // enclosing send with block arguments, the state each of its inlined blocks starts from.
+    NarrowSet narrowed;
     std::unordered_set<std::string> neverNarrow;
-    std::vector<std::unordered_set<const LocalInfo*>> branchStarts;
+    std::vector<NarrowSet> branchStarts;
     // The inlined blocks around the statement being checked, innermost last.
     std::vector<InlinedBlock> inlinedBlocks;
 };
 
 // What a condition proves when it's true and when it's false.
+struct NarrowFact {
+    const LocalInfo* local = nullptr;
+    // The class or protocol it supports; null when all that's known is that it holds a value.
+    const Type* supports = nullptr;
+};
+
 struct NarrowFacts {
-    std::vector<const LocalInfo*> whenTrue;
-    std::vector<const LocalInfo*> whenFalse;
+    std::vector<NarrowFact> whenTrue;
+    std::vector<NarrowFact> whenFalse;
 };
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
@@ -313,7 +322,7 @@ private:
     const Type* check(const Node* expression, const Type* expected);
     const Type* checkIntegerLiteral(const IntegerLiteral* literal, const Type* expected);
     const Type* checkRealLiteral(const RealLiteral* literal, const Type* expected);
-    const Type* checkIdentifier(const Identifier* identifier);
+    const Type* checkIdentifier(const Identifier* identifier, const Type* expected);
     const Type* checkFieldAccess(const FieldAccess* access);
     const Type* checkUnary(const UnarySend* send, const Type* expected);
     const Type* checkBinary(const BinarySend* send, const Type* expected);
@@ -364,11 +373,18 @@ private:
     // flow narrowing of optional locals (analyzerNarrowing.cpp)
     bool narrowable(const LocalInfo* local) const;
     NarrowFacts narrowFacts(const Node* condition) const;
-    void addFacts(const std::vector<const LocalInfo*>& facts);
+    void addFacts(const std::vector<NarrowFact>& facts);
     void killAssignedIn(const Node* node);
     void beginNarrowingMessage(const Node* body);
     void beginBranch();
-    void noteAssignment(const LocalInfo* local, const Type* valueType);
+    void noteAssignment(const LocalInfo* local, const Type* valueType, const Node* value = nullptr);
+    // The type a local is read with here: as narrowed, and for its use (`expected`, or the message in `readSelector_`).
+    const Type* readLocal(const Node* read, const LocalInfo* local, const Type* expected);
+    bool understands(const Type* type, const std::string& selector) const;
+    // `obj supports: Barker`.
+    const Type* checkSupports(const KeywordSend* send, const Type* receiver);
+    bool reportLooseSupports(const KeywordSend* send);
+    bool canSupportBoth(const ClassInfo* a, const ClassInfo* b) const;
     void checkIfStatement(const IfStmt* statement);
     const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
     const Type* checkCaseExpression(const CaseExpr* expression, const Type* expected);
@@ -851,6 +867,9 @@ private:
     // The operand of `x = nil` / `x <> nil` or the receiver of `x ifNil:` …: read with its
     // declared type even where it's narrowed.
     const Node* unnarrowedRead_ = nullptr;
+    // The receiver being read, and the message it's read for.
+    const Node* readReceiver_ = nullptr;
+    const std::string* readSelector_ = nullptr;
     // The subject of a `case` over error types, the only use of an error of several types.
     const Node* errorCaseSubject_ = nullptr;
     const Type* handledFailure_ = nullptr;

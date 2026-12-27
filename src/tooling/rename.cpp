@@ -160,7 +160,7 @@ bool isMember(const UseIndex::Symbol& symbol)
 // Selectors bob sends, or reads, by themselves.
 bool isSpecial(const std::string& selector)
 {
-    static const std::unordered_set<std::string> names{"init", "destroy", "copy", "class", "isOnStack", "meta", "address", "main", "main:", "main:reflector:"};
+    static const std::unordered_set<std::string> names{"init", "destroy", "copy", "class", "isOnStack", "supports:", "meta", "address", "main", "main:", "main:reflector:"};
     return names.count(selector) > 0 || selector.rfind("init:", 0) == 0;
 }
 

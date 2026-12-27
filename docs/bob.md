@@ -1224,6 +1224,20 @@ A message with no body is required; one with a body is a default the class adopt
 
 Compared to Java interfaces, protocols are closer to Java 8's interfaces with default methods. Compared to Swift, they're explicit: a class conforms by saying `implements`, or by an extension adding the conformance in the same unit. Protocols also carry contracts and declared failures (Part 6). And they're the only way to extend a class hierarchy across modules (below).
 
+### How do I ask an object whether it understands a protocol, or is a certain class?
+Send it `supports:`. Inside the test, the object can be used as that type as well as its own:
+```
+msg greet: (a: Animal) {
+    if a supports: Barker {
+        a bark;                                  # from Barker
+        Console printLine: a name;               # still an Animal
+    }
+}
+```
+It works with a class too (`if a supports: Dog { … }`), and it's the only way down from a general type to a specific one: there's no cast that could be wrong. The narrowing follows the same rules as a nil test, so copy a field to a local first. When combining it with other conditions, put it in parentheses: `if a <> nil and (a supports: Dog)`.
+
+The compiler knows every class in the hierarchy, so a test that is always true or never true is an error. Before reaching for `supports:`, see whether the message belongs on the base class: then no test is needed.
+
 ### What are extensions? Can I add messages to `int32` or `string`?
 Yes. `extends T { … }` adds messages to an existing type:
 ```

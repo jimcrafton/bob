@@ -257,6 +257,7 @@ TEST_F(Freestanding, UefiHelloBootsUnderQemu)
         EXPECT_EQ(exitCode, 17) << "-O" << optLevel << " " << error << "\n" << text;
         EXPECT_NE(text.find("hello from bob, 42\n"), std::string::npos) << text;
         EXPECT_NE(text.find("sum 2001000 of 2001\n"), std::string::npos) << text;
+        EXPECT_NE(text.find("supports husky woof quiet\n"), std::string::npos) << text;
         EXPECT_NE(text.find("bob: runtime trap: index out of range\n"), std::string::npos) << text;
     }
 }

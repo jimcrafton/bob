@@ -1317,12 +1317,14 @@ std::optional<uint32_t> openingOf(std::string_view text, uint32_t end)
 }
 
 // The receiver of a word after `end`: the static type of the expression ending there, null when none. classSide: it is a
-// type's name. locked: it is an @[atomic], @[mutex] or @[spinLock] field, whose messages are its own.
+// type's name. locked: it is an @[atomic], @[mutex] or @[spinLock] field, whose messages are its own. known: every type
+// `supports:` proved of it.
 const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool& classSide, const sema::FieldInfo*& locked,
-                               std::optional<uint32_t> group = std::nullopt)
+                               std::vector<const sema::Type*>& known, std::optional<uint32_t> group = std::nullopt)
 {
     classSide = false;
     locked = nullptr;
+    known.clear();
     Node* root = const_cast<Unit*>(session.unit());
     if (root == nullptr || end == 0) {
         return nullptr;
@@ -1377,6 +1379,8 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
         }
         if (type != nullptr && type->kind != sema::TypeKind::error && type->kind != sema::TypeKind::voidType) {
             found = type;
+            const auto supported = model.supportedReads.find(node->id);
+            known = supported != model.supportedReads.end() ? supported->second : std::vector<const sema::Type*>{};
         }
     }
     // Parentheses aren't in the tree: the receiver is all that is in them.
@@ -1387,7 +1391,7 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
             while (inner > *open + 1 && std::isspace(static_cast<unsigned char>(text[inner - 1])) != 0) {
                 --inner;
             }
-            return typeEndingAt(session, inner, classSide, locked, open);
+            return typeEndingAt(session, inner, classSide, locked, known, open);
         }
     }
     return found;
@@ -1450,7 +1454,8 @@ Completions Workspace::complete(const std::string& path, Position position)
     bool named = false;
     const sema::FieldInfo* locked = nullptr;
     const bool sameStatement = before < start && before > 0 && text[before - 1] != ';';
-    const sema::Type* receiver = sameStatement ? typeEndingAt(session, before, named, locked) : nullptr;
+    std::vector<const sema::Type*> known;
+    const sema::Type* receiver = sameStatement ? typeEndingAt(session, before, named, locked, known) : nullptr;
     if (receiver != nullptr) {
         const bool classSide = named || receiver->kind == sema::TypeKind::meta;
         const sema::Type* type = receiver->kind == sema::TypeKind::meta && receiver->instance != nullptr ? receiver->instance : receiver;
@@ -1481,6 +1486,13 @@ Completions Workspace::complete(const std::string& path, Position position)
             }
             for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
                 classes.push_back(protocol);
+            }
+            for (const sema::Type* each : known) {
+                if (each->classInfo != info) {
+                    classes.push_back(each->classInfo);
+                    const std::vector<const sema::ClassInfo*> refined = each->classInfo->conformedProtocols();
+                    classes.insert(classes.end(), refined.begin(), refined.end());
+                }
             }
             for (const sema::ClassInfo* c : classes) {
                 if (classSide || classValue) {

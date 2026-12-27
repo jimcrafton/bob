@@ -453,7 +453,7 @@ There's no `new` (design §4.3a).
 - `Class named: "unit.Button"` is a `Class?`. It searches the program-wide registry of `invoke` classes, first by qualified name, then by bare name when exactly one class has it. Ambiguous or unknown names give nil, and so do classes below `invoke`.
   - The registry is built by the linker. Each module puts a pointer to each of its `invoke` classes, including private ones, in the COFF section `.bobcls$m`. The runtime brackets the section with `.bobcls$a` and `.bobcls$z` and skips the zero padding the linker may insert.
 - `obj isOnStack` is true when escape analysis put the object in a stack frame (a test of the header's stack flag). Asking doesn't make the object escape.
-- `class` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
+- `class`, `supports:` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
 
 ## Enums, subranges and named types (phase 5)
 **Enums** (`enum Color { red; green; blue; }`, `enum PciClass : uint8 { storage := 0x01; … }`)
@@ -589,6 +589,26 @@ return list value;                     # narrowed for the rest of the message
   - `SemanticModel::narrowedReads` holds the narrowed identifier reads (typed as the value);
   - codegen loads the optional and takes its payload. A narrowed record optional's fields are reached in the payload, so `p.x := 1` works.
   - The analysis is in `analyzerNarrowing.cpp`.
+
+### `supports:` (P25-01, 2026-12-26)
+`obj supports: T` asks whether an object is a `T`, a class (or a subclass of it) or a protocol. It's a `bool`, and narrows like `x <> nil`:
+```
+if a supports: Barker { a bark; }                    # a: Animal
+if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
+```
+- **What it narrows:** a local, a parameter or `self`, by the rules above (branches, early exits, `and`/`or`, loops, assignment, blocks). It says something only when it's true. Any other receiver, a field for example, gives just the `bool`.
+- **A narrowed object keeps its own type too** (decided 2026-12-26). Each read has one ordinary type out of those the object is known to have, picked by its use:
+  - as a receiver, the first that understands the message: the most specific class, then the protocols;
+  - where a type is expected (an argument, a result, an assignment), the first that converts to it;
+  - otherwise the most specific class.
+  So failures, `@[noalloc]`, escape analysis and dispatch follow the type the send goes through. `SemanticModel::supportedReads` has all the types of such a read.
+- **`b := a` with a narrowed `a`** declares `b` with `a`'s declared type, narrowed the same way. Assigning a narrowed local to an existing one carries what was proved.
+- **The argument** is the name of a class or protocol (`sema.supportsType`). For a class value, use `isKindOf:`.
+- **An answer that's already known is an error:** `sema.alwaysSupports` when the type says so (or an earlier test did), `sema.neverSupports` when no object can be both. The hierarchy is closed, so every class is known, except where another module's code is unseen: an imported class with private subclasses, and protocols that cross modules.
+- **An optional receiver** is `sema.optionalReceiver`; check for nil first.
+- **Parentheses:** a keyword message binds loosest, so `x supports: Dog and y` would ask about `Dog and y`. That's `sema.supportsNeedsParentheses`, with a fix-it.
+- **Reserved:** declaring `supports:` in a class or protocol is `sema.reservedSelector`.
+- **Code:** `SendKind::objectSupports`, `classInfo` the type asked about. It loads `isa` and calls `bobClassIsKindOf` (the superclass chain) or `bobClassConforms` (the class's conformance list). Both exist at every reflection level and in freestanding programs; classes copied into several images match by identity. It never fails, allocates or keeps the object.
 
 ## Strings (phase 5)
 - `string` is a value that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. Strings aren't NUL-terminated and may contain zero bytes.
@@ -920,7 +940,7 @@ programs.
   `analyzer*.cpp` file of their type. `BuiltinMessages.TheAnalyzerAcceptsEveryOne` sends every message in the table to a
   receiver of its type, so a row the analyzer refuses fails the tests. A new built-in message needs a row; nothing
   notices a missing one.
-- **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `new` and
+- **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `supports:`, `new` and
   accessors, an enum's members, and selectors that are only recognized to say what to write instead (`ifTrue:`, a string's
   `size`).
 
@@ -1497,7 +1517,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
     - fields and accessors;
     - the class's messages (inherited and protocol defaults included) and its constructor keywords;
     - the record constructor;
-    - `class`, `copy`, `isOnStack`, `meta`, `printString`, `address`;
+    - `class`, `copy`, `isOnStack`, `supports:`, `meta`, `printString`, `address`;
     - the [built-in messages](#built-in-messages) of T's kind (string views and predicates, numeric conversions `asX`, `max:`, `to:do:`, the duration units, enum `value`/`ordinal`/`succ`/`pred`/`name`, `fromValue:`…).
   - The same selector from two extensions of T is `sema.redeclared`.
 - **Inside an instance message:**

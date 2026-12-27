@@ -1147,6 +1147,75 @@ import zoo;
     }
 }
 
+// `supports:` sees the classes an interface doesn't show, and a class copied into another image.
+TEST_F(Modules, SupportsSeesPrivateSubclasses)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("sz.bob", R"bob(lib sz, 1.0.0
+{
+    interface {
+        @[protocol] class Barker { msg bark -> int32; }
+        class Animal { public { name: string; } }
+        class Cat inherits Animal { msg purr -> int32 { return 3; } }
+        msg pet -> Animal { return Dog name: "d"; }
+        msg cat -> Animal { return Lion name: "l"; }
+        msg isCat: (a: Animal) -> bool { return a supports: Cat; }
+    }
+    implementation {
+        class Dog inherits Animal implements Barker { msg bark -> int32 { return 2; } }
+        class Lion inherits Cat { @[override] msg purr -> int32 { return 4; } }
+    }
+}
+)bob");
+    write("sa.bob", R"bob(program sa, 1.0.0
+import sz;
+{
+    class Robot implements Barker { msg bark -> int32 { return 9; } }
+    msg bark: (a: Animal) -> int32 { if a supports: Barker { return a bark; } return 0; }
+    msg purr: (a: Animal) -> int32 { if a supports: Cat { return a purr; } return 0; }
+    msg robot: (b: Barker) -> bool { return b supports: Robot; }
+    msg main: (args: array) -> int32 {
+        dog := sz pet;
+        lion := sz cat;
+        mine := Cat name: "m";
+        r: Robot;
+        check that: (self bark: dog) = 2 and (self bark: lion) = 0;
+        check that: (self purr: dog) = 0 and (self purr: lion) = 4 and (self purr: mine) = 3;
+        check that: (sz isCat: mine) and (sz isCat: dog) isFalse;
+        check that: (self robot: r);
+        return 0;
+    }
+}
+)bob");
+    write("sb.bob", R"bob(program sb, 1.0.0
+import sz;
+{
+    @[protocol] class Mine { msg own; }
+    msg f: (a: Animal) -> bool { return a supports: Mine; }
+    msg main: (args: array) -> int32 { return 0; }
+}
+)bob");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("sz.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("sa.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("sa.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_NE(buildWith("sb.bob", false, output), 0);
+        EXPECT_NE(output.find("sema.neverSupports"), std::string::npos) << output;
+    }
+}
+
 // What an unseen override or implementer keeps may not be on the sender's stack.
 TEST_F(Modules, UnseenCodeKeepsItsArguments)
 {

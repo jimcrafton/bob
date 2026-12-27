@@ -128,6 +128,19 @@ TEST(Completion, InheritedClassSideMessages)
     EXPECT_FALSE(has(value, "abs:") || has(value, "title"));
 }
 
+TEST(Completion, WhatSupportsProved)
+{
+    const std::string pets = "    @[protocol] class Barker { msg bark; }\n    @[protocol] class Loud inherits Barker { msg shout; }\n"
+                             "    class Animal { public { title: string := \"\"; } msg walk { } }\n    class Dog inherits Animal implements Loud { msg bark { } msg shout { } }\n"
+                             "    class Cat inherits Animal { msg purr { } }\n";
+    const Completions loud = completionsAt(demo("p: Animal;\nif p supports: Loud { p | }", pets));
+    EXPECT_TRUE(has(loud, "bark") && has(loud, "shout") && has(loud, "walk")) << loud.receiver;
+    const Completions cat = completionsAt(demo("p: Animal;\nif p supports: Cat { p | }", pets));
+    EXPECT_EQ(cat.receiver, "Cat");
+    EXPECT_TRUE(has(cat, "purr") && has(cat, "walk"));
+    EXPECT_FALSE(has(completionsAt(demo("p: Animal;\nif p supports: Cat { }\np |", pets)), "purr"));
+}
+
 TEST(Completion, WhereverTheStatementStops)
 {
     const char* lines[] = {

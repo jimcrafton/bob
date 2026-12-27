@@ -637,6 +637,7 @@ enum class SendKind : uint8_t {
     classRespondsTo,
     classCompare,      // `c = d`, `c <> d` (op)
     objectIsOnStack,   // `obj isOnStack`
+    objectSupports,    // `obj supports: Barker`: classInfo is the class or protocol
     classFields,       // `c fields` -> array of: FieldMeta (classInfo)
     classMessages,     // `c messages` -> array of: MessageMeta (classInfo)
     classProtocols,    // `c protocols` -> array of: string
@@ -912,6 +913,9 @@ public:
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md
     // "Optionals"): typed as the value, unwrapped by codegen.
     std::unordered_set<ast::NodeId> narrowedReads;
+    // Reads of a local that `supports:` narrowed: every type its object is known to have there. The read's own
+    // type is the one its use needs, else the first.
+    std::unordered_map<ast::NodeId, std::vector<const Type*>> supportedReads;
     std::unordered_map<ast::NodeId, SendInfo> sends;
     std::unordered_map<ast::NodeId, const FieldInfo*> fieldRefs;
     // Bare identifiers inside instance messages that name a field of self.

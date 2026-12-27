@@ -937,8 +937,9 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         return declareDestroy(info, decl, isStatic);
     }
     auto& table = isStatic ? info->classMethods : info->methods;
-    if (decl->selector == "class" || (!isStatic && decl->selector == "isOnStack")) {
-        error(decl->selectorRange, "sema.reservedSelector", "'" + decl->selector + "' is built in (reflection) and can't be declared");
+    if (decl->selector == "class" || decl->selector == "supports:" || (!isStatic && decl->selector == "isOnStack")) {
+        error(decl->selectorRange, "sema.reservedSelector",
+              "'" + decl->selector + "' is built in" + (decl->selector == "supports:" ? "" : " (reflection)") + " and can't be declared");
         return nullptr;
     }
     if (table.count(decl->selector) != 0) {
@@ -2859,7 +2860,7 @@ void Analyzer::checkStatement(const Node* statement)
         local->ownership = ownership;
         model_.localRefs[decl->id] = local;
         if (decl->initializer != nullptr) {
-            noteAssignment(local, model_.typeOf(decl->initializer));
+            noteAssignment(local, model_.typeOf(decl->initializer), decl->initializer);
             noteBlockValue(local, decl->initializer);
         }
         for (const Attribute* attribute : statement->attributes) {
@@ -2993,7 +2994,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             }
             const Type* valueType = check(assignment->value, local->type);
             requireAssignable(assignment->value, valueType, local->type, "assign");
-            noteAssignment(local, valueType);
+            noteAssignment(local, valueType, assignment->value);
             noteBlockValue(local, assignment->value);
             return;
         }
@@ -3037,9 +3038,9 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             valueType = types_.error();
         }
         // `cursor := list` where `list` is narrowed: the new variable takes the declared
-        // (optional) type, so it can be set to nil later, and starts narrowed.
+        // type, so it can be set to nil (or another object) later, and starts narrowed.
         const Type* narrowedValue = nullptr;
-        if (model_.narrowedReads.count(assignment->value->id) != 0) {
+        if (model_.narrowedReads.count(assignment->value->id) != 0 || model_.supportedReads.count(assignment->value->id) != 0) {
             narrowedValue = valueType;
             valueType = model_.localOf(assignment->value)->type;
         }
@@ -3047,7 +3048,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
         LocalInfo* local = declareLocal(identifier->name, valueType, assignment, identifier->range);
         local->ownership = ownership;
         if (narrowedValue != nullptr) {
-            noteAssignment(local, narrowedValue);
+            noteAssignment(local, narrowedValue, assignment->value);
         }
         if (isOwnQueueTask(assignment->value)) {
             ownQueueTasks_.insert(local);
@@ -3530,7 +3531,7 @@ const Type* Analyzer::checkForDoBody(const BlockLiteral* block, BlockInfo* info,
     context_.inDefer = 0;
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
-        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+        it = it->first->readOnly ? std::next(it) : context_.narrowed.erase(it);
     }
     pushScope(&block->statements);
     auto param = static_cast<const BlockParam*>(block->params[0]);
@@ -3926,7 +3927,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
             type = checkLiteralConstant(static_cast<const Identifier*>(node), const_cast<ConstantInfo*>(constant), expected);
         }
         else {
-            type = checkIdentifier(static_cast<const Identifier*>(node));
+            type = checkIdentifier(static_cast<const Identifier*>(node), expected);
         }
         break;
     case NodeKind::selfExpr: {
@@ -3934,7 +3935,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         if (message != nullptr && message->extension != nullptr && message->isInstance) {
             LocalInfo* self = lookupLocal("self");
             model_.localRefs[node->id] = self;
-            type = self->type;
+            type = readLocal(node, self, expected);
         }
         else if (message != nullptr && message->extension != nullptr) {
             type = types_.metaOf(message->extension->type);
@@ -3945,7 +3946,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         else if (message->isInstance) {
             LocalInfo* self = lookupLocal("self");
             model_.localRefs[node->id] = self;
-            type = self->type;
+            type = readLocal(node, self, expected);
         }
         else if (message == message->owner->initializer) {
             error(node, "sema.invalidSelf", "field initializers run before the object exists; they can't use 'self'");
@@ -4144,7 +4145,7 @@ const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, Constan
     return wanted;
 }
 
-const Type* Analyzer::checkIdentifier(const Identifier* identifier)
+const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* expected)
 {
     if (LocalInfo* local = lookupLocal(identifier->name)) {
         model_.localRefs[identifier->id] = local;
@@ -4158,12 +4159,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
                       typeName(local->type->enumInfo->members.front().payload) + ": { … } … }'");
             return types_.error();
         }
-        if (identifier != unnarrowedRead_ && context_.narrowed.count(local) != 0 && isOptional(local->type)) {
-            model_.narrowedReads.insert(identifier->id);
-            return canonical(local->type)->inner;
-        }
-        model_.narrowedReads.erase(identifier->id);
-        return local->type;
+        return readLocal(identifier, local, expected);
     }
     if (const FieldInfo* field = selfField(identifier->name)) {
         lookupLocal("self");
@@ -4355,6 +4351,8 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     bool literal = send->receiver->kind == NodeKind::integerLiteral;
     bool address = send->selector == "asPointer" && literal;
     bool portNumber = send->selector == "asPort" && literal;
+    readReceiver_ = send->receiver;
+    readSelector_ = &send->selector;
     const Type* receiver = check(send->receiver, address ? types_.integer(64, false) : portNumber ? types_.integer(16, false) : nullptr);
     if (receiver == types_.error()) {
         return types_.error();
@@ -4635,6 +4633,8 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
                 unnarrowedRead_ = send->argument;
             }
         }
+        readReceiver_ = send->receiver;
+        readSelector_ = &op;
         const Type* left = checkOperand(send->receiver, nullptr);
         if ((op == "=" || op == "<>") && (isReference(left) || isNonNullWord(left) || isOptional(left) || left->kind == TypeKind::nilType)) {
             const Type* result = checkReferenceComparison(send, left);
@@ -4740,6 +4740,11 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (selector == "use:" || selector == "waitUntil:then:") {
         mutexReceivers_.insert(send->receiver);
     }
+    if (selector == "supports:" && reportLooseSupports(send)) {
+        return types_.error();
+    }
+    readReceiver_ = send->receiver;
+    readSelector_ = &selector;
     const Type* receiver = check(send->receiver, nullptr);
     if (receiver == types_.error()) {
         for (const Node* argument : send->arguments) {
@@ -4752,6 +4757,11 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     }
     if (const Type* result = checkLockKeyword(send, receiver, expected)) {
         return result;
+    }
+    if (selector == "supports:") {
+        if (const Type* result = checkSupports(send, receiver)) {
+            return result;
+        }
     }
     if (const Type* result = checkExtensionSend(send, receiver, selector, send->arguments, selectorRange)) {
         return result;
@@ -5049,7 +5059,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.inlinedBlocks.clear();
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
-        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+        it = it->first->readOnly ? std::next(it) : context_.narrowed.erase(it);
     }
     pushScope(&block->statements);
 

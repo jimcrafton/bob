@@ -31,7 +31,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
 | 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
 | 2.7 | `+=` family | **Decided (user):** none |
-| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **P25-01** |
+| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **Built in P25-01** |
 | 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast. **P25-02** |
 | 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user).** `@[mutating]` and `incr`/`decr`: **P23**. The core: **P29** |
 | 6.1–6.5 | Capabilities, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; backlog. `--explain-effects` (part of 6.4) built in phase 16 |

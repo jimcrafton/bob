@@ -234,7 +234,7 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
             }
             return constructor;
         }
-        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy" ||
+        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "supports:" || selector == "copy" ||
             builtinMessage(type, false, selector) != nullptr) {
             return true;
         }

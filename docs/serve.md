@@ -133,7 +133,7 @@ write) and passed in `AnalyzeOptions::interfaces`.
   position is finished: a name where an expression is missing, then the closing brackets and `;`. Other statements and
   members that don't parse are left out of the copy. The document's own diagnostics, version and classes don't change.
   The copy is analyzed once per word, not once per letter.
-- Not listed: `meta`, `address`, a class's `class`, `isOnStack` and accessors, and an enum name's `count`, `first`, `last`,
+- Not listed: `meta`, `address`, a class's `class`, `isOnStack`, `supports:` and accessors, and an enum name's `count`, `first`, `last`,
   `fromValue:` and `do:`. Nothing is listed when no copy parses, or in a string or comment of a text with a syntax error.
 
 **References** lists every use, in the open documents, of what the name under the position stands for; a message stands for

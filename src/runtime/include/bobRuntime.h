@@ -37,6 +37,8 @@ void* bobMsgSendLookup(BobClass* cls, const char* selector);
 // The witness table of `cls` for `protocol` (a BobProtocol). Reads only
 // immutable data; a class that doesn't conform traps (well-typed code can't).
 void* const* bobWitness(const BobClass* cls, const void* protocol);
+// Whether `cls` conforms to `protocol`: `obj supports: Barker`.
+bool bobClassConforms(const BobClass* cls, const void* protocol);
 // Reflection (design §9): `c isKindOf: d` (superclass chain) and `c respondsTo: "sel"`.
 bool bobClassIsKindOf(const BobClass* cls, const BobClass* other);
 // `c = d` when the pointers differ: copies of one static module's class in two images

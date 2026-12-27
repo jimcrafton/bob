@@ -181,6 +181,9 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic read of the class descriptor";
     case SendKind::objectIsOnStack:
         return "tier 0, intrinsic test of the object header's stack flag";
+    case SendKind::objectSupports:
+        return std::string("tier 1, runtime test of the object's class against the ") + (send.classInfo->isProtocol ? "protocol" : "class") + " '" +
+               send.classInfo->name + "'";
     case SendKind::classIsKindOf:
     case SendKind::classRespondsTo:
     case SendKind::classFields:

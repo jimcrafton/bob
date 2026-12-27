@@ -277,6 +277,16 @@ bool bobObjectIsOnStack(void* object)
     return object != nullptr && (static_cast<BobObjectHeader*>(object)->flags & bobObjectStack) != 0;
 }
 
+bool bobClassConforms(const BobClass* cls, const void* protocol)
+{
+    for (uint32_t i = 0; i < cls->conformanceCount; ++i) {
+        if (sameProtocol(cls->conformances[i].protocol, static_cast<const BobProtocol*>(protocol))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void* const* bobWitness(const BobClass* cls, const void* protocol)
 {
     for (uint32_t i = 0; i < cls->conformanceCount; ++i) {

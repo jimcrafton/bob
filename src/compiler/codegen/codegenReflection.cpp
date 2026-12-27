@@ -272,6 +272,16 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         llvm::Value* flags = builder_.CreateLoad(builder_.getInt32Ty(), builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 12), "flags");
         return builder_.CreateICmpNE(builder_.CreateAnd(flags, builder_.getInt32(bobObjectStack)), builder_.getInt32(0));
     }
+    case SendKind::objectSupports: {
+        llvm::Value* cls = builder_.CreateLoad(ptr, emitAs(receiver, nullptr), "isa");
+        llvm::Value* wanted = send.classInfo->isProtocol ? static_cast<llvm::Value*>(protocolGlobal(send.classInfo)) : classGlobals_.at(send.classInfo);
+        llvm::FunctionCallee test = runtimeFunction(send.classInfo->isProtocol ? "bobClassConforms" : "bobClassIsKindOf", i8, {ptr, ptr});
+        llvm::CallInst* result = builder_.CreateCall(test, {cls, wanted});
+        // Reads only class data, which never changes.
+        result->setDoesNotAccessMemory();
+        result->setDoesNotThrow();
+        return builder_.CreateICmpNE(result, builder_.getInt8(0));
+    }
     default:
         return nullptr;
     }

@@ -1,17 +1,17 @@
-// Flow narrowing of optional locals (docs/semantics.md "Optionals", design §4.5a).
+// Flow narrowing of locals (docs/semantics.md "Flow narrowing", design §4.5a).
 // After `x <> nil` (or an exit on `x = nil`), a read of the local `x` has the value's
-// type. The state is the set of narrowed locals at the point being checked; it only
+// type; after `x supports: Barker`, it can be used as a Barker too. The state is the set of narrowed locals at the point being checked; it only
 // ever loses entries to assignments and closures, and gains them from conditions and
 // assignments of values, so a construct whose parts may or may not run ends with what
 // holds on every way through it.
 
 #include "analyzerInternal.h"
 
+#include <algorithm>
+
 namespace bob::sema::detail {
 
 namespace {
-
-using NarrowSet = std::unordered_set<const LocalInfo*>;
 
 void collectAssignedNames(const Node* node, std::unordered_set<std::string>& names)
 {
@@ -43,12 +43,49 @@ void collectAddressedNames(const Node* node, std::unordered_set<std::string>& na
     }
 }
 
+bool isImplied(const Type* type, const std::vector<const Type*>& by)
+{
+    return std::any_of(by.begin(), by.end(), [&](const Type* each) { return canWiden(each, type); });
+}
+
+void addImplied(std::vector<const Type*>& out, const std::vector<const Type*>& types, const std::vector<const Type*>& by)
+{
+    for (const Type* type : types) {
+        if (isImplied(type, by) && std::find(out.begin(), out.end(), type) == out.end()) {
+            out.push_back(type);
+        }
+    }
+}
+
+// Everything the object is known to be, without what another entry says already: its class first,
+// then the protocols.
+std::vector<const Type*> knownTypes(const Type* type, const std::vector<const Type*>& supports)
+{
+    std::vector<const Type*> known{type};
+    for (const Type* each : supports) {
+        if (isImplied(each, known)) {
+            continue;
+        }
+        known.erase(std::remove_if(known.begin(), known.end(), [&](const Type* old) { return canWiden(each, old); }), known.end());
+        known.push_back(each);
+    }
+    std::stable_partition(known.begin(), known.end(), [](const Type* each) { return !canonical(each)->classInfo->isProtocol; });
+    return known;
+}
+
 NarrowSet intersect(const NarrowSet& a, const NarrowSet& b)
 {
     NarrowSet out;
-    for (const LocalInfo* local : a) {
-        if (b.count(local) != 0) {
-            out.insert(local);
+    for (const auto& [local, supports] : a) {
+        auto other = b.find(local);
+        if (other == b.end()) {
+            continue;
+        }
+        std::vector<const Type*> both;
+        addImplied(both, supports, other->second);
+        addImplied(both, other->second, supports);
+        if (!both.empty() || isOptional(local->type)) {
+            out.emplace(local, std::move(both));
         }
     }
     return out;
@@ -57,7 +94,7 @@ NarrowSet intersect(const NarrowSet& a, const NarrowSet& b)
 void eraseNames(NarrowSet& set, const std::unordered_set<std::string>& names)
 {
     for (auto it = set.begin(); it != set.end();) {
-        if (names.count((*it)->name) != 0) {
+        if (names.count(it->first->name) != 0) {
             it = set.erase(it);
         }
         else {
@@ -78,7 +115,7 @@ const Node* unwrapAttributes(const Node* node)
 
 bool Analyzer::narrowable(const LocalInfo* local) const
 {
-    return local != nullptr && isOptional(local->type) && local->ownership == Ownership::strong &&
+    return local != nullptr && (isOptional(local->type) || isClass(local->type)) && local->ownership == Ownership::strong &&
            context_.neverNarrow.count(local->name) == 0;
 }
 
@@ -89,13 +126,159 @@ void Analyzer::beginNarrowingMessage(const Node* body)
     collectAddressedNames(body, context_.neverNarrow);
 }
 
-void Analyzer::addFacts(const std::vector<const LocalInfo*>& facts)
+void Analyzer::addFacts(const std::vector<NarrowFact>& facts)
 {
-    for (const LocalInfo* local : facts) {
-        if (narrowable(local)) {
-            context_.narrowed.insert(local);
+    for (const NarrowFact& fact : facts) {
+        if (!narrowable(fact.local)) {
+            continue;
+        }
+        std::vector<const Type*>& supports = context_.narrowed[fact.local];
+        if (fact.supports != nullptr && !isImplied(fact.supports, supports)) {
+            supports.push_back(fact.supports);
         }
     }
+}
+
+const Type* Analyzer::readLocal(const Node* read, const LocalInfo* local, const Type* expected)
+{
+    model_.narrowedReads.erase(read->id);
+    model_.supportedReads.erase(read->id);
+    auto narrowed = context_.narrowed.find(local);
+    if (read == unnarrowedRead_ || narrowed == context_.narrowed.end()) {
+        return local->type;
+    }
+    const Type* type = local->type;
+    if (isOptional(type)) {
+        model_.narrowedReads.insert(read->id);
+        type = canonical(type)->inner;
+    }
+    if (narrowed->second.empty() || !isClass(type)) {
+        return type;
+    }
+    const std::vector<const Type*> known = knownTypes(type, narrowed->second);
+    model_.supportedReads[read->id] = known;
+    if (read == readReceiver_) {
+        auto found = std::find_if(known.begin(), known.end(), [&](const Type* each) { return understands(each, *readSelector_); });
+        return found != known.end() ? *found : known.front();
+    }
+    auto fitting = expected != nullptr ? std::find_if(known.begin(), known.end(), [&](const Type* each) { return canWiden(each, expected); }) : known.end();
+    return fitting != known.end() ? *fitting : known.front();
+}
+
+bool Analyzer::understands(const Type* type, const std::string& selector) const
+{
+    const ClassInfo* info = canonical(type)->classInfo;
+    if (info->lookup(selector) != nullptr || extensionMessage(type, selector) != nullptr) {
+        return true;
+    }
+    const FieldInfo* field = info->isProtocol ? nullptr : info->field(isSetterSelector(selector) ? setterField(selector) : selector);
+    return field != nullptr && (field->isPublic || canAccessField(field));
+}
+
+// `supports:` is a keyword message, so an `and` or `or` beside it belongs to its receiver or its argument.
+bool Analyzer::reportLooseSupports(const KeywordSend* send)
+{
+    const auto loose = [](const Node* node) {
+        auto binary = nodeCast<BinarySend>(node);
+        const bool joins = binary != nullptr && (binary->selector == "and" || binary->selector == "or" || binary->selector == "xor");
+        return joins && !binary->parenthesized ? binary : nullptr;
+    };
+    const BinarySend* before = loose(send->receiver);
+    const BinarySend* after = loose(send->arguments.front());
+    const Node* first = send->arguments.front();
+    while (auto binary = loose(first)) {
+        first = binary->receiver;
+    }
+    const std::string name = dottedName(first);
+    if ((before == nullptr && after == nullptr) || name.empty() || !isTypeName(name)) {
+        return false;
+    }
+    const uint32_t begin = before != nullptr ? before->argument->range.begin : send->range.begin;
+    const std::string joining = before != nullptr ? before->selector : after->selector;
+    diagnostics_.error(send->range, "sema.supportsNeedsParentheses",
+                       "'" + joining + "' binds tighter than a keyword message, so the test needs parentheses: '" +
+                           (before != nullptr ? "… " + joining + " (x supports: " + name + ")" : "(x supports: " + name + ") " + joining + " …") + "'",
+                       {FixIt{{begin, begin}, "("}, FixIt{{first->range.end, first->range.end}, ")"}});
+    return true;
+}
+
+// Whether an object could be both. The hierarchy is closed, so only code this unit can't see leaves it open:
+// an imported class's private subclass, or two protocols that other modules use.
+bool Analyzer::canSupportBoth(const ClassInfo* a, const ClassInfo* b) const
+{
+    if (a->isKindOf(b) || b->isKindOf(a)) {
+        return true;
+    }
+    if (!a->isProtocol && !b->isProtocol) {
+        return false;
+    }
+    for (const auto& each : model_.classes) {
+        if (each->isKindOf(a) && each->isKindOf(b)) {
+            return true;
+        }
+    }
+    const auto mayHaveUnseen = [&](const ClassInfo* info) {
+        if (info->isProtocol) {
+            return info->origin.module != nullptr || info->origin.exported;
+        }
+        const std::vector<const ClassInfo*> family = info->withSubclasses();
+        return std::any_of(family.begin(), family.end(), [](const ClassInfo* each) { return each->hidden.any; });
+    };
+    return mayHaveUnseen(a) && mayHaveUnseen(b);
+}
+
+const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receiver)
+{
+    const Node* label = send->arguments.front();
+    const bool isObject = isClass(receiver);
+    const bool isClassItself = canonical(receiver)->kind == TypeKind::classObject || (receiver->kind == TypeKind::meta && isClass(receiver->instance));
+    const bool isOptionalObject = isOptional(receiver) && isClass(canonical(receiver)->inner);
+    if (!isObject && !isClassItself && !isOptionalObject) {
+        return nullptr;
+    }
+    const std::string name = dottedName(label);
+    typeNames_.insert(label);
+    const Type* meta = check(label, nullptr);
+    if (meta == types_.error()) {
+        return types_.error();
+    }
+    SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
+    if (isClassItself) {
+        error(selectorRange, "sema.unknownMessage", "'supports:' asks an object; for a class, use 'isKindOf:'");
+        return types_.error();
+    }
+    if (isOptionalObject) {
+        const std::string subject = dottedName(send->receiver).empty() ? "x" : dottedName(send->receiver);
+        error(selectorRange, "sema.optionalReceiver",
+              "the receiver is a '" + receiver->name + "' and may be nil; check that first: '" + subject + " <> nil and (" + subject + " supports: " +
+                  (name.empty() ? "…" : name) + ")'");
+        return types_.error();
+    }
+    if (meta->kind != TypeKind::meta || !isClass(meta->instance)) {
+        error(label, "sema.supportsType", "'supports:' takes the name of a class or a protocol");
+        return types_.error();
+    }
+    const Type* wanted = canonical(meta->instance);
+    std::vector<const Type*> known{receiver};
+    if (auto reads = model_.supportedReads.find(send->receiver->id); reads != model_.supportedReads.end()) {
+        known = reads->second;
+    }
+    if (isImplied(wanted, known)) {
+        const Type* because = *std::find_if(known.begin(), known.end(), [&](const Type* each) { return canWiden(each, wanted); });
+        error(send, "sema.alwaysSupports",
+              because == wanted ? "this is always true: it's known to be a '" + typeName(wanted) + "' here"
+                                : "this is always true: every '" + typeName(because) + "' is a '" + typeName(wanted) + "'");
+        return types_.error();
+    }
+    for (const Type* each : known) {
+        if (!canSupportBoth(canonical(each)->classInfo, wanted->classInfo)) {
+            error(send, "sema.neverSupports", "this is always false: no '" + typeName(each) + "' is a '" + typeName(wanted) + "'");
+            return types_.error();
+        }
+    }
+    addSend(send, SendKind::objectSupports, send->selector, receiver, types_.boolType());
+    model_.sends[send->id].classInfo = wanted->classInfo;
+    return types_.boolType();
 }
 
 void Analyzer::killAssignedIn(const Node* node)
@@ -115,14 +298,17 @@ void Analyzer::beginBranch()
     }
 }
 
-void Analyzer::noteAssignment(const LocalInfo* local, const Type* valueType)
+void Analyzer::noteAssignment(const LocalInfo* local, const Type* valueType, const Node* value)
 {
-    bool value = valueType != nullptr && valueType != types_.error() && valueType->kind != TypeKind::nilType && !isOptional(valueType);
-    if (value && narrowable(local)) {
-        context_.narrowed.insert(local);
+    std::vector<const Type*> supports;
+    const Node* source = value != nullptr ? unwrapAttributes(value) : nullptr;
+    if (auto reads = source != nullptr ? model_.supportedReads.find(source->id) : model_.supportedReads.end(); reads != model_.supportedReads.end()) {
+        supports = reads->second;
     }
-    else {
-        context_.narrowed.erase(local);
+    const bool holdsValue = valueType != nullptr && valueType != types_.error() && valueType->kind != TypeKind::nilType && !isOptional(valueType);
+    context_.narrowed.erase(local);
+    if (holdsValue && narrowable(local) && (isOptional(local->type) || !supports.empty())) {
+        context_.narrowed.emplace(local, std::move(supports));
     }
 }
 
@@ -136,6 +322,16 @@ NarrowFacts Analyzer::narrowFacts(const Node* condition) const
             NarrowFacts inner = narrowFacts(send->receiver);
             facts.whenTrue = std::move(inner.whenFalse);
             facts.whenFalse = std::move(inner.whenTrue);
+        }
+        return facts;
+    }
+    if (auto test = nodeCast<KeywordSend>(condition)) {
+        const SendInfo* info = model_.sendOf(test);
+        const Node* tested = unwrapAttributes(test->receiver);
+        if (info != nullptr && info->kind == SendKind::objectSupports && (tested->kind == NodeKind::identifier || tested->kind == NodeKind::selfExpr)) {
+            if (const LocalInfo* local = model_.localOf(tested)) {
+                facts.whenTrue.push_back({local, info->classInfo->type});
+            }
         }
         return facts;
     }
@@ -171,7 +367,7 @@ NarrowFacts Analyzer::narrowFacts(const Node* condition) const
     if (local == nullptr) {
         return facts;
     }
-    (send->selector == "<>" ? facts.whenTrue : facts.whenFalse).push_back(local);
+    (send->selector == "<>" ? facts.whenTrue : facts.whenFalse).push_back({local, nullptr});
     return facts;
 }
 
@@ -405,7 +601,7 @@ const Type* Analyzer::checkLogical(const BinarySend* send, const std::string& op
 {
     NarrowFacts facts = narrowFacts(send->receiver);
     NarrowSet before = context_.narrowed;
-    addFacts(op == "and" ? facts.whenTrue : op == "or" ? facts.whenFalse : std::vector<const LocalInfo*>{});
+    addFacts(op == "and" ? facts.whenTrue : op == "or" ? facts.whenFalse : std::vector<NarrowFact>{});
     const Type* right = check(send->argument, types_.boolType());
     context_.narrowed = intersect(before, context_.narrowed);
     return right;

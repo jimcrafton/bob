@@ -951,6 +951,63 @@ TEST(Semantic, NarrowingStopsWhereTheValueCouldChange)
     EXPECT_TRUE(field->hasCode("sema.optionalReceiver")) << field->text();
 }
 
+TEST(Semantic, SupportsNarrows)
+{
+    const std::string items = "@[protocol] class Barker { msg bark -> int32; @[fails: int32] msg risky -> int32; }\n"
+                              "class Animal { public { name: string; } }\n"
+                              "class Dog inherits Animal implements Barker { msg bark -> int32 { return 1; } msg risky -> int32 { fail 3; }\n"
+                              "    @[noalloc] msg quiet -> int32 { return 1; } }\n"
+                              "class Cat inherits Animal { }\nclass Rock { }";
+    const auto analyzed = [&](const std::string& messages) { return analyzeMain("return 0;", messages, items); };
+    const char* accepted[] = {
+        "msg f: (a: Animal) -> int32 { if a supports: Barker { return a bark + a name graphemes count asInt32; } return 0; }",
+        "msg f: (a: Animal) -> int32 { return if a supports: Dog { a quiet } else { 0 }; }",
+        "msg f: (a: Animal) -> bool { return (a supports: Barker) and (a bark = 1); }",
+        "msg f: (a: Animal) -> int32 { if (a supports: Dog) isFalse or (a bark = 2) { return 0; } return a bark; }",
+        "msg f: (a: Animal?) -> int32 { if a <> nil and (a supports: Dog) { return a bark; } return 0; }",
+        "msg f: (a: Animal) -> int32 { if a supports: Dog { b := a; return b bark; } return 0; }",
+        "msg f: (a: Animal) -> Dog? { if a supports: Dog { return a; } return nil; }",
+        "msg f: (a: Animal) -> { -> int32 } { if a supports: Dog { return { return a bark; }; } return { return 0; }; }",
+        "@[noalloc] msg f: (a: Animal) -> int32 { if a supports: Dog { return a quiet; } return 0; }",
+    };
+    for (const char* message : accepted) {
+        auto a = analyzed(message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << message << "\n" << a->text();
+    }
+    const std::pair<const char*, const char*> rejected[] = {
+        {"msg f: (a: Animal) { if a supports: Barker { } else { a bark; } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { if a supports: Barker { } a bark; }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { b := a; if b supports: Dog { b := Cat name: \"c\"; b bark; } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { b := a; if b supports: Dog { g := { b := a; }; g run; b bark; } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { b := a; if b supports: Dog { for i in 1 to: 2 { b bark; b := a; } } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) -> int32 { if a supports: Barker { return a risky; } return 0; }", "sema.unhandledFailure"},
+        {"msg f: (a: Animal) { if a supports: Rock { } }", "sema.neverSupports"},
+        {"msg f: (c: Cat) { if c supports: Barker { } }", "sema.neverSupports"},
+        {"msg f: (a: Animal) { if a supports: Dog { if a supports: Cat { } } }", "sema.neverSupports"},
+        {"msg f: (d: Dog) { if d supports: Barker { } }", "sema.alwaysSupports"},
+        {"msg f: (a: Animal) { if a supports: Animal { } }", "sema.alwaysSupports"},
+        {"msg f: (a: Animal) { if a supports: Dog { if a supports: Barker { } } }", "sema.alwaysSupports"},
+        {"msg f: (a: Animal?) { if a supports: Dog { } }", "sema.optionalReceiver"},
+        {"msg f: (a: Animal) { if a supports: int32 { } }", "sema.supportsType"},
+        {"msg f: (a: Animal) { if a class supports: Dog { } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { if a supports: Dog and a bark = 1 { } }", "sema.supportsNeedsParentheses"},
+    };
+    for (const auto& [message, code] : rejected) {
+        auto a = analyzed(message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << message << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(code)) << message << "\n" << a->text();
+    }
+    auto loose = analyzed("msg f: (a: Animal?) { if a <> nil and a supports: Dog { } }");
+    EXPECT_TRUE(loose->hasCode("sema.supportsNeedsParentheses")) << loose->text();
+    // A field could change between the test and its use.
+    auto field = analyzeMain("return 0;", "", items + "\nclass Holder { public { a: Animal; } msg g -> int32 { if a supports: Dog { return a bark; } return 0; } }");
+    EXPECT_TRUE(field->hasCode("sema.unknownMessage")) << field->text();
+    for (const char* declared : {"class Z { msg supports: (n: int32) { } }", "@[protocol] class Z { msg supports: (n: int32); }"}) {
+        auto a = analyzeMain("return 0;", "", declared);
+        EXPECT_TRUE(a->hasCode("sema.reservedSelector")) << a->text();
+    }
+}
+
 TEST(Semantic, ClassRulesMisc)
 {
     auto a = analyzeMain("p: P;\nreturn 0;", "",
