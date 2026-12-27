@@ -700,6 +700,11 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::destroyCopy));
 }
 
+uint64_t bobThreadCurrent()
+{
+    return platformThreadNumber();
+}
+
 bool bobTaskIsDone(void* object)
 {
     return static_cast<BobTask*>(object)->done != 0;

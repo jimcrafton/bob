@@ -70,6 +70,9 @@ void platformSetThreadValue(void* value);
 // A nonzero number identifying the calling thread while it runs: which thread is
 // inside a @[shareable] object (design §10.4 decision 6).
 uint64_t platformCurrentThread();
+// The same, but never given to another thread later, as an OS may do with its own numbers
+// (`Thread current`). Numbered when first asked, whoever started the thread.
+uint64_t platformThreadNumber();
 
 // Clocks (Clock): a monotonic count of nanoseconds from an arbitrary start, and
 // wall-clock nanoseconds since 1970-01-01 UTC.

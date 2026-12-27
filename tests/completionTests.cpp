@@ -411,6 +411,7 @@ std::vector<Sample> samples()
     return {
         {"", "Console"},
         {"", "Clock", {{"nanosecondsToRun:", "Clock nanosecondsToRun: { digit := 2; };"}}},
+        {"", "Thread"},
         {"", "File"},
         {"r := File open: \"a\" mode: FileMode read;", "r"},
         {"", "Library"},

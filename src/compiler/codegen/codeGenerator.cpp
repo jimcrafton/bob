@@ -1166,6 +1166,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::interrupts:
     case TypeKind::console:
     case TypeKind::clock:
+    case TypeKind::thread:
     case TypeKind::task:
     case TypeKind::taskGroup:
     case TypeKind::taskPool:

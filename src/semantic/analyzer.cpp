@@ -2514,6 +2514,12 @@ bool Analyzer::requireValueType(const Node* node, const Type* type)
         error(node, "sema.notAValue", "a task group exists only as the parameter of 'Tasks run: { [group] … }'; it can't be stored or passed");
         return false;
     }
+    if (type->kind == TypeKind::console || type->kind == TypeKind::clock || type->kind == TypeKind::thread || type->kind == TypeKind::cpu ||
+        type->kind == TypeKind::interrupts) {
+        error(node, "sema.notAValue", "'" + type->name + "' only takes messages; it has no values to store or pass" +
+                                          (type->kind == TypeKind::thread ? "; 'Thread current' answers a 'ThreadId'" : ""));
+        return false;
+    }
     return true;
 }
 

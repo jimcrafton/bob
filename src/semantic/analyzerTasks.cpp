@@ -195,6 +195,17 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
         }
         return nullptr;
     }
+    if (receiver->kind == TypeKind::meta && receiver->instance == types_.thread()) {
+        if (selector != "current") {
+            error(send->selectorRange, "sema.unknownMessage", "'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
+            return types_.error();
+        }
+        if (context_.compileTime) {
+            error(send, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+        }
+        addSend(send, SendKind::ioOperation, selector, receiver, types_.threadId());
+        return types_.threadId();
+    }
     if (receiver == types_.duration()) {
         if (selector == "asNanoseconds") {
             addSend(send, SendKind::taskOperation, selector, receiver, types_.int64());
@@ -560,6 +571,9 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
             return checkTasksRun(send, expected);
         }
         return unknown("'Tasks' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.thread()) {
+        return unknown("'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
         if (selector != "threads:") {

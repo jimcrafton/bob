@@ -155,7 +155,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 26 — threads, part 1
 | ID | Task |
 |---|---|
-| P26-01 | `Thread current` and `ThreadId` |
+| P26-01 ✅ | **Done 2026-12-27** (semantics.md, "`Thread current`"). `Thread current` and `ThreadId`; bobimport's COM thread check uses it. Naming `Console`, `Clock`, `Cpu`, `Interrupts` or `Thread` as a type is `sema.notAValue` (it crashed `bobc`) |
 | P26-02 | Dedicated tasks with `ThreadOptions` (`name:`, `stackSize:`, then `priority:`, `affinity:`, `apartment:`) |
 | P26-03 | Native handles: borrowed on dedicated tasks, then owned (`destroy` closes) |
 | P26-04 | `@[threadLocal]` on hosted targets |

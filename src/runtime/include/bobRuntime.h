@@ -101,6 +101,10 @@ void bobFileWriteAll(const BobStr* path, const uint8_t* bytes, uint64_t count, i
 int64_t bobClockNanoseconds();
 int64_t bobClockWallNanoseconds();
 
+// `Thread current`: the calling thread's number, never 0 and never another thread's, not
+// even one's that has ended. Threads bob didn't start have one too.
+uint64_t bobThreadCurrent();
+
 // Error-return traces (design §5.6 item 4): `site` is a TraceStep constant. Fail starts
 // a new trace, step adds to it; `Console trace` reads it, `Console writeTrace` prints it.
 void bobTraceFail(const void* site);

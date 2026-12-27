@@ -1059,6 +1059,36 @@ TEST(Semantic, SupportsNarrows)
     }
 }
 
+TEST(Semantic, ThreadCurrent)
+{
+    auto good = analyzeMain("a := Thread current;\nb: ThreadId? := a;\ns: set of: ThreadId;\ns add: a;\nt := { return Thread current = a; } start;\nreturn 0;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"Thread new;\nreturn 0;", "", "sema.unknownMessage", "'Thread' doesn't understand 'new'; it understands current"},
+        {"Thread name: \"a\";\nreturn 0;", "", "sema.unknownMessage", "'Thread' doesn't understand 'name:'; it understands current"},
+        {"a: Thread;\nreturn 0;", "", "sema.notAValue", "'Thread current' answers a 'ThreadId'"},
+        {"a: Clock;\nreturn 0;", "", "sema.notAValue", "'Clock' only takes messages"},
+        {"return 0;", "msg f: (c: Console) { }", "sema.notAValue", "'Console' only takes messages"},
+        {"return 0;", "class C { private { c: Cpu; } }", "sema.notAValue", "'Cpu' only takes messages"},
+        {"return 0;", "class C { public { i: Interrupts; } }", "sema.notAValue", "'Interrupts' only takes messages"},
+        {"a := Thread current;\nif a = 1u64 { }\nreturn 0;", "", "sema.typeMismatch", "ThreadId"},
+        {"return 0;", "@[constant] T := Thread current;", "sema.invalidThread", "on no thread of the program"},
+        {"return 0;", "class Thread { }", "sema.redeclared", "'Thread' is already declared"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << c.items << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, EqualityCannotBeDeclared)
 {
     const char* rejected[] = {

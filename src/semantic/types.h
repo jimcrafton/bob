@@ -68,6 +68,8 @@ enum class TypeKind : uint8_t {
     // `Console` and `Clock`: receivers of built-in class-side messages (design §10.3).
     console,
     clock,
+    // `Thread`: the receiver of `Thread current` (docs/semantics.md "Threads").
+    thread,
     // `Task of: T` (design §10.4): a block running on another thread; `inner` is T
     // (void for a task with no result). Reference counted, like an object.
     task,
@@ -224,6 +226,9 @@ public:
     const Type* interrupts() const { return interrupts_; }
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
+    const Type* thread() const { return thread_; }
+    // `ThreadId`: a distinct uint64 numbering threads.
+    const Type* threadId() const { return threadId_; }
     const Type* taskGroup() const { return taskGroup_; }
     const Type* taskPool() const { return taskPool_; }
     const Type* semaphore() const { return semaphore_; }
@@ -268,6 +273,8 @@ private:
     const Type* interrupts_ = nullptr;
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;
+    const Type* thread_ = nullptr;
+    const Type* threadId_ = nullptr;
     const Type* taskGroup_ = nullptr;
     const Type* taskPool_ = nullptr;
     const Type* semaphore_ = nullptr;

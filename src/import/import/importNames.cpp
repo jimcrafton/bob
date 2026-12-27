@@ -132,7 +132,7 @@ std::string interfaceClassName(const std::string& interfaceName)
 {
     // AgileReference is the shareable class bobimport writes itself, not IAgileReference's own.
     static const std::set<std::string> builtIn = {"AgileReference", "Class", "Clock", "Console", "ContractFailure", "ContractPart", "Cpu", "Duration", "FieldMeta", "File",
-                                                  "FileMode", "Interrupts", "IoError", "Library", "MessageMeta", "Reflector", "Semaphore", "Task", "TaskPool", "Tasks"};
+                                                  "FileMode", "Interrupts", "IoError", "Library", "MessageMeta", "Reflector", "Semaphore", "Task", "TaskPool", "Tasks", "Thread", "ThreadId"};
     bool prefixed = interfaceName.size() > 1 && interfaceName[0] == 'I' && startsUpper(interfaceName.substr(1));
     std::string name = prefixed ? interfaceName.substr(1) : interfaceName + "Object";
     return builtIn.count(name) != 0 ? name + "Object" : name;

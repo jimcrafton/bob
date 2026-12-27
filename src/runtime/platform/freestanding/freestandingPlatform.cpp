@@ -179,6 +179,11 @@ uint64_t platformCurrentThread()
     return 1;
 }
 
+uint64_t platformThreadNumber()
+{
+    return 1;
+}
+
 // The program's `nanoseconds` hook, or processor timestamp ticks without one.
 int64_t platformMonotonicNanoseconds()
 {

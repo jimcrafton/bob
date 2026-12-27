@@ -1502,6 +1502,20 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
 - **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
 - **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
 
+**`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
+```
+@[shareable] class Log { private { owner: ThreadId := Thread current; } }
+check that: Thread current = uiThread;
+```
+- **`ThreadId`** is a built-in distinct `uint64`: it's shareable plain data, compares, prints, and can be a key. `value` is its number.
+- **A number is never 0 and never given out twice** while the program runs, though Windows does reuse its own. The numbers follow no order: a thread gets one when it first asks.
+- **Any thread has one**, also a thread that C code started. A program and its bob DLLs share the numbering.
+- **It only identifies.** `Thread` takes no other message, and it isn't a value: declaring a variable, field, parameter or result of type `Thread` is `sema.notAValue`, as for `Console`, `Clock`, `Cpu` and `Interrupts`.
+- **A task stays on one thread** from start to end. Tasks on the same pool worker see the same id, one after the other.
+- It allocates nothing and leaves the C error (`GetLastError`) alone. In a freestanding program it's always 1.
+- **Compile-time code** can't use it (`sema.invalidThread`).
+- **Runtime:** `bobThreadCurrent`, from `platformThreadNumber`. `@[shareable]` turns keep using the OS's number.
+
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
 - `d asNanoseconds` gets the `int64` back.

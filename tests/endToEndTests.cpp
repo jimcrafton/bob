@@ -960,6 +960,7 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
                      "        msg shout: (s: string) -> string { return s + \", loudly!\"; }\n"
                      "        msg ask: (g: Greeter) -> string { return g greet: \"the dll\"; }\n"
                      "        msg divide: (a: int32) by: (b: int32) -> int32 { return a / b; }\n"
+                     "        msg here -> ThreadId { return Thread current; }\n"
                      "    }\n}\n");
     std::string output;
     ASSERT_EQ(buildWith("api.bob", true, output), 0) << output;
@@ -973,7 +974,7 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
                      "        c := api makeCounter;\n        c bump;\n        n := c bump;\n"
                      "        s := api shout: \"a string made in the program\";\n"
                      "        h: Hello;\n        answer := api ask: h;\n"
-                     "        check that: n = 2 and c count = 2;\n"
+                     "        check that: n = 2 and c count = 2 and api here = Thread current;\n"
                      "        check that: s = \"a string made in the program, loudly!\";\n"
                      "        check that: answer = \"hello from the program to the dll\";\n"
                      "        return 0;\n    }\n}\n");

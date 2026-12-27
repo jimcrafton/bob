@@ -64,6 +64,10 @@ TypeTable::TypeTable()
     builtins_["Console"] = console_;
     clock_ = own({TypeKind::clock, "Clock"});
     builtins_["Clock"] = clock_;
+    thread_ = own({TypeKind::thread, "Thread"});
+    builtins_["Thread"] = thread_;
+    threadId_ = distinct(integer(64, false), "ThreadId");
+    builtins_["ThreadId"] = threadId_;
     duration_ = distinct(integer(64, true), "Duration");
     builtins_["Duration"] = duration_;
     taskGroup_ = own({TypeKind::taskGroup, "Tasks"});

@@ -28,7 +28,9 @@ EXPORTS
     ReleaseSemaphore
     SetEvent
     SetFilePointerEx
+    SetLastError
     TlsAlloc
+    TlsFree
     TlsGetValue
     TlsSetValue
     VirtualAlloc

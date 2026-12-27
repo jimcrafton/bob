@@ -108,7 +108,8 @@ std::vector<BuiltinMessages> makeTable()
         {"Library", kInstance, kGroup, [](const Type* t) { return isMadeClass(t, "Library"); },
          {{"classesImplementing:", "protocol", "array of: Class"}}},
 
-        // ---- tasks and locks
+        // ---- tasks, threads and locks
+        {"Thread", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::thread); }, {{"current", "", "ThreadId"}}},
         {"Tasks", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::taskGroup); },
          {{"run:", "block", "T", false, Hosting::any, "run: { [group] … }"},
           {"run:on:", "block; TaskPool", "T", false, Hosting::any, "run: { [group] … } on: pool"}}},

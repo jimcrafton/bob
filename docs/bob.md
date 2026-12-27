@@ -1802,6 +1802,15 @@ t := io start: { return self fetch: url; };
 ```
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 
+### How do I know which thread my code runs on?
+`Thread current` answers a `ThreadId`, a value you can compare, store and print:
+```
+home := Thread current;
+…
+check that: Thread current = home because: "windows belong to the thread that made them";
+```
+No two threads get the same id, not even one after the other. That's all it does: there's no `Thread` class to start or stop threads with, because tasks do that. The name `Thread` is taken, so a class of your own needs another.
+
 ### How can I deadlock, and how do I avoid it?
 Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
 

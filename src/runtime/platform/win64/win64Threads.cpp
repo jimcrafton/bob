@@ -122,4 +122,38 @@ uint64_t platformCurrentThread()
     return static_cast<uint64_t>(GetCurrentThreadId()) + 1;
 }
 
+namespace {
+
+// Slot + 1, so 0 is "none yet". Any thread may be the first to ask, so the first slot stored wins.
+volatile LONG threadNumberSlot = 0;
+volatile LONG64 threadsNumbered = 0;
+
+}
+
+uint64_t platformThreadNumber()
+{
+    LONG slot = InterlockedCompareExchange(&threadNumberSlot, 0, 0);
+    if (slot == 0) {
+        const DWORD made = TlsAlloc();
+        if (made == TLS_OUT_OF_INDEXES) {
+            return platformCurrentThread();
+        }
+        slot = InterlockedCompareExchange(&threadNumberSlot, static_cast<LONG>(made) + 1, 0);
+        if (slot == 0) {
+            slot = static_cast<LONG>(made) + 1;
+        }
+        else {
+            TlsFree(made);
+        }
+    }
+    const DWORD error = GetLastError();   // TlsGetValue clears it, and C code's may still be wanted
+    auto number = reinterpret_cast<uint64_t>(TlsGetValue(static_cast<DWORD>(slot - 1)));
+    if (number == 0) {
+        number = static_cast<uint64_t>(InterlockedIncrement64(&threadsNumbered));
+        TlsSetValue(static_cast<DWORD>(slot - 1), reinterpret_cast<void*>(number));
+    }
+    SetLastError(error);
+    return number;
+}
+
 }
