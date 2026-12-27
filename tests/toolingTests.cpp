@@ -851,6 +851,14 @@ TEST(Tooling, FrontEndHasNothingThatEndsTheProcess)
 // Generic blocks parse and aren't built yet: every question about one gets an answer, not a crash.
 TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
 {
+    // Not built yet, then a class that is copied.
+    const std::string built = "program p, 1.0.0\n"
+                              "{\n"
+                              "    generic [T: type] {\n"
+                              "        class Box { public { held: T?; } msg first -> T? { return held; } msg put: (v: T) { held := v; } }\n"
+                              "    }\n"
+                              "    msg main: (args: array) -> int32 { b: Box of: string; b put: \"a\"; c: Box of: int32; x := c first; return 0; }\n"
+                              "}\n";
     const std::string text = "program p, 1.0.0\n"
                              "{\n"
                              "    generic [T: type, size: int32] {\n"
@@ -862,16 +870,20 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
                              "}\n";
     Workspace workspace;
     workspace.open("p.bob", text, 1);
+    workspace.open("q.bob", built, 1);
     EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
     EXPECT_EQ(workspace.diagnostics("p.bob").size(), 3u);
-    workspace.outline("p.bob");
-    workspace.classes("p.bob");
-    bob::tooling::Position at{1, 1};
-    for (char c : text) {
-        workspace.hover("p.bob", at);
-        workspace.definition("p.bob", at);
-        workspace.complete("p.bob", at);
-        workspace.references("p.bob", at, true);
-        at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+    EXPECT_TRUE(workspace.diagnostics("q.bob").empty());
+    for (const auto& [path, source] : {std::pair<std::string, std::string>{"p.bob", text}, {"q.bob", built}}) {
+        workspace.outline(path);
+        workspace.classes(path);
+        bob::tooling::Position at{1, 1};
+        for (char c : source) {
+            workspace.hover(path, at);
+            workspace.definition(path, at);
+            workspace.complete(path, at);
+            workspace.references(path, at, true);
+            at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+        }
     }
 }

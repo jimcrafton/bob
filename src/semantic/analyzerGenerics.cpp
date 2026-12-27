@@ -1,22 +1,32 @@
-// Generic blocks (docs/bob-proposal-generics.md): parsed, and not built yet.
+// Generic blocks (docs/bob-proposal-generics.md): `Vector of: int32` becomes a class of its own, made
+// from a copy of the generic one's syntax tree. Its nodes have their own ids, so nothing after name
+// lookup knows the class was ever generic.
 
 #include "analyzerInternal.h"
+#include "ast/astClone.h"
 
 namespace bob::sema::detail {
 
 void Analyzer::declareGeneric(const GenericDecl* decl)
 {
     constexpr const char* later = "a later step of generics";
-    for (const Node* item : decl->items) {
-        if (auto classDecl = nodeCast<ClassDecl>(item)) {
-            unbuiltGenerics_.insert(classDecl->name);
-        }
-    }
     for (const Attribute* attribute : decl->attributes) {
         misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a generic block");
     }
     // `generic [T: type]`, without the block.
     const SourceRange header{decl->range.begin, decl->params.empty() ? decl->range.end : decl->params.back()->range.end + 1};
+    std::vector<GenericClass*> classes;
+    for (const Node* item : decl->items) {
+        auto classDecl = nodeCast<ClassDecl>(item);
+        if (classDecl == nullptr) {
+            continue;
+        }
+        if (declaredHere(classDecl->name)) {
+            error(classDecl->nameRange, "sema.redeclared", "'" + classDecl->name + "' is already declared");
+            continue;
+        }
+        classes.push_back(&(generics_[classDecl->name] = GenericClass{decl, classDecl, false}));
+    }
     if (!space_.empty()) {
         error(header, "sema.invalidNamespace", "a generic block belongs at unit level or in a module's section, not in a namespace");
         return;
@@ -44,9 +54,169 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
             reported = true;
         }
     }
-    if (!reported) {
-        unsupported(header, "a generic block", later);
+    for (GenericClass* generic : classes) {
+        generic->isBuilt = !reported;
     }
+}
+
+void Analyzer::reportBareGeneric(const Node* name, const std::string& generic)
+{
+    const GenericClass& found = generics_.at(generic);
+    if (!found.isBuilt) {
+        return;
+    }
+    std::string blanks;
+    for (const Node* node : found.block->params) {
+        blanks += (blanks.empty() ? "" : ", ") + static_cast<const GenericParam*>(node)->name;
+    }
+    error(name, "sema.genericArguments", "'" + generic + "' is generic, so say what fills in " + blanks + ": '" + generic + " of: …'");
+}
+
+void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
+{
+    if (generics_.empty()) {
+        return;
+    }
+    exporting_ = false;
+    for (const UnitItem& item : items) {
+        if (item.node->kind != NodeKind::genericDecl) {
+            LookupScope scope(*this, Origin{nullptr, false, item.space});
+            fillInUses(item.node);
+        }
+    }
+    // A copy's own uses may make more copies.
+    for (size_t i = 0; i < model_.genericCopies.size(); ++i) {
+        const ClassInfo* info = model_.genericCopies[i]->classInfo;
+        LookupScope scope(*this, info->origin);
+        fillInUses(info->decl);
+    }
+}
+
+void Analyzer::fillInUses(const Node* root)
+{
+    std::vector<const Node*> pending{root};
+    while (!pending.empty()) {
+        const Node* node = pending.back();
+        pending.pop_back();
+        auto message = nodeCast<TypeMessage>(node);
+        auto receiver = message != nullptr ? nodeCast<TypeName>(message->receiver) : nullptr;
+        if (receiver != nullptr && message->selector == "of:" && generics_.count(receiver->name) != 0) {
+            resolveType(message);
+        }
+        const std::vector<ChildRef> children = childrenOf(node);
+        for (auto child = children.rbegin(); child != children.rend(); ++child) {
+            pending.push_back(child->node);
+        }
+    }
+}
+
+const Type* Analyzer::fillInGeneric(const TypeMessage* use)
+{
+    if (auto known = genericUses_.find(use->id); known != genericUses_.end()) {
+        return known->second;
+    }
+    const GenericClass generic = generics_.at(static_cast<const TypeName*>(use->receiver)->name);
+    std::vector<const Type*> types;
+    const Type* type = types_.error();
+    if (generic.isBuilt && genericArguments(use, generic, types)) {
+        type = copyClass(use, generic, types);
+    }
+    genericUses_[use->id] = type;
+    return type;
+}
+
+// What `of:` gives each parameter, in the parameters' order. One parameter takes what follows
+// whole, a tuple too; several take a list in order, or by name.
+bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types)
+{
+    const std::vector<Node*>& params = generic.block->params;
+    auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
+    std::vector<const Node*> given(params.size(), nullptr);
+    if (params.size() == 1) {
+        given[0] = use->arguments[0];
+    }
+    else {
+        std::string blanks;
+        for (size_t i = 0; i < params.size(); ++i) {
+            blanks += (i == 0 ? "" : ", ") + paramName(i);
+        }
+        const std::string takes = "'" + generic.decl->name + "' has " + std::to_string(params.size()) + " blanks to fill in (" + blanks + ")";
+        auto list = nodeCast<TupleType>(use->arguments[0]);
+        if (list == nullptr || list->elements.size() != params.size()) {
+            error(use->arguments[0], "sema.genericArguments",
+                  takes + ", and this gives " + std::to_string(list != nullptr ? list->elements.size() : 1) + "; write '" + generic.decl->name + " of: [" + blanks + "]'");
+            return false;
+        }
+        const bool named = !static_cast<const TupleTypeElement*>(list->elements[0])->name.empty();
+        for (size_t i = 0; i < params.size(); ++i) {
+            auto element = static_cast<const TupleTypeElement*>(list->elements[i]);
+            if (element->name.empty() == named) {
+                error(element, "sema.genericArguments", takes + ": name all of them or none");
+                return false;
+            }
+            size_t at = named ? 0 : i;
+            while (named && at < params.size() && paramName(at) != element->name) {
+                ++at;
+            }
+            if (at == params.size() || given[at] != nullptr) {
+                error(element, "sema.genericArguments",
+                      takes + (at == params.size() ? "; there's no '" + element->name + "'" : "; '" + element->name + "' is filled in twice"));
+                return false;
+            }
+            given[at] = element->type;
+        }
+    }
+    bool ok = true;
+    for (size_t i = 0; i < params.size(); ++i) {
+        const Type* type = resolveType(given[i]);
+        if (type != types_.error() && (!isValueType(type) || type->pending || type->kind == TypeKind::blockToInfer || type->kind == TypeKind::reflector)) {
+            error(given[i], "sema.genericArguments",
+                  "'" + typeName(type) + "' can't fill in '" + paramName(i) + "'" +
+                      (type->pending ? "; write it in full, such as 'array of: int32' or '{ int32 -> bool }'" : ""));
+            type = types_.error();
+        }
+        ok = ok && type != types_.error();
+        types.push_back(type);
+    }
+    return ok;
+}
+
+const Type* Analyzer::copyClass(const TypeMessage* use, const GenericClass& generic, const std::vector<const Type*>& types)
+{
+    // Until equal uses share one class (step 3 of the proposal), a generic that uses itself has no end.
+    constexpr size_t maxCopies = 1000;
+    if (model_.genericCopies.size() >= maxCopies) {
+        if (!tooManyCopies_) {
+            tooManyCopies_ = true;
+            error(use, "sema.genericTooDeep", "filling in generic classes makes more than " + std::to_string(maxCopies) + " classes; '" +
+                                                  generic.decl->name + "' may be using itself without an end");
+        }
+        return types_.error();
+    }
+    auto owned = std::make_unique<GenericCopy>();
+    GenericCopy* copy = owned.get();
+    copy->pattern = generic.decl;
+    for (size_t i = 0; i < types.size(); ++i) {
+        auto blank = std::make_unique<NamedTypeInfo>();
+        blank->name = static_cast<const GenericParam*>(generic.block->params[i])->name;
+        blank->type = types[i];
+        blank->isAlias = true;
+        copy->blanks.push_back(std::move(blank));
+    }
+    model_.genericCopies.push_back(std::move(owned));
+    auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl));
+    // Its own name until step 3 gives it a readable one.
+    decl->name += "#" + std::to_string(model_.genericCopies.size());
+
+    const bool exporting = exporting_;
+    exporting_ = false;
+    {
+        LookupScope scope(*this, Origin{nullptr, false, "", copy});
+        declareClass(decl);
+    }
+    exporting_ = exporting;
+    copy->classInfo = model_.classes.back().get();
+    return copy->classInfo->type;
 }
 
 }

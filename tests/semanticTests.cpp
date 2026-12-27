@@ -4076,7 +4076,7 @@ TEST(Semantic, CFunctionsRunWithRun)
     EXPECT_NE(old->text().find("a C function runs with"), std::string::npos) << old->text();
 }
 
-// Step 1 of docs/bob-proposal-generics.md: generic blocks parse, and what isn't built says so, once.
+// docs/bob-proposal-generics.md: what isn't built says so, once, and uses of its classes add nothing.
 TEST(Semantic, GenericsNotBuiltYet)
 {
     struct Case {
@@ -4085,10 +4085,6 @@ TEST(Semantic, GenericsNotBuiltYet)
     };
     const char* const tail = " isn't supported yet (planned for a later step of generics)";
     const Case cases[] = {
-        {"program p, 1.0.0 { generic [T: type] { class Vector { private { items: array of: T; } } }\n"
-         "msg size: (v: Vector of: int32) -> int64 { return 0; }\n"
-         "msg main: (args: array) -> int32 { v: Vector of: int32; v add: 1; w: Vector; x := Vector new; return 0; } }",
-         "a generic block"},
         {"program p, 1.0.0 { generic [T: type, size: int32] { class Ring { } }\n"
          "msg main: (args: array) -> int32 { r: Ring of: [string, 64]; return 0; } }",
          "a value parameter ('size')"},
@@ -4099,8 +4095,6 @@ TEST(Semantic, GenericsNotBuiltYet)
          "msg main: (args: array) -> int32 { return 0; } }",
          "'extends' in a generic block"},
         {"module m, 1.0.0 { interface { generic [T: type] { requires T { msg a; } class Box { } } } }", "a generic block in a module's interface"},
-        {"module m, 1.0.0 { implementation { generic [T: type] { class Box { } } } }", "a generic block"},
-        {"module m, 1.0.0 { generic [T: type] { } }", "a generic block"},
     };
     for (const Case& c : cases) {
         Analyzed a;
@@ -4122,4 +4116,89 @@ TEST(Semantic, GenericsNotBuiltYet)
     EXPECT_TRUE(list->hasCode("sema.expectedType")) << list->text();
     auto unknown = analyzeMain("a: Nothing of: [int32, 64]; return 0;");
     EXPECT_TRUE(unknown->hasCode("sema.expectedType")) << unknown->text();
+}
+
+// Step 2: a use of a generic class is a class of its own, from a copy of the tree.
+TEST(Semantic, GenericClassesAreCopied)
+{
+    const std::string vector = "generic [T: type] { class Vector { private { items: array of: T; } msg add: (v: T) { items add: v; }\n"
+                               "msg at: (i: int64) -> T { return items at: i; } } }\n";
+    auto a = analyzeMain("n: Vector of: int32; n add: 1; x := n at: 0;\n"
+                         "s: Vector of: string; s add: \"a\"; y := s at: 0; return x;", "", vector);
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    ASSERT_EQ(a->model.genericCopies.size(), 2u);
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "x")->type), "int32");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "y")->type), "string");
+    const auto& copies = a->model.genericCopies;
+    EXPECT_EQ(copies[0]->pattern, copies[1]->pattern);
+    EXPECT_NE(copies[0]->classInfo, copies[1]->classInfo);
+    EXPECT_NE(copies[0]->classInfo->decl->id, copies[1]->classInfo->decl->id);
+    EXPECT_GE(copies[0]->classInfo->decl->id, a->model.copiedNodes.firstId());
+
+    // The type is looked up where it's written: the block's own T isn't the caller's.
+    auto scoped = analyzeMain("return 0;", "msg f: (v: n.Holder) -> int32 { return (v held at: 0).a; }",
+                              vector + "namespace n { record T { a: int32; } class Holder { public { held: Vector of: T; } } }\nrecord T { b: int32; }\n");
+    EXPECT_EQ(scoped->diagnostics.errorCount(), 0u) << scoped->text();
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* expected;
+    };
+    const char* const pair = "generic [K: type, V: type] { class Pair { public { key: K?; value: V?; } } }";
+    const Case errors[] = {
+        {"v: Vector; return 0;", "", "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},
+        {"v := Vector new; return 0;", "", "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},
+        {"v: Vector of: 5; return 0;", "", "expected a type [sema.expectedType]"},
+        {"v: Vector of: Nope; return 0;", "", "unknown type 'Nope' [sema.unknownType]"},
+        {"v: Vector of: array; return 0;", "", "'array' can't fill in 'T'; write it in full, such as 'array of: int32' or '{ int32 -> bool }' [sema.genericArguments]"},
+        {"q: Pair of: int32; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V), and this gives 1; write 'Pair of: [K, V]' [sema.genericArguments]"},
+        {"q: Pair of: [int32, int32, int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V), and this gives 3; write 'Pair of: [K, V]' [sema.genericArguments]"},
+        {"q: Pair of: [K: int32, X: int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V); there's no 'X' [sema.genericArguments]"},
+        {"q: Pair of: [K: int32, K: int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V); 'K' is filled in twice [sema.genericArguments]"},
+        {"q: Pair of: [K: int32, int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V): name all of them or none [sema.genericArguments]"},
+        {"return 0;", "class Vector { }", "'Vector' is already declared [sema.redeclared]"},
+        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: [array of: T]]?; } } }",
+         "this type takes more than 10000 characters to write out; make part of it a record or a class [sema.typeTooLarge]"},
+        // Not an error once equal uses share a class (step 3).
+        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: T]?; } } }",
+         "filling in generic classes makes more than 1000 classes; 'Loop' may be using itself without an end [sema.genericTooDeep]"},
+    };
+    for (const Case& c : errors) {
+        auto e = analyzeMain(c.body, "", vector + c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << e->text();
+        EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.body << "\n" << e->text();
+    }
+}
+
+// Results are kept by node id, so no two trees of one analysis may share any.
+TEST(Semantic, NodeIdsOfOneAnalysisAreDisjoint)
+{
+    bob::sema::AnalyzeOptions options;
+    std::string imports;
+    for (int i = 0; i < 100; ++i) {
+        const std::string name = "m" + std::to_string(i);
+        options.interfaces[name].path = name + ".bobi";
+        options.interfaces[name].text = "@[interface: \"1\"]\nmodule " + name + ", 1.0.0\n{\n    record R" + std::to_string(i) + " { x: int32; }\n}\n";
+        imports += "import " + name + ";\n";
+    }
+    Analyzed a;
+    a.source = "program p, 1.0.0\n" + imports +
+               "{\n generic [T: type] { class Box { public { held: T; } msg do: (f: { T -> bool }) { f run: held; } } }\n"
+               "msg main: (args: array) -> int32 { b: Box of: R99; for r in b { x := r.x; } return 0; }\n}\n";
+    a.parsed = bob::parser::parseSource(a.source, a.diagnostics);
+    bob::sema::analyze(a.parsed.unit, a.model, a.diagnostics, options);
+    ASSERT_EQ(a.diagnostics.errorCount(), 0u) << a.text();
+    ASSERT_EQ(a.model.modules.size(), 100u);
+    ASSERT_GT(a.model.syntheticNodes.size(), 0u);
+    ASSERT_GT(a.model.copiedNodes.size(), 0u);
+    std::vector<const bob::ast::AstArena*> arenas{a.parsed.arena.get()};
+    for (const auto& module : a.model.modules) {
+        arenas.push_back(module->parsed->arena.get());
+    }
+    arenas.push_back(&a.model.syntheticNodes);
+    arenas.push_back(&a.model.copiedNodes);
+    for (size_t i = 1; i < arenas.size(); ++i) {
+        EXPECT_LE(arenas[i - 1]->firstId() + arenas[i - 1]->size(), arenas[i]->firstId()) << i;
+    }
 }

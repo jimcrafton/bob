@@ -881,8 +881,8 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.setOf(type);
     }
-    if (message->selector == "of:" && isUnbuiltGeneric(container)) {
-        return types_.error();
+    if (message->selector == "of:" && generics_.count(container) != 0) {
+        return fillInGeneric(message);
     }
     error(message, "sema.expectedType",
           "unknown type message '" + message->selector + "'; expected 'array of: T', 'array of: T by: I', 'dictionary of: V', "

@@ -340,6 +340,9 @@ void Analyzer::collect(const Unit* unit)
             break;
         }
     }
+    if (!importing()) {
+        fillInGenerics(items);
+    }
 }
 
 void Analyzer::declareRecord(const RecordDecl* decl)
@@ -2115,7 +2118,8 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
             traceStepType();
             return model_.traceKindEnum->type;
         }
-        if (isUnbuiltGeneric(name->name)) {
+        if (generics_.count(name->name) != 0) {
+            reportBareGeneric(node, name->name);
             return types_.error();
         }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
@@ -4084,7 +4088,8 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         error(identifier, "sema.undeclared", "'" + identifier->name + "' is a namespace, not a value: name something in it, as in '" + identifier->name + ".Name'");
         return types_.error();
     }
-    if (isUnbuiltGeneric(identifier->name)) {
+    if (generics_.count(identifier->name) != 0) {
+        reportBareGeneric(identifier, identifier->name);
         return types_.error();
     }
     error(identifier, "sema.undeclared", "undeclared identifier '" + identifier->name + "'");

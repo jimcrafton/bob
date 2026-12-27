@@ -1488,10 +1488,15 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - Extensions in `implementation` are private to the module.
 
 ## Generics (docs/bob-proposal-generics.md)
-Generic blocks are parsed (grammar.md § Generic blocks) and not built yet: each one is an error, so a program that has one doesn't compile.
-- `sema.unsupported` is reported once for the block, or at each part that comes later: the first value parameter, each `requires`, each `extends`. A block in a module's `interface` gets one error for the whole block.
-- Uses of a class from such a block (`v: Vector of: int32;`) add no errors of their own.
-- A generic block in a namespace is `sema.invalidNamespace`.
+A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis, reference counting and code generation know nothing of generics.
+- **Filling in.** One parameter takes what follows `of:` whole, a tuple too. Several take a list in order, or by name (all or none). Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
+- **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.
+- **When.** All uses in the unit, and in the copies they make, are filled in once declarations are collected and before classes are resolved, so a copy goes through every phase as other classes do (`Analyzer::fillInGenerics`).
+- **Node ids** (results are stored by them): the unit's start at 1, imported interfaces' at 2^24 one after another, the analyzer's own nodes at 2^30, copies at 2^31 (`SemanticModel::copiedNodes`).
+- **For now** each `of:` written makes its own class, even for the same type; `@[alias] type Ints := Vector of: int32;` gives one a name to share. More than 1000 copies is `sema.genericTooDeep`. A block no one uses isn't checked.
+- **Expressions.** `of:` fills in a class only where a type is written. `(Vector of: int32) new` in an expression isn't one; give the type a name with `@[alias]`, or declare the variable.
+- **Tools.** Find-references misses uses inside a generic block, and rename refuses there (step 10 of the proposal).
+- **Not built yet** (`sema.unsupported`, once at each): value parameters, `requires`, `extends`, and a block in a module's `interface`. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
 ```

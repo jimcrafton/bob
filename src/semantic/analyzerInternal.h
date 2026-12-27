@@ -460,13 +460,26 @@ private:
     void flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
                       std::vector<UnitItem>& out);
     // generics (analyzerGenerics.cpp, docs/bob-proposal-generics.md)
-    // Reports what isn't built yet: every generic block gets at least one error.
+    // A class in a generic block. `isBuilt` is false when the block has something that isn't
+    // supported yet (reported there), so its uses add no errors.
+    struct GenericClass {
+        const GenericDecl* block = nullptr;
+        const ClassDecl* decl = nullptr;
+        bool isBuilt = false;
+    };
     void declareGeneric(const GenericDecl* decl);
-    // The class of a generic block that wasn't built: its uses add no errors to the block's.
-    bool isUnbuiltGeneric(const std::string& name) const { return unbuiltGenerics_.count(name) != 0; }
+    // Fills in every `Vector of: T` written in the unit, and in the copies that makes, before
+    // classes are resolved: from there on a copy is one more class.
+    void fillInGenerics(const std::vector<UnitItem>& items);
+    void fillInUses(const Node* root);
+    const Type* fillInGeneric(const TypeMessage* use);
+    bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types);
+    const Type* copyClass(const TypeMessage* use, const GenericClass& generic, const std::vector<const Type*>& types);
+    // `Vector` without `of:`.
+    void reportBareGeneric(const Node* name, const std::string& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
-    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_}; }
+    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_, lookupCopy_}; }
 
     // Names (design §11.5a): what a plain or dotted name means where the code is.
     struct Declaration {
@@ -506,13 +519,15 @@ private:
     class LookupScope {
     public:
         LookupScope(Analyzer& analyzer, const Origin& origin)
-            : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_))
+            : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_)), copy_(analyzer.lookupCopy_)
         {
+            analyzer.lookupCopy_ = origin.copy;
             analyzer.lookupModule_ = origin.module;
             analyzer.space_ = origin.space;
         }
         ~LookupScope()
         {
+            analyzer_.lookupCopy_ = copy_;
             analyzer_.lookupModule_ = module_;
             analyzer_.space_ = std::move(space_);
         }
@@ -523,6 +538,7 @@ private:
         Analyzer& analyzer_;
         const ModuleInfo* module_;
         std::string space_;
+        const GenericCopy* copy_;
     };
     // Interface attributes on an imported message: @[keeps:], @[default].
     void applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl);
@@ -901,7 +917,13 @@ private:
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
-    std::unordered_set<std::string> unbuiltGenerics_;
+    std::unordered_map<std::string, GenericClass> generics_;
+    // By the `of:` type message's id: what it means, the error type included.
+    std::unordered_map<ast::NodeId, const Type*> genericUses_;
+    bool tooManyCopies_ = false;
+    // While a copy's code is checked: its blanks come before other names.
+    const GenericCopy* lookupCopy_ = nullptr;
+    ast::NodeId nextModuleId_ = SemanticModel::kFirstModuleId;
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
     // Where names are looked up from: a module (null: the compiled unit) and a namespace path.

@@ -27,11 +27,15 @@ struct ModuleInfo;
 // Where a declaration comes from: `module` is null for the unit being compiled,
 // otherwise the imported module (design §11.5). `exported` marks the unit's own
 // declarations in its `interface { }` section.
+struct GenericCopy;
+
 struct Origin {
     const ModuleInfo* module = nullptr;
     bool exported = false;
     // The namespace path inside the unit ("net.http"), empty at unit level (design §11.5a).
     std::string space;
+    // Set for a class made from a generic one: what its blanks mean in its code.
+    const GenericCopy* copy = nullptr;
 };
 
 // How a field or variable holds a class reference (design §6.1).
@@ -423,6 +427,16 @@ struct NamedTypeInfo {
     // `@[noalloc] type ByteHandler := { uint8 };`: the block shape, @[noalloc].
     bool noalloc = false;
     bool resolving = false;
+};
+
+// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`. Its tree
+// is a copy with ids of its own, and an ordinary class to everything after name lookup.
+struct GenericCopy {
+    // The class in the generic block, which is never analyzed itself.
+    const ast::ClassDecl* pattern = nullptr;
+    ClassInfo* classInfo = nullptr;
+    // `T` as an alias of the type that fills it in, one per parameter in order.
+    std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
 };
 
 struct ProgramInfo {
@@ -860,8 +874,13 @@ public:
     std::vector<std::unique_ptr<MessageInfo>> messages;
     std::vector<std::unique_ptr<LocalInfo>> locals;
     std::vector<std::unique_ptr<BlockInfo>> blockInfos;
-    // Nodes the analyzer makes (a for-do loop's send and block); ids above any unit's.
+    // Node ids: the unit's from 1; the imported interfaces' from 2^24, one after another
+    // (Analyzer::loadModule); the nodes the analyzer makes (a for-do loop's send and block)
+    // from 2^30; the copies of generic classes from 2^31.
+    static constexpr ast::NodeId kFirstModuleId = 0x01000000;
     ast::AstArena syntheticNodes{0x40000000};
+    ast::AstArena copiedNodes{0x80000000};
+    std::vector<std::unique_ptr<GenericCopy>> genericCopies;
     std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
     std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
     std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;

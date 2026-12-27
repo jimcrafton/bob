@@ -210,10 +210,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         module->text = text.str();
     }
     DiagnosticEngine parseDiagnostics;
-    // Node ids key the whole model, so each interface gets its own range
-    // (the unit being compiled uses ids below 2^24).
-    ast::NodeId firstId = static_cast<ast::NodeId>((model_.modules.size() + 1) << 24);
-    module->parsed = std::make_unique<parser::ParsedUnit>(parser::parseSource(module->text, parseDiagnostics, firstId));
+    // Node ids key the whole model, so each interface gets its own range, after the one before.
+    module->parsed = std::make_unique<parser::ParsedUnit>(parser::parseSource(module->text, parseDiagnostics, nextModuleId_));
+    nextModuleId_ += static_cast<ast::NodeId>(module->parsed->arena->size());
     const Unit* unit = module->parsed->unit;
     if (parseDiagnostics.errorCount() > 0 || unit == nullptr ||
         (unit->unitKind != UnitKind::module && unit->unitKind != UnitKind::library) || unit->name != import->name ||
@@ -509,6 +508,13 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
         }
         return {};
     }
+    if (lookupCopy_ != nullptr) {
+        for (const auto& blank : lookupCopy_->blanks) {
+            if (blank->name == name) {
+                return {.named = blank.get(), .origin = &blank->origin};
+            }
+        }
+    }
     std::vector<Declaration> all = declarationsNamed(name);
     if (all.empty()) {
         return {};
@@ -648,6 +654,9 @@ void Analyzer::checkUseNames()
 bool Analyzer::declaredHere(const std::string& name) const
 {
     auto here = [&](const Origin& origin) { return origin.module == unitModule_ && origin.space == space_; };
+    if (unitModule_ == nullptr && space_.empty() && generics_.count(name) != 0) {
+        return true;
+    }
     for (const auto& r : model_.records) {
         if (r->name == name && here(r->origin)) {
             return true;
