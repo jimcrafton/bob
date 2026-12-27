@@ -35,7 +35,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "keeps", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "open", "override", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -85,7 +85,7 @@ MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, 
     message->owner = info;
     message->isInstance = true;
     message->isDestroy = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "open", "override", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -144,6 +144,9 @@ bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* targe
     if ((target->isInstance ? info->hidden.messages : info->hidden.classMessages).count(target->selector) != 0) {
         return true;
     }
+    if (info->isReplacedElsewhere(target)) {
+        return true;
+    }
     // An abstract message has no function to call directly.
     if (target->isRequired && !target->owner->isProtocol) {
         return true;
@@ -159,6 +162,88 @@ bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* targe
         }
     }
     return false;
+}
+
+void Analyzer::applyOpen(ClassInfo* info, const Attribute* attribute)
+{
+    if (attribute->value != nullptr) {
+        error(attribute, "sema.invalidAttribute", "'@[open]' takes no value");
+        return;
+    }
+    if (hasAttribute(info->decl, "protocol")) {
+        error(attribute, "sema.invalidOpen", "'" + info->name + "' is a protocol, which any module can implement; leave '@[open]' out");
+        return;
+    }
+    if (!importing() && !info->origin.exported) {
+        error(attribute, "sema.invalidOpen",
+              "'@[open]' lets other modules inherit '" + info->name + "', which they can't see; it's for classes in a module's 'interface' section");
+        return;
+    }
+    info->isOpen = true;
+}
+
+void Analyzer::applyOpen(MessageInfo* message, const MessageDecl* decl)
+{
+    auto found = std::find_if(decl->attributes.begin(), decl->attributes.end(), [](const Attribute* each) { return each->name == "open"; });
+    if (found == decl->attributes.end() || (message->isInstance && message->selector == "copy")) {
+        return;
+    }
+    const std::string name = "'" + message->selector + "'";
+    if ((*found)->value != nullptr) {
+        error(*found, "sema.invalidAttribute", "'@[open]' takes no value");
+        return;
+    }
+    const ClassInfo* info = message->owner;
+    if (info->isProtocol) {
+        error(*found, "sema.invalidOpen", name + " is a protocol's message, which any module can implement; leave '@[open]' out");
+        return;
+    }
+    if (!info->isOpen) {
+        // A misplaced @[open] on the class has its own error.
+        if (!hasAttribute(info->decl, "open")) {
+            error(*found, "sema.invalidOpen", name + " can be overridden in other modules only if they can inherit '" + info->name + "'; mark the class '@[open]' too");
+        }
+        return;
+    }
+    const char* const what = message->externC           ? "a C function"
+                             : message->isInterrupt     ? "an interrupt handler"
+                             : message->compileTimeOnly ? "a @[compiletime] message"
+                             : message->isDeferred      ? "a @[deferred] message"
+                                                        : nullptr;
+    if (what != nullptr) {
+        error(*found, "sema.invalidOpen", name + " can't be @[open]: " + what + " can't be overridden in another module");
+        return;
+    }
+    message->isOpen = true;
+}
+
+void Analyzer::settleOpen(ClassInfo* info)
+{
+    if (!info->isOpen) {
+        return;
+    }
+    for (ClassInfo* above = info; above != nullptr; above = above->superclass) {
+        if (above->openBelow == nullptr) {
+            above->openBelow = info;
+        }
+    }
+    std::vector<MessageInfo*> messages = info->methodList;
+    messages.insert(messages.end(), info->classMethodList.begin(), info->classMethodList.end());
+    for (MessageInfo* message : messages) {
+        for (const ClassInfo* above = info->superclass; above != nullptr && message->owner == info && !message->isGenerated(); above = above->superclass) {
+            const auto& own = above->sideOf(message);
+            auto replaced = own.find(message->selector);
+            message->isOpen = message->isOpen || (message->self != nullptr && replaced != own.end() && replaced->second->isOpen);
+        }
+    }
+    for (const MessageInfo* message : info->abstractMessages()) {
+        const_cast<MessageInfo*>(message)->isOpen = true;
+        messages.push_back(const_cast<MessageInfo*>(message));
+    }
+    // An override nobody here sees can fail only with what's declared, so nothing is inferred.
+    for (MessageInfo* message : messages) {
+        message->failureFixed = message->failureFixed || message->isOpen;
+    }
 }
 
 // Before protocol defaults are adopted, so only messages written in the subclasses count.

@@ -324,6 +324,9 @@ private:
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
+        if (message.isOpen && message.owner->isOpen) {
+            attributes.push_back("open");
+        }
         if (!isProgram && (message.owner != nullptr || message.extension != nullptr) && !message.isInstance) {
             attributes.push_back("static");
         }
@@ -555,7 +558,7 @@ private:
         }
         unbuildable += refused.empty() ? "" : refused + "\"";
         out_ << "    "
-             << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
+             << (info.isProtocol ? "@[protocol] " : (info.isOpen ? "@[open, reflect: " : "@[reflect: ") + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
              << "class " << info.name;
         if (info.superclass != nullptr) {
             out_ << " inherits " << spell(info.superclass->type, false);

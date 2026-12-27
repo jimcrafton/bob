@@ -186,8 +186,9 @@ void Analyzer::checkFail(const FailStmt* statement)
     if (message->failureFixed) {
         if (!failureConforms(type, message->failureType)) {
             error(value, message->declaresFailure() ? "sema.declaredFailure" : "sema.protocolFailure",
-                  "'" + messageName(message) + "' is declared " +
-                      (message->failureType == nullptr ? std::string("without '@[fails: T]', so it can't fail")
+                  "'" + messageName(message) + "' is " + (message->isOpen ? "@[open] and " : "") + "declared " +
+                      (message->failureType == nullptr ? "without '@[fails: T]', so it can't fail" +
+                                                             (message->isOpen ? "; declare '@[fails: " + typeName(type) + "]' on it" : std::string())
                                                        : "'@[fails: " + typeName(message->failureType) + "]', so it fails with a '" +
                                                              typeName(message->failureType) + "', not a '" + typeName(type) + "'"));
             return;
@@ -275,6 +276,11 @@ void Analyzer::applyFailsAttribute(MessageInfo* message, const MessageDecl* decl
     if (importing() && message->slotFailureType == nullptr) {
         message->slotFailureType = message->failureType;
     }
+}
+
+std::string Analyzer::declaredFailure(const MessageInfo* message) const
+{
+    return message->failureType != nullptr ? "declared '@[fails: " + typeName(message->failureType) + "]'" : std::string("@[open] and declared without '@[fails: T]'");
 }
 
 const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
@@ -1003,7 +1009,7 @@ void Analyzer::resolveFailureSlots()
                 violating.insert(member);
                 error(site(member), "sema.declaredFailure",
                       "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(declaring) +
-                          "', which it overrides, is declared '@[fails: " + typeName(declaring->failureType) + "]'");
+                          "', which it overrides, is " + declaredFailure(declaring));
             }
         }
         const Type* slot = nullptr;

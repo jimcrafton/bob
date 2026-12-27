@@ -36,7 +36,7 @@ bool ClassCoverage::isPossible(const ClassInfo* info) const
     return !info->isProtocol && !info->isAbstract() && std::all_of(known_.begin(), known_.end(), [&](const ClassInfo* each) { return info->isKindOf(each); });
 }
 
-// Classes of other modules that this unit can't see, below a class with private subclasses or
+// Classes of other modules that this unit can't see, below an open class or one with private subclasses, or
 // implementing a protocol that crosses modules.
 bool ClassCoverage::hasUnseen(const ClassInfo* info) const
 {
@@ -44,7 +44,7 @@ bool ClassCoverage::hasUnseen(const ClassInfo* info) const
         return !isTaken(info) && (info->origin.module != nullptr || info->origin.exported);
     }
     const std::vector<const ClassInfo*> family = info->withSubclasses();
-    return std::any_of(family.begin(), family.end(), [&](const ClassInfo* each) { return each->hidden.any && !isTaken(each); });
+    return std::any_of(family.begin(), family.end(), [&](const ClassInfo* each) { return (each->hidden.any || each->isOpen) && !isTaken(each); });
 }
 
 ClassCoverage::Reach ClassCoverage::reach(const ClassInfo* label) const

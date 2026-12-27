@@ -311,6 +311,23 @@ A module's interface doesn't show the subclasses in its implementation section, 
 - `@[unsendable: "named: Dog breed;odd: Cat;* Dog breed"]`: what a `Class of:` it refuses. Each entry has the selector (`*` for the constructor messages), the subclass, and the fields missing (none: it replaces the message with other types).
 - A message's `@[keeps:]` includes what their overrides keep.
 
+**Open classes** (P28-01; D15)
+`@[open] class View { @[open] msg draw: (c: Canvas) { … } }`: other modules may inherit the class, and override its open messages. Inheriting one from another module isn't built yet (`sema.unsupported`; P28-02). What's built is what the class's own module and its importers no longer assume.
+- **Where.** On a class in an `interface` section, and on its messages: instance, class-side, private or abstract. `sema.invalidOpen` elsewhere:
+  - a class other modules can't see, and a protocol or its messages, which any module can implement;
+  - a message of a class that isn't open;
+  - `init`, `destroy` and `copy`, since every class's own runs;
+  - C functions, interrupt handlers, `@[compiletime]` and `@[deferred]` messages.
+- **Open without saying so** (`MessageInfo::isOpen`): in an open class, an abstract message (inherited ones too, or no other module could define it), and an override of an open message. In a class that isn't open, an override isn't open either.
+- **An open class can always have subclasses nobody here sees** (`ClassInfo::openBelow`: the open class at or below this one), so on a receiver of its type:
+  - an open message, and `copy`, goes through the vtable or the class table, even with no override in sight. `--explain-dispatch` says "@[open], so another module may override it". Other messages stay direct calls, and so do open ones sent to a class below it that isn't open;
+  - a `case` needs an entry for the class itself, or an `else`;
+  - a constructor message can't be sent to a `Class of: View` (`sema.missingConstructorArgument`), since the class it holds may have more fields to give. A class-side message that constructs can.
+- **Failures.** An open message fails only with what its `@[fails:]` declares, and without one it can't fail (`sema.declaredFailure`). Its overrides in the module are held to the same.
+- **`@[noalloc]`.** Sending an open message counts as allocating unless it's declared `@[noalloc]` (`sema.noalloc.unknownTarget`).
+- **What it keeps.** An open message is assumed to keep its receiver and arguments (`mayRunUnseen`), so objects and blocks passed to it, and objects it's sent to, go on the heap.
+- **Interfaces** write `@[open]` on the class and on every message that's open.
+
 **Creating**
 There's no `new` (design §4.3a).
 - `p: Point;` constructs a `Point` with every field defaulted. This is the only form that builds a default object; there's no expression for it.
@@ -905,7 +922,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
   - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
 - **An imported bob DLL's code** (symbols `bob.M.…` and `class.M.…`) isn't loaded into the JIT: it runs against `bobrt.dll`, not the compiler's runtime. Its symbols stand in as the same stubs, so a program that calls into the DLL can still evaluate its constants (including the DLL's own imported constants); compile-time code that calls the DLL stops with `linkedLater`.
-- A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
+- A concrete class can't inherit an imported concrete class (`sema.closedClass`; for an `@[open]` one it's planned, see "Open classes"), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
 - Selectors are emitted once per module and merged by the linker, so protocol sends work across modules.

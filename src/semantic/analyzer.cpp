@@ -649,6 +649,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "shareable" && attribute->value == nullptr) {
             info->isShareable = true;
         }
+        else if (attribute->name == "open") {
+            applyOpen(info.get(), attribute);
+        }
         else if (attribute->name == "extensionsInside" && attribute->value == nullptr) {
             info->extensionsInside = true;
         }
@@ -741,6 +744,9 @@ void Analyzer::resolveClass(ClassInfo* info)
             }
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
+            }
+            else if (parent->origin.module != info->origin.module && parent->isOpen) {
+                unsupported(decl->superclass, "inheriting an @[open] class of another module", "a later step");
             }
             else if (parent->origin.module != info->origin.module) {
                 error(decl->superclass, "sema.closedClass",
@@ -1001,7 +1007,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1036,6 +1042,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         applyInterfaceAttributes(message.get(), decl);
     }
     applyFailsAttribute(message.get(), decl);
+    applyOpen(message.get(), decl);
 
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
@@ -1180,6 +1187,9 @@ void Analyzer::refuseOverride(const MessageDecl* decl, const std::string& why)
 {
     if (hasAttribute(decl, "override")) {
         error(decl->selectorRange, "sema.nothingToOverride", "'" + decl->selector + "' can't be @[override]: " + why);
+    }
+    if (hasAttribute(decl, "open")) {
+        error(decl->selectorRange, "sema.invalidOpen", "'" + decl->selector + "' can't be @[open]: " + why);
     }
 }
 
@@ -1440,6 +1450,7 @@ void Analyzer::completeClass(ClassInfo* info)
         for (const std::string& selector : info->slotSelectors) {
             info->vtable.push_back(info->lookup(selector));
         }
+        settleOpen(info);
 
         auto initializer = std::make_unique<MessageInfo>();
         initializer->selector = "new";
@@ -1681,6 +1692,12 @@ bool Analyzer::checkBuildsBelow(const Node* send, const ClassInfo* receiving, co
         if (std::string missing = missingConstructorFields(below, given); refusal.className.empty() && !missing.empty()) {
             refusal = {below->name, missing};
         }
+    }
+    if (receiving->openBelow != nullptr && refusal.className.empty() && receiving->hidden.refused.count("*") == 0) {
+        error(selectorRange, "sema.missingConstructorArgument",
+              "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': '" + receiving->openBelow->name +
+                  "' is @[open], so it can be another module's class with more fields to give; send a class-side message that makes one, or name the class to construct");
+        return false;
     }
     if (auto hidden = receiving->hidden.refused.find("*"); refusal.className.empty() && hidden != receiving->hidden.refused.end()) {
         refusal = hidden->second;

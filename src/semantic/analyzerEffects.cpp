@@ -638,6 +638,15 @@ private:
             targets.clear();
             unknownRuns = true;
         }
+        else if (mayRunUnseen(send)) {
+            if (!target->noalloc) {
+                note({node, target->isOpen ? "sends " + name + ", which is @[open] and isn't declared @[noalloc], so another module's override may allocate"
+                                           : "copies the object (a new heap object)",
+                      unknownTargetCode});
+            }
+            targets.clear();
+            unknownRuns = true;
+        }
         else if (targets.empty()) {
             note({node, "calls " + name + ", whose code isn't known here", unknownTargetCode});
             return;

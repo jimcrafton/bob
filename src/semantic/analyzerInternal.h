@@ -499,6 +499,13 @@ private:
     bool checkMutatingDecl(const MessageDecl* decl, const Type* type, bool isStatic);
     void refuseMutating(const MessageDecl* decl);
     void refuseOverride(const MessageDecl* decl, const std::string& why);
+    // `@[open]` on a class or message (docs/semantics.md "Open classes").
+    void applyOpen(ClassInfo* info, const Attribute* attribute);
+    void applyOpen(MessageInfo* message, const MessageDecl* decl);
+    // Once its superclass is done: which messages are open without saying so, and what that fixes.
+    void settleOpen(ClassInfo* info);
+    // "declared '@[fails: T]'", or that it declares none.
+    std::string declaredFailure(const MessageInfo* message) const;
     FixIt overrideFix(const MessageDecl* decl) const;
     bool supertypesResolved(const ClassInfo* info) const;
     void checkOverrideMark(const ClassInfo* info, const MessageInfo* message);

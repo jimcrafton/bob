@@ -579,7 +579,7 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
-    if (info->superclass == nullptr && info->subclasses.empty()) {
+    if (info->superclass == nullptr && info->subclasses.empty() && info->openBelow == nullptr) {
         return none;
     }
     std::vector<llvm::Constant*> slots{initFunctions_.at(info), initsFunctions_.at(info)};
@@ -591,7 +591,11 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
         const std::vector<const sema::ClassInfo*> family = first->withSubclasses();
         const auto implementations = std::count_if(family.begin(), family.end(), [&](const sema::ClassInfo* each) { return each->classMethods.count(selector) != 0; });
         const sema::MessageInfo* message = info->lookupClassSide(selector);
-        slots.push_back(implementations > 1 && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
+        const bool isOpen = std::any_of(family.begin(), family.end(), [&](const sema::ClassInfo* each) {
+            const sema::MessageInfo* answer = each->lookupClassSide(selector);
+            return answer != nullptr && answer->isOpen;
+        });
+        slots.push_back((implementations > 1 || isOpen) && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
     }
     llvm::ArrayType* type = llvm::ArrayType::get(ptr, slots.size());
     return new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),

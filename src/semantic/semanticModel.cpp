@@ -200,6 +200,17 @@ bool ClassInfo::isAbstract() const
     return std::any_of(vtable.begin(), vtable.end(), isAbstractMessage);
 }
 
+bool ClassInfo::isReplacedElsewhere(const MessageInfo* target) const
+{
+    return openBelow != nullptr && (target->isOpen || (target->isInstance && target->selector == "copy"));
+}
+
+bool mayRunUnseen(const SendInfo& send)
+{
+    return (send.kind == SendKind::vtableCall || send.kind == SendKind::classVtableCall) && send.target != nullptr && send.classInfo != nullptr &&
+           send.classInfo->isReplacedElsewhere(send.target);
+}
+
 bool mayRun(const SendInfo& send, const MessageInfo* message)
 {
     const MessageInfo* target = send.target;

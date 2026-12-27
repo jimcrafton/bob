@@ -50,6 +50,11 @@ std::string selectorOf(const Node* node)
     return "?";
 }
 
+std::string whyTable(const SendInfo& send)
+{
+    return mayRunUnseen(send) ? "@[open], so another module may override it" : "overridden below it";
+}
+
 std::string describe(const SendInfo& send, const SemanticModel& model)
 {
     std::string type = send.operandType != nullptr ? send.operandType->name : "";
@@ -112,7 +117,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 1, direct call to class-side '" +
                (send.target->owner != nullptr ? send.target->owner->name : typeName(send.target->extension->type)) + " " + send.target->selector + "'";
     case SendKind::classVtableCall:
-        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, overridden below it)";
+        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, " + whyTable(send) + ")";
     case SendKind::directMethodCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";
@@ -122,7 +127,7 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::superCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector + "' (super)";
     case SendKind::vtableCall:
-        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (overridden below it)";
+        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (" + whyTable(send) + ")";
     case SendKind::dynamicSend:
         return "tier 2, itable '" + send.classInfo->name + "' slot " + std::to_string(send.slot) + " (receiver is a protocol)";
     case SendKind::fieldGet:

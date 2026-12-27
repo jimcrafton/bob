@@ -549,6 +549,9 @@ private:
         if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
             return result;
         }
+        if (mayRunUnseen(send)) {
+            return result;
+        }
         for (const auto& message : model_.messages) {
             if (mayRun(send, message.get())) {
                 result.push_back(message.get());

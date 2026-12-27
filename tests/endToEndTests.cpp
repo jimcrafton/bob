@@ -1604,6 +1604,98 @@ TEST_F(Modules, TuplesCrossModules)
     }
 }
 
+// An `@[open]` class (P28-01) works across modules as before: its open messages go through the tables,
+// even with no override anywhere, and the interface says which they are.
+TEST_F(Modules, OpenClassesCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("ui.bob", R"bob(lib ui, 1.0.0
+{
+    interface {
+        class Item { public { n: int32; } }
+        class Widget { msg measure -> int32; msg twice -> int32 { return self measure * 2; } }
+        @[open] class View inherits Widget {
+            public { x: int32 := 2; }
+            @[open] msg draw: (i: Item) -> int32 { return i n + x; }
+            @[open, fails: string] msg load -> int32 { if x > 5 { fail "big"; } return x; }
+            @[open] msg measure -> int32 { return x; }
+            msg show: (i: Item) -> int32 { return self draw: i; }
+            @[open, static] msg kind -> int32 { return 1; }
+            @[static] msg kinds -> int32 { return self kind * 10; }
+        }
+        @[open] class Alone { @[open, static] msg id -> int32 { return 7; } @[open] msg go -> int32 { return 8; } }
+        @[open] class Shape { msg area -> int32; }
+        msg hidden -> View { return Keeper x: 4; }
+        msg shape -> Shape { return Square side: 3; }
+    }
+    implementation {
+        class Keeper inherits View { private { i: Item?; } @[override] msg draw: (i: Item) -> int32 { self.i := i; return 100; } @[static, override] msg kind -> int32 { return 2; } }
+        class Square inherits Shape { public { side: int32; } msg area -> int32 { return side * side; } }
+    }
+}
+)bob");
+    write("app.bob", R"bob(program app, 1.0.0
+import ui;
+{
+    msg name: (v: View) -> int32 { case v of { View: { return 1; } } }
+    msg main: (args: array) -> int32 {
+        i := Item n: 3;
+        v: View;
+        h := ui hidden;
+        check that: (v draw: i) = 5 and (v show: i) = 5 and v twice = 4;
+        check that: (h draw: i) = 100 and (h show: i) = 100 and h twice = 8;
+        check that: (h load ifFailed { [e] 0 }) = 4 and ((View x: 9) load ifFailed { [e] 0 }) = 0;
+        k: Class of: View := h class;
+        check that: k kind = 2 and k kinds = 20 and View kinds = 10;
+        a := Alone;
+        check that: a id = 7;
+        lone: Alone;
+        check that: lone go = 8;
+        check that: (ui shape) area = 9 and (self name: h) = 1 and (h copy) x = 4;
+        return 0;
+    }
+}
+)bob");
+    write("bad.bob", R"bob(program bad, 1.0.0
+import ui;
+{
+    class Mine inherits View { }
+    @[noalloc] msg f: (v: View) { v measure; }
+    msg g: (v: View) -> int32 { v load; k: Class of: View := v class; k x: 3; return 0; }
+    msg main: (args: array) -> int32 { return 0; }
+}
+)bob");
+    for (bool bobDll : {false, true}) {
+        SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
+        std::string output;
+        ASSERT_EQ(buildWith("ui.bob", bobDll, output), 0) << output;
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("ui.bobi"));
+        ASSERT_TRUE(static_cast<bool>(written));
+        std::string interface((*written)->getBuffer());
+        for (const char* expected : {"@[open, reflect: introspect] class Alone", "@[open, static] msg id", "@[open, fails: string] msg load", "@[open, abstract] msg area"}) {
+            EXPECT_NE(interface.find(expected), std::string::npos) << expected << "\n" << interface;
+        }
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+        EXPECT_NE(buildWith("bad.bob", false, output), 0);
+        for (const char* expected : {"inheriting an @[open] class of another module", "'load' can fail with 'string'", "another module's class with more fields"}) {
+            EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+        }
+    }
+}
+
 // An importer has to give a module class's array of objects (P11-22), and needn't know of a private tuple the module fills.
 TEST_F(Modules, FirstValuesCrossModules)
 {

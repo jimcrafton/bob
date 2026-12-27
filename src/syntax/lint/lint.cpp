@@ -16,7 +16,7 @@ namespace {
 // declaration is, then C interop, storage and locks, layout, and last the switches
 // that change how its code is checked or compiled.
 constexpr std::string_view canonicalOrder[] = {
-    "interface", "depends", "source", "reflector", "static", "override", "compiletime", "constant", "threadLocal", "mutating", "async", "interrupt", "deferred", "protocol", "default", "abstract", "private",
+    "interface", "depends", "source", "reflector", "open", "static", "override", "compiletime", "constant", "threadLocal", "mutating", "async", "interrupt", "deferred", "protocol", "default", "abstract", "private",
     "shareable", "extensionsInside", "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "dll", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
     "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "unbuildable", "subclassed", "unsendable", "reflect",
     "noalloc", "allocates", "overflow", "contracts",

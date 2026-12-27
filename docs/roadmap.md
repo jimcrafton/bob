@@ -171,10 +171,10 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (privacy, abstract messages), which open classes need most.
 | ID | Task |
 |---|---|
-| P28-01 | Settle D15; `@[open]` on classes and messages: another module may subclass an open class and override its open messages; `sema.closedClass` points at `@[open]` |
-| P28-02 | A vtable layout that stays stable across modules; an `init` chain that crosses modules; `.bobi` records open classes, open messages and their layout |
-| P28-03 | The analyses at the boundary: open messages declare their failure types (`@[fails:]`) and what they keep (escape summaries), contracts are exported, and importers never turn an open message into a direct call (so a new DLL version can add overrides) |
-| P28-04 | Cheaper composition, per D15: forwarding sugar (`delegates Drawable to painter`), public fields satisfying protocol requirements, class-side messages in protocols, a `--test-of=module` build giving tests same-module rights |
+| P28-01 ✅ | **Done 2026-12-27** (semantics.md, "Open classes"). D15 settled; `@[open]` on classes and messages, written in interfaces, and what the module and its importers no longer assume: open messages go through the tables, declare what they fail with, and count as allocating and as keeping their arguments |
+| P28-02 | Another module may inherit an open class and override its open messages; `sema.closedClass` points at `@[open]`; fields, `init`, `destroy`, `copy`, the class side, protocols and contracts work across the boundary; the class view, references, rename and Python know about open classes |
+| P28-03 | bob DLLs: a new version can add overrides; each subclass depends on a symbol named after its superclass's layout, so a mismatch stops the program from loading; `bobc` compares the new interface with the old one and reports a breaking change made without a new version number (PC 1.11) |
+| P28-04 | Left out of phase 28 (D15), each to get its own plan. Cheaper composition: forwarding sugar (`delegates Drawable to painter`), public fields satisfying protocol requirements, class-side messages in protocols, a `--test-of=module` build giving tests same-module rights |
 | P28-05 | Tests: subclassing across a static module and a bob DLL, overrides, the `init` chain, a DLL version that adds an override; docs (`semantics.md`, `bob.md` Part 8) |
 
 ### Phase 29 — `core.scalar`: built-in types defined in bob (PC Part 4)
@@ -245,7 +245,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | **Decided 2026-12-27** (user, with the phase 27 plan): a `readable { }` section, whose fields a constructor can set; `@[final]` is dropped; an abstract message is one without a body, and defining it takes no `@[override]` |
 | D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
-| D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |
+| D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
 
 ## 4. Not scheduled (backlog)
 - Kernel thread primitives (TH §9), as their own proposal.

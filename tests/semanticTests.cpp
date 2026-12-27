@@ -1332,6 +1332,105 @@ TEST(Semantic, ArraysAndTuplesOfObjectsNeedAFirstValue)
     }
 }
 
+// `@[open]` (P28-01): what the module itself may no longer assume.
+TEST(Semantic, OpenClasses)
+{
+    auto analyzeModule = [](const std::string& interface, const std::string& implementation = "") {
+        auto result = std::make_unique<Analyzed>();
+        result->source = "module m, 1.0.0\n{\ninterface {\n" + interface + "\n}\nimplementation {\n" + implementation + "\n}\n}\n";
+        result->parsed = bob::parser::parseSource(result->source, result->diagnostics);
+        EXPECT_EQ(result->diagnostics.errorCount(), 0u) << result->text();
+        bob::sema::analyze(result->parsed.unit, result->model, result->diagnostics, {});
+        return result;
+    };
+    const std::string shared = "class Item { public { n: int32; } }\n"
+                               "@[open] class View { public { x: int32; } @[open] msg draw: (i: Item) { } msg show: (i: Item) { self draw: i; }\n"
+                               "  @[open, static] msg kind -> int32 { return 1; } @[static] msg plain -> int32 { return self kind; } }\n"
+                               "class Button inherits View { } @[open] class Label inherits View { @[override] msg draw: (i: Item) { } }\n"
+                               "class Closed { msg draw: (i: Item) { } }\n";
+
+    auto a = analyzeModule(shared + "msg f: (v: View) b: (b: Button) c: (c: Closed) k: (k: Class of: View) -> int32 {\n"
+                                    "  i1: Item; v draw: i1; i2: Item; b draw: i2; i3: Item; c draw: i3; i4: Item; v show: i4; w: View; w draw: i1; z := v copy; return k kind; }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    auto sendTo = [&](const std::string& selector, const std::string& className) {
+        for (const auto& [id, send] : a->model.sends) {
+            if (send.target != nullptr && send.target->selector == selector && send.classInfo != nullptr && send.classInfo->name == className) {
+                return send.kind;
+            }
+        }
+        return bob::sema::SendKind::constant;
+    };
+    EXPECT_EQ(sendTo("draw:", "View"), bob::sema::SendKind::vtableCall);
+    EXPECT_EQ(sendTo("draw:", "Button"), bob::sema::SendKind::directMethodCall);
+    EXPECT_EQ(sendTo("draw:", "Closed"), bob::sema::SendKind::directMethodCall);
+    EXPECT_EQ(sendTo("show:", "View"), bob::sema::SendKind::directMethodCall);
+    EXPECT_EQ(sendTo("copy", "View"), bob::sema::SendKind::vtableCall);
+    EXPECT_EQ(sendTo("kind", "View"), bob::sema::SendKind::classVtableCall);
+    auto onStack = [&](const std::string& name) {
+        return std::any_of(a->model.stackObjects.begin(), a->model.stackObjects.end(), [&](const auto& each) { return each.second.local->name == name; });
+    };
+    EXPECT_FALSE(onStack("i1"));
+    EXPECT_TRUE(onStack("i2"));
+    EXPECT_TRUE(onStack("i3"));
+    EXPECT_FALSE(onStack("i4"));
+    EXPECT_FALSE(onStack("w"));
+    for (const auto& message : a->model.messages) {
+        if (message->owner != nullptr && message->selector == "draw:") {
+            EXPECT_EQ(message->isOpen, message->owner->name == "View" || message->owner->name == "Label") << message->owner->name;
+        }
+    }
+
+    const char* allowed[] = {
+        "@[open] class A { msg go; } class B inherits A { msg go { } }",
+        "class A { msg go; } @[open] class B inherits A { } msg f: (b: B) { b go; }",
+        "@[open] class A { @[open, fails: int32] msg go { fail 3; } } class B inherits A { @[override] msg go { fail 4; } }",
+        "@[open] class A { msg go { fail 3; } } msg f: (a: A) { a go ifFailed { }; }",
+        "@[open] class A { @[open, noalloc] msg go { } } @[noalloc] msg f: (a: A) { a go; }",
+        "@[open] class A { private { @[open] msg step { } } msg go { self step; } }",
+        "@[open] class A { } msg f: (a: A) -> int32 { case a of { A: { return 1; } } }",
+        "@[open] class A { } class B inherits A { } msg f: (a: A) -> int32 { case a of { B: { return 1; } } else { return 2; } }",
+        "@[open] class A { public { n: int32; } @[static] msg make: (n: int32) -> Self { return self n: n; } } msg f: (k: Class of: A) -> A { return k make: 3; }",
+    };
+    for (const char* item : allowed) {
+        auto each = analyzeModule(item);
+        EXPECT_EQ(each->diagnostics.errorCount(), 0u) << item << "\n" << each->text();
+    }
+    struct Case {
+        const char* item;
+        const char* code;
+        const char* expected;
+    };
+    const Case refused[] = {
+        {"@[open] class A { @[open] msg go { fail 3; } }", "sema.declaredFailure", "is @[open] and declared without '@[fails: T]', so it can't fail; declare '@[fails: int32]' on it"},
+        {"@[open] class A { @[open, fails: int32] msg go { fail \"x\"; } }", "sema.declaredFailure", "fails with a 'int32', not a 'string'"},
+        {"@[open] class A { @[open] msg go { } } class B inherits A { @[override] msg go { fail 3; } }", "sema.declaredFailure", "is @[open] and declared without '@[fails: T]'"},
+        {"@[open] class A { msg go; } class B inherits A { msg go { fail 3; } }", "sema.declaredFailure", "is @[open] and declared without '@[fails: T]'"},
+        {"@[open] class A { @[open] msg go { } } @[noalloc] msg f: (a: A) { a go; }", "sema.noalloc.unknownTarget", "is @[open] and isn't declared @[noalloc]"},
+        {"@[open] class A { } class B inherits A { } msg f: (a: A) -> int32 { case a of { B: { return 1; } } return 0; }", "sema.caseNotExhaustive", "any other class that is a 'A'"},
+        {"@[open] class A { public { n: int32; } } msg f: (k: Class of: A) -> A { return k n: 3; }", "sema.missingConstructorArgument", "another module's class with more fields"},
+        {"class A { @[open] msg go { } }", "sema.invalidOpen", "mark the class '@[open]' too"},
+        {"@[open, protocol] class A { msg go; }", "sema.invalidOpen", "any module can implement"},
+        {"@[protocol] class A { @[open] msg go; }", "sema.invalidOpen", "any module can implement"},
+        {"@[open] class A { @[open] msg init { } }", "sema.invalidOpen", "own 'init' runs"},
+        {"@[open] class A { @[open] msg destroy { } }", "sema.invalidOpen", "own 'destroy' runs"},
+        {"@[open] class A { @[open] msg copy -> A { return self; } }", "sema.invalidOpen", "'copy' can't be @[open]"},
+        {"@[open] class A { @[open, extern: \"C\"] msg go { } }", "sema.invalidOpen", "a C function"},
+        {"@[open] class A { @[open, compiletime, static] msg go { } }", "sema.invalidOpen", "a @[compiletime] message"},
+        {"@[open: 3] class A { }", "sema.invalidAttribute", "takes no value"},
+    };
+    for (const Case& c : refused) {
+        auto each = analyzeModule(c.item);
+        EXPECT_TRUE(each->hasCode(c.code)) << c.item << "\n" << each->text();
+        EXPECT_NE(each->text().find(c.expected), std::string::npos) << c.item << "\n" << each->text();
+        EXPECT_EQ(each->diagnostics.errorCount(), 1u) << c.item << "\n" << each->text();
+    }
+    auto hidden = analyzeModule("", "@[open] class A { @[open] msg go { } }");
+    EXPECT_TRUE(hidden->hasCode("sema.invalidOpen")) << hidden->text();
+    EXPECT_EQ(hidden->diagnostics.errorCount(), 1u) << hidden->text();
+    auto program = analyzeMain("return 0;", "", "@[open] class A { @[open] msg go { } }");
+    EXPECT_TRUE(program->hasCode("sema.invalidOpen")) << program->text();
+}
+
 TEST(Semantic, AbstractMessages)
 {
     const std::string shapes = "class Shape { public { name: string; } msg area -> real64; msg twice -> real64 { return self area * 2.0; }\n"

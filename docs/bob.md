@@ -1085,7 +1085,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Planned: `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Under way: `@[open]` classes, which other modules will be able to inherit (the attribute works, inheriting from another module doesn't yet; `semantics.md` "Open classes"). Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.

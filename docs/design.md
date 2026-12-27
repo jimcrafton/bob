@@ -726,7 +726,7 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 
 **Problem.** For `s area` where `s: Shape`, the compiler can only make a direct call if it knows *every* class that could be behind `s` and which `area` each one uses. If any module compiled later, or any DLL, can subclass `Shape` and override `area`, that knowledge is never complete. Every send of an overridable message through a class-typed reference then has to be dynamic. Java's JIT works around this at runtime by speculating and deoptimising. We're ahead-of-time compiled and have no such safety net.
 
-**Rule.** A concrete class can only be subclassed (`inherits`) by classes in the same module, with no exceptions and no `@[open]` escape hatch. Extension from outside a module always goes through a `@[protocol]` class (§4.4). Inheritance is a code-reuse tool inside one module, and protocols are the extension point between modules.
+**Rule.** A concrete class can only be subclassed (`inherits`) by classes in the same module. Extension from outside a module goes through a `@[protocol]` class (§4.4). **[Changed 2026-12-27, D15, phase 28]** The one exception is a class marked `@[open]`: other modules may inherit it and override only its `@[open]` messages, and the compiler gives up the facts below for those alone. Inheritance is a code-reuse tool inside one module, and protocols are the extension point between modules.
 
 `@[final]` on a class (no subclasses at all) or on a message (never overridden) was planned as an optimisation hint and a statement of intent inside the module. **[Dropped 2026-12-27, D12]** The compiler knows which messages are overridden, `@[override]` prevents overriding one by accident, and what isn't `@[open]` (phase 28) is closed to other modules anyway.
 
@@ -740,7 +740,7 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 **What remains dynamic.** Sends through `@[protocol]`-typed values use itables (phase 8). Only reflection `perform:` and dynamically loaded code use `bob_msgSend`. A send through a *class* type is never dynamic.
 
 **Costs.**
-- You can't subclass another module's *concrete* class, for example a library base class with fields that users extend (UIKit `UIViewController` style). The workaround is a protocol plus composition or delegation, which Go and Rust force anyway. If this ever proves necessary, an `@[open]` attribute can be added later as a purely additive change.
+- You can't subclass another module's *concrete* class, for example a library base class with fields that users extend (UIKit `UIViewController` style). The workaround is a protocol plus composition or delegation, which Go and Rust force anyway. **[Phase 28]** `@[open]` opts a class out of this.
 - Adding a subclass inside a module changes that module's interface (the implementation sets), so dependents must recompile. That's fine for source modules. Libraries have to bump their version (modules and versioning, §12 phase 7).
 - `extends` blocks in other modules can still *add* new messages to a closed class. Added messages are statically dispatched and can't be overridden, so they don't break the analysis.
 

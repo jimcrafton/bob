@@ -318,7 +318,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `interface depends source reflector` (an interface's header) `static override compiletime constant threadLocal mutating async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+1. role: `interface depends source reflector` (an interface's header) `open static override compiletime constant threadLocal mutating async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;

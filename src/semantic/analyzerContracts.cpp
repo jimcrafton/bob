@@ -289,8 +289,8 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
         // A guard of the inherited contract fails out of this message too.
         if (candidate->contractFails && candidate->failureType != nullptr && message->declaresFailure() &&
             !failureConforms(candidate->failureType, message->failureType)) {
-            error(message->failureSite, "sema.declaredFailure",
-                  "'" + contractMessageName(message) + "' is declared '@[fails: " + typeName(message->failureType) + "]', but the contract it takes over from '" +
+            error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.declaredFailure",
+                  "'" + contractMessageName(message) + "' is " + declaredFailure(message) + ", but the contract it takes over from '" +
                       contractMessageName(candidate) + "' fails with '" + typeName(candidate->failureType) + "'");
         }
         if (candidate->contractFails && candidate->failureType != nullptr && !message->failureFixed) {

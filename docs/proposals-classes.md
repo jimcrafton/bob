@@ -15,7 +15,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 
 | § | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
+| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; P28-01 built |
 | 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
 | 1.4 | `@[final]` | **Dropped (user, D12, 2026-12-27).** It stays `sema.unknownAttribute` |
@@ -107,7 +107,7 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 - class-side messages in protocols;
 - a `--test-of=module` build that gives tests same-module rights.
 
-**Roadmap:** P28 builds `@[open]` (shape in D15) and these composition helpers (P28-04). Protocol requirements satisfied by public fields were built in phase 15.
+**Roadmap:** P28 builds `@[open]` (D15). The composition helpers (P28-04) are left for later. Protocol requirements satisfied by public fields were built in phase 15.
 
 ## 1.2 `@[override]`: mandatory (recommended)
 Require it whenever a selector already exists in a supertype: an instance message, a protocol message (required or default), an inherited class-side message, or a generated accessor or setter (2.5, 2.6). A marker with nothing to override is an error.

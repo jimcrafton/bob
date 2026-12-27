@@ -179,6 +179,8 @@ struct MessageInfo {
     bool isAsync = false;
     // `@[override]`: replaces a superclass's message or a protocol's default.
     bool isOverride = false;
+    // Another module's subclass may override it: `@[open]`, or in an open class an abstract message or an override of an open one.
+    bool isOpen = false;
     // `@[mutating]` on an extension message of a value type: `self` is the caller's variable or field.
     bool isMutating = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).
@@ -340,6 +342,10 @@ struct ClassInfo {
     std::string name;
     const ast::ClassDecl* decl = nullptr;
     bool isProtocol = false;
+    // `@[open]`: other modules may inherit it, so it can have subclasses nobody here sees.
+    bool isOpen = false;
+    // The open class at or below this one, if any.
+    const ClassInfo* openBelow = nullptr;
     // `@[shareable]` (design §10.4 decision 6), written or inherited: its messages run one
     // at a time, and outside sends take the object's turn. `extensionsInside`: imported
     // extensions run inside that turn too.
@@ -385,7 +391,9 @@ struct ClassInfo {
     bool resolved = false;
     bool resolving = false;
 
-    bool hasSubclasses() const { return !subclasses.empty() || hidden.any; }
+    bool hasSubclasses() const { return !subclasses.empty() || hidden.any || openBelow != nullptr; }
+    // A subclass in another module may have its own `target`; every class has its own `copy`.
+    bool isReplacedElsewhere(const MessageInfo* target) const;
     const FieldInfo* field(std::string_view fieldName) const;
     // Class: self or an ancestor or a conformed protocol; protocol: self or a refined protocol.
     bool isKindOf(const ClassInfo* other) const;
@@ -827,6 +835,8 @@ struct SendInfo {
 const ast::Node* sendReceiver(const ast::Node* send);
 // Whether sending can run `message`: the target, or for a table call an override of it.
 bool mayRun(const SendInfo& send, const MessageInfo* message);
+// It may run an override in a module this one can't see (`@[open]`).
+bool mayRunUnseen(const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
 
