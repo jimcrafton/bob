@@ -49,6 +49,20 @@ std::string Generator::debugQualified(const sema::Origin& origin, const ast::Nod
     return debugTypeId(origin, name);
 }
 
+// `Vector of: int32`, a class made from a generic one, is `Vector<int32>`.
+std::string Generator::debugClassName(const sema::ClassInfo* info) const
+{
+    std::string name = info->name;
+    if (const sema::GenericCopy* copy = info->origin.copy) {
+        name = copy->pattern->name;
+        for (const auto& blank : copy->blanks) {
+            name += (&blank == &copy->blanks.front() ? "<" : ", ") + debugTypeName(blank->type);
+        }
+        name += ">";
+    }
+    return debugQualified(info->origin, info->decl, name);
+}
+
 // A type's name in the debugger. Natvis, and debuggers' expressions, read C++: `array of: int32` is `array<int32>`.
 std::string Generator::debugTypeName(const Type* type) const
 {
@@ -65,7 +79,7 @@ std::string Generator::debugTypeName(const Type* type) const
     };
     switch (type->kind) {
     case TypeKind::classType:
-        return debugQualified(type->classInfo->origin, type->classInfo->decl, type->classInfo->name);
+        return debugClassName(type->classInfo);
     case TypeKind::payloadEnum:
         // What a message with several error types fails with: `LoadError or ParseError`.
         if (type->enumInfo->isErrorUnion) {
@@ -321,8 +335,8 @@ llvm::DIType* Generator::debugCount()
 // Its name in C++ identifiers, for the class's symbol and the struct of its fields.
 std::string Generator::debugClassKey(const sema::ClassInfo* info) const
 {
-    std::string key = debugQualified(info->origin, info->decl, info->name);
-    std::replace(key.begin(), key.end(), '.', '_');
+    std::string key = debugClassName(info);
+    std::replace_if(key.begin(), key.end(), [](char c) { return llvm::StringRef(".<>()[]*, ").contains(c); }, '_');
     return key;
 }
 

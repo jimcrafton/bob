@@ -4187,6 +4187,24 @@ TEST(Semantic, GenericClassesAreCopied)
     }
 }
 
+// A thousand classes in a unit are the most, nested or not; the one after it is reported, once.
+TEST(Semantic, GenericClassesHaveALimit)
+{
+    const auto uses = [](int count) {
+        std::string items = "generic [T: type] { class Box { public { held: T?; } } }\n";
+        for (int i = 0; i < count; ++i) {
+            items += "@[alias] type B" + std::to_string(i) + " := Box of: [array of: int32 by: [0 to: " + std::to_string(i) + "]];\n";
+        }
+        return items;
+    };
+    auto most = analyzeMain("return 0;", "", uses(1000));
+    EXPECT_EQ(most->diagnostics.errorCount(), 0u) << most->text();
+    auto more = analyzeMain("return 0;", "", uses(1003));
+    ASSERT_EQ(more->diagnostics.errorCount(), 1u) << more->text();
+    EXPECT_NE(more->text().find("error: filling in this unit's generic classes makes too many classes; 'Box of: [array of: int32 by: [0 to: 1000]]' is one more than it may "
+                                "[sema.genericTooDeep]"), std::string::npos) << more->text();
+}
+
 // Step 3: one class for each set of types, however they're written, named by them.
 TEST(Semantic, GenericClassesAreSharedByTypes)
 {
