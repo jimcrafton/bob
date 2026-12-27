@@ -1165,6 +1165,55 @@ TEST(Semantic, NativeHandles)
     }
 }
 
+TEST(Semantic, ThreadLocals)
+{
+    auto good = analyzeMain("count := count + 1;\ncache add: count;\ndeep.level := cache at: 0;\ndeep.spot.x := 3;\n"
+                            "t := { count := 5; return count + deep.level; } start;\nlast := Box value: 1;\nreturn t wait;",
+                            "",
+                            "@[threadLocal] count := 1;\n@[threadLocal] cache: array of: int32;\n@[threadLocal] last: Box?;\n"
+                            "@[shareable] class Box { public { value: int32; } }\nrecord Spot { x: int32; }\n"
+                            "namespace deep { @[threadLocal] level: int32; @[threadLocal] spot: Spot; }\n"
+                            "@[constant] ONE := self next;\nmsg next -> int32 { count := count + 1; return count; }\n"
+                            "@[threadLocal] lazy: int32 := self later;\nmsg later -> int32 { return if count = 0 { lazy } else { 1 }; }");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"return 0;", "@[threadLocal] a := b;\n@[threadLocal] b := a;", "sema.threadLocalCycle", "'a' is used while its own first value"},
+        {"return 0;", "@[threadLocal] a: int32 := b;\n@[threadLocal] b: int32 := a;", "sema.threadLocalCycle", "'a' is used while its own first value"},
+        {"return 0;", "@[threadLocal] a := self f;\nmsg f -> int32 { return a; }", "sema.threadLocalCycle", "write it: '@[threadLocal] a: T"},
+        {"return 0;", "@[threadLocal] a := [];", "sema.cannotInferElement", "'a'"},
+        {"return 0;", "@[threadLocal] a := self f ifFailed { fail 4; };\nmsg f -> int32 { fail 3; }", "sema.entryCantFail", "working it out can't fail"},
+        {"return 0;", "@[threadLocal] a: int32;\n@[threadLocal] a: int32;", "sema.redeclared", "'a' is already declared"},
+        {"return 0;", "@[weak, threadLocal] a: int32;", "sema.invalidAttribute", "'@[weak]' doesn't go on a @[threadLocal] variable"},
+        {"return 0;", "@[threadLocal: 3] a: int32;", "sema.invalidAttribute", "takes no value"},
+        {"@[threadLocal] a := 3;\nreturn a;", "", "sema.invalidThreadLocal", "goes on a declaration at unit level"},
+        {"return 0;", "@[threadLocal] a: int32;\n@[constant] K := a;", "sema.invalidThreadLocal", "compile-time code can't use it"},
+        {"return 0;", "@[threadLocal] a: int32;\n@[noalloc] msg f { a := 3; }", "sema.noalloc.allocates", "f uses @[threadLocal] 'a', which each thread makes"},
+        {"return 0;", "@[threadLocal] a: int32;\n@[noalloc] msg f -> int32 { return a; }", "sema.noalloc.allocates", "f uses @[threadLocal] 'a'"},
+        {"p := unsafe (a address);\nreturn 0;", "@[threadLocal] a: int32;", "sema.invalidAddress", "a @[threadLocal] variable has no address"},
+        {"p := unsafe (s.r.v address);\nreturn 0;", "record R { v: int32; }\nnamespace s { @[threadLocal] r: R; }", "sema.invalidAddress",
+         "a @[threadLocal] variable has no address"},
+        {"[a, b] := [1, 2];\nreturn 0;", "@[threadLocal] a: int32;", "sema.notAssignable", "'a' is @[threadLocal]"},
+        {"b: a;\nreturn 0;", "@[threadLocal] a: int32;", "sema.unknownType", "'a' is a variable, not a type"},
+        {"a := \"x\";\nreturn 0;", "@[threadLocal] a: int32;", "sema.typeMismatch", "as 'int32'"},
+        {"return 0;", "@[threadLocal] a: int32;\nmsg f: (x: int32) { pre { a := 3; check that: x = 0; } }", "sema.contractChanges", "must not change anything"},
+        {"return 0;", "class Box { public { value: int32; } }\n@[threadLocal] a: Box?;", "sema.notShareable", "holds only what tasks can share, and a 'Box?' isn't"},
+        {"return 0;", "@[threadLocal] a := { return 1; };", "sema.notShareable", "a block can reach variables"},
+        {"if a <> nil { return a value; }\nreturn 0;", "@[shareable] class Box { public { value: int32; } }\n@[threadLocal] a: Box?;", "sema.optionalReceiver", "may be nil"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, EqualityCannotBeDeclared)
 {
     const char* rejected[] = {

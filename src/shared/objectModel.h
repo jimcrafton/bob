@@ -140,6 +140,15 @@ struct BobElementType {
     uint64_t (*hash)(const void* element);
 };
 
+// A `@[threadLocal]` variable, one mutable global in the image that declares it. `slot` is its
+// place in each thread's table, given on first use (0 before); `make` writes a new value (+1).
+struct BobThreadLocal {
+    volatile uint32_t slot;
+    uint32_t reserved;
+    const BobElementType* type;
+    void (*make)(void* value);
+};
+
 // A string's heap buffer. Its bytes are always valid UTF-8. Literals are immortal
 // constants emitted by the compiler; the runtime's own metadata (class names,
 // selectors) points at these directly.

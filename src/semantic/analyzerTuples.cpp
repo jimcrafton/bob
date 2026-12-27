@@ -193,6 +193,11 @@ void Analyzer::checkDestructuring(const Destructuring* statement)
                   "a pattern declares or assigns locals; '" + element->name + "' is a field, so take the value into a local and assign it");
             continue;
         }
+        if (lookupName(element->name).threadLocal != nullptr) {
+            error(element->nameRange, "sema.notAssignable",
+                  "a pattern declares or assigns locals; '" + element->name + "' is @[threadLocal], so take the value into a local and assign it");
+            continue;
+        }
         if (lookupName(element->name).constant != nullptr) {
             error(element->nameRange, "sema.assignToConstant", "'" + element->name + "' is a constant and can't be assigned");
             continue;

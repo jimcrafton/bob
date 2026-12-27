@@ -88,6 +88,9 @@ struct FieldInfo {
     // The work item of a @[deferred] message ("deferred <selector>"): not a source field,
     // so interfaces, constructors and the shareable rules leave it out.
     bool isHidden = false;
+    // Set when it's really a `@[threadLocal]` variable: `owner` is then
+    // SemanticModel::threadLocalOwner and there is no `decl`.
+    const struct ThreadLocalInfo* threadLocal = nullptr;
 };
 
 struct RecordInfo {
@@ -216,6 +219,8 @@ struct MessageInfo {
     // `@[deferred]` (design §6.8 decision 8): sending it queues the object's work item
     // (at most once until it runs); `Interrupts runDeferred` runs it.
     bool isDeferred = false;
+    // The hidden message that makes this variable's first value on each thread.
+    const struct ThreadLocalInfo* threadLocal = nullptr;
     // `@[compiletime] msg`: callable only from compile-time code; not in the program.
     bool compileTimeOnly = false;
     // `@[extern: "C"]` (design §6.6): class-side, C types only, the C ABI under `cSymbol`.
@@ -499,6 +504,18 @@ struct ConstantInfo {
     const Type* type = nullptr;
     bool untyped = false;
     int state = 0; // 1 while checking (cycles), 2 when checked
+};
+
+// `@[threadLocal] name: T;` at unit level: each thread has its own, made by `maker` on first use.
+// Uses are in SemanticModel::selfFieldRefs, as `field`.
+struct ThreadLocalInfo {
+    Origin origin;
+    std::string name;
+    // The declaration: a VariableDecl or an Assignment.
+    const ast::Node* decl = nullptr;
+    SourceRange nameRange;
+    MessageInfo* maker = nullptr;
+    FieldInfo field;
 };
 
 // An object created by `x: C;` or `x := C f: …` that lives in its creator's
@@ -947,6 +964,9 @@ public:
     // `scope` is `outer` or nested inside it.
     bool scopeWithin(const void* scope, const void* outer) const;
     std::vector<std::unique_ptr<ConstantInfo>> constants;
+    std::vector<std::unique_ptr<ThreadLocalInfo>> threadLocals;
+    // Stands in for the object their `field`s belong to; not among `classes`.
+    std::unique_ptr<ClassInfo> threadLocalOwner;
     // Imported modules, in load order (dependencies first).
     std::vector<std::unique_ptr<ModuleInfo>> modules;
     std::map<std::string, ModuleInfo*, std::less<>> modulesByName;

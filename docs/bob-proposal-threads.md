@@ -96,6 +96,8 @@ class MainWindow { ... }
 
 ## 5. `@[threadLocal]`
 
+**Built for hosted targets 2026-12-27 (P26-04)**, with these differences: unit level only, not class-side; a table per thread instead of native TLS, which needs no loader support in DLLs; shareable types only. Tasks never change threads while they run, so the suspension-point warning isn't needed. What is built is in semantics.md, "Thread-local variables".
+
 ```
 @[threadLocal] scratch: Arena;
 @[threadLocal] lastOsError: uint32;

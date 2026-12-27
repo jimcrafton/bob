@@ -79,6 +79,8 @@ const char* reasonText(int32_t reason)
         return "couldn't start a thread";
     case bob::abi::TrapReason::noThreadHandle:
         return "no native thread handle";
+    case bob::abi::TrapReason::threadLocalCycle:
+        return "a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it";
     }
     return "unknown trap";
 }

@@ -343,6 +343,11 @@ private:
     std::optional<Target> resolveDeclaration(const Node* node) const
     {
         SourceRange at = nameRangeOf(node);
+        for (const auto& variable : model_.threadLocals) {
+            if (variable->decl == node) {
+                return threadLocalTarget(variable.get(), at);
+            }
+        }
         for (const auto& message : model_.messages) {
             if (message->decl == node) {
                 return messageTarget(message.get(), at);
@@ -474,8 +479,18 @@ private:
         return Target{info->decl, at, text};
     }
 
+    Target threadLocalTarget(const sema::ThreadLocalInfo* variable, SourceRange at) const
+    {
+        Target target{variable->decl, at, "@[threadLocal] " + variable->name + ": " + sema::typeName(variable->field.type)};
+        target.declName = variable->nameRange;
+        return target;
+    }
+
     Target fieldTarget(const sema::FieldInfo* field, SourceRange at) const
     {
+        if (field->threadLocal != nullptr) {
+            return threadLocalTarget(field->threadLocal, at);
+        }
         std::string text = "field " + (field->owner != nullptr ? field->owner->name + "." : "") + field->name;
         if (field->type != nullptr) {
             text += ": " + sema::typeName(field->type);

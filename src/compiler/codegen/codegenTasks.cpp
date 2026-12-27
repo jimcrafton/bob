@@ -106,6 +106,27 @@ llvm::Function* Generator::emitTaskThunk(const Type* blockType)
     return thunk;
 }
 
+llvm::Value* Generator::threadLocalAddress(const sema::ThreadLocalInfo* variable)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::GlobalVariable*& global = threadLocals_[variable];
+    if (global == nullptr) {
+        const std::string& name = variable->maker->symbolName;
+        llvm::IRBuilderBase::InsertPointGuard guard(builder_);
+        llvm::Function* make =
+            llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), llvm::GlobalValue::PrivateLinkage, name + ".make", module_.get());
+        builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", make));
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        builder_.CreateStore(builder_.CreateCall(functions_.at(variable->maker), {}), make->getArg(0));
+        builder_.CreateRetVoid();
+        llvm::StructType* layout = llvm::StructType::get(context_, {builder_.getInt32Ty(), builder_.getInt32Ty(), ptr, ptr});   // BobThreadLocal
+        llvm::Constant* value = llvm::ConstantStruct::get(
+            layout, {builder_.getInt32(0), builder_.getInt32(0), elementDescriptor(variable->field.type), make});
+        global = new llvm::GlobalVariable(*module_, layout, false, llvm::GlobalValue::PrivateLinkage, value, name + ".variable");
+    }
+    return builder_.CreateCall(runtimeFunction("bobThreadLocalValue", ptr, {ptr}), {global}, variable->name);
+}
+
 // Starts a task for a block value (borrowed) on `pool` (a TaskPool, borrowed), or
 // the default pool when null: answers the task (+1).
 std::vector<llvm::Value*> Generator::startTaskArguments(llvm::Value* block, const Type* blockType)

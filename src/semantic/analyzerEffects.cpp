@@ -338,6 +338,10 @@ private:
             variableRead(node);
             break;
         case NodeKind::fieldAccess: {
+            if (auto variable = model_.selfFieldRefs.find(node->id); variable != model_.selfFieldRefs.end()) {
+                fieldRead(node, variable->second);
+                break;
+            }
             auto field = model_.fieldRefs.find(node->id);
             if (field != model_.fieldRefs.end()) {
                 fieldRead(node, field->second);
@@ -451,6 +455,10 @@ private:
 
     void fieldRead(const Node* node, const FieldInfo* field)
     {
+        if (field->threadLocal != nullptr) {
+            note({node, "uses @[threadLocal] '" + field->name + "', which each thread makes on first use"});
+            return;
+        }
         if (!needsCleanup(field->type)) {
             return;
         }
@@ -478,7 +486,10 @@ private:
             auto self = model_.selfFieldRefs.find(node->target->id);
             field = self != model_.selfFieldRefs.end() ? self->second : nullptr;
         }
-        if (field != nullptr && needsCleanup(field->type)) {
+        if (field != nullptr && field->threadLocal != nullptr) {
+            fieldRead(node, field);
+        }
+        else if (field != nullptr && needsCleanup(field->type)) {
             note({node, "stores into the field '" + field->name + "' (releasing what it held may free it)"});
         }
         if (auto access = nodeCast<FieldAccess>(node->target)) {

@@ -29,6 +29,7 @@ DWORD WINAPI runThread(LPVOID parameter)
 {
     auto* start = static_cast<ThreadStart*>(parameter);
     start->entry(start->argument);
+    bobThreadLocalsRelease();
     return 0;
 }
 
@@ -119,6 +120,9 @@ RunResult run(void (*entry)(void*), void* argument, uint32_t timeoutMilliseconds
         GetExitCodeThread(thread, &code);
         result.completed = !result.timedOut && code == 0;
         CloseHandle(thread);
+        if (!result.completed) {
+            bobThreadLocalsForget();
+        }
     }
     std::lock_guard<std::mutex> lock(collected);
     current = nullptr;

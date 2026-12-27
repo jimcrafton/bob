@@ -185,6 +185,9 @@ void Analyzer::run(const Unit* unit)
         const auto constant = model_.constants[i].get();
         checkConstant(constant);
     }
+    for (size_t i = 0; i < model_.threadLocals.size(); ++i) {
+        ensureChecked(model_.threadLocals[i]->maker);
+    }
     for (size_t i = 0; i < model_.compileTimeItems.size(); ++i) {
         const auto item = model_.compileTimeItems[i].get();
         if (item->kind == CompileTimeItem::Kind::block && item->context == nullptr) {
@@ -321,9 +324,13 @@ void Analyzer::collect(const Unit* unit)
                 declareConstant(item);
                 break;
             }
+            if (hasAttribute(item, "threadLocal")) {
+                declareThreadLocal(item);
+                break;
+            }
             error(item, "sema.unitLevelVariable",
-                  "a unit-level declaration must be a constant: '@[constant] NAME := value;' or '@[constant] name: T := value;' "
-                  "(mutable globals aren't supported yet)");
+                  "a unit-level declaration must be a constant: '@[constant] NAME := value;' or '@[constant] name: T := value;', or a variable "
+                  "each thread has its own of: '@[threadLocal] name: T;' (there are no variables all threads share)");
             break;
         case NodeKind::statementGroup:
             if (hasAttribute(item, "compiletime")) {
@@ -2200,6 +2207,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
             error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
             return types_.error();
         }
+        if (declared.threadLocal != nullptr) {
+            error(node, "sema.unknownType", "'" + name->name + "' is a variable, not a type");
+            return types_.error();
+        }
         if (name->name == "Self") {
             if (selfResult_ != nullptr) {
                 return types_.selfOf(selfResult_->type);
@@ -2771,6 +2782,9 @@ void Analyzer::checkStatements(const std::vector<Node*>& statements)
     const std::vector<Node*>* saved = std::exchange(context_.statements, &statements);
     for (const Node* statement : statements) {
         checkStatement(statement);
+        if (context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == statement) {
+            settleThreadLocal(context_.message);
+        }
     }
     context_.statements = saved;
 }
@@ -2815,7 +2829,8 @@ void Analyzer::checkStatement(const Node* statement)
     if (!depth) {
         return;
     }
-    if (statement->kind != NodeKind::statementGroup) {
+    const bool threadLocal = context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == statement;
+    if (statement->kind != NodeKind::statementGroup && !threadLocal) {   // declareThreadLocal checked its attributes
         for (const Attribute* attribute : statement->attributes) {
             bool placement = (attribute->name == "stack" || attribute->name == "heap") && attribute->value == nullptr;
             bool declaration = statement->kind == NodeKind::variableDecl ||
@@ -2824,6 +2839,10 @@ void Analyzer::checkStatement(const Node* statement)
                 continue;
             }
             if (attribute->name == "align" && statement->kind == NodeKind::variableDecl) {
+                continue;
+            }
+            if (attribute->name == "threadLocal" && declaration) {
+                error(attribute, "sema.invalidThreadLocal", "'@[threadLocal]' goes on a declaration at unit level; a local belongs to one call already");
                 continue;
             }
             if (isLockAttribute(attribute) && declaration) {
@@ -2990,7 +3009,8 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     if (inPlainContract()) {
         auto identifier = nodeCast<Identifier>(assignment->target);
         bool field = assignment->target->kind == NodeKind::fieldAccess || assignment->target->kind == NodeKind::selfExpr ||
-                     (identifier != nullptr && lookupLocal(identifier->name) == nullptr && selfField(identifier->name) != nullptr);
+                     (identifier != nullptr && lookupLocal(identifier->name) == nullptr &&
+                      (selfField(identifier->name) != nullptr || lookupName(identifier->name).threadLocal != nullptr));
         if (field) {
             error(assignment->target, "sema.contractChanges",
                   "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; assign locals only");
@@ -3045,6 +3065,13 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             checkAtomicUpdate(assignment->value, field);
             return;
         }
+        const bool makes = context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == assignment;
+        if (const Declaration declared = lookupName(identifier->name, identifier->range); declared.threadLocal != nullptr && !makes) {
+            const Type* type = declarationValue(declared, identifier);
+            remember(identifier, type);
+            assignThreadLocal(assignment, type);
+            return;
+        }
         if (lookupName(identifier->name).constant != nullptr) {
             error(identifier, "sema.assignToConstant", "'" + identifier->name + "' is a constant and can't be assigned");
             check(assignment->value, nullptr);
@@ -3091,6 +3118,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     unionWriteTarget_ = assignment->target;
     const Type* targetType = check(assignment->target, nullptr);
     unionWriteTarget_ = savedWriteTarget;
+    if (namesThreadLocal(assignment->target)) {
+        assignThreadLocal(assignment, targetType);
+        return;
+    }
     auto access = nodeCast<FieldAccess>(assignment->target);
     bool objectField = access != nullptr && isClass(model_.typeOf(access->receiver));
     if (access != nullptr && !objectField && !reachesThroughPointer(assignment->target)) {
@@ -4251,6 +4282,9 @@ const Type* Analyzer::declarationValue(const Declaration& declared, const Node* 
             context_.message->constantsUsed.push_back(constant);
         }
         return constant->type;
+    }
+    if (declared.threadLocal != nullptr) {
+        return useThreadLocal(node, declared.threadLocal);
     }
     if (declared.record != nullptr) {
         return types_.metaOf(declared.record->type);
@@ -5954,6 +5988,9 @@ LocalInfo* Analyzer::lookupLocal(const std::string& name)
 
 const Node* Analyzer::rootNode(const Node* node) const
 {
+    if (namesThreadLocal(node)) {
+        return node;
+    }
     if (auto access = nodeCast<FieldAccess>(node); access != nullptr && !isClass(model_.typeOf(access->receiver))) {
         return rootNode(access->receiver);
     }
@@ -5997,7 +6034,7 @@ bool Analyzer::isTypeName(const std::string& name) const
     }
     // Looking a name up only reports when given a range, so this changes nothing.
     Declaration declared = const_cast<Analyzer*>(this)->lookupName(name);
-    return declared && declared.constant == nullptr;
+    return declared.isType();
 }
 
 bool Analyzer::alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop) const

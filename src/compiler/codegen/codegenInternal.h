@@ -395,6 +395,8 @@ private:
     // A function `void (ptr element)` that retains or releases a value of `type` in memory.
     llvm::Function* elementCallback(const Type* type, bool retain);
     llvm::Constant* elementDescriptor(const Type* type);
+    // Where the running thread's value of a @[threadLocal] variable is (codegenTasks.cpp).
+    llvm::Value* threadLocalAddress(const sema::ThreadLocalInfo* variable);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
     // Tuples (design §3.6): the same three, element by element.
@@ -713,6 +715,7 @@ private:
     const sema::BlockInfo* block_ = nullptr;
     llvm::Value* environment_ = nullptr;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> functions_;
+    std::unordered_map<const sema::ThreadLocalInfo*, llvm::GlobalVariable*> threadLocals_;
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;
     // An alloca, or in an exported contract function a place in pre's frame.

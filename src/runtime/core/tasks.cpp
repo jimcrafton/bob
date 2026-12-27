@@ -103,10 +103,17 @@ void taskMain(void* argument, int32_t apartment = bob::abi::threadOptionUnset)
     void* environment = task->environment;
     task->environment = nullptr;
     bobRelease(environment);
+    ThreadState* state = currentThreadState();
+    if (state->ownThread) {
+        releaseThreadLocals(state);
+    }
     atomic::fetchAdd(&tasksFinishing, 1);
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);
     bobRelease(task);
+    if (state->ownThread) {
+        releaseThreadLocals(state);   // a result's `destroy` may have made some again
+    }
     // Last: what the block captured and a result nobody kept may be COM objects.
     if (inApartment) {
         platformApartmentClose();
@@ -133,6 +140,7 @@ struct Pool {
     uint32_t workers;
     uint32_t blocked;
     bool replacesBlocked;
+    bool closed;
     volatile uint32_t references;
     void** queue;
     uint32_t head;
@@ -165,6 +173,8 @@ SpinLock registryLock;
 ThreadState* registry = &mainThreadState;
 int64_t endedObjects = 0;
 int64_t endedBytes = 0;
+// `main` has returned: a worker woken without a task lets go of its @[threadLocal] values.
+volatile bool programEnding = false;
 
 void* popTask(Pool* pool)
 {
@@ -208,6 +218,7 @@ void releasePool(Pool* pool)
 void runTaskThread(void* argument, int32_t apartment)
 {
     ThreadState state{};
+    state.ownThread = true;
     beginThreadState(&state);
     taskMain(argument, apartment);
     endThreadState(&state);
@@ -236,6 +247,7 @@ void poolWorker(void* argument)
     state.pool = argument;
     beginThreadState(&state);
     workerLoop(static_cast<Pool*>(argument));
+    releaseThreadLocals(&state);
     endThreadState(&state);
 }
 
@@ -245,8 +257,19 @@ void workerLoop(Pool* pool)
         platformSemaphoreWait(pool->semaphore);
         pool->lock.lock();
         void* task = pool->count != 0 ? popTask(pool) : nullptr;
+        const bool closed = pool->closed;
         pool->lock.unlock();
+        if (task == nullptr && !closed) {
+            if (programEnding) {
+                releaseThreadLocals(currentThreadState());
+            }
+            continue;
+        }
         if (task == nullptr) {
+            {
+                LockScope scope(registryLock);
+                currentThreadState()->pool = nullptr;
+            }
             releasePool(pool);
             return;
         }
@@ -425,6 +448,21 @@ void dispatch(BobTask* task)
     enqueue(&defaultPool, task);
 }
 
+void wakeHolders()
+{
+    LockScope scope(registryLock);
+    for (const ThreadState* state = registry; state != nullptr; state = state->next) {
+        if (state->newestLocal == nullptr || state->pool == nullptr) {
+            continue;
+        }
+        // Any idle worker may take a wake-up, so there's one for each.
+        auto* pool = static_cast<Pool*>(state->pool);
+        for (uint32_t i = 0; i < pool->workers; ++i) {
+            platformSemaphoreRelease(pool->semaphore);
+        }
+    }
+}
+
 struct BobTaskPool {
     BobObjectHeader header;
     // Null when the platform has no threads: its tasks then run in place.
@@ -439,6 +477,7 @@ void destroyTaskPool(void* object)
     }
     pool->lock.lock();
     uint32_t workers = pool->workers;
+    pool->closed = true;
     pool->lock.unlock();
     for (uint32_t i = 0; i < workers; ++i) {
         platformSemaphoreRelease(pool->semaphore);
@@ -871,12 +910,28 @@ void bobTaskGroupWait(void* object)
     platformFree(group);
 }
 
-// At exit: let finished tasks complete their last release; true when no task
-// is still running (only then does the leak report mean anything).
+// At exit: let finished tasks complete their last release, and idle workers release their
+// @[threadLocal] values; true when no task is still running (only then does the leak
+// report mean anything).
 bool bobTasksQuiesce()
 {
-    while (tasksFinishing != 0) {
-        atomic::spinPause();
+    programEnding = true;
+    int64_t pause = 0;
+    for (;;) {
+        while (tasksFinishing != 0) {
+            atomic::spinPause();
+        }
+        if (tasksRunning != 0 || threadLocalHolders() == 0) {
+            break;
+        }
+        wakeHolders();
+        if (pause == 0) {
+            pause = platformEventCreate();
+        }
+        platformEventWait(pause, 1000000);
+    }
+    if (pause != 0) {
+        platformEventClose(pause);
     }
     return tasksRunning == 0;
 }

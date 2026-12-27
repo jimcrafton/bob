@@ -188,7 +188,7 @@ void Analyzer::ensureThreadType(const std::string& name, const Node* where)
     if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment" && name != "NativeThread") {
         return;
     }
-    if (Declaration declared = lookupName(name); declared && declared.constant == nullptr) {
+    if (Declaration declared = lookupName(name); declared.isType()) {
         return;
     }
     if (options_.freestanding) {

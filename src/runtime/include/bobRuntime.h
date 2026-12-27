@@ -4,6 +4,7 @@
 
 struct BobClass;
 struct BobElementType;
+struct BobThreadLocal;
 struct BobString;
 struct BobStr;
 
@@ -104,6 +105,13 @@ int64_t bobClockWallNanoseconds();
 // `Thread current`: the calling thread's number, never 0 and never another thread's, not
 // even one's that has ended. Threads bob didn't start have one too.
 uint64_t bobThreadCurrent();
+
+// Where the calling thread's value of a `@[threadLocal]` variable is, made if it has none; it
+// stays there until released. Release: all of the thread's. Forget: without releasing them,
+// when the code that made them stopped halfway (compile-time code).
+void* bobThreadLocalValue(BobThreadLocal* variable);
+void bobThreadLocalsRelease();
+void bobThreadLocalsForget();
 
 // `t nativeHandle` and `Thread current nativeHandle`: handles the runtime closes, with the task
 // and at the thread's end. Duplicate makes one a `NativeThread` owns; Check traps on its 0.

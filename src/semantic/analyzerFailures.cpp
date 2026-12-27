@@ -856,6 +856,12 @@ void Analyzer::checkFailingMessages()
             continue;
         }
         if (message->failureType != nullptr) {
+            if (message->threadLocal != nullptr) {
+                error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.entryCantFail",
+                      "@[threadLocal] '" + message->selector + "' gets its first value wherever a thread first uses it, so working it out can't fail; "
+                      "handle the failure here, as with 'ifFailed { … }'");
+                continue;
+            }
             if (message->isMain) {
                 entry(message, "is the program's entry point");
                 continue;

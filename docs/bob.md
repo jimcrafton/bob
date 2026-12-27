@@ -1071,7 +1071,7 @@ Two fixed-array types written the same way are the same type. A large one passed
 ```
 A constant is computed while compiling (it can call your own messages; Part 13) and embedded in the program. An array constant exists once in read-only memory, however many places use it. A constant written as a bare literal (`LIMIT := 10`) has no fixed type: each use takes the type it needs, as the literal itself would. This is what lets a generated binding's `WM_PAINT := 15` compare with a `uint32` and pass as a `uint8`.
 
-There are no mutable global variables. A unit-level declaration without `@[constant]` is an error.
+There are no variables that all threads share. A unit-level declaration is either `@[constant]` or `@[threadLocal]`, which gives each thread its own (Part 12).
 
 ---
 
@@ -1772,7 +1772,7 @@ Ordinary objects, blocks and pointers aren't. The error says which part of a val
 ```
 error: … its field 'cache' can't be shared: … [sema.notShareable]
 ```
-There are no mutable globals, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
+There are no variables all threads share, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
 
 ### What about mutexes and condition variables?
 They're fields, so data and its lock can't be separated:
@@ -1832,6 +1832,18 @@ home := Thread current;
 check that: Thread current = home because: "windows belong to the thread that made them";
 ```
 No two threads get the same id, not even one after the other. That's all it does: there's no `Thread` class to start or stop threads with, because tasks do that. The name `Thread` is taken, so a class of your own needs another.
+
+### Can each thread have a variable of its own?
+Yes, at unit level:
+```
+@[threadLocal] scratch: array of: uint8;
+```
+Every thread that uses `scratch` gets its own, made on first use and released when the thread ends. It's for buffers worth reusing and for counters, where passing one along would be a nuisance.
+
+- **A pool's worker keeps its value for the next task that runs there**, so clear it before you rely on it. State that belongs to one task goes in a variable of the task.
+- **It holds only what tasks can share**: numbers, strings, containers and records of those, and `@[shareable]` objects, but no plain objects or blocks.
+- **Other units can't see it.** Export a message instead.
+- `@[noalloc]` code can't use one.
 
 ### How can I deadlock, and how do I avoid it?
 Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
@@ -1930,7 +1942,7 @@ Code outside `unsafe` can't corrupt memory, and the rules behind that are each c
 - **Bounds.** Arrays, slices, strings' `bytes at:` and vector lanes are checked. A fixed array indexed by its own range needs no check.
 - **Arithmetic.** Overflow, division by zero, bad shifts and conversions that don't fit trap (Part 4). Writes into a subrange are checked.
 - **Lifetimes.** Reference counting frees an object only when nothing refers to it, `@[unowned]` traps if read too late, and a pointer to a local can't outlive its frame (`sema.pointerEscapes`). A pointer can only point at plain data, so nothing reached through one is reference counted.
-- **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no mutable globals (Part 12).
+- **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no variables all threads share (Part 12).
 
 A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
 

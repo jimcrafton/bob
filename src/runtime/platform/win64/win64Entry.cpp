@@ -130,6 +130,7 @@ extern "C" [[noreturn]] void bobRunProgram(int32_t (*main)(void*))
     void* args = commandLineArguments();
     int32_t result = main(args);
     bobRelease(args);
+    bobThreadLocalsRelease();
     if (bobTasksQuiesce()) {
         bobRuntimeReportLeaks();
     }

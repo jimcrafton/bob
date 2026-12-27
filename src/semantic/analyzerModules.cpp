@@ -437,6 +437,11 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
             found.push_back({.constant = k.get(), .origin = &k->origin});
         }
     }
+    for (const auto& variable : model_.threadLocals) {
+        if (variable->name == name) {
+            found.push_back({.threadLocal = variable.get(), .origin = &variable->origin});
+        }
+    }
     return found;
 }
 
@@ -476,6 +481,7 @@ const Node* Analyzer::declarationNode(const Declaration& declared)
            : declared.enumInfo != nullptr  ? static_cast<const Node*>(declared.enumInfo->decl)
            : declared.named != nullptr     ? static_cast<const Node*>(declared.named->decl)
            : declared.constant != nullptr  ? declared.constant->decl
+           : declared.threadLocal != nullptr ? declared.threadLocal->decl
                                            : nullptr;
 }
 
@@ -493,7 +499,8 @@ std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
                        : declaration.classInfo != nullptr ? declaration.classInfo->name
                        : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
                        : declaration.named != nullptr     ? declaration.named->name
-                                                          : declaration.constant->name;
+                       : declaration.constant != nullptr  ? declaration.constant->name
+                                                          : declaration.threadLocal->name;
     const Origin& origin = *declaration.origin;
     return joinSpace(joinSpace(origin.module != nullptr ? origin.module->name : std::string(), origin.space), name);
 }
@@ -678,6 +685,11 @@ bool Analyzer::declaredHere(const std::string& name) const
     }
     for (const auto& k : model_.constants) {
         if (k->name == name && here(k->origin)) {
+            return true;
+        }
+    }
+    for (const auto& variable : model_.threadLocals) {
+        if (variable->name == name && here(variable->origin)) {
             return true;
         }
     }

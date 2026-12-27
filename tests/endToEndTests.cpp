@@ -961,7 +961,10 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
                      "        msg ask: (g: Greeter) -> string { return g greet: \"the dll\"; }\n"
                      "        msg divide: (a: int32) by: (b: int32) -> int32 { return a / b; }\n"
                      "        msg here -> ThreadId { return Thread current; }\n"
-                     "    }\n}\n");
+                     "        msg visit -> int64 { return visits count; }\n"
+                     "    }\n"
+                     "    implementation {\n        @[shareable] class Visits { private { made: int64; } msg count -> int64 { made := made + 1; return made; } }\n"
+                     "        @[threadLocal] visits: Visits;\n    }\n}\n");
     std::string output;
     ASSERT_EQ(buildWith("api.bob", true, output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("api.bobi"));
@@ -975,6 +978,9 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
                      "        s := api shout: \"a string made in the program\";\n"
                      "        h: Hello;\n        answer := api ask: h;\n"
                      "        check that: n = 2 and c count = 2 and api here = Thread current;\n"
+                     "        api visit;\n"
+                     "        t := { return api visit; } startOnNewThread;\n        u := { return api visit; } start;\n"
+                     "        check that: t wait = 1 and u wait = 1 and api visit = 2;\n"
                      "        check that: s = \"a string made in the program, loudly!\";\n"
                      "        check that: answer = \"hello from the program to the dll\";\n"
                      "        return 0;\n    }\n}\n");
@@ -2312,6 +2318,9 @@ TEST_F(Modules, InterfaceRules)
     write("leaky.bob", "module leaky, 1.0.0\n{\n    interface { record Pair { inner: Hidden; } }\n    implementation { record Hidden { v: int32; } }\n}\n");
     EXPECT_NE(build("leaky.bob", output), 0);
     EXPECT_NE(output.find("isn't in the interface section"), std::string::npos) << output;
+    write("mine.bob", "module mine, 1.0.0\n{\n    interface { @[threadLocal] shared: int32; }\n}\n");
+    EXPECT_NE(build("mine.bob", output), 0);
+    EXPECT_NE(output.find("'shared' is @[threadLocal], which stays inside its unit"), std::string::npos) << output;
     write("sections.bob", "program sections, 1.0.0\n{\n    interface { record R { v: int32; } }\n"
                           "msg main: (args: array) -> int32 { return 0; }}\n");
     EXPECT_NE(build("sections.bob", output), 0);

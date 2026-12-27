@@ -531,7 +531,9 @@ private:
         EnumInfo* enumInfo = nullptr;
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
+        ThreadLocalInfo* threadLocal = nullptr;
         const Origin* origin = nullptr;
+        bool isType() const { return origin != nullptr && constant == nullptr && threadLocal == nullptr; }
         explicit operator bool() const { return origin != nullptr; }
     };
     // A namespace a dotted prefix or a `use` path names: a module (null: the unit) and a path in it.
@@ -602,6 +604,13 @@ private:
 
     // compile-time code, constants, `meta`, `compiler` (analyzerCompileTime.cpp)
     void declareConstant(const Node* declaration);
+    // @[threadLocal] variables (analyzerThreadLocals.cpp)
+    void declareThreadLocal(const Node* declaration);
+    void checkThreadLocal(ThreadLocalInfo* info);
+    void settleThreadLocal(MessageInfo* maker);
+    const Type* useThreadLocal(const Node* node, ThreadLocalInfo* info);
+    void assignThreadLocal(const Assignment* assignment, const Type* type);
+    bool namesThreadLocal(const Node* node) const;
     void declareUnitBlock(const StatementGroup* group);
     void checkConstant(ConstantInfo* constant);
     MessageInfo* compileTimeContext(const std::string& name);

@@ -80,6 +80,8 @@ struct BobTrace {
 };
 BobTrace* currentTrace();
 
+struct ThreadLocalValue;
+
 // What the runtime keeps per thread; the platform's one thread value points to it
 // (tasks.cpp). Only its own thread changes it, so nothing in it is atomic.
 struct ThreadState {
@@ -88,6 +90,12 @@ struct ThreadState {
     int64_t liveObjects;  // for the leak report: objects and bytes this thread made minus
     int64_t liveBytes;    // those it freed (may go negative; the sum over threads counts)
     ThreadState* next;    // the registry of running threads
+    void** locals;        // @[threadLocal] values by slot, and newest first (threadLocals.cpp)
+    ThreadLocalValue* newestLocal;
+    uint32_t localCount;
+    uint32_t localsRemade;
+    bool releasingLocals;
+    bool ownThread;       // runs one task and ends with it
     BobTrace trace;
 };
 
@@ -101,6 +109,10 @@ inline ThreadState* currentThreadState()
 // A thread the runtime starts registers its state first and ends it last: ending
 // gives its counts to the registry and its heap back for the next thread.
 void beginThreadState(ThreadState* state);
+// threadLocals.cpp: releases the calling thread's @[threadLocal] values (`state` is its own), and
+// how many threads besides the main one hold any.
+void releaseThreadLocals(ThreadState* state);
+uint32_t threadLocalHolders();
 void endThreadState(ThreadState* state);
 // Objects and bytes still allocated, over every thread (exact once tasks have quiesced).
 void sumLiveCounts(int64_t& objects, int64_t& bytes);

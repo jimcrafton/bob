@@ -1,0 +1,128 @@
+# expect-exit: 0
+# `@[threadLocal]` variables (docs/semantics.md "Thread-local variables"): every thread has its
+# own, made on first use and released, newest first, when the thread ends.
+program threadLocals, 0.1.0
+{
+    @[shareable] class Journal {
+        private { entries: array of: string; }
+        msg note: (entry: string) { entries add: entry; }
+        msg take -> array of: string { taken := entries; entries := []; return taken; }
+    }
+
+    @[shareable] class Tracked {
+        public { name: string; journal: Journal?; }
+        msg destroy {
+            seen := journal;
+            if seen <> nil { seen note: "gone " + name; }
+        }
+    }
+
+    record Point { x: int32; y: int32; }
+    extends Point {
+        @[mutating] msg shift { x := x + 1; y := y + 1; }
+    }
+
+    @[threadLocal] scratch: array of: uint8;
+    @[threadLocal] count := 10;
+    @[threadLocal] label: string := "thread";
+    @[threadLocal] first: Tracked?;
+    @[threadLocal] second: Tracked?;
+    @[threadLocal] place: Point := Point x: 1 y: 2;
+    @[threadLocal] squares := [1, 4, 9];
+    # Made out of another one, which is therefore made first and released last.
+    @[threadLocal] total := count + 1;
+    @[threadLocal] table: dictionary of: int32;
+
+    namespace deep {
+        @[threadLocal] level: int32;
+        class Stairs {
+            @[static] msg down -> int32 { level := level + 1; return level; }
+        }
+    }
+
+    # Compile-time code starts afresh each time it runs, as a thread does.
+    @[constant] ONCE := self bump;
+    @[constant] AGAIN := self bump;
+
+    msg bump -> int32 {
+        count := count + 1;
+        return count;
+    }
+
+    msg work: (rounds: int32) -> int32 {
+        for i in 1 to: rounds {
+            self bump;
+            scratch add: 7;
+            table at: "round" put: i;
+        }
+        return if scratch count = rounds and table count = 1 { count + rounds } else { -1 };
+    }
+
+    msg main: (args: array) -> int32 {
+        check that: ONCE = 11 and AGAIN = 11;
+        check that: count = 10;
+        self bump;
+        check that: count = 11;
+        check that: total = 12;
+        count := count + 1;
+        check that: total = 12;
+
+        # Each task on its own thread starts afresh.
+        tasks: array of: [Task of: int32];
+        for i in 1 to: 4 {
+            tasks add: { return self work: i * 100; } startOnNewThread;
+        }
+        sum := 0;
+        for t in tasks { sum := sum + t wait; }
+        check that: sum = 4 * 10 + 2 * 1000;
+        check that: count = 12;
+        check that: scratch isEmpty;
+
+        # Values change in place, like fields.
+        scratch add: 1;
+        scratch add: 2;
+        scratch at: 0 put: 9;
+        check that: scratch count = 2 and (scratch at: 0) = 9;
+        kept := scratch;
+        scratch add: 3;
+        check that: kept count = 2;
+        place shift;
+        place.x := place.x + 10;
+        check that: place.x = 12 and place.y = 3;
+        squares at: 1 put: 5;
+        check that: (squares at: 1) = 5;
+        label := label + " main";
+        check that: label = "thread main";
+        for square in squares { squares add: square; }
+        check that: squares count = 6;
+        deep.level := 5;
+        check that: (deep.Stairs down) = 6;
+        check that: deep.level = 6;
+
+        # Released newest first, before `wait` returns.
+        journal: Journal;
+        t := {
+            a := Tracked name: "a" journal: journal;
+            b := Tracked name: "b" journal: journal;
+            first := a;
+            second := b;
+            first := nil;
+            first := a;
+        } startOnNewThread;
+        t wait;
+        gone := journal take;
+        check that: gone count = 2 and (gone at: 0) = "gone b" and (gone at: 1) = "gone a";
+
+        # A pool worker keeps its own from one task to the next.
+        pool := TaskPool threads: 1;
+        one := pool start: { return self bump; };
+        two := pool start: { return self bump; };
+        check that: one wait = 11 and two wait = 12;
+
+        # Also on the default pool's workers, which are asked to let go when the program ends.
+        held := { first := Tracked name: "kept" journal: nil; return 1; } start;
+        check that: held wait = 1;
+        first := Tracked name: "main's" journal: nil;
+        return 0;
+    }
+}

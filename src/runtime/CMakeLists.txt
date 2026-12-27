@@ -10,6 +10,7 @@ set(BOB_RUNTIME_CORE_SOURCES
     core/strings.cpp
     core/tables.cpp
     core/tasks.cpp
+    core/threadLocals.cpp
     core/traces.cpp
     core/locks.cpp
     core/unicode.cpp

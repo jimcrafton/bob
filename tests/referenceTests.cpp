@@ -232,6 +232,36 @@ TEST(References, EnumMembersAndConstants)
     three.expectSameFromEach("shapes", "ORIGIN");
 }
 
+TEST(References, ThreadLocals)
+{
+    const std::string text = R"bob(program locals, 1.0.0
+{
+    @[threadLocal] hits: int32;
+    @[threadLocal] names := ["a"];
+    namespace deep { @[threadLocal] level: int32; }
+    msg main: (args: array) -> int32 {
+        hits := hits + 1;
+        names add: "b";
+        deep.level := names count asInt32;
+        return hits + deep.level;
+    }
+}
+)bob";
+    Three three({});
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    for (const auto& problem : three.workspace.diagnostics(at("locals"))) {
+        ADD_FAILURE() << problem.range.start.line << " " << problem.code << " " << problem.message;
+    }
+    EXPECT_EQ(three.references("locals", "hits"), (Lines{"locals:3 declaration hits", "locals:7 write hits", "locals:7 read hits", "locals:10 read hits"}));
+    EXPECT_EQ(three.references("locals", "names"), (Lines{"locals:4 declaration names", "locals:8 write names", "locals:9 read names"}));
+    EXPECT_EQ(three.references("locals", "level"), (Lines{"locals:5 declaration level", "locals:9 write level", "locals:10 read level"}));
+    three.expectSameFromEach("locals", "level");
+    const auto hover = three.workspace.hover(at("locals"), positionOf(text, "hits", 1));
+    ASSERT_TRUE(hover);
+    EXPECT_NE(hover->text.find("@[threadLocal] hits: int32"), std::string::npos) << hover->text;
+}
+
 TEST(References, FieldsOfRecordsAndPrivateOnes)
 {
     Three three;

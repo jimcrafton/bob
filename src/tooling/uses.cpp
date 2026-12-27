@@ -65,6 +65,9 @@ public:
                 add(symbolOf(constant->decl), ReferenceKind::declaration, {startOf(constant->nameRange, constant->name)});
             }
         }
+        for (const auto& variable : model_.threadLocals) {
+            add(symbolOf(variable->decl), ReferenceKind::declaration, {startOf(variable->nameRange, variable->name)});
+        }
         for (const auto& [id, context] : model_.blockContexts) {
             for (const sema::LocalInfo* local : context.locals) {
                 addLocal(local, local->nameRange, false);
@@ -389,6 +392,10 @@ private:
         if (local == nullptr || local->nameRange.begin == local->nameRange.end) {
             return;
         }
+        // What makes a @[threadLocal] variable declares a local of its name.
+        if (std::any_of(model_.threadLocals.begin(), model_.threadLocals.end(), [&](const auto& variable) { return variable->decl == local->decl; })) {
+            return;
+        }
         const ReferenceKind kind = range.begin == local->nameRange.begin ? ReferenceKind::declaration
                                    : written                             ? ReferenceKind::write
                                                                          : ReferenceKind::read;
@@ -432,7 +439,7 @@ private:
             addLocal(local, node->range, isWritten(node));
         }
         else if (const sema::FieldInfo* field = valueOf(model_.selfFieldRefs, node)) {
-            add(symbolOf(field->decl), access, {range});
+            add(symbolOf(field->threadLocal != nullptr ? field->threadLocal->decl : field->decl), access, {range});
         }
         else if (const sema::ConstantInfo* constant = valueOf(model_.constantRefs, node)) {
             add(symbolOf(constant->decl), ReferenceKind::read, {range});

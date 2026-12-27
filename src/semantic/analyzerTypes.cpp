@@ -1206,6 +1206,9 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
 
 bool Analyzer::isAssignableTarget(const Node* node) const
 {
+    if (namesThreadLocal(node)) {
+        return true;
+    }
     if (auto identifier = nodeCast<Identifier>(node)) {
         if (auto field = model_.selfFieldRefs.find(identifier->id); field != model_.selfFieldRefs.end()) {
             const LocalInfo* self = valueSelf(identifier);
@@ -1330,7 +1333,7 @@ const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type
 const Type* Analyzer::checkOrdinalIterable(const Node* iterable)
 {
     if (auto identifier = nodeCast<Identifier>(iterable)) {
-        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || lookupName(identifier->name).constant != nullptr) {
+        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || (lookupName(identifier->name) && !lookupName(identifier->name).isType())) {
             return nullptr;
         }
         const Type* meta = check(iterable, nullptr);

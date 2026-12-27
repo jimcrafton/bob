@@ -2134,6 +2134,9 @@ llvm::Value* Generator::emitAddress(const Node* expression)
     if (auto held = heldReceivers_.find(expression); held != heldReceivers_.end() && held->second.address != nullptr) {
         return held->second.address;
     }
+    if (auto field = model_.selfFieldRefs.find(expression->id); field != model_.selfFieldRefs.end() && field->second->threadLocal != nullptr) {
+        return threadLocalAddress(field->second->threadLocal);
+    }
     if (expression->kind == NodeKind::selfExpr) {
         const sema::LocalInfo* self = model_.localOf(expression);
         return self != nullptr && !sema::isClass(self->type) ? addressOf(self) : nullptr;
@@ -2316,6 +2319,13 @@ llvm::Value* Generator::emit(const Node* expression)
             return constantValue(expression, constant->second);
         }
         const Type* type = model_.typeOf(access);
+        if (model_.selfFieldRefs.count(access->id) != 0) {   // `space.name` of a @[threadLocal] variable
+            llvm::Value* value = builder_.CreateLoad(llvmType(type), emitAddress(access), access->field);
+            if (sema::needsCleanup(type)) {
+                retainValue(value, type);
+            }
+            return value;
+        }
         if (llvm::Value* address = emitAddress(access)) {
             const sema::FieldInfo* field = model_.fieldOf(access);
             if (field != nullptr && field->ownership != sema::Ownership::strong) {

@@ -41,7 +41,7 @@ void Analyzer::ensureIoType(const std::string& name, const Node* where)
         return;
     }
     // Without `where` it's a built-in message that needs the type, whatever the unit declares.
-    if (Declaration declared = where != nullptr ? lookupName(name) : Declaration{}; declared && declared.constant == nullptr) {
+    if (Declaration declared = where != nullptr ? lookupName(name) : Declaration{}; declared.isType()) {
         return;
     }
     if (isError) {

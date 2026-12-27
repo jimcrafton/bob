@@ -158,7 +158,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P26-01 ✅ | **Done 2026-12-27** (semantics.md, "`Thread current`"). `Thread current` and `ThreadId`; bobimport's COM thread check uses it. Naming `Console`, `Clock`, `Cpu`, `Interrupts` or `Thread` as a type is `sema.notAValue` (it crashed `bobc`) |
 | P26-02 ✅ | **Done 2026-12-27** (semantics.md, "Thread options"). `startOnNewThread: options` and `group start: { … } onNewThread: options`, with `name`, `stackSize`, `priority`, `processors` and `apartment`. A thread that can't be created traps |
 | P26-03 ✅ | **Done 2026-12-27** (semantics.md, "Native handles"). `nativeHandle` of a task on its own thread and of `Thread current` (both unsafe), and `duplicateNativeHandle`, which answers a `NativeThread` that closes its handle |
-| P26-04 | `@[threadLocal]` on hosted targets |
+| P26-04 ✅ | **Done 2026-12-27** (semantics.md, "Thread-local variables"). `@[threadLocal]` variables of a unit on hosted targets: made on first use, released newest first as the thread ends, shareable types only. Phase 26 is complete |
 
 ### Phase 27 — privacy and class rules
 | ID | Task |

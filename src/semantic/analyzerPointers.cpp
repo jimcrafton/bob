@@ -58,6 +58,9 @@ const Type* Analyzer::checkAddress(const UnarySend* send, const Type* receiver)
         }
     }
     for (const Node* node = place; auto access = nodeCast<FieldAccess>(node); node = access->receiver) {
+        if (namesThreadLocal(node)) {
+            break;
+        }
         const Type* base = canonical(model_.typeOf(access->receiver));
         if (isPointer(base)) {
             isVolatile = base->isVolatile;
@@ -77,6 +80,11 @@ const Type* Analyzer::checkAddress(const UnarySend* send, const Type* receiver)
             error(send, "sema.packedAddress", "a field of the @[packed] record '" + typeName(base) + "' may be unaligned, so it has no address");
             return types_.error();
         }
+    }
+    if (frameBound && namesThreadLocal(rootNode(place))) {
+        error(send, "sema.invalidAddress", "a @[threadLocal] variable has no address: it's released when its thread ends, while the pointer may live on; "
+                                           "copy it into a variable first");
+        return types_.error();
     }
     if (frameBound) {
         const Node* root = place;

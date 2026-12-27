@@ -267,6 +267,14 @@ TEST(Rename, EnumMembersAndConstants)
     proveWord("app", "ORIGIN", "ZERO");
 }
 
+TEST(Rename, ThreadLocals)
+{
+    const Texts texts{{"app", "program app, 1.0.0\n{\n    @[threadLocal] hits := 1;\n    namespace deep { @[threadLocal] level: int32; }\n"
+                              "    msg main: (args: array) -> int32 { hits := hits + deep.level; return hits; }\n}\n"}};
+    EXPECT_TRUE(has(prove(texts, "app", texts.at("app").find("hits"), "count").at("app"), "count := count + deep.level; return count;"));
+    EXPECT_TRUE(has(prove(texts, "app", texts.at("app").find("deep.level") + 5, "depth").at("app"), "namespace deep { @[threadLocal] depth: int32; }"));
+}
+
 TEST(Rename, ToTheSameNameChangesNothing)
 {
     Three open;

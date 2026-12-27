@@ -176,6 +176,9 @@ void Analyzer::checkSelfAssignment(const Assignment* assignment)
 std::string Analyzer::placeProblem(const Node* node) const
 {
     node = unwrapAttributes(node);
+    if (namesThreadLocal(node)) {
+        return "";
+    }
     if (const LocalInfo* self = valueSelf(node)) {
         return self->readOnly ? "'self' is a copy here; make this message @[mutating] too" : "";
     }

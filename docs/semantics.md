@@ -728,7 +728,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
   - The name's case doesn't matter.
   - `@[compiletime]` on the value is allowed but redundant.
   - A constant needs a value (`sema.invalidConstant`).
-- A unit-level declaration without `@[constant]` is `sema.unitLevelVariable`: mutable globals aren't supported yet.
+- A unit-level declaration needs `@[constant]`, or `@[threadLocal]` ("Thread-local variables" below); any other is `sema.unitLevelVariable`. There are no variables all threads share.
 - Constants are visible in every message, and may refer to each other in any order. They're evaluated in dependency order, and a cycle is an error (`sema.constantCycle` or `compiletime.cycle`).
 - Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, payload enums, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
 - **How constants are embedded:** strings and arrays become immortal read-only objects shared by every use (a 256-entry table exists once in the binary). Records and scalars become immediate constants. Dictionaries, hashtables and hash sets are rebuilt where they're used.
@@ -1304,7 +1304,7 @@ jobs: array of: [Task of: string];
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
-- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `unsafe` code is outside the check.
+- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). The only variables outside messages and objects are `@[threadLocal]`, whose types must be shareable too ("Thread-local variables" below), so nothing else can reach another task. `unsafe` code is outside the check.
 - `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
@@ -1566,6 +1566,29 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Never close or misuse a handle you didn't duplicate yourself:** `CloseHandle` on one, `TerminateThread` and `SuspendThread` break the runtime.
 - **Hosted only** (`sema.platformHosted`), and not in compile-time code (`sema.invalidThread`).
 - **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
+
+**Thread-local variables** (P26-04, 2026-12-27): each thread has its own.
+```
+@[threadLocal] scratch: array of: uint8;
+@[threadLocal] hits := 1;
+```
+- **At unit level or in a namespace**, with a type, a value or both, as a local's declaration (the same defaults and inference). On a local it's `sema.invalidThreadLocal`; other attributes are `sema.invalidAttribute`.
+- **It stays inside its unit.** In an `interface` section it's `sema.invalidThreadLocal`: export messages that use it.
+- **Made on first use, on each thread.** The value is worked out where a thread first reads, changes or assigns the variable, so also before a first plain assignment. It can't fail (`sema.unhandledFailure`, `sema.entryCantFail`).
+  - A variable that needs itself to be made is `sema.threadLocalCycle`. Through a message that's an error only when the type is inferred; with a written type it traps if it happens (`threadLocalCycle`).
+- **It behaves like a field:** read, assigned, changed in place (`scratch add: 1`, `place.x := 3`), and not narrowed by a `nil` check. It has no address (`sema.invalidAddress`), and a pattern can't assign it (`sema.notAssignable`).
+- **Its type must be shareable** (`sema.notShareable`), so plain objects and blocks aren't allowed. Otherwise a message of a `@[shareable]` object could leave one of the object's own objects in a variable, for its thread to use outside the turn.
+- **Released when the thread ends, newest first.** Each value goes after those that were made later, so one that used another to be made goes before it.
+  - A task on its own thread releases them before `wait` returns, and before COM closes.
+  - A pool's worker keeps its values from one task to the next. The default pool's workers release theirs after `main` returns, those of a `TaskPool` when the pool goes.
+  - The main thread's go after `main` returns. If a task is still running then, only the main thread's are released.
+  - A `destroy` that uses a variable already released makes it again, and it's released after. One that goes on without end traps after 1000 (`threadLocalCycle`).
+- **`@[noalloc]` code can't use one** (`sema.noalloc.allocates`), since any use may be the thread's first.
+- **Compile-time code** can't name one (`sema.invalidThreadLocal`). A message it calls can use one: each compile-time run starts afresh.
+- **Threads bob didn't start**, such as a C callback's or those of a host that loads a bob DLL, all use the main thread's values, as they use its heap (phase 30). When such a host unloads the DLL, the values are dropped without being released.
+- **Hosted only** (`sema.platformHosted`).
+- **Inside:** each variable has a hidden message, its maker, whose body is the declaration and a `return` of it (`ThreadLocalInfo`). Uses are in `SemanticModel::selfFieldRefs`.
+- **Runtime:** `bobThreadLocalValue` (`core/threadLocals.cpp`) looks the variable's slot up in the thread's table.
 
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
