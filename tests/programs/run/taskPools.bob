@@ -62,11 +62,11 @@ program taskPools, 0.1.0
         # One thread: tasks run one at a time, in the order they were started.
         serial := TaskPool threads: 1;
         log: Log;
-        last: Task;
+        last: Task?;
         for i in 1 to: 200 {
             last := serial start: { log add: i; };
         }
-        last wait;
+        last ifNotNil: { [t] t wait; } ifNil: { check that: false; };
         check that: log count = 200 and log inOrder;
 
         # The pool caps how many run at once.

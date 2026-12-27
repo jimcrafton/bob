@@ -452,7 +452,12 @@ private:
     // Finds records and payload enums that hold themselves by value, or hold too much.
     void checkValueTypes(bool withRecords);
     std::string notOrdinalReason(const EnumInfo* info, const std::string& what) const;
-    std::string noDefaultReason(const Type* payloadEnum) const;
+    // A payload enum, fixed array, tuple, task, pool or semaphore that zeroed bytes aren't a value of, so it has to be given one.
+    static bool needsFirstValue(const Type* type);
+    // Why: only for a type that `needsFirstValue`.
+    std::string noDefaultReason(const Type* type);
+    // `type` with every part that has no default made optional: 'array of: Car? by: [0 to: 3]'.
+    const Type* withOptionalParts(const Type* type);
     void declareNamedType(const TypeAliasDecl* decl);
     const Type* resolveNamedType(NamedTypeInfo* info);
     const Type* resolveTypeMessage(const TypeMessage* message, const std::string& name);

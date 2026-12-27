@@ -1109,11 +1109,55 @@ std::string Analyzer::notOrdinalReason(const EnumInfo* info, const std::string& 
     return "'" + info->name + "' isn't an ordinal enum (its member '" + carrier + "' carries a payload), so it has no " + what;
 }
 
-// A payload enum's default is its first member with a zero payload, so it has none when that
-// payload can't be zero (§3.7).
-std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
+bool Analyzer::needsFirstValue(const Type* type)
 {
-    const EnumInfo* info = canonical(payloadEnum)->enumInfo;
+    const Type* shape = canonical(type);
+    return isTask(shape) || isRuntimeHandle(shape) ||
+           ((isPayloadEnum(shape) || shape->kind == TypeKind::fixedArray || isTuple(shape)) && !hasZeroValue(shape));
+}
+
+const Type* Analyzer::withOptionalParts(const Type* type)
+{
+    const Type* shape = canonical(type);
+    if (hasZeroValue(shape)) {
+        return type;
+    }
+    if (shape->kind == TypeKind::fixedArray) {
+        return types_.fixedArrayOf(withOptionalParts(shape->inner), shape->key, shape->count);
+    }
+    if (isTuple(shape)) {
+        std::vector<TupleElement> elements = tupleElements(shape);
+        for (TupleElement& element : elements) {
+            element.type = withOptionalParts(element.type);
+        }
+        return types_.tupleOf(elements);
+    }
+    return types_.optionalOf(type);
+}
+
+std::string Analyzer::noDefaultReason(const Type* type)
+{
+    if (isTask(type) || isRuntimeHandle(type)) {
+        return "a '" + typeName(type) + "' has no default; to start with nil, declare it '" + typeName(withOptionalParts(type)) + "'";
+    }
+    if (!isPayloadEnum(canonical(type))) {
+        const Type* part = canonical(type);
+        while (part->kind == TypeKind::fixedArray || isTuple(part)) {
+            if (part->kind == TypeKind::fixedArray) {
+                part = part->inner;
+            }
+            else {
+                const auto& fields = part->record->fields;
+                part = std::find_if(fields.begin(), fields.end(), [](const FieldInfo& field) { return !hasZeroValue(field.type); })->type;
+            }
+            part = canonical(part);
+        }
+        return "'" + typeName(type) + "' has no default, since nothing makes the '" + typeName(part) + "' it holds; to start with nil there, declare it '" +
+               typeName(withOptionalParts(type)) + "'";
+    }
+    // A payload enum's default is its first member with a zero payload, so it has none when that
+    // payload can't be zero (§3.7).
+    const EnumInfo* info = canonical(type)->enumInfo;
     const EnumMemberInfo& first = info->members.front();
     return "'" + info->name + "' has no default: its first member '" + first.name + "' carries a '" + typeName(first.payload) +
            "', which has none; put a payload-less member first";

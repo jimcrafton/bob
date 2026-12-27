@@ -2957,7 +2957,7 @@ void Analyzer::checkStatement(const Node* statement)
                       (isClassValue(type) ? typeName(canonical(type)->inner) : "obj class") + "') or declare it '" +
                       (isClassValue(type) ? "[" + typeName(type) + "]" : typeName(type)) + "?'");
         }
-        else if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+        else if (needsFirstValue(type)) {
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
         }
         Ownership ownership = ownershipOf(statement, type, false);

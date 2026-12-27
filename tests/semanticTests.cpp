@@ -1265,6 +1265,73 @@ TEST(Semantic, ReadableFields)
     EXPECT_TRUE(set->hasCode("sema.readOnlyField")) << set->text();
 }
 
+TEST(Semantic, ArraysAndTuplesOfObjectsNeedAFirstValue)
+{
+    const std::string shared = "@[protocol] class Named { msg n -> int32; }\n"
+                               "class Car implements Named { public { size: int32; } msg n -> int32 { return 4; } }\n"
+                               "class Shape { msg area -> int32; } class Dot inherits Shape { msg area -> int32 { return 0; } }\n"
+                               "enum Late { car: Car; none; } record Spot { x: int32; }\n"
+                               "@[shareable] class Safe { private { k: int32; } }\n";
+    const char* allowed[] = {
+        "msg f { a: array of: string by: [0 to: 3]; b: array of: int32 by: [0 to: 3]; c: array of: Spot by: [0 to: 3]; d: array of: [array of: Car] by: [0 to: 3]; }",
+        "msg f { t: [string, array of: Car, int32, Spot]; u: [Car?, [Named?, int32]]; }",
+        "msg f { a: array of: Car? by: [0 to: 3]; b: array of: Class? by: [0 to: 3]; c: array of: [Car, int32]; d: [Car, int32]?; }",
+        "msg f { c: Car; a: array of: Car by: [0 to: 1] := [c, c]; t: [Car, int32] := [c, 1]; }",
+        "class H { public { a: array of: Car by: [0 to: 1]; } } msg f: (g: array of: Car by: [0 to: 1]) { h := H a: g; }",
+        "class H { private { t: [Car, int32] := [Car size: 1, 2]; o: [Car?, int32]; } } msg f { h: H; }",
+        "@[threadLocal] t: [string, Safe?];",
+        "msg f { t: [Task of: int32]?; s: Semaphore?; w: TaskPool?; q := TaskPool threads: 1; u: Task := q start: { }; u wait; a: array of: Task; }",
+        "class H { public { s: Semaphore; } private { p: TaskPool? ; q: TaskPool := TaskPool threads: 1; } } msg f: (g: Semaphore) { h := H s: g; }",
+    };
+    for (const char* item : allowed) {
+        auto a = analyzeMain("return 0;", "", shared + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << item << "\n" << a->text();
+    }
+    struct Case {
+        const char* item;
+        const char* code;
+        const char* expected;
+    };
+    const Case refused[] = {
+        {"msg f { a: array of: Car by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Car? by: [0 to: 3]'"},
+        {"msg f { a: array of: Named by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Named? by: [0 to: 3]'"},
+        {"msg f { a: array of: Shape by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Shape? by: [0 to: 3]'"},
+        {"msg f { a: array of: Class by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: Class? by: [0 to: 3]'"},
+        {"msg f { t: [Car, int32]; }", "sema.missingInitializer", "declare it '[Car?, int32]'"},
+        {"msg f { t: [car: Named, k: int32]; }", "sema.missingInitializer", "declare it '[car: Named?, k: int32]'"},
+        {"msg f { t: [Late, int32]; }", "sema.missingInitializer", "declare it '[Late?, int32]'"},
+        {"msg f { t: [{ int32 -> int32 }, int32]; }", "sema.missingInitializer", "declare it '[[{ int32 -> int32 }]?, int32]'"},
+        {"msg f { t: [Task of: int32, int32]; }", "sema.missingInitializer", "declare it '[[Task of: int32]?, int32]'"},
+        {"msg f { a: array of: [array of: Car by: [0 to: 1]] by: [0 to: 3]; }", "sema.missingInitializer", "nothing makes the 'Car'"},
+        {"msg f { a: array of: [int32, Car] by: [0 to: 3]; }", "sema.missingInitializer", "declare it 'array of: [int32, Car?] by: [0 to: 3]'"},
+        {"msg f { t: [int32, [Car, int32], Named]; }", "sema.missingInitializer", "declare it '[int32, [Car?, int32], Named?]'"},
+        {"@[alias] type Cars := array of: Car by: [0 to: 3]; msg f { a: Cars; }", "sema.missingInitializer", "Car? by: [0 to: 3]'"},
+        {"@[threadLocal] a: array of: Safe by: [0 to: 3];", "sema.missingInitializer", "declare it 'array of: Safe? by: [0 to: 3]'"},
+        {"@[threadLocal] t: [Safe, int32];", "sema.missingInitializer", "declare it '[Safe?, int32]'"},
+        {"@[compiletime] msg z -> int32 { a: array of: Car by: [0 to: 3]; return (a at: 0) size; } @[constant] K := self z;", "sema.missingInitializer", "'a' needs a value"},
+        {"class H { public { a: array of: Car by: [0 to: 3]; } } msg f { h: H; }", "sema.uninitializedReference", "a: …"},
+        {"class H { public { a: [Car, int32]; n: int32; } } msg f { h := H n: 1; }", "sema.missingConstructorArgument", "a:"},
+        {"class H { public { a: [Car, int32]; } } class I { private { h: H; } }", "sema.uninitializedReference", "'H' can't be built"},
+        {"class H { private { a: array of: Car by: [0 to: 3]; } }", "sema.missingInitializer", "declare it 'array of: Car? by: [0 to: 3]'"},
+        {"class H { private { t: [Named, int32]; } }", "sema.missingInitializer", "declare it '[Named?, int32]'"},
+        {"msg f { t: Task of: int32; }", "sema.missingInitializer", "declare it '[Task of: int32]?'"},
+        {"msg f { t: Task; }", "sema.missingInitializer", "declare it 'Task?'"},
+        {"msg f { s: Semaphore; }", "sema.missingInitializer", "declare it 'Semaphore?'"},
+        {"msg f { w: TaskPool; }", "sema.missingInitializer", "declare it 'TaskPool?'"},
+        {"@[threadLocal] s: Semaphore;", "sema.missingInitializer", "declare it 'Semaphore?'"},
+        {"class H { public { t: Task of: int32; } } msg f { h: H; }", "sema.uninitializedReference", "t: …"},
+        {"class H { public { s: Semaphore; n: int32; } } msg f { h := H n: 1; }", "sema.missingConstructorArgument", "s:"},
+        {"class H { private { p: TaskPool; } }", "sema.missingInitializer", "declare it 'TaskPool?'"},
+        {"enum E { pair: [Car, int32]; none; } msg f { e: E; }", "sema.missingInitializer", "put a payload-less member first"},
+    };
+    for (const Case& c : refused) {
+        auto a = analyzeMain("return 0;", "", shared + c.item);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.item << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.item << "\n" << a->text();
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.item << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, AbstractMessages)
 {
     const std::string shapes = "class Shape { public { name: string; } msg area -> real64; msg twice -> real64 { return self area * 2.0; }\n"

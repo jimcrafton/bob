@@ -1604,6 +1604,36 @@ TEST_F(Modules, TuplesCrossModules)
     }
 }
 
+// An importer has to give a module class's array of objects (P11-22), and needn't know of a private tuple the module fills.
+TEST_F(Modules, FirstValuesCrossModules)
+{
+    write("cars.bob", "module cars, 1.0.0\n{\n    interface {\n"
+                      "        class Car { public { size: int32 := 4; } }\n"
+                      "        class Garage {\n"
+                      "            public { slots: array of: Car by: [0 to: 1]; }\n"
+                      "            private { best: [Car, int32] := [Car size: 6, 1]; }\n"
+                      "            msg total -> int32 { [c, n] := best; return (slots at: 1) size + c size + n; }\n"
+                      "        }\n    }\n}\n");
+    const std::string start = "program app, 1.0.0\nimport cars;\n{\n    msg main: (args: array) -> int32 {\n        c: Car;\n";
+    auto build = [&](const char* name, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name);
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    std::string output;
+    ASSERT_EQ(build("cars.bob", output), 0) << output;
+    write("app.bob", start + "        g: Garage;\n        return g total;\n    }\n}\n");
+    EXPECT_NE(build("app.bob", output), 0);
+    EXPECT_NE(output.find("g := Garage slots: "), std::string::npos) << output;
+    write("app.bob", start + "        g := Garage slots: [c, c];\n        return g total;\n    }\n}\n");
+    ASSERT_EQ(build("app.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 11);
+}
+
 // A module class's `destroy` runs when an importer's last reference goes (P18-02); its
 // interface keeps 'destroy', so the importer can't copy the class or send destroy.
 TEST_F(Modules, DestroyCrossModules)

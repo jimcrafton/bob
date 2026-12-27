@@ -1062,6 +1062,14 @@ grid: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
 ```
 Two fixed-array types written the same way are the same type. A large one passed to a message, or answered from one, travels by pointer to a copy, so even a 64 KB array is fine. It still lives on the stack, though, so keep one of a megabyte or so in an object field or a heap `array`.
 
+A fixed array's elements exist from the start, each with its type's default: `0`, `""`, an empty container, a zeroed record. An object has no such default, so a fixed array of objects needs a value, or elements that can be `nil`:
+```
+cars: array of: Car by: [0 to: 3];                     # error: sema.missingInitializer
+maybe: array of: Car? by: [0 to: 3];                   # four nils, to fill in later
+pair: array of: Car by: [0 to: 1] := [first, second];  # or give every element
+```
+The same goes for protocols, `Class` and tasks (a fixed array can't hold plain blocks at all), and for tuples: `t: [Car, int32];` needs a value, `t: [Car?, int32];` doesn't. A plain `Task`, `TaskPool` or `Semaphore` variable has no default either. bob doesn't make the objects for you, because that would hide the allocations. A class field of such a type must be given when constructing, and a private one needs an initializer.
+
 ### How do constants work?
 ```
 @[constant] LIMIT := 10;
@@ -2286,6 +2294,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.readOnlyField` | a `readable { }` field, or one of a `@[shareable]` object, changed from outside |
 | `sema.abstractClass` | the class has a message without a body, so only its subclasses can be constructed |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
+| `sema.missingInitializer` | the type has no default, such as a `Task`, `TaskPool` or `Semaphore`, or a fixed array or tuple of objects; give a value, or make it (or its parts) optional |
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
@@ -2380,7 +2389,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abstract`, `abiFails`, `contract`, `contractFrame`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.

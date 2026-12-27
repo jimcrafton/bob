@@ -320,7 +320,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
         }
         bool classObject = canonical(field.type)->kind == TypeKind::classObject;
         bool pointer = isNonNullWord(field.type);
-        if (field.initializer == nullptr && isPayloadEnum(canonical(field.type)) && !hasZeroValue(field.type)) {
+        if (field.initializer == nullptr && needsFirstValue(field.type)) {
             field.required = true;
             defaultable = false;
             if (!field.isPublic) {

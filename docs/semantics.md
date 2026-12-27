@@ -323,7 +323,7 @@ There's no `new` (design §4.3a).
   2. Store the fields that were passed.
   3. Run the initializers of the other fields, superclass fields first. A field with no initializer gets its type's default: 0, the first enum member, the low bound of a subrange, nil, an empty string or container, or, for a non-optional class field, a **default-constructed** object of that class.
   4. Send each class's `init`, superclass first.
-- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`).
+- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`). A fixed array or tuple field that holds something without a default is required too (`array of: Car by: [0 to: 3]`, `[Car, int32]`; see "First value"), and so is a `Task`, `TaskPool` or `Semaphore` field.
   - A constructor message must pass every required field (`sema.missingConstructorArgument`).
   - `x: C;` is `sema.uninitializedReference` when C has required fields, and the error shows the constructor to write.
   - A *private* required field is an error at its declaration, because nothing outside the class could set it.
@@ -721,6 +721,10 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 **Fixed-array types and elements** (P11-18)
 - A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
 - A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of an object (`(items at: 2).x := 20`, and plainly `pos.x := 1`, `other.pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
+- **First value.** A fixed array's elements and a tuple's parts start as their own defaults: `""`, an empty container, `0`, a record's zeros, `nil` for an optional. Nothing makes an object, a block, a `Class`, a task or a payload enum without a default (`hasZeroValue`), so a type that holds one directly, at any depth of fixed arrays and tuples, has no default (`Analyzer::needsFirstValue`). Neither has a plain `Task`, `TaskPool` or `Semaphore`:
+  - a local or a `@[threadLocal]` variable needs a value (`sema.missingInitializer`), in compile-time code too;
+  - a public or readable class field has to be given when constructing, and a private one needs an initializer (`sema.missingInitializer`).
+  - The message names the optional form, `array of: Car? by: [0 to: 3]`, `[Car?, int32]` or `Semaphore?`, which starts as `nil`. No objects are made for the elements, as `c: Car;` does for one: that would hide the allocations, and a protocol or an abstract class has none to make. Until P11-22 all of these were null pointers.
 
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
