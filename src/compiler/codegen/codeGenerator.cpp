@@ -1926,12 +1926,40 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     builder_.SetInsertPoint(exit);
 }
 
+// One error of several types: the class of its payload is only there when the tag says so.
+llvm::Value* Generator::errorSupports(llvm::Value* tagMatches, llvm::StructType* layout, llvm::Value* slot, const sema::ClassInfo* wanted)
+{
+    llvm::BasicBlock* from = builder_.GetInsertBlock();
+    llvm::BasicBlock* test = llvm::BasicBlock::Create(context_, "case.class", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "case.tested", function_);
+    builder_.CreateCondBr(tagMatches, test, done);
+    builder_.SetInsertPoint(test);
+    llvm::Value* object = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateStructGEP(layout, slot, 1), "error");
+    llvm::Value* supports = classSupports(builder_.CreateLoad(builder_.getPtrTy(), object, "isa"), wanted);
+    llvm::BasicBlock* tested = builder_.GetInsertBlock();
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    llvm::PHINode* result = builder_.CreatePHI(builder_.getInt1Ty(), 2, "case.matches");
+    result->addIncoming(builder_.getFalse(), from);
+    result->addIncoming(supports, tested);
+    return result;
+}
+
 void Generator::emitCase(const CaseStmt* statement)
 {
     const Type* type = model_.typeOf(statement->subject);
-    // Entries that name types, over an error that can only have one.
-    bool singleError = model_.singleErrorCases.count(statement->id) != 0;
-    llvm::Value* subject = singleError ? builder_.getInt8(0) : emitAs(statement->subject, type);
+    // Entries that name types, over an error that can only have one: nothing to test.
+    const bool singleError = model_.singleErrorCases.count(statement->id) != 0;
+    llvm::Value* subject = emitAs(statement->subject, type);
+    // What an entry can bind; a payload enum's payload is loaded for the entry instead.
+    llvm::Value* whole = subject;
+    llvm::Value* isa = nullptr;
+    if (singleError) {
+        subject = builder_.getInt8(0);
+    }
+    else if (sema::isClass(type)) {
+        isa = builder_.CreateLoad(builder_.getPtrTy(), subject, "isa");
+    }
     bool isSigned = !singleError && type->isSigned;
     // A payload enum is matched on its tag; the payload is read from a copy when an entry binds it.
     llvm::StructType* payloadLayout = nullptr;
@@ -1950,11 +1978,19 @@ void Generator::emitCase(const CaseStmt* statement)
         auto ranges = model_.caseRanges.find(entry->id);
         llvm::Value* matches = builder_.getFalse();
         for (const sema::CaseRange& range : ranges->second) {
+            if (isa != nullptr) {
+                llvm::Value* test = range.classInfo != nullptr ? classSupports(isa, range.classInfo) : builder_.getTrue();
+                matches = builder_.CreateOr(matches, test);
+                continue;
+            }
             llvm::Value* low = llvm::ConstantInt::get(llvmSubject, range.low, isSigned);
             llvm::Value* high = llvm::ConstantInt::get(llvmSubject, range.high, isSigned);
             llvm::Value* test = nullptr;
             if (range.low == range.high) {
                 test = builder_.CreateICmpEQ(subject, low);
+                if (range.classInfo != nullptr) {
+                    test = errorSupports(test, payloadLayout, payloadSlot, range.classInfo);
+                }
             }
             else if (isSigned) {
                 test = builder_.CreateAnd(builder_.CreateICmpSGE(subject, low), builder_.CreateICmpSLE(subject, high));
@@ -1969,14 +2005,15 @@ void Generator::emitCase(const CaseStmt* statement)
         builder_.CreateCondBr(matches, bodyBlock, next);
         builder_.SetInsertPoint(bodyBlock);
         auto body = static_cast<const BlockLiteral*>(entry->body);
-        const sema::BlockInfo* block = payloadSlot != nullptr ? model_.blockOf(body) : nullptr;
-        const sema::LocalInfo* bound = block != nullptr && !block->params.empty() ? block->params[0] : nullptr;
-        if (bound != nullptr) {
-            llvm::Value* payload = builder_.CreateLoad(llvmType(bound->type), builder_.CreateStructGEP(payloadLayout, payloadSlot, 1));
+        const sema::BlockInfo* block = model_.blockOf(body);
+        for (const sema::LocalInfo* bound : block != nullptr ? block->params : std::vector<sema::LocalInfo*>{}) {
+            llvm::Value* value = payloadSlot != nullptr && !singleError
+                                     ? builder_.CreateLoad(llvmType(bound->type), builder_.CreateStructGEP(payloadLayout, payloadSlot, 1))
+                                     : whole;
             if (!isStackOnly(bound)) {
-                retainValue(payload, bound->type);
+                retainValue(value, bound->type);
             }
-            storeLocal(bound, payload);
+            storeLocal(bound, value);
         }
         size_t mark = temporaries_.size();
         emitCaseBody(statement, body->statements);

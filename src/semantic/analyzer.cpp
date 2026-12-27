@@ -3578,6 +3578,16 @@ void Analyzer::checkCase(const CaseStmt* statement)
         checkPayloadEnumCase(statement, canonical(subject));
         return;
     }
+    if (isClass(subject)) {
+        checkClassCase(statement, subject, nullptr);
+        return;
+    }
+    if (isOptional(subject) && isClass(canonical(subject)->inner)) {
+        error(statement->subject, "sema.invalidCaseSubject",
+              "a '" + typeName(subject) + "' may be nil; check that first, so this 'case' is only about the object's class");
+        checkClassCase(statement, canonical(subject)->inner, nullptr);
+        return;
+    }
     if (isOrdinal(subject) || isSubrange(subject)) {
         checkEnumCase(statement, subject);
         return;
@@ -3588,7 +3598,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
     bool usable = isInteger(subject);
     if (!usable && subject != types_.error()) {
         error(statement->subject, "sema.invalidCaseSubject",
-              "'case' works on integers, characters, enums and subranges, not on '" + typeName(subject) + "'");
+              "'case' works on integers, characters, enums, subranges and objects, not on '" + typeName(subject) + "'");
     }
 
     std::vector<CaseRange> seen;

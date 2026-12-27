@@ -632,7 +632,11 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     check(statement->subject, nullptr);
     errorCaseSubject_ = savedSubject;
 
-    bool several = isErrorUnion(caught->type);
+    const bool several = isErrorUnion(caught->type);
+    if (!several && isClass(caught->type)) {
+        checkClassCase(statement, caught->type, caught);
+        return;
+    }
     std::vector<const Type*> types;
     if (several) {
         for (const EnumMemberInfo& member : caught->type->enumInfo->members) {
@@ -646,39 +650,64 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     const LocalInfo* savedCaught = context_.caught;
     std::string choices = several ? errorTypeList(caught->type) : "a '" + typeName(caught->type) + "'";
     std::vector<bool> covered(types.size(), false);
+    // Of the types that are classes, the subclasses the entries took.
+    std::vector<ClassCoverage> classes;
+    for (const Type* type : types) {
+        classes.emplace_back(model_, isClass(type) ? std::vector<const Type*>{type} : std::vector<const Type*>{});
+    }
     for (const Node* node : statement->entries) {
         auto entry = nodeCast<CaseEntry>(node);
         if (entry == nullptr) {
             continue;
         }
         std::vector<CaseRange> ranges;
+        const Type* named = nullptr;
         for (const Node* label : entry->labels) {
-            std::string name = dottedName(label);
-            typeNames_.insert(label);
-            const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
-            if (meta == types_.error()) {
+            const Type* labelled = caseLabelType(label);
+            if (labelled == types_.error()) {
                 continue;
             }
-            if (meta == nullptr || meta->kind != TypeKind::meta) {
+            if (labelled == nullptr) {
                 error(label, "sema.caseLabelNotType",
                       "'" + caught->name + "' can be " + choices + ", so each entry of this 'case' names a type; look at its value in a 'case' inside the entry");
                 continue;
             }
-            auto found = std::find_if(types.begin(), types.end(), [&](const Type* type) { return canonical(type) == canonical(meta->instance); });
-            if (found == types.end()) {
-                auto wider = std::find_if(types.begin(), types.end(), [&](const Type* type) { return failureConforms(meta->instance, type); });
-                error(label, "sema.neverFailsWith",
-                      "'" + caught->name + "' is never a '" + typeName(meta->instance) + "' here; it can be " + choices +
-                          (wider != types.end() ? ", and telling a subclass from '" + typeName(*wider) + "' isn't supported yet" : std::string()));
-                continue;
+            bool taken = false;
+            const ClassCoverage* takenClass = nullptr;
+            bool found = false;
+            for (size_t i = 0; i < types.size(); ++i) {
+                if (!isClass(types[i]) || !isClass(labelled)) {
+                    const bool same = canonical(types[i]) == labelled;
+                    taken = taken || (same && covered[i]);
+                    if (same && !covered[i]) {
+                        covered[i] = true;
+                        found = true;
+                        ranges.push_back({i, i});
+                    }
+                    continue;
+                }
+                const ClassInfo* info = labelled->classInfo;
+                const ClassCoverage::Reach reach = classes[i].reach(info);
+                takenClass = reach == ClassCoverage::Reach::taken ? &classes[i] : takenClass;
+                if (reach == ClassCoverage::Reach::some) {
+                    classes[i].take(info);
+                    covered[i] = classes[i].describeMissing().empty();
+                    found = true;
+                    ranges.push_back({i, i, canonical(types[i])->classInfo->isKindOf(info) ? nullptr : info});
+                }
             }
-            size_t index = static_cast<size_t>(found - types.begin());
-            if (covered[index]) {
+            if (found) {
+                named = labelled;
+            }
+            else if (takenClass != nullptr) {
+                reportTakenLabel(label, labelled->classInfo, *takenClass);
+            }
+            else if (taken) {
                 error(label, "sema.overlappingCaseLabels", "this case label overlaps an earlier one");
-                continue;
             }
-            covered[index] = true;
-            ranges.push_back({index, index});
+            else {
+                error(label, "sema.neverFailsWith", "'" + caught->name + "' is never a '" + typeName(labelled) + "' here; it can be " + choices);
+            }
         }
         model_.caseRanges[entry->id] = ranges;
         auto body = nodeCast<BlockLiteral>(entry->body);
@@ -687,19 +716,30 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
         }
         beginBranch();
         pushScope(&body->statements);
-        if (!body->params.empty()) {
-            error(body->params.front(), "sema.invalidCaseBinding",
-                  "an entry that names a type binds nothing: '" + caught->name + "' itself has that type in it");
+        if (!body->params.empty() && entry->labels.size() > 1) {
+            error(body->params.front(), "sema.invalidCaseBinding", "an entry that names several types binds nothing; give each its own entry");
         }
-        if (several && entry->labels.size() == 1) {
-            // The entry's own `e`, with the type it names, bound as a payload is.
-            const Type* type = ranges.empty() ? types_.error() : types[static_cast<size_t>(ranges.front().low)];
+        if (entry->labels.size() == 1 && (several || !body->params.empty())) {
+            // The error as what the entry names: its own `e`, and the entry's binding.
+            std::vector<const Type*> known;
+            if (ranges.size() == 1 && isClass(named)) {
+                known.push_back(types[static_cast<size_t>(ranges.front().low)]);
+            }
             BlockInfo* block = newBlockInfo(body, true);
-            LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
-            narrowed->readOnly = true;
-            narrowed->nameRange = caught->nameRange;   // written once, as the section's
-            block->params.push_back(narrowed);
-            context_.caught = context_.caught == caught ? narrowed : context_.caught;
+            if (several) {
+                const Type* type = named == nullptr ? types_.error() : isClass(named) && named->classInfo->isProtocol && !known.empty() ? known.front() : named;
+                LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
+                narrowed->readOnly = true;
+                narrowed->nameRange = caught->nameRange;   // written once, as the section's
+                block->params.push_back(narrowed);
+                if (type != named && named != nullptr) {
+                    addFacts({{narrowed, named}});
+                }
+                context_.caught = context_.caught == caught ? narrowed : context_.caught;
+            }
+            if (!body->params.empty()) {
+                block->params.push_back(bindCaseObject(body, named != nullptr ? named : types_.error(), known));
+            }
         }
         checkCaseBody(statement, body->statements);
         context_.caught = savedCaught;
@@ -709,7 +749,7 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     std::string missing;
     for (size_t i = 0; i < types.size(); ++i) {
         if (!covered[i]) {
-            missing += (missing.empty() ? "" : ", ") + typeName(types[i]);
+            missing += (missing.empty() ? "" : ", ") + (isClass(types[i]) ? classes[i].describeMissing() : typeName(types[i]));
         }
     }
     if (missing.empty()) {

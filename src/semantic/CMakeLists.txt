@@ -26,6 +26,7 @@ add_library(bobSemantic STATIC
     analyzerCompileTime.cpp
     analyzerModules.cpp
     analyzerNarrowing.cpp
+    analyzerClassCase.cpp
     interfaceWriter.cpp
     cHeaderWriter.cpp
     layout.cpp

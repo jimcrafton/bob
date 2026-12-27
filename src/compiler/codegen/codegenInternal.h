@@ -279,6 +279,7 @@ private:
     const sema::ForDoInfo* forDoBlock_ = nullptr;
     void emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& body);
     void emitCase(const CaseStmt* statement);
+    llvm::Value* errorSupports(llvm::Value* tagMatches, llvm::StructType* layout, llvm::Value* slot, const sema::ClassInfo* wanted);
     void store(const sema::LocalInfo* local, llvm::Value* value);
     llvm::Value* addressOf(const sema::LocalInfo* local);
     llvm::AllocaInst* entryAlloca(llvm::Type* type, const std::string& name);
@@ -475,6 +476,8 @@ private:
     llvm::Value* stringByte(llvm::Value* bytes, llvm::Value* index);
     // `obj class` and the `Class` messages (codegenReflection.cpp); null if not one.
     llvm::Value* emitReflectionSend(const Node* node, const sema::SendInfo& send);
+    // Whether a class is, or conforms to, another: `supports:` and a `case` over classes.
+    llvm::Value* classSupports(llvm::Value* cls, const sema::ClassInfo* wanted);
     // The class's BobClassMeta, or null below the `introspect` level.
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----

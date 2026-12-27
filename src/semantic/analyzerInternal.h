@@ -113,6 +113,35 @@ struct NarrowFacts {
     std::vector<NarrowFact> whenFalse;
 };
 
+// Which objects the entries of a class `case` have taken so far (analyzerClassCase.cpp). `known` is what
+// the subject's type and earlier tests say the object is.
+class ClassCoverage {
+public:
+    enum class Reach { never, taken, some };
+
+    ClassCoverage(const SemanticModel& model, const std::vector<const Type*>& known);
+    // Whether an entry for `label` would get any object.
+    Reach reach(const ClassInfo* label) const;
+    void take(const ClassInfo* label);
+    // The entry that takes every `info`, or null.
+    const ClassInfo* takenBy(const ClassInfo* info) const;
+    std::vector<const ClassInfo*> missing() const;
+    // A class this unit doesn't know about could still come.
+    bool isOpen() const;
+    // Empty when everything is covered.
+    std::string describeMissing() const;
+    std::string describeKnown() const;
+
+private:
+    bool isTaken(const ClassInfo* info) const;
+    bool isPossible(const ClassInfo* info) const;
+    bool hasUnseen(const ClassInfo* info) const;
+
+    const SemanticModel& model_;
+    std::vector<const ClassInfo*> known_;
+    std::vector<const ClassInfo*> labels_;
+};
+
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
 void analyzeEscapes(SemanticModel& model, DiagnosticEngine& diagnostics);
 // `@[noalloc]` (analyzerEffects.cpp, proposals §1): every message's allocation effect, the
@@ -384,7 +413,6 @@ private:
     // `obj supports: Barker`.
     const Type* checkSupports(const KeywordSend* send, const Type* receiver);
     bool reportLooseSupports(const KeywordSend* send);
-    bool canSupportBoth(const ClassInfo* a, const ClassInfo* b) const;
     void checkIfStatement(const IfStmt* statement);
     const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
     const Type* checkCaseExpression(const CaseExpr* expression, const Type* expected);
@@ -435,6 +463,11 @@ private:
     // `case e of { IoError: { … } }` on a caught error: each arm names a type (analyzerFailures.cpp).
     const LocalInfo* caughtErrorCase(const CaseStmt* statement);
     void checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught);
+    // `caught` is the error the case tells apart, null for any other object.
+    void checkClassCase(const CaseStmt* statement, const Type* subject, const LocalInfo* caught);
+    const Type* caseLabelType(const Node* label);
+    void reportTakenLabel(const Node* label, const ClassInfo* info, const ClassCoverage& coverage);
+    LocalInfo* bindCaseObject(const BlockLiteral* body, const Type* named, const std::vector<const Type*>& known);
     // Fixes `sectionErrorType` once the body has been checked.
     void settleSectionErrors(MessageInfo* message);
     static std::string errorTypeList(const Type* errorUnion);

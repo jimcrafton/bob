@@ -745,7 +745,7 @@ Start with a plain enum and move down this list only when you need to:
 
 - **Enums** are the default. `case` makes the caller cover every reason, and adding a member shows you every place that has to deal with it. A plain enum allocates nothing, so it works in `@[noalloc]` code. So does one with payloads, as long as none of them can hold a reference (a string, a container or an object).
 - **A payload is one value.** Put several details in a record: `unclosed: Place;`. An enum with a record payload can't be printed with `\(e)`, though.
-- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` can't tell subclasses apart yet, so choose them when callers treat the whole family alike.
+- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` tells them apart: `case e of { TimeoutError: { … } NetworkError: { … } }`.
 - **Avoid a bare number or string** except in small programs. The caller can't check that it handled every case, and can only compare text.
 
 **Wrap errors where your module ends.** A message that uses files, a parser and a network can fail in all their ways, but its callers shouldn't have to know its parts. Give it an error type of its own, with the underlying error as the payload:
@@ -1235,6 +1235,16 @@ msg greet: (a: Animal) {
 }
 ```
 It works with a class too (`if a supports: Dog { … }`), and it's the only way down from a general type to a specific one: there's no cast that could be wrong. The narrowing follows the same rules as a nil test, so copy a field to a local first. When combining it with other conditions, put it in parentheses: `if a <> nil and (a supports: Dog)`.
+
+To handle several classes, use `case`. Each entry names a class or a protocol, the more specific one first, and the object has that type inside the entry:
+```
+case shape of {
+    Circle: { return shape radius * 2; }
+    Square: { return shape side; }
+    Shape: { return 0; }                         # any other shape
+}
+```
+When the object isn't in a variable, name it in the entry: `case (shapes at: 0) of { Circle: { [c] … } … }`. The `case` must cover every class or have an `else`, so adding a subclass shows you each place that has to deal with it (unless an entry such as `Shape:` takes it).
 
 The compiler knows every class in the hierarchy, so a test that is always true or never true is an error. Before reaching for `supports:`, see whether the message belongs on the base class: then no test is needed.
 
@@ -2146,7 +2156,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.jumpLeavesBlock`, `sema.failInBlock` | `break`, `continue` or `fail` in a block, which can't leave it |
 | `sema.returnInNilBlock` | a `return` that would only end an `ifNil:` or `ifNotNil:` block; write `if x <> nil { … }` |
 | `sema.noInstance` | the value of a send that has no instance to answer |
-| `sema.caseNotExhaustive` | `case` misses values; names up to five |
+| `sema.caseNotExhaustive` | `case` misses values or classes; names up to five |
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
@@ -2278,7 +2288,7 @@ As of 2026-12-24, after phase 20. This list goes out of date with every phase: `
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
 - **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
-- **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
+- **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.

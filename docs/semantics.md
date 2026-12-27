@@ -123,7 +123,7 @@ A send whose message declares no result answers the instance the message operate
   - **Running the body after it stopped traps.** If `do:` runs the block again after it answered false, or after the loop ended (for example a `do:` that stored the block and runs it later), the block traps: `bob: runtime trap: a 'do:' ran a for loop's body after the loop stopped`, exit 101 (`abi::TrapReason::loopBodyAfterStop`, 28).
   - **Not yet in the body:** `fail` is `sema.failInBlock` ("set a variable and 'break', then fail after the loop"), and a failing send without a handler is `sema.unhandledFailure` ("handle it here with 'ifFailed { [e] … }'"). Carrying a failure out would need the same store-and-leave route as `return`.
   - The block is an ordinary block function (not inlined), so `do:` is a real send; escape analysis decides as usual whether its environment stays on the stack. The loop variable is read-only, and narrowed variables that can be assigned stop being narrowed inside the body.
-- `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
+- `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums) and where they name types (see "`case` over classes").
 
 ## Blocks (phase 3, escaping in phase 8)
 - **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). It answers a value only through `return`, so `{ [i: int32] return i * i; }` answers `i * i` ("Every block is a function", below).
@@ -609,6 +609,23 @@ if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
 - **Parentheses:** a keyword message binds loosest, so `x supports: Dog and y` would ask about `Dog and y`. That's `sema.supportsNeedsParentheses`, with a fix-it.
 - **Reserved:** declaring `supports:` in a class or protocol is `sema.reservedSelector`.
 - **Code:** `SendKind::objectSupports`, `classInfo` the type asked about. It loads `isa` and calls `bobClassIsKindOf` (the superclass chain) or `bobClassConforms` (the class's conformance list). Both exist at every reflection level and in freestanding programs; classes copied into several images match by identity. It never fails, allocates or keeps the object.
+
+### `case` over classes (P25-02, 2026-12-26)
+```
+case shape of {
+    Ring: { return shape hole; }                     # a more specific class goes first
+    Circle: { return shape radius; }
+    Named: { [n] return n weight; }                  # a protocol
+    Shape: { return 0; }                             # everything else
+}
+```
+- **Entries** name classes and protocols; anything else is `sema.caseLabelNotType`. An entry takes the objects that are a kind of what it names and that no earlier entry took. It works as a statement and as an expression.
+- **Inside an entry with one label**, a subject that is a local, a parameter or `self` is narrowed as by `supports:`. `[c]` names the object, for any subject (**decided 2026-12-26**): read-only, with the class the entry names. For a protocol it has the subject's type, narrowed. With several labels nothing is narrowed, and `[c]` has the subject's own type. `else` proves nothing.
+- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist. An entry for the subject's own type takes all that's left, private subclasses of another module too.
+- **A protocol as subject** needs an `else` or an entry for the protocol itself, whatever implements it now.
+- **Unreachable entries are errors:** `sema.overlappingCaseLabels` when earlier entries take everything it would, `sema.neverSupports` when no such object can exist (the rule of `supports:`).
+- **The subject** can't be optional (`sema.invalidCaseSubject`: check for nil first) or a class value.
+- **Code:** `SemanticModel::caseRanges` has a range per label with `classInfo` set, or null when the entry takes everything. The subject is evaluated once, its `isa` loaded once, and each label is one test as for `supports:`. What happens to `[c]` in an entry happens to the subject for escape analysis. `ClassCoverage` (`analyzerClassCase.cpp`) does the counting.
 
 ## Strings (phase 5)
 - `string` is a value that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. Strings aren't NUL-terminated and may contain zero bytes.
@@ -1621,10 +1638,11 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
 - **Several types in one section** (D9, P20-01b). The section receives every type its body fails with (`MessageInfo::sectionErrors`), so sends that fail differently need no conversion.
   - **`case e of { ParseError: { … } LoadError: { … } }`** tells them apart. Each entry names a type, and `e` has that type inside it. Look at its value there with an ordinary nested `case`. Every type needs an entry, or the `case` an `else` (`sema.caseNotExhaustive`). It works as a statement and as an expression.
   - **That's the only use of `e` while it can be several types**: reading it any other way, `fail e` included, is `sema.errorTypes`. An entry naming two types (`ParseError, LoadError: { … }`) and the `else` leave it that way.
-  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). A subclass can't be told apart from its joined superclass yet (P25-02).
-  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`); an entry with a parameter is `sema.invalidCaseBinding`.
+  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). An entry can name a subclass of the joined class (P25-02): `TimeoutError: { … } NetworkError: { … }`, by the rules of [`case` over classes](#case-over-classes-p25-02-2026-12-26), also next to entries for other types.
+  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`).
+  - **`[v]` in an entry with one label** binds the error, with the type the entry names. With several labels it's `sema.invalidCaseBinding`.
   - **`defer ifFailed { [e] … }`** in such a body sees the same error, with the same rules.
-  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general.
+  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general. An error that's an object can always be told apart by class.
 - **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
 - **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed { }` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.

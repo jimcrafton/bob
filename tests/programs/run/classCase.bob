@@ -1,0 +1,155 @@
+# expect-exit: 0
+program classCase, 0.1.0
+{
+    @[protocol] class Named { msg label -> string; }
+
+    class Shape {
+        public { name: string; }
+        # The same class, then the same fields.
+        msg sameAs: (other: Shape) -> bool {
+            return case other of {
+                Circle: { false }
+                Square: { false }
+                Shape: { name = other name }
+            };
+        }
+    }
+    class Circle inherits Shape {
+        public { radius: int32 := 1; }
+        @[override] msg sameAs: (other: Shape) -> bool {
+            if other supports: Circle {
+                return radius = other radius;
+            }
+            return false;
+        }
+    }
+    class Ring inherits Circle implements Named { public { hole: int32 := 1; } msg label -> string { return "ring"; } }
+    class Square inherits Shape implements Named { public { side: int32 := 2; } msg label -> string { return "square"; } }
+
+    class Group { public { shapes: array of: Shape; last: Shape?; } msg keep: (s: Shape) { last := s; } }
+
+    # A specific entry first; `Shape` takes the rest. A local narrows by itself.
+    msg size: (s: Shape) -> int32 {
+        case s of {
+            Ring: { return s radius - s hole; }
+            Circle: { return s radius; }
+            Square: { return s side * s side; }
+            Shape: { return 0; }
+        }
+    }
+
+    # An entry can name the object, which is the only way when it isn't a variable.
+    msg first: (g: Group) -> int32 {
+        return case (g shapes at: 0) of {
+            Circle: { [c] c radius }
+            Square: { [q] q side }
+        } else { -1 };
+    }
+
+    # Protocols are entries too, and the object keeps its own messages.
+    msg describe: (s: Shape) -> string {
+        return case s of {
+            Named: { [n] n label + " " + n name }
+            Circle, Shape: { [other] other name }
+        };
+    }
+
+    msg from: (n: Named) -> string {
+        case n of {
+            Ring: { return "hole \(n hole) \(n label)"; }
+            Named: { return n label; }
+        }
+    }
+
+    # What an entry keeps can't be on the stack; what it only reads can.
+    msg fill: (g: Group) {
+        x: Shape := Circle name: "k" + "ept";
+        case x of {
+            Circle: { [c] g keep: c; }
+        } else { }
+    }
+
+    # The entry's own object stays, whatever the variable is given next.
+    msg swap: (s: Shape) -> int32 {
+        t := s;
+        case t of {
+            Circle: { [c] t := Square name: "sq"; return c radius * 10 + (self size: t); }
+        } else { return 0; }
+    }
+
+    class NetworkError { public { host: string; } }
+    class TimeoutError inherits NetworkError { public { retryAfter: int32; } }
+    class RefusedError inherits NetworkError { }
+    enum ParseError { empty; bad; }
+
+    msg open: (n: int32) -> int32 {
+        if n = 1 { fail TimeoutError host: "a" retryAfter: 30; }
+        if n = 2 { fail RefusedError host: "bb"; }
+        return n;
+    }
+    msg parse: (n: int32) -> int32 {
+        if n = 7 { fail ParseError bad; }
+        return n;
+    }
+
+    # One type reaches the section, as the family's base.
+    msg try: (n: int32) -> int32 {
+        return self open: n;
+
+        error { [e]
+            case e of {
+                TimeoutError: { return e retryAfter; }
+                RefusedError: { [r] return r host graphemes count asInt32; }
+                NetworkError: { return -1; }
+            }
+        }
+    }
+
+    # Several types, one of them a family.
+    msg tryBoth: (n: int32) -> int32 {
+        return (self open: n) + (self parse: n);
+
+        error { [e]
+            return case e of {
+                ParseError: { [p] if p = ParseError bad { -7 } else { -8 } }
+                TimeoutError: { e retryAfter + 1 }
+                NetworkError: { [w] w host graphemes count asInt32 };
+            };
+        }
+    }
+
+    @[fails: NetworkError] msg passOn: (n: int32) -> int32 {
+        return self open: n;
+
+        error { [e]
+            case e of {
+                TimeoutError: { return 0; }
+                NetworkError: { fail; }
+            }
+        }
+    }
+
+    msg main: (args: array) -> int32 {
+        ring := Ring name: "r";
+        ring radius := 5;
+        circle := Circle name: "c";
+        circle radius := 3;
+        square := Square name: "s";
+        plain := Shape name: "p";
+        check that: (self size: ring) = 4 and (self size: circle) = 3 and (self size: square) = 4 and (self size: plain) = 0;
+        g := Group shapes: [circle, square];
+        check that: (self first: g) = 3;
+        check that: (self first: (Group shapes: [square])) = 2 and (self first: (Group shapes: [plain])) = -1;
+        check that: (self describe: ring) = "ring r" and (self describe: square) = "square s";
+        check that: (self describe: circle) = "c" and (self describe: plain) = "p";
+        check that: (self from: ring) = "hole 1 ring" and (self from: square) = "square";
+        self fill: g;
+        check that: (g last ifNil: { return "none"; } ifNotNil: { [l] return l name; }) = "kept";
+        check that: (self swap: circle) = 34 and (self swap: plain) = 0;
+        check that: (plain sameAs: (Shape name: "p")) and (plain sameAs: circle) isFalse and (circle sameAs: (Circle name: "z" radius: 3));
+        check that: (self try: 0) = 0 and (self try: 1) = 30 and (self try: 2) = 2;
+        check that: (self tryBoth: 1) = 31 and (self tryBoth: 2) = 2 and (self tryBoth: 7) = -7 and (self tryBoth: 3) = 6;
+        check that: (self passOn: 1 ifFailed { 5 }) = 0 and (self passOn: 2 ifFailed { [e] e host graphemes count asInt32 }) = 2;
+        return 0;
+    }
+}

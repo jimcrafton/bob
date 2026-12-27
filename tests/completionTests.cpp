@@ -138,6 +138,9 @@ TEST(Completion, WhatSupportsProved)
     const Completions cat = completionsAt(demo("p: Animal;\nif p supports: Cat { p | }", pets));
     EXPECT_EQ(cat.receiver, "Cat");
     EXPECT_TRUE(has(cat, "purr") && has(cat, "walk"));
+    const Completions entry = completionsAt(demo("p: Animal;\ncase p of { Cat: { p | } } else { }", pets));
+    EXPECT_TRUE(has(entry, "purr") && has(entry, "walk"));
+    EXPECT_TRUE(has(completionsAt(demo("p: Animal;\ncase p of { Loud: { [l] l | } } else { }", pets)), "shout"));
     EXPECT_FALSE(has(completionsAt(demo("p: Animal;\nif p supports: Cat { }\np |", pets)), "purr"));
 }
 

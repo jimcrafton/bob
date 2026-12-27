@@ -598,6 +598,25 @@ TEST(References, ThroughSupports)
     EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:3 declaration bark", "locals:5 implements bark", "locals:8 send bark"}));
 }
 
+TEST(References, ThroughClassCases)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { public { size: int32; } }\n"
+                             "    class Dog inherits Animal { msg bark -> int32 { return 1; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        a: Animal := Dog size: 3;\n"
+                             "        case a of {\n"
+                             "            Dog: { [d] return d bark + a bark; }\n"
+                             "        } else { return a size; }\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog", "locals:8 typeUse Dog"}));
+    EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:4 declaration bark", "locals:8 send bark", "locals:8 send bark"}));
+}
+
 TEST(References, ChangesThroughAccessors)
 {
     Three three({});

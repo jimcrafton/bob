@@ -1170,8 +1170,16 @@ TEST_F(Modules, SupportsSeesPrivateSubclasses)
         msg pet -> Animal { return Dog name: "d"; }
         msg cat -> Animal { return Lion name: "l"; }
         msg isCat: (a: Animal) -> bool { return a supports: Cat; }
+        class Trouble { public { id: int32; } }
+        class Missing inherits Trouble { }
+        @[fails: Trouble] msg look: (n: int32) -> int32 {
+            if n = 1 { fail Missing id: 41; }
+            if n = 2 { fail Odd id: 42; }
+            return n;
+        }
     }
     implementation {
+        class Odd inherits Trouble { }
         class Dog inherits Animal implements Barker { msg bark -> int32 { return 2; } }
         class Lion inherits Cat { @[override] msg purr -> int32 { return 4; } }
     }
@@ -1184,6 +1192,13 @@ import sz;
     msg bark: (a: Animal) -> int32 { if a supports: Barker { return a bark; } return 0; }
     msg purr: (a: Animal) -> int32 { if a supports: Cat { return a purr; } return 0; }
     msg robot: (b: Barker) -> bool { return b supports: Robot; }
+    msg kind: (a: Animal) -> int32 {
+        return case a of { Cat: { [c] c purr } Barker: { a bark * 10 } Animal: { 0 } };
+    }
+    msg lookUp: (n: int32) -> int32 {
+        return sz look: n;
+        error { [e] case e of { Missing: { return e id; } Trouble: { return -1; } } }
+    }
     msg main: (args: array) -> int32 {
         dog := sz pet;
         lion := sz cat;
@@ -1193,6 +1208,8 @@ import sz;
         check that: (self purr: dog) = 0 and (self purr: lion) = 4 and (self purr: mine) = 3;
         check that: (sz isCat: mine) and (sz isCat: dog) isFalse;
         check that: (self robot: r);
+        check that: (self kind: dog) = 20 and (self kind: lion) = 4 and (self kind: mine) = 3 and (self kind: (Animal name: "x")) = 0;
+        check that: (self lookUp: 1) = 41 and (self lookUp: 2) = -1 and (self lookUp: 3) = 3;
         return 0;
     }
 }

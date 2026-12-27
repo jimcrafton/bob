@@ -1008,6 +1008,58 @@ TEST(Semantic, SupportsNarrows)
     }
 }
 
+TEST(Semantic, CaseOverClasses)
+{
+    const std::string items = "@[protocol] class Barker { msg bark -> int32; }\n@[protocol] class Loud inherits Barker { }\n"
+                              "class Animal { public { name: string; } }\n"
+                              "class Dog inherits Animal implements Barker { msg bark -> int32 { return 1; } }\nclass Husky inherits Dog implements Loud { }\n"
+                              "class Cat inherits Animal { msg purr { } }\nclass Rock { }";
+    const auto analyzed = [&](const std::string& messages) { return analyzeMain("return 0;", messages, items); };
+    const char* accepted[] = {
+        "msg f: (a: Animal) -> int32 { case a of { Dog: { return a bark; } Cat: { a purr; return 0; } Animal: { return 2; } } }",
+        "msg f: (a: Animal) -> int32 { return case a of { Husky: { 1 } Barker: { [b] b bark + b name graphemes count asInt32 } } else { 0 }; }",
+        "msg f: (b: Barker) -> string { case b of { Dog: { [d] return d name; } Barker: { return \"\\(b bark)\"; } } }",
+        "msg f: (a: Animal) -> int32 { if a supports: Barker { case a of { Husky: { return 1; } Dog: { return a bark; } } } return 0; }",
+        "msg f: (a: Animal) -> int32 { case a of { Dog: { [d] return a bark + d bark; } } else { return 0; } }",
+        "msg f: (d: Husky) -> int32 { case d of { Husky: { return 1; } } }",
+        "msg f: (a: Animal) -> Dog? { return case a of { Dog: { [d] d } } else { nil }; }",
+        "msg f: (a: Animal) { case a of { Dog, Cat: { [x] y := x name; } Animal: { } } }",
+        "@[noalloc] msg f: (a: Animal) -> int32 { case a of { Dog: { [d] return d bark; } } else { return 0; } }",
+    };
+    for (const char* message : accepted) {
+        auto a = analyzed(message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << message << "\n" << a->text();
+    }
+    struct Case {
+        const char* message;
+        const char* code;
+        const char* expected;
+    };
+    const Case rejected[] = {
+        {"msg f: (a: Animal) { case a of { Dog: { } } }", "sema.caseNotExhaustive", "(missing: Animal, Cat)"},
+        {"msg f: (a: Animal) { case a of { Dog: { } Cat: { } } }", "sema.caseNotExhaustive", "(missing: Animal)"},
+        {"msg f: (b: Barker) { case b of { Dog: { } } }", "sema.caseNotExhaustive", "any other class that is a 'Barker'"},
+        {"msg f: (a: Animal) { case a of { Animal: { } Dog: { } } }", "sema.overlappingCaseLabels", "'Animal' takes every 'Dog' first"},
+        {"msg f: (a: Animal) { case a of { Dog: { } Barker: { } } else { } }", "sema.overlappingCaseLabels", "earlier ones take every 'Barker'"},
+        {"msg f: (a: Animal) { case a of { Rock: { } } else { } }", "sema.neverSupports", "no 'Animal' is a 'Rock'"},
+        {"msg f: (a: Animal) { if a supports: Barker { case a of { Cat: { } } else { } } }", "sema.neverSupports", "that's also a 'Barker'"},
+        {"msg f: (a: Animal) { if a supports: Barker { if a supports: Cat { } } }", "sema.neverSupports", "that's also a 'Barker'"},
+        {"msg f: (a: Animal) { case a of { 5: { } } else { } }", "sema.caseLabelNotType", "names a class or a protocol"},
+        {"msg f: (a: Animal?) { case a of { Dog: { a bark; } Animal: { } } }", "sema.invalidCaseSubject", "may be nil"},
+        {"msg f: (a: Animal) { case a of { Dog: { } } else { a bark; } }", "sema.unknownMessage", "'Animal'"},
+        {"msg f: (a: Animal) { x := a; case x of { Cat: { x := Animal name: \"n\"; x purr; } } else { } }", "sema.unknownMessage", "'Animal'"},
+        {"msg f: (a: Animal) { case a of { Dog: { [x, y] } } else { } }", "sema.invalidCaseBinding", "at most one"},
+        {"msg f: (a: Animal) { case a of { Cat: { [c: Dog] } } else { } }", "sema.typeMismatch", "it's a 'Cat' here"},
+        {"msg f: (a: Animal) { case a class of { Dog: { } } else { } }", "sema.invalidCaseSubject", "Class of: Animal"},
+    };
+    for (const Case& c : rejected) {
+        auto a = analyzed(c.message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.message << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.message << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.message << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ClassRulesMisc)
 {
     auto a = analyzeMain("p: P;\nreturn 0;", "",
@@ -4043,12 +4095,20 @@ TEST(Semantic, ErrorSectionTypes)
         {both, "[e] case e of { A: { return 1; } }", "sema.caseNotExhaustive", "(missing: B)"},
         {both, "[e] case e of { A: { fail e; } B: { fail e; } }", "sema.mixedFailure", "one message fails with one type"},
         {both, "[e] case e of { A x: { return 1; } } else { return 2; }", "sema.caseLabelNotType", "names a type"},
-        {both, "[e] case e of { A: { [v] return 1; } B: { return 2; } }", "sema.invalidCaseBinding", "binds nothing"},
+        {both, "[e] case e of { A: { [v] return if v = A x { 1 } else { 2 }; } B: { fail; } }", "", ""},
+        {both, "[e] case e of { A, B: { [v] return 1; } }", "sema.invalidCaseBinding", "binds nothing"},
         {both, "[e] case e of { A: { return 1; } A, B: { return 2; } }", "sema.overlappingCaseLabels", "overlaps"},
         {both, "[e: A] return 1;", "sema.typeMismatch", "'A or B'"},
         {"self a: n", "[e] case e of { A: { return 1; } B: { return 2; } }", "sema.neverFailsWith", "never a 'B'"},
-        {"(self slow: n) + (self lost: n)", "[e] case e of { Slow: { return 1; } } else { return 2; }", "sema.neverFailsWith",
-         "telling a subclass from 'Net'"},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { Slow: { return 1; } } else { return 2; }", "", ""},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { Slow: { return 1; } Net: { [v] return 2; } }", "", ""},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { Slow: { return 1; } }", "sema.caseNotExhaustive", "Net"},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { Net: { return 1; } Slow: { return 1; } }", "sema.overlappingCaseLabels", "'Net' takes every"},
+        {"(self slow: n) + (self lost: n)", "[e] case e of { A: { return 1; } } else { return 2; }", "sema.neverFailsWith", "never a 'A'"},
+        {"(self slow: n) + (self a: n)", "[e] case e of { Slow: { return 1; } A: { return 2; } }", "", ""},
+        {"(self slow: n) + (self lost: n) + (self a: n)", "[e] case e of { Slow: { return 1; } A: { return 2; } }", "sema.caseNotExhaustive", "Net"},
+        {"(self slow: n) + (self lost: n) + (self a: n)", "[e] case e of { Net: { return 1; } Slow: { return 3; } A: { return 2; } }",
+         "sema.overlappingCaseLabels", "'Net' takes every 'Slow' first"},
     };
     for (const Case& c : cases) {
         auto a = analyzeMain("return 0;",

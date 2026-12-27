@@ -377,7 +377,7 @@ private:
                     walkExpression(value, effect);
                 }
             };
-            walkExpression(cases->subject, noEffect());
+            walkCaseSubject(cases);
             for (const Node* entryNode : cases->entries) {
                 auto entry = nodeCast<CaseEntry>(entryNode);
                 auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
@@ -421,6 +421,27 @@ private:
             }
             return;
         }
+    }
+
+    // An object's `case` can bind it (`Circle: { [c] … }`): what happens to `c` happens to the subject.
+    void walkCaseSubject(const CaseStmt* cases)
+    {
+        const LocalInfo* first = nullptr;
+        if (isClass(model_.typeOf(cases->subject))) {
+            for (const Node* node : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(node);
+                const BlockInfo* info = entry != nullptr ? model_.blockOf(entry->body) : nullptr;
+                for (const LocalInfo* bound : info != nullptr ? info->params : std::vector<LocalInfo*>{}) {
+                    declare(bound);
+                    define(bound, entry, cases->subject, false);
+                    if (first != nullptr) {
+                        unite(first, bound);
+                    }
+                    first = first != nullptr ? first : bound;
+                }
+            }
+        }
+        walkExpression(cases->subject, first != nullptr ? aliasEffect(first) : noEffect());
     }
 
     void addBlockSite(const BlockLiteral* literal, const Effect& effect)
@@ -1023,7 +1044,7 @@ private:
         }
         case NodeKind::caseStmt: {
             auto caseStmt = static_cast<const CaseStmt*>(statement);
-            walkExpression(caseStmt->subject, noEffect());
+            walkCaseSubject(caseStmt);
             for (const Node* node : caseStmt->entries) {
                 if (auto entry = nodeCast<CaseEntry>(node)) {
                     walkInlined(entry->body, noEffect(), false, false);

@@ -807,6 +807,9 @@ bool changesReceiver(const SendInfo& send);
 struct CaseRange {
     uint64_t low = 0;
     uint64_t high = 0;
+    // An entry that names a class or protocol the object is tested against (docs/semantics.md "`case` over
+    // classes"); null when every object that gets there is one.
+    const ClassInfo* classInfo = nullptr;
 };
 
 // `for x in obj` over a class's `do:` (design §5.5, D19): run as `obj do: { [x] body }`,

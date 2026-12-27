@@ -202,31 +202,6 @@ bool Analyzer::reportLooseSupports(const KeywordSend* send)
     return true;
 }
 
-// Whether an object could be both. The hierarchy is closed, so only code this unit can't see leaves it open:
-// an imported class's private subclass, or two protocols that other modules use.
-bool Analyzer::canSupportBoth(const ClassInfo* a, const ClassInfo* b) const
-{
-    if (a->isKindOf(b) || b->isKindOf(a)) {
-        return true;
-    }
-    if (!a->isProtocol && !b->isProtocol) {
-        return false;
-    }
-    for (const auto& each : model_.classes) {
-        if (each->isKindOf(a) && each->isKindOf(b)) {
-            return true;
-        }
-    }
-    const auto mayHaveUnseen = [&](const ClassInfo* info) {
-        if (info->isProtocol) {
-            return info->origin.module != nullptr || info->origin.exported;
-        }
-        const std::vector<const ClassInfo*> family = info->withSubclasses();
-        return std::any_of(family.begin(), family.end(), [](const ClassInfo* each) { return each->hidden.any; });
-    };
-    return mayHaveUnseen(a) && mayHaveUnseen(b);
-}
-
 const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receiver)
 {
     const Node* label = send->arguments.front();
@@ -270,11 +245,10 @@ const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receive
                                 : "this is always true: every '" + typeName(because) + "' is a '" + typeName(wanted) + "'");
         return types_.error();
     }
-    for (const Type* each : known) {
-        if (!canSupportBoth(canonical(each)->classInfo, wanted->classInfo)) {
-            error(send, "sema.neverSupports", "this is always false: no '" + typeName(each) + "' is a '" + typeName(wanted) + "'");
-            return types_.error();
-        }
+    const ClassCoverage coverage(model_, known);
+    if (coverage.reach(wanted->classInfo) == ClassCoverage::Reach::never) {
+        error(send, "sema.neverSupports", "this is always false: no " + coverage.describeKnown() + " is a '" + typeName(wanted) + "'");
+        return types_.error();
     }
     addSend(send, SendKind::objectSupports, send->selector, receiver, types_.boolType());
     model_.sends[send->id].classInfo = wanted->classInfo;
