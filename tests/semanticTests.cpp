@@ -4175,7 +4175,8 @@ TEST(Semantic, GenericClassesAreCopied)
         {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { a: [Loop of: [array of: T]]?; b: [Loop of: [dictionary of: T]]?; } } }",
          "'Loop' never stops needing more classes: 'Loop of: int32' needs 'Loop of: "},
         {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: [T, T]]?; } } }",
-         "this type takes more than 10000 characters to write out; make part of it a record or a class [sema.typeTooLarge]"},
+         "'Loop of: int32' can't be made: it needs another 'Loop', and there this type takes more than 10000 characters to write out; make part of it a record or a class "
+         "[sema.typeTooLarge]"},
     };
     for (const Case& c : errors) {
         auto e = analyzeMain(c.body, "", vector + c.items);
@@ -4337,6 +4338,55 @@ TEST(Semantic, GenericBlocksAreCheckedOnTheirOwn)
     auto unit = analyzeMain("return self bad: 1;", "msg bad: (x: int32) -> int32 { y: string := x; return x; }",
                             "generic [T: type] { class Box { msg a: (v: Thing) -> int32 { return v go; } } }\nclass Thing { msg go -> int32 { return \"\"; } }");
     EXPECT_EQ(unit->diagnostics.errorCount(), 2u) << unit->text();
+}
+
+// Step 5: what goes wrong only with some types is an error where they're filled in, once for each class, with a
+// note at the block's code. No phase reports it inside the copy.
+TEST(Semantic, GenericErrorsAreAtTheUse)
+{
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* use;      // where the error is
+        const char* message;
+        const char* inBlock;  // where the note is
+    };
+    const char* const vec = "@[align: 64] record Wide { x: int32; }\ngeneric [T: type] { class Vec { private { a: array of: T; } msg add: (v: T) { a add: v; } } }\n"
+                            "generic [T: type] { class Stack { private { held: Vec of: T; } } }";
+    const Case cases[] = {
+        // Resolving the class; twice in the unit, and through another generic.
+        {"a: Vec of: int32; b: Vec of: Wide; c: Vec of: Wide; return 0;", vec, "sema.alignTooLarge", "Vec of: Wide", "'Vec of: Wide' can't be made: 'Wide' needs 64-byte alignment", "T; } msg add"},
+        {"a: Stack of: Wide; return 0;", vec, "sema.alignTooLarge", "Stack of: Wide", "'Stack of: Wide' can't be made: it needs 'Vec of: Wide', and there 'Wide' needs", "T; } msg add"},
+        // Checking its messages: only the first of what's wrong.
+        {"a: Seen of: int32; b: Seen of: int32?; return 0;",
+         "generic [T: type] { class Seen { private { o: T?; } msg go { x := o; if x <> nil { z: array of: T := []; y := [x]; z := y; z := y; } } } }", "sema.typeMismatch",
+         "Seen of: int32?", "'Seen of: int32?' can't be made: can't assign a value of type 'array of: int32'", "y; z := y; }"},
+        // Escape analysis, which depends on what the filled-in type's message does.
+        {"a: Goes of: Look; b: Goes of: Keep; return 0;",
+         "class N { }\nclass Keep { private { n: N?; } msg take: (x: N) { n := x; } }\nclass Look { msg take: (x: N) { } }\n"
+         "generic [T: type] { requires T { msg take: (x: N); } class Goes { msg go: (v: T) { @[stack] n: N; v take: n; } } }",
+         "sema.stackEscape", "Goes of: Keep", "'Goes of: Keep' can't be made: 'n' is @[stack], but the object escapes", "n; } }"},
+        // Allocation effects.
+        {"a: Slot of: int32; b: Slot of: string; return 0;", "generic [T: type] { class Slot { private { v: T?; } @[noalloc] msg put: (x: T) { v := x; } } }",
+         "sema.noalloc.allocates", "Slot of: string", "'Slot of: string' can't be made: 'Slot of: string put:' is @[noalloc] but may allocate", "v := x"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        const auto& found = e->diagnostics.diagnostics();
+        ASSERT_EQ(found.size(), 2u) << c.body << "\n" << e->text();
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << e->text();
+        EXPECT_EQ(found[0].code, c.code) << e->text();
+        EXPECT_EQ(found[0].message.rfind(c.message, 0), 0u) << e->text();
+        EXPECT_EQ(found[0].range.begin, e->source.find(c.use)) << c.body << "\n" << e->text();
+        EXPECT_EQ(found[1].severity, bob::Severity::note);
+        EXPECT_EQ(found[1].range.begin, e->source.find(c.inBlock)) << c.body << "\n" << e->text();
+    }
+
+    // A warning is about the block, so it's there, once.
+    auto warned = analyzeMain("a: Tidy of: int32; b: Tidy of: string; return 0;", "", "generic [T: type] { class Tidy { msg go { x := 1; error { [e] } } } }");
+    ASSERT_EQ(warned->diagnostics.diagnostics().size(), 1u) << warned->text();
+    EXPECT_TRUE(warned->hasCode("sema.nothingFails")) << warned->text();
 }
 
 // A thousand classes in a unit are the most, nested or not; the one after it is reported, once.

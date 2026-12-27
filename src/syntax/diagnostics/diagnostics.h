@@ -41,6 +41,7 @@ public:
     // While muted, errors are counted but not kept.
     void mute(bool isMuted) { isMuted_ = isMuted; }
     void clear();
+    void replace(std::vector<Diagnostic> diagnostics);
 
     std::string format(const SourceFile& file) const;
 

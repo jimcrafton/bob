@@ -1,6 +1,6 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **Not built.** Branch: `generics`. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
+Written 2026-12-26 against `a1969e4`. **Steps 1–3 and Check 1 are built** on branch `generics` (`a33f686`, 2026-12-27), and the user decided to go on to step 4. Reviewed in `bob-generics-branch-review-2026-12-27.md`, which proposes a stricter form of §3.3 rule 2 to settle first. The missing pieces in §4 were rechecked at `4678a92` and are unchanged. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
 
 Block types are written `block { … }` here, as decided in `bob-proposal-block-types.md`. Bob doesn't accept that spelling yet.
 
@@ -39,7 +39,7 @@ dates add: today;
 | GN5 | `of:` fills in the blanks | Decided |
 | GN6 | No standalone generic messages. A message belongs to a class, a protocol or an extension | Decided |
 | GN7 | Compile time only. Nothing generic is left in the running program | Decided |
-| GN8 | Every blank must be clear at the place of use, or it's an error (§3.4) | **To confirm** |
+| GN8 | Every blank must be clear at the place of use, or it's an error (§3.4) | Decided |
 
 This replaces two parts of `design.md` §4.5: "there are no user-defined generics", with its planned type-returning messages, and per-element specialisation of `nums: array`, which was never built.
 
@@ -127,7 +127,8 @@ None of these blocks the first steps below.
 | 10 | Tools: hover, completion, rename, references, reflection and debugger names | M |
 | 11 | `bob.md`, `grammar.md`, `semantics.md`, `design.md` §4.5 | M |
 
-- Check 1 comes before the expensive parts on purpose.
+- Check 1 comes before the expensive parts on purpose. Its ring buffer has a fixed size written as a literal, since value parameters come in step 6.
+- Until block types change, the code on this branch writes them the current way, `{ T -> bool }`.
 - **bob DLLs:** at first, a filled-in generic can't be part of a DLL's interface, because each DLL would have its own copy of the class.
 - **Merge `main` into the branch often.** The analyzer is changing quickly.
 

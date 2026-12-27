@@ -49,6 +49,15 @@ void DiagnosticEngine::clear()
     errorCount_ = 0;
 }
 
+void DiagnosticEngine::replace(std::vector<Diagnostic> diagnostics)
+{
+    diagnostics_ = std::move(diagnostics);
+    errorCount_ = 0;
+    for (const Diagnostic& diagnostic : diagnostics_) {
+        errorCount_ += diagnostic.severity == Severity::error ? 1 : 0;
+    }
+}
+
 std::string DiagnosticEngine::format(const SourceFile& file) const
 {
     std::string out;

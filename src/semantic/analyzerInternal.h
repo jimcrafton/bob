@@ -122,7 +122,13 @@ public:
     void run(const Unit* unit);
 
 private:
-    void error(SourceRange range, const char* code, const std::string& message) { diagnostics_.error(range, code, message); }
+    void error(SourceRange range, const char* code, const std::string& message)
+    {
+        if (range.copy == 0 && lookupCopy_ != nullptr) {
+            range.copy = lookupCopy_->number;   // a range made from parts of the copy's
+        }
+        diagnostics_.error(range, code, message);
+    }
     void error(const Node* node, const char* code, const std::string& message) { error(node->range, code, message); }
     void unsupported(const Node* node, const std::string& what, const char* when)
     {
@@ -440,7 +446,7 @@ private:
     std::unordered_set<NodeId> changedValues_;
     // The `self` a node names or reads a field of, in an extension of a value type; else null.
     const LocalInfo* valueSelf(const Node* node) const;
-    // Fills SemanticModel::heldReads.
+    // Fills SemanticModel::heldReads, for the unit and the classes copied from its generic blocks.
     void findHeldReads();
     // The type an untyped literal adopts from what is expected (unwrapping T?).
     const Type* literalExpectation(const Type* expected, bool isRealLiteral) const;
@@ -485,6 +491,8 @@ private:
     // Whether `node` is just the name of one of the copy's blanks.
     bool namesBlank(const Node* node) const;
     static std::vector<const Type*> blankTypes(const GenericCopy* copy);
+    // `use`, or if that's in a copy, the unit's own that led to it.
+    const Node* unitUse(const Node* use) const;
     void reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name);
     // `requires`, and checking each block once on its own (analyzerRequirements.cpp).
     struct RequiredMessage {

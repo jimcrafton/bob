@@ -5943,6 +5943,7 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 {
     detail::Analyzer analyzer(model, diagnostics, options);
     analyzer.run(unit);
+    reportCopiesAtUses(model, diagnostics);
 }
 
 }

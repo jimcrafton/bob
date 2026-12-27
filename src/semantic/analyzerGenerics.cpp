@@ -291,6 +291,8 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     GenericCopy* copy = owned.get();
     copy->block = generic.block;
     copy->pattern = generic.decl;
+    copy->number = static_cast<uint32_t>(model_.genericCopies.size() + 1);
+    copy->use = use;
     copy->neededBy = lookupCopy_;
     copy->depth = depth;
     copy->isOwn = purpose != CopyFor::use;
@@ -308,7 +310,7 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     }
     copiesByTypes_[{generic.decl, identities(types)}] = copy;
     copyNames_.insert(name);
-    auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl));
+    auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl, copy->number));
     decl->name = name;
 
     const bool exporting = exporting_;
@@ -322,9 +324,19 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     return copy;
 }
 
+const Node* Analyzer::unitUse(const Node* use) const
+{
+    for (const GenericCopy* copy = lookupCopy_; copy != nullptr; copy = copy->neededBy) {
+        use = copy->use;
+    }
+    return use;
+}
+
 void Analyzer::reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name)
 {
     tooManyCopies_ = true;
+    // Said in full, so it goes straight to where the unit asks for the first of them.
+    const SourceRange at = unitUse(use)->range;
     // The first of them say best what repeats.
     std::vector<const GenericCopy*> chain;
     for (const GenericCopy* copy = lookupCopy_; copy != nullptr; copy = copy->neededBy) {
@@ -333,12 +345,61 @@ void Analyzer::reportTooManyCopies(const Node* use, const GenericClass& generic,
         }
     }
     if (chain.size() < 2) {
-        error(use, "sema.genericTooDeep", "filling in this unit's generic classes makes too many classes; '" + name + "' is one more than it may");
+        diagnostics_.error(at, "sema.genericTooDeep", "filling in this unit's generic classes makes too many classes; '" + name + "' is one more than it may");
         return;
     }
-    error(use, "sema.genericTooDeep",
+    diagnostics_.error(at, "sema.genericTooDeep",
           "'" + generic.decl->name + "' never stops needing more classes: '" + chain.back()->classInfo->name + "' needs '" + chain[chain.size() - 2]->classInfo->name +
               "', and so on; use '" + generic.decl->name + "' with the same blanks inside itself");
+}
+
+}
+
+namespace bob::sema {
+
+void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostics)
+{
+    const std::vector<Diagnostic>& found = diagnostics.diagnostics();
+    if (std::none_of(found.begin(), found.end(), [](const Diagnostic& each) { return each.range.copy != 0; })) {
+        return;
+    }
+    std::vector<Diagnostic> result;
+    std::unordered_set<const GenericCopy*> failed;
+    for (Diagnostic each : found) {
+        if (each.range.copy == 0) {
+            result.push_back(std::move(each));
+            continue;
+        }
+        const GenericCopy* copy = model.genericCopies[each.range.copy - 1].get();
+        each.range.copy = 0;
+        if (each.severity != Severity::error) {
+            // A warning about the block's code: once, however many copies there are. Its text may name the copy.
+            const bool isKnown = std::any_of(result.begin(), result.end(), [&](const Diagnostic& other) {
+                return other.range.begin == each.range.begin && other.range.end == each.range.end && other.code == each.code;
+            });
+            if (!isKnown) {
+                result.push_back(std::move(each));
+            }
+            continue;
+        }
+        // What else is wrong in the same class usually follows from the first.
+        if (!failed.insert(copy).second) {
+            continue;
+        }
+        const GenericCopy* asked = copy;
+        while (asked->neededBy != nullptr) {
+            asked = asked->neededBy;
+        }
+        std::string message = "'" + asked->classInfo->name + "' can't be made: ";
+        if (asked != copy) {
+            const std::string& needed = copy->classInfo->name;
+            message += "it needs " + (needed.size() > 200 ? "another '" + copy->pattern->name + "'" : "'" + needed + "'") + ", and there ";
+        }
+        Diagnostic atUse{Severity::error, asked->use->range, each.code, message + each.message, {}};
+        result.push_back(std::move(atUse));
+        result.push_back({Severity::note, each.range, each.code, "the problem is here in '" + copy->pattern->name + "'", {}});
+    }
+    diagnostics.replace(std::move(result));
 }
 
 }

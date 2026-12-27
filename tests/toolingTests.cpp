@@ -874,6 +874,14 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
     EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
     EXPECT_EQ(workspace.diagnostics("p.bob").size(), 2u);
     EXPECT_TRUE(workspace.diagnostics("q.bob").empty());
+    // What goes wrong in a filled-in class is a problem where it's filled in.
+    workspace.open("r.bob",
+                   "program r, 1.0.0\n{\n    @[align: 64] record Wide { x: int32; }\n    generic [T: type] { class Vec { private { a: array of: T; } } }\n"
+                   "    msg main: (args: array) -> int32 {\n        v: Vec of: Wide;\n        return 0;\n    }\n}\n", 1);
+    const auto problems = workspace.diagnostics("r.bob");
+    ASSERT_EQ(problems.size(), 2u);
+    EXPECT_EQ(problems[0].range.start.line, 6u);
+    EXPECT_EQ(problems[1].range.start.line, 4u);
     for (const auto& [path, source] : {std::pair<std::string, std::string>{"p.bob", text}, {"q.bob", built}}) {
         workspace.outline(path);
         workspace.classes(path);

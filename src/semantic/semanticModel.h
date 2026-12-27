@@ -436,7 +436,10 @@ struct GenericCopy {
     // The class in the generic block, which is never analyzed itself.
     const ast::ClassDecl* pattern = nullptr;
     ClassInfo* classInfo = nullptr;
-    // The copy whose code asked for this one first, and how many there are up to one the unit asked for.
+    // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
+    uint32_t number = 0;
+    // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.
+    const ast::Node* use = nullptr;
     const GenericCopy* neededBy = nullptr;
     int depth = 1;
     // Only while the blocks are checked on their own (analyzerRequirements.cpp): this one is filled in

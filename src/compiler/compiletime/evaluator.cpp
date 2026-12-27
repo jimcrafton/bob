@@ -1,6 +1,7 @@
 #include "compiletime/evaluator.h"
 
 #include "abi.h"
+#include "analyzer.h"
 #include "bobRuntime.h"
 #include "codegen/codeGenerator.h"
 #include "hostedRuntime.h"
@@ -512,7 +513,9 @@ bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngin
         return true;
     }
     Evaluator evaluator(unit, model, diagnostics);
-    return evaluator.run();
+    const bool ok = evaluator.run();
+    sema::reportCopiesAtUses(model, diagnostics);
+    return ok;
 }
 
 }

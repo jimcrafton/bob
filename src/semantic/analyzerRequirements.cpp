@@ -89,10 +89,19 @@ void Analyzer::checkBlocks()
 
     const std::vector<Diagnostic>& found = diagnostics.diagnostics();
     for (size_t i = 0; i < found.size(); ++i) {
-        const Diagnostic& each = found[i];
+        Diagnostic each = found[i];
+        // A class filled in with real types is checked in the real analysis.
+        if (each.range.copy != 0 && !model->genericCopies[each.range.copy - 1]->isOwn) {
+            continue;
+        }
+        each.range.copy = 0;
         const auto inBlock = std::find_if(generics_.begin(), generics_.end(), [&](const auto& generic) { return isInside(each.range, generic.second.block); });
         // The last checks look at the whole unit; what they find outside a block is the real analysis's.
-        if (each.severity != Severity::error || (i >= blocks.firstUnitWide_ && inBlock == generics_.end())) {
+        if ((each.severity != Severity::error || i >= blocks.firstUnitWide_) && inBlock == generics_.end()) {
+            continue;
+        }
+        if (each.severity != Severity::error) {
+            diagnostics_.report(each.severity, each.range, each.code, each.message);
             continue;
         }
         diagnostics_.error(each.range, each.code, each.message, each.fixIts);
@@ -153,7 +162,7 @@ void Analyzer::copyRequirements(GenericCopy* copy)
 {
     for (const Node* item : copy->block->items) {
         if (item->kind == NodeKind::requiresDecl) {
-            copy->requirements.push_back(static_cast<const RequiresDecl*>(cloneTree(model_.copiedNodes, item)));
+            copy->requirements.push_back(static_cast<const RequiresDecl*>(cloneTree(model_.copiedNodes, item, copy->number)));
         }
     }
 }

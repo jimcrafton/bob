@@ -104,7 +104,11 @@ private:
 
 void Analyzer::findHeldReads()
 {
-    HeldReads(model_).visit(unit_);
+    HeldReads reads(model_);
+    reads.visit(unit_);
+    for (const auto& copy : model_.genericCopies) {
+        reads.visit(copy->classInfo->decl);
+    }
 }
 
 const LocalInfo* Analyzer::valueSelf(const Node* node) const

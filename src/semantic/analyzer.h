@@ -46,6 +46,10 @@ struct AnalyzeOptions {
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);
 
+// Errors in the code of a filled-in generic class become errors where the unit fills it in, one for each class.
+// `analyze` ends with it; a later phase that reports errors does too.
+void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostics);
+
 // The interface file of an analyzed (and, for constants, evaluated) module or lib:
 // its `interface { }` declarations in bob syntax without bodies, inferred types
 // written out, constant values as literals, escape summaries, and the

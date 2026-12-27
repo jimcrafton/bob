@@ -6,7 +6,7 @@ namespace {
 
 class Cloner {
 public:
-    explicit Cloner(AstArena& arena) : arena_(arena) {}
+    Cloner(AstArena& arena, uint32_t copyNumber) : arena_(arena), copyNumber_(copyNumber) {}
 
     Node* clone(const Node* node);
 
@@ -21,7 +21,25 @@ private:
         made->id = id;
         made->parent = nullptr;
         all(made->attributes);
+        mark(made->range);
+        if constexpr (requires { made->nameRange; }) { mark(made->nameRange); }
+        if constexpr (requires { made->nameRanges; }) { mark(made->nameRanges); }
+        if constexpr (requires { made->labelRange; }) { mark(made->labelRange); }
+        if constexpr (requires { made->labelRanges; }) { mark(made->labelRanges); }
+        if constexpr (requires { made->selectorRange; }) { mark(made->selectorRange); }
+        if constexpr (requires { made->partRanges; }) { mark(made->partRanges); }
+        if constexpr (requires { made->paramRange; }) { mark(made->paramRange); }
+        if constexpr (requires { made->variableRange; }) { mark(made->variableRange); }
+        if constexpr (requires { made->fieldRange; }) { mark(made->fieldRange); }
         return made;
+    }
+
+    void mark(SourceRange& range) const { range.copy = copyNumber_; }
+    void mark(std::vector<SourceRange>& ranges) const
+    {
+        for (SourceRange& range : ranges) {
+            mark(range);
+        }
     }
 
     template <class T>
@@ -39,6 +57,7 @@ private:
     }
 
     AstArena& arena_;
+    uint32_t copyNumber_;
 };
 
 Node* Cloner::clone(const Node* node)
@@ -368,12 +387,12 @@ Node* Cloner::clone(const Node* node)
 
 }
 
-Node* cloneTree(AstArena& arena, const Node* node)
+Node* cloneTree(AstArena& arena, const Node* node, uint32_t copy)
 {
     if (node == nullptr) {
         return nullptr;
     }
-    Node* made = Cloner(arena).clone(node);
+    Node* made = Cloner(arena, copy).clone(node);
     linkParents(made);
     made->parent = node->parent;
     return made;
