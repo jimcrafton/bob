@@ -429,27 +429,6 @@ struct NamedTypeInfo {
     bool resolving = false;
 };
 
-// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`. Its tree
-// is a copy with ids of its own, and an ordinary class to everything after name lookup.
-struct GenericCopy {
-    const ast::GenericDecl* block = nullptr;
-    // The class in the generic block, which is never analyzed itself.
-    const ast::ClassDecl* pattern = nullptr;
-    ClassInfo* classInfo = nullptr;
-    // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
-    uint32_t number = 0;
-    // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.
-    const ast::Node* use = nullptr;
-    const GenericCopy* neededBy = nullptr;
-    int depth = 1;
-    // Only while the blocks are checked on their own (analyzerRequirements.cpp): this one is filled in
-    // with its block's own blanks; and copies of the block's `requires`, read with this copy's blanks.
-    bool isOwn = false;
-    std::vector<const ast::RequiresDecl*> requirements;
-    // `T` as an alias of the type that fills it in, one per parameter in order.
-    std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
-};
-
 struct ProgramInfo {
     std::string name;
     std::vector<MessageInfo*> messages;
@@ -501,6 +480,44 @@ struct ConstantInfo {
     const Type* type = nullptr;
     bool untyped = false;
     int state = 0; // 1 while checking (cycles), 2 when checked
+};
+
+// What fills in one parameter of a generic block.
+struct GenericArgument {
+    // The type, or a value's.
+    const Type* type = nullptr;
+    bool isValue = false;
+    // A whole number, a member's ordinal, or 0 and 1. Not known while the blocks are checked on their own.
+    int64_t value = 0;
+    bool isKnown = true;
+    // The value as written in the class's name, and the constant that stands for it in the copy.
+    std::string text;
+    const ConstantInfo* constant = nullptr;
+};
+
+// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`. Its tree
+// is a copy with ids of its own, and an ordinary class to everything after name lookup.
+struct GenericCopy {
+    const ast::GenericDecl* block = nullptr;
+    // The class in the generic block, which is never analyzed itself.
+    const ast::ClassDecl* pattern = nullptr;
+    ClassInfo* classInfo = nullptr;
+    // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
+    uint32_t number = 0;
+    // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.
+    const ast::Node* use = nullptr;
+    const GenericCopy* neededBy = nullptr;
+    int depth = 1;
+    // Only while the blocks are checked on their own (analyzerRequirements.cpp): this one is filled in
+    // with its block's own blanks; and copies of the block's `requires`, read with this copy's blanks.
+    bool isOwn = false;
+    std::vector<const ast::RequiresDecl*> requirements;
+    // One for each parameter, in order.
+    std::vector<GenericArgument> arguments;
+    // What the parameters mean in the copy: `T`, an alias of its type; `size`, a constant whose value is known.
+    std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
+    std::vector<std::unique_ptr<ConstantInfo>> values;
+    std::vector<std::unique_ptr<CompileTimeItem>> valueItems;
 };
 
 // An object created by `x: C;` or `x := C f: …` that lives in its creator's

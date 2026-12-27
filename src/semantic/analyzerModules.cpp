@@ -514,8 +514,13 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
                 return {.named = blank.get(), .origin = &blank->origin};
             }
         }
+        for (const auto& value : lookupCopy_->values) {
+            if (value->name == name) {
+                return {.constant = value.get(), .origin = &value->origin};
+            }
+        }
         if (const GenericClass* generic = sameBlock(name)) {
-            if (const GenericCopy* copy = knownCopy(generic->decl, blankTypes(lookupCopy_))) {
+            if (const GenericCopy* copy = knownCopy(generic->decl, lookupCopy_->arguments)) {
                 return {.classInfo = copy->classInfo, .origin = &copy->classInfo->origin};
             }
         }

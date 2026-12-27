@@ -46,6 +46,10 @@ private:
     bool at(lexer::TokenKind kind, size_t ahead = 0) const;
     bool atWord(std::string_view word, size_t ahead = 0) const;
     bool atOperator(std::string_view op, size_t ahead = 0) const;
+    // At one of `+ - * / %`, the operators a constant in a type may use.
+    bool atArithmetic(size_t ahead = 0) const;
+    // At `( … )` with such an operator inside: a constant, since types have no parentheses.
+    bool atConstantGroup() const;
     bool atKeywordPart(size_t ahead = 0) const;
     const lexer::Token& advance();
     bool accept(lexer::TokenKind kind);
@@ -179,6 +183,7 @@ private:
     // `allowConstant`: an element of the list after `of:`, which may be a constant.
     ast::Node* parseType(bool allowTypeMessage, bool allowConstant = false);
     ast::Node* parseTypeTerm(bool allowBool = false);
+    ast::Node* parseConstantArithmetic(ast::Node* first);
     // The keywords and arguments after `receiver`: `of: int32`.
     ast::Node* parseTypeArguments(ast::Node* receiver, uint32_t begin);
     ast::Node* parseBracketType(bool allowConstants = false);

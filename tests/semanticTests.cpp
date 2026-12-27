@@ -4085,9 +4085,6 @@ TEST(Semantic, GenericsNotBuiltYet)
     };
     const char* const tail = " isn't supported yet (planned for a later step of generics)";
     const Case cases[] = {
-        {"program p, 1.0.0 { generic [T: type, size: int32] { class Ring { } }\n"
-         "msg main: (args: array) -> int32 { r: Ring of: [string, 64]; return 0; } }",
-         "a value parameter ('size')"},
         {"program p, 1.0.0 { generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }\n"
          "msg main: (args: array) -> int32 { return 0; } }",
          "'extends' in a generic block"},
@@ -4387,6 +4384,68 @@ TEST(Semantic, GenericErrorsAreAtTheUse)
     auto warned = analyzeMain("a: Tidy of: int32; b: Tidy of: string; return 0;", "", "generic [T: type] { class Tidy { msg go { x := 1; error { [e] } } } }");
     ASSERT_EQ(warned->diagnostics.diagnostics().size(), 1u) << warned->text();
     EXPECT_TRUE(warned->hasCode("sema.nothingFails")) << warned->text();
+}
+
+// Step 6: a parameter may be a value, a constant in the class's code.
+TEST(Semantic, GenericValueParameters)
+{
+    const char* const ring = "@[constant] SIZE := 4;\n@[constant] TWICE: int64 := SIZE * 2;\n@[constant] NAME := \"x\";\n@[constant] LATE := 5 max: 6;\nenum Day { mon; tue; wed; }\n"
+                             "generic [T: type, size: int32] { class Ring { private { a: array of: T? by: [0 to: size - 1]; } msg cap -> int32 { return size; } } }\n"
+                             "generic [last: Day, on: bool] { class Week { private { a: array of: int32 by: [Day mon to: last]; } msg on -> bool { return on; } } }\n"
+                             "generic [T: type, n: int32] { class Two { private { x: Ring of: [T, n]; y: Ring of: [T, n * 2]; } } }\n"
+                             "generic [n: uint8] { class Fifth { private { a: array of: int32 by: [0 to: n - 1]; } msg fifth -> int32 { return a at: 4; } } }\n"
+                             "generic [n: int32] { class Up { public { next: [Up of: n + 1]?; } } }";
+    // Equal values make one class, however they're written.
+    const char* const good[] = {
+        "a: Ring of: [int32, 4]; b: Ring of: [int32, SIZE] := a; c: Ring of: [size: (SIZE + TWICE) / 3, T: int32] := a; return 0;",
+        "a: Week of: [Day tue, true]; b: Fifth of: 5; c: Two of: [string, TWICE - 1]; return 0;",
+        "a: array of: int32 by: [0 to: SIZE - 1]; b: array of: int32 by: [0 to: 3] := a; return 0;",
+        "a: array of: int32 by: [SIZE negated to: SIZE % 3]; a at: -4 put: 1; return 0;",
+    };
+    for (const char* body : good) {
+        auto e = analyzeMain(body, "", ring);
+        EXPECT_TRUE(e->diagnostics.diagnostics().empty()) << body << "\n" << e->text();
+    }
+    auto named = analyzeMain("a: Ring of: [string, TWICE]; b: Week of: [Day tue, true]; return 0;", "", ring);
+    for (const char* name : {"Ring of: [string, 8]", "Week of: [Day tue, true]"}) {
+        EXPECT_NE(named->model.classNamed(name), nullptr) << name;
+    }
+
+    struct Case {
+        const char* body;
+        const char* items;   // null: the classes above
+        const char* expected;
+    };
+    const Case bad[] = {
+        {"a: Ring of: [int32, 4]; b: Ring of: [int32, 5]; a := b; return 0;", nullptr, "can't assign a value of type 'Ring of: [int32, 5]' as 'Ring of: [int32, 4]' [sema.typeMismatch]"},
+        {"a: Ring of: [int32, int32]; return 0;", nullptr, "'size' is a value of type 'int32', and 'int32' isn't a constant [sema.genericArguments]"},
+        {"a: Ring of: [int32, true]; return 0;", nullptr, "'size' is a value of type 'int32', and this is a 'bool' [sema.genericArguments]"},
+        {"a: Ring of: [int32, 5000000000]; return 0;", nullptr, "'size' is a value of type 'int32', and 5000000000 doesn't fit in it [sema.literalOutOfRange]"},
+        {"a: Ring of: [4, 4]; return 0;", nullptr, "expected a type [sema.expectedType]"},
+        {"a: Ring of: [int32, 4 / 0]; return 0;", nullptr, "this divides by zero [sema.invalidTypeConstant]"},
+        {"a: Ring of: [int32, 9223372036854775807 + 1]; return 0;", nullptr, "this works out to more than an int64 holds [sema.invalidTypeConstant]"},
+        {"a: array of: int32 by: [0 to: LATE]; return 0;", nullptr,
+         "the value of 'LATE' can't be used in a type: it's worked out by running code, and a type is needed before that [sema.invalidTypeConstant]"},
+        {"a: array of: int32 by: [0 to: NAME]; return 0;", nullptr,
+         "the value of 'NAME' can't be used in a type: only whole numbers, enum members, 'true' and 'false' can be used in one [sema.invalidTypeConstant]"},
+        {"n := 3; a: array of: int32 by: [0 to: n]; return 0;", nullptr,
+         "'n' isn't a constant; a type can use literals, enum members, constants, and '+', '-', '*', '/' and '%' of those [sema.invalidTypeConstant]"},
+        // Wrong only for some values, so it's an error where they're given.
+        {"a: Ring of: [int32, 4]; b: Ring of: [int32, 0]; return 0;", nullptr, "'Ring of: [int32, 0]' can't be made: the subrange is empty: its first value is greater than its last [sema.emptySubrange]"},
+        {"a: Two of: [int32, 0]; return 0;", nullptr, "'Two of: [int32, 0]' can't be made: it needs 'Ring of: [int32, 0]', and there the subrange is empty"},
+        {"a: Fifth of: 5; b: Fifth of: 4; return 0;", nullptr, "'Fifth of: 4' can't be made: the integer literal 4 doesn't fit in '0 to: 3'"},
+        {"a: Up of: 1; return 0;", nullptr, "'Up' never stops needing more classes: 'Up of: 1' needs 'Up of: 2', and so on"},
+        // The block's own mistakes, used or not.
+        {"return 0;", "generic [n: string] { class A { } }", "'n' can't be a 'string': a generic's value is a whole number, a 'bool' or an enum whose members carry nothing [sema.invalidGenericValue]"},
+        {"return 0;", "generic [n: int32] { requires n { msg a; } class A { } }", "'n' is a value, and 'requires' says which messages a type must have [sema.invalidRequirement]"},
+        {"return 0;", "generic [n: int32] { class A { msg go { n := 3; } } }", "'n' is a constant and can't be assigned [sema.assignToConstant]"},
+        {"return 0;", "generic [n: int32] { class A { private { x: n; } } }", "'n' is a constant, not a type [sema.unknownType]"},
+    };
+    for (const Case& c : bad) {
+        auto e = analyzeMain(c.body, "", c.items != nullptr ? c.items : ring);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << e->text();
+        EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.body << "\n" << e->text();
+    }
 }
 
 // A thousand classes in a unit are the most, nested or not; the one after it is reported, once.

@@ -396,8 +396,20 @@ private:
     const Type* resolveNamedType(NamedTypeInfo* info);
     const Type* resolveTypeMessage(const TypeMessage* message, const std::string& name);
     const Type* resolveSubrange(const Node* lowNode, const Node* highNode, const Node* storageNode, const std::string& name, const Node* site);
-    // A compile-time integer or enum member in a type position (`0`, `-5`, `Color red`).
-    bool typeConstant(const Node* node, const Type*& type, int64_t& value);
+    // A constant in a type (analyzerTypeConstants.cpp): `64`, `SIZE - 1`, `Color red`, `true`. The type of a
+    // whole number is int64. Null when it isn't one, which is reported.
+    struct TypeConstant {
+        const Type* type = nullptr;
+        int64_t value = 0;
+        // Whether the value is known: it isn't when a block checked on its own uses its value parameters.
+        bool isKnown = true;
+    };
+    std::optional<TypeConstant> typeConstant(const Node* node);
+    std::optional<TypeConstant> foldConstant(const Node* node, const Node*& at, std::string& why);
+    static std::string constantText(const Node* node);
+    // `SIZE`, `net.SIZE`, whichever way the parser read it; empty for anything but a name.
+    static std::string constantName(const Node* node);
+    const GenericArgument* valueOfBlank(const ConstantInfo* constant) const;
     // The value of an already-checked constant expression (integer literal or enum member).
     bool constantBits(const Node* node, uint64_t& bits) const;
     const Type* checkMetaUnary(const UnarySend* send, const Type* meta);
@@ -480,17 +492,20 @@ private:
     void fillInGenerics(const std::vector<UnitItem>& items);
     void fillInUses(const Node* root);
     const Type* fillInGeneric(const TypeMessage* use);
-    bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types);
+    // The types of the blocks' value parameters; a block with one that can't be is no longer built.
+    void resolveValueParams(const std::vector<UnitItem>& items);
+    bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments);
+    bool valueArgument(const Node* node, const GenericParam* param, GenericArgument& argument);
+    void addBlank(GenericCopy* copy, const GenericParam* param, GenericArgument& argument);
     // The one class of these types, made on first need; null when there are too many.
     enum class CopyFor { use, block, firstOfBlock };
-    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types, CopyFor purpose = CopyFor::use);
-    std::vector<std::string> identities(const std::vector<const Type*>& types) const;
-    const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<const Type*>& types) const;
+    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose = CopyFor::use);
+    std::vector<std::string> identities(const std::vector<GenericArgument>& arguments) const;
+    const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<GenericArgument>& arguments) const;
     // Inside a copy, the bare name of a class of the same block: it has the same blanks.
     const GenericClass* sameBlock(const std::string& name) const;
     // Whether `node` is just the name of one of the copy's blanks.
     bool namesBlank(const Node* node) const;
-    static std::vector<const Type*> blankTypes(const GenericCopy* copy);
     // `use`, or if that's in a copy, the unit's own that led to it.
     const Node* unitUse(const Node* use) const;
     void reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name);
@@ -960,9 +975,12 @@ private:
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
     std::unordered_map<std::string, GenericClass> generics_;
+    std::unordered_map<const GenericParam*, const Type*> valueParams_;
+    // The constants whose values are being folded, outermost first.
+    std::vector<const ConstantInfo*> foldedConstants_;
     // By the `of:` type message's id: what it means, the error type included.
     std::unordered_map<ast::NodeId, const Type*> genericUses_;
-    // By the class in the block and the typeIdentity of what fills it in.
+    // By the class in the block and the typeIdentity, or value, of what fills it in.
     std::map<std::pair<const ClassDecl*, std::vector<std::string>>, const GenericCopy*> copiesByTypes_;
     std::unordered_set<std::string> copyNames_;
     bool tooManyCopies_ = false;

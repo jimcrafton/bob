@@ -110,6 +110,27 @@ bool Parser::atOperator(std::string_view op, size_t ahead) const
     return token.kind == TokenKind::binaryOperator && token.text == op;
 }
 
+bool Parser::atArithmetic(size_t ahead) const
+{
+    const Token& token = peek(ahead);
+    return token.kind == TokenKind::binaryOperator && token.text.size() == 1 && std::string_view("+-*/%").find(token.text) != std::string_view::npos;
+}
+
+bool Parser::atConstantGroup() const
+{
+    int open = 0;
+    for (size_t i = 0; at(TokenKind::leftParen, i) || open > 0; ++i) {
+        if (atArithmetic(i)) {
+            return true;
+        }
+        if (at(TokenKind::endOfFile, i) || at(TokenKind::semicolon, i) || at(TokenKind::leftBrace, i)) {
+            return false;
+        }
+        open += at(TokenKind::leftParen, i) ? 1 : at(TokenKind::rightParen, i) ? -1 : 0;
+    }
+    return false;
+}
+
 bool Parser::atKeywordPart(size_t ahead) const
 {
     return at(TokenKind::keywordSelector, ahead) || (at(TokenKind::identifier, ahead) && at(TokenKind::colon, ahead + 1));
@@ -2502,6 +2523,16 @@ Node* Parser::parseTypeArguments(Node* receiver, uint32_t begin)
     return message;
 }
 
+// What follows the first operand of `SIZE * 2 - 1` in a type; nothing else there starts with an operator.
+Node* Parser::parseConstantArithmetic(Node* first)
+{
+    if (!atArithmetic()) {
+        return first;
+    }
+    pendingPrimary_ = first;
+    return parseBinaryExpression(binaryPrecedence("+"));
+}
+
 Node* Parser::parseTypeTerm(bool allowBool)
 {
     uint32_t begin = current().range.begin;
@@ -2527,8 +2558,8 @@ Node* Parser::parseTypeTerm(bool allowBool)
     }
     if (at(TokenKind::integerLiteral) || at(TokenKind::realLiteral) || at(TokenKind::charLiteral) ||
         (atOperator("-") && (at(TokenKind::integerLiteral, 1) || at(TokenKind::realLiteral, 1))) ||
-        (allowBool && (at(TokenKind::kwTrue) || at(TokenKind::kwFalse)))) {
-        return parsePrimary();
+        (allowBool && (at(TokenKind::kwTrue) || at(TokenKind::kwFalse))) || atConstantGroup()) {
+        return parseConstantArithmetic(parsePrimary());
     }
     if (at(TokenKind::identifier)) {
         std::string name = parseQualifiedName(nullptr);
@@ -2556,7 +2587,13 @@ Node* Parser::parseTypeTerm(bool allowBool)
                 send->range = rangeFrom(begin);
                 expression = send;
             }
-            return expression;
+            return parseConstantArithmetic(expression);
+        }
+        if (atArithmetic()) {
+            Identifier* constant = make<Identifier>(begin);
+            constant->name = name;
+            constant->range = rangeFrom(begin);
+            return parseConstantArithmetic(constant);
         }
         TypeName* type = make<TypeName>(begin);
         type->name = name;

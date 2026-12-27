@@ -1211,6 +1211,22 @@ TEST(Parser, ErrorSectionAndFail)
     }
 }
 
+// Constants in a type may be calculated with; types themselves have neither operators nor parentheses.
+TEST(Parser, ConstantArithmeticInTypes)
+{
+    EXPECT_EQ(expectClean("x: 0 to: (SIZE + 1) * 2 - 1;"),
+              expectClean("x: 0 to: ((SIZE + 1) * 2) - 1;"));
+    const std::pair<std::string, std::string> cases[] = {
+        {"{ x: SIZE + 1; }", "parse.expectedType"},
+        {"{ x: array of: (int32); }", "expected a type, found '('"},
+        {"{ x: 0 to: SIZE +; }", "parse.expected"},
+    };
+    for (const auto& [source, expected] : cases) {
+        auto bad = parse(source);
+        EXPECT_NE(bad->diagnosticsText().find(expected), std::string::npos) << source << "\n" << bad->diagnosticsText();
+    }
+}
+
 // docs/bob-proposal-generics.md §3.1: the block, its parameters and what it holds.
 TEST(Parser, GenericBlocks)
 {

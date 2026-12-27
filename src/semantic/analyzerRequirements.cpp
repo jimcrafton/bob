@@ -51,9 +51,12 @@ bool Analyzer::checkRequires(const GenericDecl* block)
             misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a 'requires' block");
             ok = false;
         }
-        const bool isParam = std::any_of(block->params.begin(), block->params.end(),
-                                         [&](const Node* node) { return static_cast<const GenericParam*>(node)->name == name; });
-        if (!isParam) {
+        const auto param = std::find_if(block->params.begin(), block->params.end(),
+                                        [&](const Node* node) { return static_cast<const GenericParam*>(node)->name == name; });
+        if (param != block->params.end() && static_cast<const GenericParam*>(*param)->valueType != nullptr) {
+            problem(requirement->paramRange, "sema.invalidRequirement", "'" + name + "' is a value, and 'requires' says which messages a type must have");
+        }
+        else if (param == block->params.end()) {
             problem(requirement->paramRange, "sema.unknownType", "'" + name + "' isn't one of this generic block's blanks");
         }
         else if (!seen.insert(name).second) {
@@ -139,9 +142,14 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
         if (block == nullptr) {
             continue;
         }
-        std::vector<const Type*> types;
-        for (const Node* param : block->params) {
-            types.push_back(types_.addBlank(static_cast<const GenericParam*>(param)->name, ++blanks));
+        std::vector<GenericArgument> arguments;
+        for (const Node* node : block->params) {
+            auto param = static_cast<const GenericParam*>(node);
+            GenericArgument& argument = arguments.emplace_back();
+            argument.isValue = param->valueType != nullptr;
+            argument.isKnown = !argument.isValue;
+            argument.type = argument.isValue ? valueParams_[param] : types_.addBlank(param->name, ++blanks);
+            argument.text = param->name;
         }
         bool first = true;
         for (const Node* node : block->items) {
@@ -150,7 +158,7 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
             if (generic == generics_.end() || generic->second.decl != decl || !generic->second.isBuilt) {
                 continue;
             }
-            if (copyClass(decl, generic->second, types, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
+            if (copyClass(decl, generic->second, arguments, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
                 return;
             }
             first = false;

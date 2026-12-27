@@ -1,7 +1,7 @@
 # expect-exit: 0
 # Check 1 of docs/bob-proposal-generics.md: Vector, RingBuffer and Event in one program, each with a number,
-# a string, a record and a class, and no object left at the end. RingBuffer's size is a literal until
-# generics take values.
+# a string, a record and a class, and no object left at the end. RingBuffer's size is a literal; in
+# genericValues.bob it's a parameter.
 program genericCheck, 0.1.0
 {
     record Point { x: int32; y: int32; }

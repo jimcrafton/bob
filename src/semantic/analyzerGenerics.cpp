@@ -4,6 +4,7 @@
 
 #include "analyzerInternal.h"
 #include "ast/astClone.h"
+#include "layout.h"
 
 #include <algorithm>
 
@@ -38,14 +39,6 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
         return;
     }
     bool reported = false;
-    for (const Node* node : decl->params) {
-        auto param = static_cast<const GenericParam*>(node);
-        if (param->valueType != nullptr) {
-            unsupported(param, "a value parameter ('" + param->name + "')", later);
-            reported = true;
-            break;
-        }
-    }
     for (const Node* item : decl->items) {
         if (auto extends = nodeCast<ExtendsDecl>(item)) {
             unsupported({extends->range.begin, extends->target->range.end}, "'extends' in a generic block", later);
@@ -83,6 +76,7 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
         return;
     }
     exporting_ = false;
+    resolveValueParams(items);
     if (isBlockCheck_) {
         copyBlocks(items);
     }
@@ -122,7 +116,7 @@ void Analyzer::fillInUses(const Node* root)
         auto identifier = nodeCast<Identifier>(node);
         if (typeName != nullptr || identifier != nullptr) {
             if (const GenericClass* generic = sameBlock(typeName != nullptr ? typeName->name : identifier->name)) {
-                copyClass(node, *generic, blankTypes(lookupCopy_));
+                copyClass(node, *generic, lookupCopy_->arguments);
             }
         }
         const std::vector<ChildRef> children = childrenOf(node);
@@ -140,10 +134,10 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
         return known->second;
     }
     const GenericClass generic = generics_.at(static_cast<const TypeName*>(use->receiver)->name);
-    std::vector<const Type*> types;
+    std::vector<GenericArgument> arguments;
     const Type* type = types_.error();
-    if (generic.isBuilt && genericArguments(use, generic, types)) {
-        if (const GenericCopy* copy = copyClass(use, generic, types)) {
+    if (generic.isBuilt && genericArguments(use, generic, arguments)) {
+        if (const GenericCopy* copy = copyClass(use, generic, arguments)) {
             type = copy->classInfo->type;
             if (isBlockCheck_ && (lookupCopy_ == nullptr || lookupCopy_->isOwn)) {
                 usesToFit_.push_back({use, copy});
@@ -156,7 +150,7 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
 
 // What `of:` gives each parameter, in the parameters' order. One parameter takes what follows
 // whole, a tuple too; several take a list in order, or by name.
-bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types)
+bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments)
 {
     const std::vector<Node*>& params = generic.block->params;
     auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
@@ -197,6 +191,11 @@ bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& gene
     }
     bool ok = true;
     for (size_t i = 0; i < params.size(); ++i) {
+        GenericArgument& argument = arguments.emplace_back();
+        if (auto param = static_cast<const GenericParam*>(params[i]); param->valueType != nullptr) {
+            ok = valueArgument(given[i], param, argument) && ok;
+            continue;
+        }
         const Type* type = resolveType(given[i]);
         if (type != types_.error() && (!isValueType(type) || type->pending || type->kind == TypeKind::blockToInfer || type->kind == TypeKind::reflector)) {
             error(given[i], "sema.genericArguments",
@@ -205,9 +204,121 @@ bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& gene
             type = types_.error();
         }
         ok = ok && type != types_.error();
-        types.push_back(type);
+        argument.type = type;
     }
     return ok;
+}
+
+void Analyzer::resolveValueParams(const std::vector<UnitItem>& items)
+{
+    LookupScope scope(*this, Origin{});
+    for (const UnitItem& item : items) {
+        auto block = nodeCast<GenericDecl>(item.node);
+        for (const Node* node : block != nullptr ? block->params : std::vector<Node*>{}) {
+            auto param = static_cast<const GenericParam*>(node);
+            if (param->valueType == nullptr) {
+                continue;
+            }
+            const Type* type = resolveType(param->valueType);
+            const Type* plain = canonical(type);
+            const bool isPlainEnum = plain->kind == TypeKind::enumType && !plain->enumInfo->hasPayloads;
+            if (isInteger(plain) || (isSubrange(plain) && isInteger(plain->inner)) || plain->kind == TypeKind::boolType || isPlainEnum) {
+                valueParams_[param] = type;
+                continue;
+            }
+            if (type != types_.error()) {
+                error(param->valueType, "sema.invalidGenericValue",
+                      "'" + param->name + "' can't be a '" + typeName(type) + "': a generic's value is a whole number, a 'bool' or an enum whose members carry nothing");
+            }
+            for (auto& generic : generics_) {
+                generic.second.isBuilt = generic.second.isBuilt && generic.second.block != block;
+            }
+        }
+    }
+}
+
+bool Analyzer::valueArgument(const Node* node, const GenericParam* param, GenericArgument& argument)
+{
+    const Type* type = valueParams_.at(param);
+    const Type* plain = canonical(type);
+    const std::string takes = "'" + param->name + "' is a value of type '" + typeName(type) + "'";
+    const std::string name = constantName(node);
+    const bool isType = node->kind == NodeKind::typeName ? lookupName(name, node->range).constant == nullptr
+                                                         : node->kind == NodeKind::optionalType || node->kind == NodeKind::tupleType ||
+                                                               node->kind == NodeKind::typeMessage || node->kind == NodeKind::blockType;
+    if (isType) {
+        error(node, "sema.genericArguments", takes + ", and " + (name.empty() ? "this" : "'" + name + "'") + " isn't a constant");
+        return false;
+    }
+    const std::optional<TypeConstant> value = typeConstant(node);
+    if (!value) {
+        return false;
+    }
+    const bool isWhole = isInteger(plain) || (isSubrange(plain) && isInteger(plain->inner));
+    if (isWhole ? value->type != types_.int64() : value->type != plain) {
+        error(node, "sema.genericArguments", takes + ", and this is a " + (value->type == types_.int64() ? "whole number" : "'" + typeName(value->type) + "'"));
+        return false;
+    }
+    const uint64_t magnitude = value->value < 0 ? static_cast<uint64_t>(-(value->value + 1)) + 1 : static_cast<uint64_t>(value->value);
+    if (isWhole && value->isKnown && !integerFits(magnitude, value->value < 0, plain)) {
+        error(node, "sema.literalOutOfRange", takes + ", and " + std::to_string(value->value) + " doesn't fit in it");
+        return false;
+    }
+    argument.type = type;
+    argument.isValue = true;
+    argument.value = value->value;
+    argument.isKnown = value->isKnown;
+    argument.text = !value->isKnown                       ? constantText(node)
+                    : isWhole                             ? std::to_string(value->value)
+                    : plain->kind == TypeKind::boolType   ? (value->value != 0 ? "true" : "false")
+                                                          : qualifiedTypeName(type, model_, false) + " " + plain->enumInfo->members[static_cast<size_t>(value->value)].name;
+    return true;
+}
+
+// What a parameter means in the copy's code. A value is a constant like any other, one that needs no code run.
+void Analyzer::addBlank(GenericCopy* copy, const GenericParam* param, GenericArgument& argument)
+{
+    if (!argument.isValue) {
+        auto blank = std::make_unique<NamedTypeInfo>();
+        blank->name = param->name;
+        blank->type = argument.type;
+        blank->isAlias = true;
+        copy->blanks.push_back(std::move(blank));
+        return;
+    }
+    auto constant = std::make_unique<ConstantInfo>();
+    constant->name = param->name;
+    constant->decl = param;
+    constant->nameRange = param->nameRange;
+    constant->typeNode = param->valueType;
+    constant->type = argument.type;
+    constant->state = 2;
+    if (argument.isKnown) {
+        const Type* plain = canonical(argument.type);
+        const uint64_t bytes = sizeOf(plain);
+        auto value = std::make_unique<ConstValue>();
+        value->type = plain;
+        value->bits = static_cast<uint64_t>(argument.value) & (bytes >= 8 ? ~uint64_t{0} : (uint64_t{1} << (bytes * 8)) - 1);
+        auto item = std::make_unique<CompileTimeItem>();
+        item->kind = CompileTimeItem::Kind::constant;
+        item->node = param;
+        item->type = argument.type;
+        item->value = value.get();
+        item->evaluated = true;
+        constant->item = item.get();
+        if (isInteger(plain) || isSubrange(plain)) {
+            // What index checks are proven from (ranges.cpp).
+            auto literal = model_.syntheticNodes.make<IntegerLiteral>(param->range);
+            literal->text = argument.text;
+            literal->negative = argument.value < 0;
+            literal->value = argument.value < 0 ? static_cast<uint64_t>(-(argument.value + 1)) + 1 : static_cast<uint64_t>(argument.value);
+            constant->value = literal;
+        }
+        model_.constValues.push_back(std::move(value));
+        copy->valueItems.push_back(std::move(item));
+    }
+    argument.constant = constant.get();
+    copy->values.push_back(std::move(constant));
 }
 
 const Analyzer::GenericClass* Analyzer::sameBlock(const std::string& name) const
@@ -226,35 +337,27 @@ bool Analyzer::namesBlank(const Node* node) const
            std::any_of(lookupCopy_->blanks.begin(), lookupCopy_->blanks.end(), [&](const auto& blank) { return blank->name == name->name; });
 }
 
-std::vector<const Type*> Analyzer::blankTypes(const GenericCopy* copy)
-{
-    std::vector<const Type*> types;
-    for (const auto& blank : copy->blanks) {
-        types.push_back(blank->type);
-    }
-    return types;
-}
-
-std::vector<std::string> Analyzer::identities(const std::vector<const Type*>& types) const
+// Values a block doesn't know while it's checked on its own all count as one: which are equal shows at the uses.
+std::vector<std::string> Analyzer::identities(const std::vector<GenericArgument>& arguments) const
 {
     std::vector<std::string> result;
-    for (const Type* type : types) {
-        result.push_back(typeIdentity(type, model_));
+    for (const GenericArgument& argument : arguments) {
+        result.push_back(!argument.isValue ? typeIdentity(argument.type, model_) : argument.isKnown ? std::to_string(argument.value) : "?");
     }
     return result;
 }
 
-const GenericCopy* Analyzer::knownCopy(const ClassDecl* pattern, const std::vector<const Type*>& types) const
+const GenericCopy* Analyzer::knownCopy(const ClassDecl* pattern, const std::vector<GenericArgument>& arguments) const
 {
-    const auto found = copiesByTypes_.find({pattern, identities(types)});
+    const auto found = copiesByTypes_.find({pattern, identities(arguments)});
     return found != copiesByTypes_.end() ? found->second : nullptr;
 }
 
-const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types, CopyFor purpose)
+const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose)
 {
     constexpr int maxDepth = 50;
     constexpr size_t maxCopies = 1000;
-    if (const GenericCopy* known = knownCopy(generic.decl, types)) {
+    if (const GenericCopy* known = knownCopy(generic.decl, arguments)) {
         return known;
     }
     if (tooManyCopies_) {
@@ -262,12 +365,15 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     }
     // `Vector of: int32`, `Pair of: [string, n.Date]`: what a program would write for it at the unit's top level.
     std::string name = generic.decl->name + " of: ";
-    if (types.size() == 1) {
-        name += qualifiedTypeName(types[0], model_, true);
+    auto spelled = [&](const GenericArgument& argument, bool grouped) {
+        return argument.isValue ? argument.text : qualifiedTypeName(argument.type, model_, grouped);
+    };
+    if (arguments.size() == 1) {
+        name += spelled(arguments[0], true);
     }
     else {
-        for (size_t i = 0; i < types.size(); ++i) {
-            name += (i == 0 ? "[" : ", ") + qualifiedTypeName(types[i], model_, false);
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            name += (i == 0 ? "[" : ", ") + spelled(arguments[i], false);
         }
         name += "]";
     }
@@ -296,19 +402,16 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     copy->neededBy = lookupCopy_;
     copy->depth = depth;
     copy->isOwn = purpose != CopyFor::use;
-    for (size_t i = 0; i < types.size(); ++i) {
-        auto blank = std::make_unique<NamedTypeInfo>();
-        blank->name = static_cast<const GenericParam*>(generic.block->params[i])->name;
-        blank->type = types[i];
-        blank->isAlias = true;
-        copy->blanks.push_back(std::move(blank));
+    copy->arguments = arguments;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        addBlank(copy, static_cast<const GenericParam*>(generic.block->params[i]), copy->arguments[i]);
     }
     model_.genericCopies.push_back(std::move(owned));
     // The classes of a block share its blanks, so one of them reads what these need.
     if (isBlockCheck_ && purpose != CopyFor::block) {
         copyRequirements(copy);
     }
-    copiesByTypes_[{generic.decl, identities(types)}] = copy;
+    copiesByTypes_[{generic.decl, identities(arguments)}] = copy;
     copyNames_.insert(name);
     auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl, copy->number));
     decl->name = name;

@@ -612,6 +612,7 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - A large local still lives on the stack, and Windows gives the main thread 1 MB. A record or fixed array near that size overflows it (`0xC00000FD`); keep one that big in an object field or a heap `array`.
 
 **Fixed-array types and elements** (P11-18)
+- **Constants in a type** (analyzerTypeConstants.cpp): a subrange's bounds, and values that fill in a generic class, are literals, enum members, `@[constant]`s, and `+`, `-`, `*`, `/` and `%` of those: `array of: Packet by: [0 to: SIZE - 1]`. They're folded in the analyzer as int64, before any code runs. Anything else is `sema.invalidTypeConstant`: a constant whose value takes a message, a result past int64, dividing by zero, and a constant that's itself calculated in a unit whose arithmetic wraps or saturates. A module's interface has the bounds worked out.
 - A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
 - A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of an object (`(items at: 2).x := 20`, and plainly `pos.x := 1`, `other.pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
 
@@ -1507,7 +1508,11 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
 - **How an error finds its use:** every `SourceRange` in a copied tree has the copy's number (`SourceRange::copy`, set by `cloneTree`), so any phase can report as usual; `reportCopiesAtUses` turns those errors into ones at the use, after analysis and after running compile-time code.
 - **Expressions.** `of:` fills in a class only where a type is written. `(Vector of: int32) new` in an expression is `sema.genericArguments`; give the type a name with `@[alias]`, or declare the variable.
 - **Tools.** Find-references misses uses inside a generic block, and rename refuses there (step 10 of the proposal).
-- **Not built yet** (`sema.unsupported`, once at each): value parameters, `extends`, and a block in a module's `interface`. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
+- **Value parameters** (step 6): `generic [T: type, size: int32]`, filled in with `RingBuffer of: [Packet, 64]`. The type is a whole number (a subrange too), `bool` or an enum whose members carry nothing (`sema.invalidGenericValue`). In the copy, `size` is a constant that's already evaluated (`GenericCopy::values`), so later phases see nothing new. As with any constant, a field or variable of the same name comes first.
+  - Equal values make one class, however they're written: `Ring of: [int32, 4]` and `Ring of: [int32, SIZE]`. The class's name has the value: `Ring of: [int32, 4]`, `Week of: [Day tue, true]`.
+  - The value must be a constant in a type (see Arrays, "Constants in a type") that fits the parameter's type: else `sema.genericArguments`, or `sema.literalOutOfRange`.
+  - **While its block is checked on its own, a value isn't known.** A subrange whose bounds use it then counts as wide as an array's index may be, and all unknown values count as equal. So what's wrong for some values only is an error at the use: a size of 0 (`sema.emptySubrange`), `a at: 4` when the size is 4.
+- **Not built yet** (`sema.unsupported`, once at each): `extends`, and a block in a module's `interface`. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
 ```

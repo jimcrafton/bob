@@ -206,10 +206,12 @@ typeTerm    = '[' typeList ']' ['?']
             | qualifiedName ['?']                                   # type name
             | qualifiedName identifier {identifier}                 # constant: Day mon
             | number | char | '-' number                            # constant: 0, 'a'
+            | constExpr                                             # constant: SIZE - 1, (SIZE + 1) * 2
+constExpr   = binaryExpr                                            # with '+', '-', '*', '/' or '%' outermost
 typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]   # after `of:` an element may be a constant, 'true' or 'false'
 blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: all or none
 ```
-- One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
+- One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types, only in a calculated constant.
 - **Brackets in types (the one bracket rule, D7).** Grouping brackets are for a type message that is another type message's argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or that comes before `?` (`[array of: int32]?`), and nowhere else. Anywhere else, grouping a type name, an optional, a block type or a type message is `parse.typeBrackets`, with fix-its that remove both brackets and the spaces just inside them: `[Point]?` → `Point?`, `x: [array of: int32]` → `x: array of: int32`, `cFunction { [pointer to: uint64] }` → `cFunction { pointer to: uint64 }`. Tuples aren't grouping and are left alone. The old `{ [T] }` result form is reported as that, not as this. Inside an old-form parameter (`nums:[array of: int32]`) the brackets were needed, so only `parse.oldParameter` is reported; once it's converted, a redundant pair inside shows up on the next run.
 - A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
 - The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
@@ -219,7 +221,8 @@ blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: al
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, `Task of: int64`, `Task of: Config fails: ConfigError` and `Task fails: E`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.
 - **What `of:` fills in.** One type (`Vector of: Date`), a list in order (`RingBuffer of: [Packet, 64]`) or a named list (`Cache of: [Key: string, Value: int32]`). A list is a `TupleType`, and its elements may be constants: a number, a character, `Color red`, `true` or `false`. A constant's name (`SIZE`) reads as a `TypeName`. The parser takes such a list after every `of:`; the analyzer rejects a constant where the receiver isn't generic (`sema.expectedType`). Lists inside the list, and after other keywords, hold only types.
-- A bare constant (`x: 5;`) is `parse.expectedType`.
+- **Calculated constants.** A constant in a type may be followed by `+`, `-`, `*`, `/` or `%` and more operands: `[0 to: SIZE - 1]`, `RingBuffer of: [Packet, SIZE * 2]`. It's an ordinary `BinarySend`, with the names in it as `Identifier`s; a name alone is still a `TypeName`. A `(` starts one only if such an operator is inside the parentheses, so `array of: (int32)` is still `parse.expected`. The parser takes any operand; the analyzer says which are constants (`sema.invalidTypeConstant`).
+- A bare constant (`x: 5;`, `x: SIZE + 1;`) is `parse.expectedType`.
 
 ## Attributes
 ```
