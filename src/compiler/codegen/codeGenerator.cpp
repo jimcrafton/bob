@@ -192,7 +192,7 @@ llvm::StructType* Generator::classInfoType(size_t vtableSize)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     return llvm::StructType::get(context_, {ptr, ptr, builder_.getInt64Ty(), ptr, ptr, builder_.getInt32Ty(), builder_.getInt32Ty(), ptr, ptr, ptr,
-                                            ptr, llvm::ArrayType::get(ptr, vtableSize)});
+                                            ptr, ptr, llvm::ArrayType::get(ptr, vtableSize)});
 }
 
 llvm::Constant* Generator::classIdentity(const sema::ClassInfo* info)
@@ -387,11 +387,12 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
     return thunk;
 }
 
-// Instance messages take (self, params...); class-side messages only their params.
+// Messages take (self, params...); a class-side one's self is the class it's sent to. C functions,
+// interrupt handlers and a unit's own messages have none.
 llvm::FunctionType* Generator::methodType(const sema::MessageInfo* message)
 {
     std::vector<llvm::Type*> params;
-    if (message->isInstance) {
+    if (message->self != nullptr) {
         // An extension message on a value type takes self by value, unless it changes it.
         params.push_back(message->extension != nullptr && !message->isMutating ? llvmType(message->self->type) : builder_.getPtrTy());
     }
@@ -566,7 +567,51 @@ void Generator::emitClass(const sema::ClassInfo* info)
     classGlobals_.at(info)->setInitializer(llvm::ConstantStruct::get(
         type, {superclass, name, builder_.getInt64(size), destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
                builder_.getInt32(conformanceCount), llvm::ConstantPointerNull::get(builder_.getPtrTy()), conformances, emitClassMeta(info),
-               classIdentity(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+               classIdentity(info), emitClassTable(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+}
+
+// BobClass::classTable (objectModel.h).
+llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    if (info->classSlots.empty() || (info->superclass == nullptr && info->subclasses.empty())) {
+        return none;
+    }
+    std::vector<llvm::Constant*> slots{initFunctions_.at(info), initsFunctions_.at(info)};
+    for (const std::string& selector : info->classSlots) {
+        const sema::ClassInfo* first = info;
+        while (first->superclass != nullptr && first->superclass->classSlotOf(selector) >= 0) {
+            first = first->superclass;
+        }
+        const std::vector<const sema::ClassInfo*> family = first->withSubclasses();
+        const auto implementations = std::count_if(family.begin(), family.end(), [&](const sema::ClassInfo* each) { return each->classMethods.count(selector) != 0; });
+        const sema::MessageInfo* message = info->lookupClassSide(selector);
+        slots.push_back(implementations > 1 && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
+    }
+    llvm::ArrayType* type = llvm::ArrayType::get(ptr, slots.size());
+    return new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),
+                                    "classTable." + info->unitName + "." + info->name);
+}
+
+llvm::Value* Generator::classTableEntry(llvm::Value* cls, uint32_t slot, const char* name)
+{
+    // Constant data, in a class that never changes.
+    llvm::MDNode* invariant = llvm::MDNode::get(context_, {});
+    llvm::LoadInst* table = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), cls, abi::classTableOffset), "classTable");
+    table->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+    llvm::LoadInst* entry = builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getPtrTy(), table, slot), name);
+    entry->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+    return entry;
+}
+
+// The class a class-side send is sent to: `self` and `super` may be a subclass of the one they're written in.
+llvm::Value* Generator::receivingClass(const Node* receiver, const sema::SendInfo& send)
+{
+    if (const sema::LocalInfo* self = model_.localOf(receiver)) {
+        return builder_.CreateLoad(builder_.getPtrTy(), addressOf(self), "self");
+    }
+    return classGlobals_.at(send.classInfo != nullptr ? send.classInfo : sema::canonical(model_.typeOf(receiver)->instance)->classInfo);
 }
 
 // `Point x: 4 y: 7`: evaluate the arguments, allocate, store the passed fields,
@@ -579,15 +624,23 @@ llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendI
         values.push_back(emitOwnedAs(send->arguments[i], info.fields[i]->type));
         passed |= uint64_t(1) << info.fields[i]->index;
     }
+    llvm::Value* cls = info.ofReceivingClass ? receivingClass(send->receiver, info) : nullptr;
     llvm::Value* object = place;
     if (object == nullptr) {
-        object = builder_.CreateCall(allocFunction_, {classGlobals_.at(info.classInfo)}, "object");
+        object = builder_.CreateCall(allocFunction_, {cls != nullptr ? cls : classGlobals_.at(info.classInfo)}, "object");
     }
     else {
         initializeObjectHeader(object, info.classInfo);
     }
     for (size_t i = 0; i < values.size(); ++i) {
         initializeHeld(fieldAddress(object, info.fields[i]), values[i], info.fields[i]->type, info.fields[i]->ownership);
+    }
+    if (cls != nullptr) {
+        llvm::Value* fields = classTableEntry(cls, abi::classTableFields, "fields");
+        llvm::Value* inits = classTableEntry(cls, abi::classTableInits, "inits");
+        builder_.CreateCall(initFunctions_.at(info.classInfo)->getFunctionType(), fields, {object, builder_.getInt64(passed)});
+        builder_.CreateCall(initsFunctions_.at(info.classInfo)->getFunctionType(), inits, {object});
+        return object;
     }
     builder_.CreateCall(initFunctions_.at(info.classInfo), {object, builder_.getInt64(passed)});
     builder_.CreateCall(initsFunctions_.at(info.classInfo), {object});
@@ -1209,8 +1262,8 @@ void Generator::declareMessage(const sema::MessageInfo* message)
         linkage = llvm::GlobalValue::InternalLinkage;
     }
     llvm::Function* function = llvm::Function::Create(methodType(message), linkage, message->symbolName, module_.get());
-    unsigned offset = message->isInstance ? 1 : 0;
-    if (message->isInstance) {
+    unsigned offset = message->self != nullptr ? 1 : 0;
+    if (message->self != nullptr) {
         function->getArg(0)->setName("self");
     }
     for (size_t i = 0; i < message->params.size(); ++i) {
@@ -1341,7 +1394,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         return;
     }
     std::vector<const Type*> paramTypes;
-    if (message->isInstance) {
+    if (message->self != nullptr) {
         paramTypes.push_back(message->self->type);
     }
     for (const sema::LocalInfo* param : message->params) {
@@ -1354,7 +1407,7 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         borrowedFunctions_.insert(function_);
     }
     unsigned offset = 0;
-    if (message->isInstance) {
+    if (message->self != nullptr) {
         if (!message->isMutating) {
             builder_.CreateStore(function_->getArg(0), slots_.lookup(message->self));
         }
@@ -2281,7 +2334,7 @@ llvm::Value* Generator::emitAnsweringSend(const Node* node, const sema::SendInfo
     HeldReceiver held;
     held.type = model_.typeOf(receiver);
     if (held.type->kind == TypeKind::meta) {
-        held.value = classGlobals_.at(held.type->instance->classInfo);
+        held.value = receivingClass(receiver, send);
         held.type = send.answers;
     }
     else if (send.kind == SendKind::superCall) {
@@ -2527,14 +2580,22 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return builder_.CreateCall(newFunctions_.at(send.classInfo), {}, "new");
     case SendKind::constructObject:
         return emitConstruct(static_cast<const KeywordSend*>(node), send);
-    case SendKind::classStaticCall: {
+    case SendKind::classStaticCall:
+    case SendKind::classVtableCall: {
         std::vector<llvm::Value*> args;
+        if (send.target->self != nullptr) {
+            args.push_back(receivingClass(sema::sendReceiver(node), send));
+        }
         if (auto keyword = nodeCast<KeywordSend>(node)) {
             for (size_t i = 0; i < send.target->params.size(); ++i) {
                 args.push_back(emitAs(keyword->arguments[i], send.target->params[i]->type));
             }
         }
         appendFailureSlot(send.target, args);
+        if (send.kind == SendKind::classVtableCall) {
+            llvm::Value* imp = classTableEntry(args[0], abi::classTableFirstMessage + static_cast<uint32_t>(send.slot), "imp");
+            return builder_.CreateCall(callee(send.target)->getFunctionType(), imp, args);
+        }
         return builder_.CreateCall(callee(send.target), args);
     }
     case SendKind::extensionCall: {

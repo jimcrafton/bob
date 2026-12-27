@@ -90,6 +90,12 @@ void Analyzer::inheritNoalloc(ClassInfo* info)
                 require(message, "'" + inherited->owner->name + " " + message->selector + "'");
             }
         }
+        for (MessageInfo* message : info->classMethodList) {
+            const MessageInfo* inherited = message->overridden;
+            if (inherited != nullptr && inherited->noalloc) {
+                require(message, "'" + inherited->owner->name + " " + message->selector + "'");
+            }
+        }
     }
     for (const ClassInfo* protocol : info->conformedProtocols()) {
         for (const MessageInfo* declared : protocol->methodList) {
@@ -573,15 +579,14 @@ private:
         if (target == nullptr) {
             return result;
         }
-        if (send.kind != SendKind::vtableCall) {
+        if (send.kind != SendKind::vtableCall && send.kind != SendKind::classVtableCall) {
             if (!target->isRequired) {
                 result.push_back(target);
             }
             return result;
         }
         for (const auto& message : model_.messages) {
-            if (message->isInstance && !message->isRequired && message->owner != nullptr && message->selector == target->selector &&
-                (message->owner->isKindOf(send.classInfo) || message.get() == target)) {
+            if (mayRun(send, message.get())) {
                 result.push_back(message.get());
             }
         }
@@ -668,6 +673,7 @@ private:
         switch (send.kind) {
         case SendKind::staticCall:
         case SendKind::classStaticCall:
+        case SendKind::classVtableCall:
         case SendKind::directMethodCall:
         case SendKind::vtableCall:
         case SendKind::dynamicSend:

@@ -215,6 +215,7 @@ void Analyzer::run(const Unit* unit)
     finalizePendingContainers();
     resolvePendingDefers(nullptr, false);
     checkFailingMessages();
+    checkUnbuildable();
     checkExports(unit);
     checkReflector(unit);
     resolveBlockMeta();
@@ -647,6 +648,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
             bool on = true;
             contractsSetting(decl, on);
         }
+        else if (attribute->name == "unbuildable" && importing()) {
+            readUnbuildable(info.get(), decl);
+        }
         else if (attribute->name != "reflect") {
             misplacedAttribute(attribute, "the class attribute '@[" + attribute->name + "]'");
         }
@@ -869,7 +873,12 @@ void Analyzer::declareParams(MessageInfo* message, const MessageDecl* decl)
         model_.localRefs[param->id] = local.get();
         model_.locals.push_back(std::move(local));
     }
+    // `-> Self` and `-> Self?` only, not `array of: Self`.
+    auto optional = nodeCast<OptionalType>(decl->returnType);
+    const bool isName = nodeCast<TypeName>(optional != nullptr ? optional->inner : decl->returnType) != nullptr;
+    selfResult_ = isName && !message->isInstance && message->self != nullptr ? message->owner : nullptr;
     message->returnType = decl->returnType != nullptr ? resolveType(decl->returnType) : types_.voidType();
+    selfResult_ = nullptr;
     if (decl->returnType != nullptr) {
         requireValueType(decl->returnType, message->returnType);
         if (rejectBareBlock(decl->returnType, message->returnType, "a message's return type")) {
@@ -963,10 +972,11 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         return nullptr;
     }
 
-    if (message->isInstance) {
+    // C and the CPU enter their messages without a class.
+    if (message->isInstance || (!hasAttribute(decl, "extern") && !hasAttribute(decl, "interrupt"))) {
         auto self = std::make_unique<LocalInfo>();
         self->name = "self";
-        self->type = info->type;
+        self->type = message->isInstance ? info->type : types_.classObject();
         self->isParameter = true;
         self->readOnly = true;
         message->self = self.get();
@@ -986,9 +996,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
-    if (raw->isInstance) {
-        info->methodList.push_back(raw);
-    }
+    (raw->isInstance ? info->methodList : info->classMethodList).push_back(raw);
     model_.messages.push_back(std::move(message));
     return raw;
 }
@@ -1019,7 +1027,9 @@ void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& me
 
 bool Analyzer::sameSignature(const MessageInfo* a, const MessageInfo* b) const
 {
-    if (a->params.size() != b->params.size() || a->returnType != b->returnType) {
+    // `Self` in each class is that class's own.
+    const bool bothSelf = isSelfType(a->returnType) && isSelfType(b->returnType) && a->returnType->kind == b->returnType->kind;
+    if (a->params.size() != b->params.size() || (a->returnType != b->returnType && !bothSelf)) {
         return false;
     }
     for (size_t i = 0; i < a->params.size(); ++i) {
@@ -1088,6 +1098,71 @@ void Analyzer::completeClasses()
     }
 }
 
+void Analyzer::checkOverride(const MessageInfo* message, const MessageInfo* inherited)
+{
+    const std::string overrides = "'" + message->selector + "' overrides ";
+    if (!sameSignature(message, inherited)) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              overrides + "'" + inherited->owner->name + " " + message->selector + "' and must have the same parameter and return types");
+    }
+    else if (inherited->isAsync != message->isAsync) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              overrides + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" + inherited->owner->name + "', so it must " +
+                  (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
+    }
+    else if (inherited->isPrivate != message->isPrivate) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              overrides + (inherited->isPrivate ? "a private" : "a public") + " message of '" + inherited->owner->name + "', so it must be " +
+                  (inherited->isPrivate ? "private too" : "public too"));
+    }
+}
+
+// A send to `self` can reach every class below, so their messages must all have its signature.
+void Analyzer::checkReplacements(const ClassInfo* receiving, const MessageInfo* target)
+{
+    for (const ClassInfo* below : receiving->withSubclasses()) {
+        auto own = below->classMethods.find(target->selector);
+        if (own == below->classMethods.end() || (own->second->self != nullptr && sameSignature(own->second, target)) ||
+            !clashing_.insert(own->second).second) {
+            continue;
+        }
+        error(own->second->decl->selectorRange, "sema.overrideMismatch",
+              "'" + target->selector + "' must have the same parameter and return types as '" + target->owner->name + " " + target->selector + "', because '" +
+                  context_.message->owner->name + " " + context_.message->selector + "' sends it to 'self', which can be '" + below->name + "'");
+    }
+}
+
+void Analyzer::completeClassSide(ClassInfo* info)
+{
+    if (info->superclass != nullptr) {
+        info->classSlots = info->superclass->classSlots;
+    }
+    for (MessageInfo* message : info->classMethodList) {
+        const MessageInfo* found = info->superclass != nullptr ? info->superclass->lookupClassSide(message->selector) : nullptr;
+        const MessageInfo* inherited = found != nullptr && found->self != nullptr ? found : nullptr;
+        if (inherited != nullptr && !sameSignature(message, inherited)) {
+            inherited = nullptr;
+        }
+        if (inherited != nullptr && message->self == nullptr) {
+            error(message->decl->selectorRange, "sema.overrideMismatch",
+                  std::string(message->externC ? "a C function" : "an interrupt handler") + " can't override '" + inherited->owner->name + " " +
+                      message->selector + "', which bob code sends; give it another name");
+        }
+        else if (inherited != nullptr && inherited->compileTimeOnly != message->compileTimeOnly) {
+            error(message->decl->selectorRange, "sema.overrideMismatch",
+                  "'" + message->selector + "' overrides a message of '" + inherited->owner->name + "' that " +
+                      (inherited->compileTimeOnly ? "is" : "isn't") + " @[compiletime], so it must " + (inherited->compileTimeOnly ? "be too" : "not be either"));
+        }
+        else if (inherited != nullptr) {
+            message->overridden = inherited;
+            checkOverride(message, inherited);
+        }
+        if (message->self != nullptr && info->classSlotOf(message->selector) < 0) {
+            info->classSlots.push_back(message->selector);
+        }
+    }
+}
+
 // Runs base classes before subclasses: checks overrides and protocol
 // conformance, adopts protocol default implementations, lays out the vtable.
 void Analyzer::completeClass(ClassInfo* info)
@@ -1106,22 +1181,11 @@ void Analyzer::completeClass(ClassInfo* info)
                       "'" + message->selector + "' overrides the accessor of '" + replaced->owner->name + "'s public field '" + replaced->name +
                           "', so it must " + (inherited->params.empty() ? "answer '" : "take one '") + typeName(replaced->type) + "'");
             }
-            else if (inherited != nullptr && !inherited->isCopy && !sameSignature(message, inherited)) {
-                error(message->decl->selectorRange, "sema.overrideMismatch",
-                      "'" + message->selector + "' overrides '" + inherited->owner->name + " " + message->selector +
-                          "' and must have the same parameter and return types");
-            }
-            else if (inherited != nullptr && !inherited->isCopy && inherited->isAsync != message->isAsync) {
-                error(message->decl->selectorRange, "sema.overrideMismatch",
-                      "'" + message->selector + "' overrides " + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" +
-                          inherited->owner->name + "', so it must " + (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
-            }
-            else if (inherited != nullptr && !inherited->isCopy && inherited->isPrivate != message->isPrivate) {
-                error(message->decl->selectorRange, "sema.overrideMismatch",
-                      "'" + message->selector + "' overrides " + (inherited->isPrivate ? "a private" : "a public") + " message of '" +
-                          inherited->owner->name + "', so it must be " + (inherited->isPrivate ? "private too" : "public too"));
+            else if (inherited != nullptr && !inherited->isCopy) {
+                checkOverride(message, inherited);
             }
         }
+        completeClassSide(info);
 
         std::vector<ClassInfo*> pending(info->protocols.begin(), info->protocols.end());
         std::vector<ClassInfo*> seen;
@@ -1272,16 +1336,34 @@ bool Analyzer::canAccessField(const FieldInfo* field) const
     return current != nullptr && field->owner != nullptr && current->isKindOf(field->owner);
 }
 
-const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info, const std::string& selector,
+bool Analyzer::isReceivingClass(const Node* node) const
+{
+    const MessageInfo* message = context_.message;
+    return (node->kind == NodeKind::selfExpr || node->kind == NodeKind::superExpr) && message != nullptr && !message->isInstance &&
+           message->owner != nullptr && message->self != nullptr;
+}
+
+// `info` is the class to look in: the receiver, or its superclass for `super`.
+const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverNode, const ClassInfo* info, const std::string& selector,
                                          const std::vector<Node*>& arguments, SourceRange selectorRange)
 {
-    auto it = info->classMethods.find(selector);
-    if (it == info->classMethods.end() && selector == "interruptEntry:") {
+    // `self` and `super` are the class the message was sent to: the one it's written in, or one below it.
+    const bool toSelf = isReceivingClass(receiverNode);
+    const bool isSuper = receiverNode->kind == NodeKind::superExpr;
+    ClassInfo* receiving = toSelf ? context_.message->owner : const_cast<ClassInfo*>(info);
+    const bool varies = toSelf && !receiving->subclasses.empty();
+    const Type* receiverType = toSelf && isSelfType(context_.message->returnType) ? types_.selfOf(receiving->type) : receiving->type;
+    MessageInfo* target = info->lookupClassSide(selector);
+    if (target == nullptr && selector == "interruptEntry:") {
         return checkInterruptEntry(send, info, arguments, false);
     }
-    if (it == info->classMethods.end()) {
-        if (const Type* constructed = checkConstructor(send, const_cast<ClassInfo*>(info), selector, arguments, selectorRange)) {
-            return constructed;
+    if (target == nullptr) {
+        if (const Type* constructed = checkConstructor(send, receiving, selector, arguments, selectorRange, toSelf)) {
+            if (constructed == types_.error()) {
+                return constructed;
+            }
+            model_.sends[send->id].resultType = receiverType;
+            return receiverType;
         }
         for (const Node* argument : arguments) {
             check(argument, nullptr);
@@ -1289,7 +1371,6 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
         error(selectorRange, "sema.unknownMessage", "'" + info->name + "' has no class-side message '" + selector + "'");
         return types_.error();
     }
-    MessageInfo* target = it->second;
     if (target->isInterrupt) {
         for (const Node* argument : arguments) {
             check(argument, nullptr);
@@ -1299,12 +1380,13 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
                   info->name + " interruptEntry: \"" + selector.substr(0, selector.find(':')) + "\"'");
         return types_.error();
     }
-    if (target->isPrivate && (currentClass() == nullptr || !currentClass()->isKindOf(info))) {
+    if (target->isPrivate && (currentClass() == nullptr || !currentClass()->isKindOf(target->owner))) {
         for (const Node* argument : arguments) {
             check(argument, nullptr);
         }
+        const std::string& owner = target->owner->name;
         error(selectorRange, "sema.privateMessage",
-              "'" + selector + "' is a private class-side message of '" + info->name + "'; only the messages of '" + info->name + "' can send it");
+              "'" + selector + "' is a private class-side message of '" + owner + "'; only the messages of '" + owner + "' can send it");
         return types_.error();
     }
     ensureChecked(target);
@@ -1312,9 +1394,24 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const ClassInfo* info
     for (size_t i = 0; i < arguments.size(); ++i) {
         checkArgument(arguments[i], target->params[i]->type);
     }
-    const Type* result = sentType(send, target);
-    addSend(send, SendKind::classStaticCall, selector, nullptr, result);
+    if (toSelf && isSuper) {
+        context_.message->superSends.push_back(target);
+    }
+    else if (toSelf) {
+        context_.message->selfSends.push_back(selector);
+        if (target->self != nullptr) {
+            checkReplacements(receiving, target);
+        }
+    }
+    else {
+        classSends_.push_back({selectorRange, info, target});
+    }
+    const bool usesTable = varies && !isSuper && target->self != nullptr && isOverriddenBelow(receiving, target);
+    const Type* result = sentType(send, target, receiverType);
+    addSend(send, usesTable ? SendKind::classVtableCall : SendKind::classStaticCall, selector, nullptr, result);
     model_.sends[send->id].target = target;
+    model_.sends[send->id].classInfo = receiving;
+    model_.sends[send->id].slot = usesTable ? receiving->classSlotOf(selector) : -1;
     return noteFailingSend(send, target, result);
 }
 
@@ -1327,9 +1424,17 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
     bool isSuper = receiverNode->kind == NodeKind::superExpr;
     if (isSuper) {
         ClassInfo* current = currentClass();
-        if (current == nullptr || !context_.message->isInstance || current->superclass == nullptr) {
-            error(receiverNode, "sema.invalidSuper", "'super' needs an instance message of a class with a superclass");
+        const bool ofClass = isReceivingClass(receiverNode);
+        if (current == nullptr || (!context_.message->isInstance && !ofClass) || current->superclass == nullptr) {
+            error(receiverNode, "sema.invalidSuper", "'super' needs a message of a class with a superclass");
             return types_.error();
+        }
+        if (ofClass) {
+            if (!current->subclasses.empty()) {
+                model_.localRefs[receiverNode->id] = lookupLocal("self");
+            }
+            remember(receiverNode, types_.metaOf(current->superclass->type));
+            return checkClassSideSend(send, receiverNode, current->superclass, selector, arguments, selectorRange);
         }
         lookupLocal("self");
         receiver = current->superclass->type;
@@ -1862,6 +1967,14 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         }
         if (declared.constant != nullptr) {
             error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
+            return types_.error();
+        }
+        if (name->name == "Self") {
+            if (selfResult_ != nullptr) {
+                return types_.selfOf(selfResult_->type);
+            }
+            error(node, "sema.invalidSelf",
+                  "'Self' is only the result ('-> Self' or '-> Self?') of a class-side message of a class: an object of the class it was sent to");
             return types_.error();
         }
         if (name->name == "Task") {
@@ -3430,7 +3543,8 @@ const Type* Analyzer::answerInstance(const Node* node, const Type* type)
         error(node, "sema.noInstance", "'" + selector + "' is a C function with no result, so there's no value to use");
         return types_.error();
     }
-    const Type* instance = receiver->kind == NodeKind::superExpr ? context_.message->owner->type : model_.typeOf(receiver);
+    const bool isObjectSuper = receiver->kind == NodeKind::superExpr && context_.message->isInstance;
+    const Type* instance = isObjectSuper ? context_.message->owner->type : model_.typeOf(receiver);
     if (isValueType(instance)) {
         send.answers = instance;
         return instance;
@@ -3533,6 +3647,12 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
     if (isBlock(from) && from->pending && isBlock(to)) {
         return unify(from, to, node);
     }
+    if (isSelfType(to) && !isSelfType(from) && from->kind != TypeKind::nilType) {
+        error(node, "sema.typeMismatch",
+              "can't " + std::string(verb) + " a value of type '" + typeName(from) + "' as '" + typeName(to) +
+                  "': 'Self' is the class the message was sent to, which may be a subclass, so its objects come from 'self', as in 'self field: value'");
+        return false;
+    }
     const Type* source = canonical(from);
     const Type* target = canonical(to);
     if (source->kind == target->kind && (source->pending || target->pending) && source->kind != TypeKind::block) {
@@ -3618,6 +3738,10 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         }
         else {
             type = types_.metaOf(message->owner->type);
+            // Below it there may be others it was sent to, so the hidden argument says which.
+            if (message->self != nullptr && !message->owner->subclasses.empty()) {
+                model_.localRefs[node->id] = lookupLocal("self");
+            }
         }
         break;
     }
@@ -4036,7 +4160,7 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return checkInstanceSend(send, send->receiver, receiver, selector, {}, send->selectorRange);
     }
     if (receiver->kind == TypeKind::meta && isClass(receiver->instance)) {
-        return checkClassSideSend(send, receiver->instance->classInfo, selector, {}, send->selectorRange);
+        return checkClassSideSend(send, send->receiver, receiver->instance->classInfo, selector, {}, send->selectorRange);
     }
     if ((isBlock(receiver) || isCFunction(receiver)) && (selector == "run" || selector == "value")) {
         if (selector == "value") {
@@ -4456,7 +4580,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         receiver = receiver->inner;
     }
     if (receiver->kind == TypeKind::meta && isClass(receiver->instance)) {
-        return checkClassSideSend(send, receiver->instance->classInfo, selector, send->arguments, selectorRange);
+        return checkClassSideSend(send, send->receiver, receiver->instance->classInfo, selector, send->arguments, selectorRange);
     }
 
     if (receiver == types_.boolType() &&

@@ -203,7 +203,7 @@ A send whose message declares no result answers the instance the message operate
 ## Classes, protocols and ARC (phase 4)
 **Declaring**
 - `class Name [inherits Base] [implements P, Q] { public { … } private { … } msg … }`.
-- Messages without `@[static]` are instance messages, where `self` is the receiver. `@[static]` messages are class-side (`Point x: 1 y: 2`).
+- Messages without `@[static]` are instance messages, where `self` is the receiver. `@[static]` messages are class-side (`Point origin`), where `self` is the class they're sent to; see "Class-side messages".
 - `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit, exactly as if declared in the class. For other types, see Extensions.
 - A concrete class can be subclassed only in its own module (design §5.4).
 
@@ -219,12 +219,37 @@ A send whose message declares no result answers the instance the message operate
 - **Interfaces:** an exported class's private messages are written marked `@[private]`, so importers keep the same vtable layout but can't send them.
 - **Reflection:** `c messages` doesn't list them, and `perform:` reports `sema.unknownMessage`.
 
+**Class-side messages** (P24-01; proposals-classes §1.3)
+- **They're inherited.** `Dog named: "Rex"` finds `Animal`'s `named:`. `super named: n` in a class-side message sends the superclass's.
+- **`self` is the class the message was sent to**, not the one it's written in. In `Animal`'s `named:`, sent to `Dog`:
+  - `self kind` reaches `Dog`'s `kind`;
+  - `self class` is `Dog`;
+  - `self name: n` constructs a `Dog`, with `Dog`'s own field defaults and `init`. Only `Animal`'s fields can be given.
+- **`self name: n` with fields' names is always the constructor of `Animal`'s fields**, when `Animal` has no message `name:`. A class-side `name:` that a subclass declares doesn't change it.
+- **`-> Self`** (or `-> Self?`) is the result type "the class it was sent to": `Dog named: "Rex"` is a `Dog`, though `Animal` declares `named:`.
+  - The value has to come from `self` or `super`: `return self name: n;`, or a send to them that answers `Self`. A plain `Animal` is `sema.typeMismatch`, since `Animal` isn't what `Dog named:` promises.
+  - `Self` is only for the result of a class-side message (`sema.invalidSelf`). It can't be a parameter, a part of another type, or an instance message's result.
+  - An `@[async]` send to `self` gives a `Task` of the class it's written in, so its result can't be returned as `Self`.
+- **Required fields.** If `Dog` has a required field that `named:` doesn't give, `Dog named:` is `sema.missingConstructorArgument`, and names the field. It's an error only where `Dog named:` is sent. `Dog` can declare its own `named:` to fix it.
+- **The generated constructor comes last (rule 1.3a).** If `Animal` declares `@[static] msg name:`, `Dog name:` is that message and not the constructor generated for `Dog`'s field.
+- **Overriding.** With the same parameter and result types, a message overrides the inherited one, as an instance message does: same visibility, same `@[async]`, its `@[noalloc]`, `@[fails:]` and contracts apply.
+- **Replacing.** With other types, it replaces the inherited message for its class and those below. Factories need this: `Brush holding: (h: HBRUSH) -> Brush` below `Handle holding: (h: HGDIOBJ) -> Handle`. It's `sema.overrideMismatch` if a message sends that selector to `self` where `self` can be the replacing class, since the send would reach a message with other types.
+- **Not inherited:** C functions, `@[interrupt]` handlers, a unit's own messages, and class-side messages that another module's extension adds. They have no `self` class. A send to `self` reaches the class's own, never a subclass's.
+- **Checks count every class `self` can be:** failures, `@[noalloc]`, what keeps its arguments, and what an interrupt handler may do.
+- **Where the object goes:** `self name: n` in a class with subclasses makes an object whose size isn't known there, so it's on the heap (`@[stack]` is `sema.invalidAttribute`).
+- **C callbacks:** a block that uses `self` captures it when the class has subclasses, so it can't become a `cFunction` (`sema.cFunctionCaptures`). Without subclasses `self` is known, and it can.
+- **Code generation.**
+  - Each message is compiled once. The class is a hidden first argument, passed even where nothing reads it, so importers needn't know.
+  - A send is a direct call. A send to `self` that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
+  - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with no class-side messages or no relatives has none.
+- **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
+
 **Creating**
 There's no `new` (design §4.3a).
 - `p: Point;` constructs a `Point` with every field defaulted. This is the only form that builds a default object; there's no expression for it.
 - `Point x: 4 y: 7` is a **constructor message** generated from the class's **public** fields, including inherited ones:
   - Pass any of them, in declaration order (`sema.constructorOrder` otherwise). Private fields can't be passed.
-  - A user-declared `@[static]` message with the same selector takes precedence.
+  - A user-declared `@[static]` message with the same selector takes precedence, an inherited one too.
   - `x := Point new` is `sema.unknownMessage`, with an explanation.
 - **Order of construction:**
   1. Allocate a zero-filled object.
@@ -320,7 +345,7 @@ There's no `new` (design §4.3a).
 
 **Object layout and runtime**
 - An object is `{class*, refCount: uint32, flags: uint32, fields…}`, with inherited fields first and the object allocated from the process heap.
-- The class info (`BobClass` in `src/shared/objectModel.h`) holds the superclass, the name (an immortal string, null below `identity`), instance size, `destroy` function, method table `{selector, implementation}`, the conformance count, the method cache, the conformance list `{protocol, witness table}`, the introspection table (`BobClassMeta`, null below `introspect`) and the identity (`"unit.Class#fingerprint"` for a class of a module or lib, else null), followed by the vtable (at offset 80).
+- The class info (`BobClass` in `src/shared/objectModel.h`) holds the superclass, the name (an immortal string, null below `identity`), instance size, `destroy` function, method table `{selector, implementation}`, the conformance count, the method cache, the conformance list `{protocol, witness table}`, the introspection table (`BobClassMeta`, null below `introspect`) and the identity (`"unit.Class#fingerprint"` for a class of a module or lib, else null) and the class table (see "Class-side messages"), followed by the vtable (at offset 88).
 - A protocol descriptor (`BobProtocol`: name and slot count) is emitted link-once by every module that uses the protocol, so its address identifies it program-wide, like a selector. `bobWitness` scans the class's conformance list for it. It only reads immutable tables, so nothing in protocol dispatch is written at run time.
 - Selectors are unique strings, compared by address.
 - `bob_msgSend` (MASM) probes a per-class cache and falls back to `bobMsgSendLookup`, which walks the superclass chain. An unknown selector traps, and so does one listed without an implementation (a class below `invoke`). No generated code uses it any more; it stays for reflection (`perform:`).

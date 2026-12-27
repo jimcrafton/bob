@@ -111,6 +111,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
     case SendKind::classStaticCall:
         return "tier 1, direct call to class-side '" +
                (send.target->owner != nullptr ? send.target->owner->name : typeName(send.target->extension->type)) + " " + send.target->selector + "'";
+    case SendKind::classVtableCall:
+        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, overridden below it)";
     case SendKind::directMethodCall:
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";

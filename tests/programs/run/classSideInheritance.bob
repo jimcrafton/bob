@@ -1,0 +1,129 @@
+# expect-exit: 0
+# Class-side messages are inherited, and `self` in one is the class it was sent to.
+program classSideInheritance, 0.1.0
+{
+    class Animal {
+        public { name: string; legs: int32 := 4; ready: bool; note: string := "note"; }
+        @[static] msg named: (n: string) -> Self {
+            made := self name: n;
+            made legs := self defaultLegs;
+            return made;
+        }
+        @[static] msg loose: (n: string) -> Animal { return self named: n; }
+        @[static] msg maybe: (n: string) -> Self? {
+            if n = "" {
+                return nil;
+            }
+            return self named: n;
+        }
+        @[static] msg defaultLegs -> int32 { return 4; }
+        @[static] msg which -> string { return self class name; }
+        @[static] msg quiet { }
+        @[static] msg later -> int32 {
+            run := { [extra: int32] return self defaultLegs + extra; };
+            return run run: 100;
+        }
+        @[static] msg checked: (n: int32) -> int32 {
+            pre { check that: n < self defaultLegs * 10; }
+            return n + self defaultLegs;
+        }
+        @[static] msg guarded: (n: int32) -> int32 {
+            pre { check that: n > 0; error { fail n; } }
+            return n;
+        }
+        @[static] msg guard: (n: int32) -> int32 { return self guarded: n ifFailed { return 77; }; }
+        @[static] msg risky -> int32 { return 1; }
+        @[static] msg tried -> int32 { return self risky ifFailed { [e] return e; }; }
+        @[static, async] msg slow: (n: int32) -> int32 { return self defaultLegs * n; }
+        msg sound -> string { return "..."; }
+        msg init { ready := true; }
+    }
+    class Dog inherits Animal {
+        public { tail: string := "a tail"; }
+        msg sound -> string { return "woof"; }
+        msg describe -> string { return name + " has " + tail; }
+        @[static] msg defaultLegs -> int32 { return super defaultLegs + 1; }
+        @[static] msg guarded: (n: int32) -> int32 { return 0 - n; }   # Animal's contract holds here too
+        @[static] msg risky -> int32 { fail 9; }
+    }
+    class Puppy inherits Dog {
+        private { log: array of: string; }
+        public { age: int32 := 7; }
+        @[static] msg named: (n: string) -> Self {
+            made := super named: n + "y";
+            made age := 1;
+            return made;
+        }
+        @[static] msg name: (n: string) -> Self {
+            made := super name: "wrapped " + n;
+            return made;
+        }
+    }
+
+    @[extern: "C"] msg bobThird: (n: int32) -> int32 { return n / 3; }
+
+    # A different signature replaces the message for this class and those below.
+    class Handle {
+        private { address: int32; }
+        @[static] msg holding: (n: int32) -> Handle {
+            made: Handle;
+            made.address := n;
+            return made;
+        }
+        @[static, extern: "C", symbol: "bobThird"] msg thirdOf: (n: int32) -> int32;
+        @[static] msg third: (n: int32) -> int32 { return unsafe (self thirdOf: n); }
+        msg shown -> int32 { return address; }
+    }
+    class Brush inherits Handle {
+        @[static] msg holding: (n: string) -> Brush {
+            made: Brush;
+            made.address := 7;
+            return made;
+        }
+        @[static, extern: "C", symbol: "bobThird"] msg thirdOf: (n: int32) -> int32;
+        msg paint -> int32 { return self shown * 2; }
+    }
+    class Pen inherits Brush { }
+
+    class Lone {
+        @[static] msg base -> int32 { return 10; }
+        # No subclass, so `self` is known and the C callback captures nothing.
+        @[static] msg adder -> cFunction { int32 -> int32 } { return { [k] return self base + k; }; }
+    }
+
+    @[constant] DOG_LEGS := Dog later;
+
+    msg main: (args: array) -> int32 {
+        dog := Dog named: "Rex";
+        check that: dog describe = "Rex has a tail" and dog sound = "woof" and dog legs = 5 and dog ready and dog note = "note";
+        check that: Dog which = "Dog" and Animal which = "Animal" and Puppy quiet name = "Puppy";
+        check that: Dog later = 105 and Animal later = 104 and DOG_LEGS = 105;
+        check that: (Dog checked: 45) = 50 and (Animal checked: 1) = 5;
+        check that: (Animal guard: 2) = 2 and (Dog guard: 2) = -2 and (Dog guard: 0) = 77 and (Puppy guard: -1) = 77;
+        check that: Animal tried = 1 and Dog tried = 9 and Puppy tried = 9;
+        check that: (async Dog slow: 3) wait = 15 and (async Animal slow: 3) wait = 12;
+
+        puppy := Puppy named: "Bit";
+        check that: puppy name = "Bity" and puppy age = 1 and puppy tail = "a tail" and puppy legs = 5;
+        loose := Puppy loose: "Bob";
+        check that: loose class name = "Puppy" and loose sound = "woof";
+        wrapped := Puppy name: "Zed";
+        check that: wrapped name = "wrapped Zed" and wrapped age = 7;
+
+        none := Dog maybe: "";
+        some := Puppy maybe: "Max";
+        check that: none = nil;
+        if some = nil {
+            return 1;
+        }
+        check that: some describe = "Maxy has a tail";
+
+        animal := Animal named: "Cat";
+        check that: animal legs = 4 and animal sound = "..." and animal class name = "Animal";
+        check that: (Handle holding: 3) shown = 3 and (Brush holding: "x") paint = 14 and (Pen holding: "x") paint = 14;
+        check that: (Pen third: 12) = 4;
+        adder := Lone adder;
+        check that: unsafe (adder run: 5) = 15;
+        return 0;
+    }
+}

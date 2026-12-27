@@ -155,6 +155,47 @@ int ClassInfo::slotOf(const std::string& selector) const
     return -1;
 }
 
+MessageInfo* ClassInfo::lookupClassSide(const std::string& selector) const
+{
+    for (const ClassInfo* info = this; info != nullptr; info = info->superclass) {
+        auto it = info->classMethods.find(selector);
+        if (it != info->classMethods.end() && (info == this || it->second->self != nullptr)) {
+            return it->second;
+        }
+    }
+    return nullptr;
+}
+
+int ClassInfo::classSlotOf(const std::string& selector) const
+{
+    auto it = std::find(classSlots.begin(), classSlots.end(), selector);
+    return it != classSlots.end() ? static_cast<int>(it - classSlots.begin()) : -1;
+}
+
+std::vector<const ClassInfo*> ClassInfo::withSubclasses() const
+{
+    std::vector<const ClassInfo*> classes{this};
+    for (size_t i = 0; i < classes.size(); ++i) {
+        const ClassInfo* info = classes[i];
+        classes.insert(classes.end(), info->subclasses.begin(), info->subclasses.end());
+    }
+    return classes;
+}
+
+bool mayRun(const SendInfo& send, const MessageInfo* message)
+{
+    const MessageInfo* target = send.target;
+    if (target == nullptr || message->isRequired) {
+        return false;
+    }
+    if (message == target) {
+        return true;
+    }
+    const bool table = send.kind == SendKind::vtableCall || send.kind == SendKind::dynamicSend || send.kind == SendKind::classVtableCall;
+    return table && message->owner != nullptr && message->isInstance == target->isInstance && message->selector == target->selector &&
+           (message->isInstance || message->self != nullptr) && message->owner->isKindOf(send.classInfo);
+}
+
 std::vector<std::string> ClassInfo::witnessSelectors() const
 {
     std::vector<std::string> slots;

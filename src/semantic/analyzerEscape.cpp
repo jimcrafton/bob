@@ -524,8 +524,7 @@ private:
             return result;
         }
         for (const auto& message : model_.messages) {
-            if (message->isInstance && !message->isRequired && message->owner != nullptr && message->selector == target->selector &&
-                (message->owner->isKindOf(send.classInfo) || message.get() == target)) {
+            if (mayRun(send, message.get())) {
                 result.push_back(message.get());
             }
         }
@@ -621,6 +620,7 @@ private:
         case SendKind::superCall:
         case SendKind::staticCall:
         case SendKind::classStaticCall:
+        case SendKind::classVtableCall:
         case SendKind::extensionCall: {
             std::vector<const MessageInfo*> targets = implementations(*send);
             // An @[async] send copies its arguments into the task.
@@ -634,10 +634,11 @@ private:
                 }
             }
             Effect receiverEffect = selfKept ? escapeEffect("the receiver of a message that keeps it") : noEffect();
-            if (receiver->kind == NodeKind::superExpr && message_->self != nullptr) {
+            const bool toClass = send->kind == SendKind::staticCall || send->kind == SendKind::classStaticCall || send->kind == SendKind::classVtableCall;
+            if (receiver->kind == NodeKind::superExpr && !toClass) {
                 apply(message_->self, receiver, receiverEffect);
             }
-            else if (send->kind != SendKind::staticCall && send->kind != SendKind::classStaticCall) {
+            else if (!toClass) {
                 walkExpression(receiver, receiverEffect);
             }
             for (size_t i = 0; i < arguments.size(); ++i) {
@@ -863,7 +864,7 @@ private:
             return constructorSend(attributed->expression);
         }
         const SendInfo* send = model_.sendOf(value);
-        return send != nullptr && send->kind == SendKind::constructObject ? value : nullptr;
+        return send != nullptr && send->kind == SendKind::constructObject && !send->ofReceivingClass ? value : nullptr;
     }
 
     // A weak or unowned variable must see its object destroyed when the last

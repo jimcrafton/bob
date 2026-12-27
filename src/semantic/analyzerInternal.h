@@ -182,6 +182,10 @@ private:
     void declareParams(MessageInfo* message, const MessageDecl* decl);
     void completeClasses();
     void completeClass(ClassInfo* info);
+    // The same for its class-side messages: overrides are checked, then the class table's slots.
+    void completeClassSide(ClassInfo* info);
+    // Whether `message` may replace `inherited`; reports why not.
+    void checkOverride(const MessageInfo* message, const MessageInfo* inherited);
     bool protocolExtends(const ClassInfo* protocol, const ClassInfo* base) const;
     void checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen);
     // Construction (analyzerConstruction.cpp).
@@ -190,8 +194,17 @@ private:
     void addCopyMessage(ClassInfo* info);
     // Whether `x: C;` can build one with every field defaulted; marks required fields.
     bool resolveDefaultable(ClassInfo* info);
+    // `ofReceivingClass`: sent to `self` or `super` in a class-side message.
     const Type* checkConstructor(const Node* send, ClassInfo* info, const std::string& selector, const std::vector<Node*>& arguments,
-                                 SourceRange selectorRange);
+                                 SourceRange selectorRange, bool ofReceivingClass);
+    // Which class-side messages can't construct which of the unit's classes (ClassInfo::unbuildable),
+    // and the sends that would (`classSends_`).
+    void checkUnbuildable();
+    void checkReplacements(const ClassInfo* receiving, const MessageInfo* target);
+    std::unordered_set<const MessageInfo*> clashing_;   // reported by checkReplacements
+    // Of an imported class: its module's `@[unbuildable: "make: sound;named: breed, age"]`.
+    void readUnbuildable(ClassInfo* info, const ClassDecl* decl);
+    std::string missingFields(const ClassInfo* info, const MessageInfo* target) const;
     // `x: C;`: checks that C can be default-constructed and records it.
     void checkDefaultObject(const VariableDecl* decl, const Type* type);
     // `@[stack]` / `@[heap]` on a statement: only on declarations that create an object.
@@ -200,8 +213,10 @@ private:
     bool sameSignature(const MessageInfo* a, const MessageInfo* b) const;
     const Type* checkInstanceSend(const Node* send, const Node* receiverNode, const Type* receiver, const std::string& selector,
                                   const std::vector<Node*>& arguments, SourceRange selectorRange);
-    const Type* checkClassSideSend(const Node* send, const ClassInfo* info, const std::string& selector,
+    const Type* checkClassSideSend(const Node* send, const Node* receiverNode, const ClassInfo* info, const std::string& selector,
                                    const std::vector<Node*>& arguments, SourceRange selectorRange);
+    // In a class-side message, whether `node` is `self` or `super`: the class it was sent to.
+    bool isReceivingClass(const Node* node) const;
     const Type* checkReferenceComparison(const BinarySend* send, const Type* left);
     const Type* checkInlinedIfNil(const KeywordSend* send, const Type* receiver, const Type* expected);
     const FieldInfo* selfField(const std::string& name);
@@ -658,7 +673,8 @@ private:
     // crosses to the other thread is shareable.
     void applyAsync(MessageInfo* message, const MessageDecl* decl);
     // What a send of `target` answers: its result, or a Task of it when async.
-    const Type* sentType(const Node* site, const MessageInfo* target);
+    // `receiver` is what `Self` stands for in the target's result.
+    const Type* sentType(const Node* site, const MessageInfo* target, const Type* receiver = nullptr);
     const Type* checkAsyncMark(const ast::AttributedExpr* mark, const Type* expected);
     // Sends written `async x foo`, while they're checked, and those found to be @[async].
     std::unordered_set<const Node*> asyncMarks_;
@@ -824,6 +840,12 @@ private:
         const MessageInfo* target;
     };
     std::vector<RecursiveSend> recursiveSends_;
+    struct ClassSend {
+        SourceRange selectorRange;
+        const ClassInfo* info = nullptr;
+        const MessageInfo* target = nullptr;
+    };
+    std::vector<ClassSend> classSends_;
     // Sends already reported as unhandled: an operand can be checked twice (once for its type, once as a pair).
     std::unordered_set<ast::NodeId> unhandledReported_;
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
@@ -850,6 +872,8 @@ private:
     bool reachesThroughPointer(const Node* node) const;
     // Only while resolving main's parameter types may `Reflector` appear.
     bool allowReflector_ = false;
+    // The class whose class-side message's result is being resolved: `Self` stands for it.
+    const ClassInfo* selfResult_ = nullptr;
     bool mainHasReflector_ = false;
     // The first send in this unit that acts through reflection (design §9).
     const Node* firstInvokeUse_ = nullptr;

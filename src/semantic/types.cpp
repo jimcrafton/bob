@@ -524,6 +524,24 @@ Type* TypeTable::addProgram(ProgramInfo* program)
     return type;
 }
 
+const Type* TypeTable::selfOf(const Type* classType)
+{
+    const Type*& known = selves_[classType];
+    if (known == nullptr) {
+        Type* type = own({TypeKind::classType, "Self"});
+        type->classInfo = classType->classInfo;
+        type->isSelf = true;
+        type->resolved = classType;
+        known = type;
+    }
+    return known;
+}
+
+bool isSelfType(const Type* type)
+{
+    return type != nullptr && (type->isSelf || (type->kind == TypeKind::optional && type->inner->isSelf));
+}
+
 const Type* canonical(const Type* type)
 {
     while (type != nullptr && type->resolved != nullptr) {
@@ -1091,6 +1109,9 @@ bool canWiden(const Type* from, const Type* to)
 
 const Type* commonType(const Type* a, const Type* b)
 {
+    if (a == b && isSelfType(a)) {
+        return a;
+    }
     if (canWiden(a, b)) {
         return canonical(b);
     }
@@ -1127,7 +1148,7 @@ bool integerFits(uint64_t magnitude, bool negative, const Type* type)
 
 std::string typeName(const Type* type)
 {
-    return type == nullptr ? "<none>" : canonical(type)->name;
+    return type == nullptr ? "<none>" : type->isSelf ? type->name : canonical(type)->name;
 }
 
 }

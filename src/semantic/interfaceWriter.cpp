@@ -373,7 +373,8 @@ private:
             attributes.push_back("keeps: \"" + keeps + "\"");
         }
         // Failure (design §5.6 item 4): what a send from an importer must handle (overrides
-        // below the class count, since importers don't see private subclasses), and the
+        // below the class count, since importers don't see private subclasses; a class-side
+        // message is sent to a class by name, so not for those), and the
         // calling convention when that differs.
         const Type* fails = message.failureType;
         if (message.owner != nullptr && message.isInstance && !message.owner->isProtocol) {
@@ -434,7 +435,7 @@ private:
             }
         }
         if (message.returnType != nullptr && message.returnType->kind != TypeKind::voidType) {
-            out += " -> " + spell(message.returnType, false);
+            out += " -> " + (isSelfType(message.returnType) ? typeName(message.returnType) : spell(message.returnType, false));
         }
         return out;
     }
@@ -511,7 +512,15 @@ private:
     void writeClass(const ClassInfo& info)
     {
         std::string shareable = info.extensionsInside ? ", shareable, extensionsInside" : info.isShareable ? ", shareable" : "";
-        out_ << "    " << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + "] ")
+        std::string unbuildable;
+        for (const auto& [selector, fields] : info.unbuildable) {
+            unbuildable += (unbuildable.empty() ? ", unbuildable: \"" : ";") + selector + " " + fields;
+        }
+        if (!unbuildable.empty()) {
+            unbuildable += "\"";
+        }
+        out_ << "    "
+             << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
              << "class " << info.name;
         if (info.superclass != nullptr) {
             out_ << " inherits " << spell(info.superclass->type, false);

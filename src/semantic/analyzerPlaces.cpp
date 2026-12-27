@@ -116,7 +116,7 @@ const LocalInfo* Analyzer::valueSelf(const Node* node) const
     else if (auto field = model_.selfFieldRefs.find(node->id); field != model_.selfFieldRefs.end() && field->second->owner == nullptr) {
         self = context_.message != nullptr ? context_.message->self : nullptr;
     }
-    return self != nullptr && !isClass(self->type) ? self : nullptr;
+    return self != nullptr && !isClass(self->type) && self->type->kind != TypeKind::classObject ? self : nullptr;
 }
 
 void Analyzer::refuseMutating(const MessageDecl* decl)

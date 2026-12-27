@@ -1059,7 +1059,7 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class-side messages that are inherited. Proposed: a mandatory `@[override]`, `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Decided but not built: a mandatory `@[override]`, and class values you can send messages to. Proposed: `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1084,7 +1084,7 @@ class Rect implements Shape {
 - Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
 - Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
-- `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance.
+- `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance. In it, `self` is the class. Subclasses inherit it.
 
 ### How do I change a field from outside? What's a setter?
 `r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
@@ -1171,8 +1171,22 @@ Console printLine: a speak;          # Rex says woof!
 ```
 A subclass inherits fields and messages and may override messages, keeping their exact signature. `super sound` calls the superclass's implementation directly.
 
-Two things that will surprise Smalltalk and Delphi programmers, both scheduled to change:
-- **Class-side (`@[static]`) messages aren't inherited.** If `Animal` has `@[static] msg named:`, then `Dog named:` is `sema.unknownMessage`. Write it on each class that needs it for now.
+Class-side messages are inherited too, and `self` in them is the class you sent the message to:
+```
+class Animal {
+    public { name: string; }
+    @[static] msg named: (n: string) -> Self { return self name: n; }
+}
+class Dog inherits Animal { msg bark { Console printLine: name + ": woof"; } }
+
+d := Dog named: "Rex";    # a Dog, built by Animal's message
+d bark;
+```
+- `Self` as the result means "the class it was sent to". With `-> Animal`, `d` would be an `Animal` to the compiler, and `d bark` an error.
+- If `Dog` had a field that must be given, which `named:` doesn't, `Dog named:` would be a compile error naming the field.
+- A class-side message with the same types as the inherited one overrides it. With other types it replaces it, so each class can have its own `owning: (handle: …)`. That's an error only if inherited code sends it to `self`.
+
+One thing that will surprise Delphi programmers, and is scheduled to change:
 - **There's no `@[override]`.** A message with the same selector as an inherited one overrides it, and a misspelt one quietly declares a new message instead. Check with `--explain-dispatch` if in doubt: a real override makes the base class's sends tier 1v. Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
 ### What are private messages, and who is allowed to send them?
@@ -1319,7 +1333,7 @@ Every send is checked at compile time. Then the compiler picks one of these, per
 |---|---|---|
 | 0, intrinsic | a primitive (`x + 1`), a field accessor, a built-in with an inlined form (`to:do:`, `do:` with a literal block) | inline instructions |
 | 1, static | a record, a class-side message, an extension, `super`, or a message nobody below the receiver's class overrides | a direct call |
-| 1v, vtable | a message overridden somewhere below the receiver's static class | one load from the class's vtable, an indirect call |
+| 1v, vtable | a message overridden somewhere below the receiver's static class; for `self` in a class-side message, one a subclass overrides | one load from the class's vtable, an indirect call |
 | 2, protocol | the receiver's static type is a protocol | a load from the class's table for that protocol, an indirect call |
 | 3, dynamic | `perform:` through reflection | `bob_msgSend`, a hashed method-cache lookup |
 
@@ -2230,7 +2244,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** inherited class-side messages, a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

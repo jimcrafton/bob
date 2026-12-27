@@ -181,6 +181,9 @@ private:
     void emitCopy(const sema::MessageInfo* message);
     void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
+    llvm::Constant* emitClassTable(const sema::ClassInfo* info);
+    llvm::Value* classTableEntry(llvm::Value* cls, uint32_t slot, const char* name);
+    llvm::Value* receivingClass(const Node* receiver, const sema::SendInfo& send);
     llvm::Value* emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place = nullptr);
     // Stack objects (design §4.3a): slots are made when a function starts, the
     // object is built at its declaration, and its fields are released when the

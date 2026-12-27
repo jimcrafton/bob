@@ -342,6 +342,20 @@ TEST(Rename, RefusesWhatIsNoName)
     EXPECT_EQ(refusal(texts, "shapes", "label", "copy"), "rename.special");
 }
 
+TEST(Rename, ClassSideFamilies)
+{
+    const Texts texts{{"pets", "program pets, 1.0.0\n{\n"
+                               "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg size -> int32 { return self kind; } }\n"
+                               "    class Dog inherits Animal { @[static] msg kind -> int32 { return super kind; } @[static] msg own -> int32 { return 2; } }\n"
+                               "    msg main: (args: array) -> int32 { return Dog kind + Dog own; }\n}\n"}};
+    const std::string& text = texts.at("pets");
+    const Texts after = prove(texts, "pets", text.find("kind"), "sort");
+    EXPECT_FALSE(has(after.at("pets"), "kind"));
+    // It would turn into an override of Animal's.
+    EXPECT_EQ(refusal(texts, "pets", "own", "size"), "rename.collision pets:3 size");
+    EXPECT_EQ(refusal(texts, "pets", "size", "own"), "rename.collision pets:4 own");
+}
+
 TEST(Rename, RefusesCollisions)
 {
     const Texts texts = three();

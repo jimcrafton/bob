@@ -17,7 +17,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 |---|---|---|
 | 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
 | 1.2 | `@[override]` mandatory | Recommended. Spelling is D14 (attribute recommended). **P24-02** |
-| 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. Still not built (`analyzer.cpp:1201`). **P24-01** |
+| 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
 | 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove. `sema.unknownAttribute` **built in P14-08**, so `@[final]` is rejected today; build-or-drop is D12, **P27-03** |
 | 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** named `destroy`. **Built in phase 18** (2026-12-11), with scope-exit release and `defer` |
 | 1.6 | Two protocols with the same default | **Fixed in P14-08** (`sema.conflictingDefaults`) |
@@ -124,7 +124,11 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 **Spelling (D14).** The roadmap recommended the attribute, `@[override] msg`. Phase 19 made `unsafe` a contextual keyword (`unsafe msg`, D5), which is precedent for `override msg`. Either works.
 
 ## 1.3 Class-side inheritance (decided: implement)
-**Today (still true at `5d86b46`).** `checkClassSideSend` (`analyzer.cpp:1201`) looks only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
+**Built 2026-12-26 (P24-01; semantics.md, "Class-side messages").** Differences from the proposal below:
+- A class-side message whose parameter or result types differ from the inherited one's *replaces* it instead of being an error. The strict rule made factories typed to their own class impossible (`D2D1Brush owning: (handle: ID2D1Brush) -> D2D1Brush`, in every COM class `bobimport` writes). It's still an error when inherited code sends the message to `self`.
+- Rule 1.3a: the inherited message wins.
+
+**Before that**, `checkClassSideSend` looked only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
 
 **Proposal:**
 - lookup walks the superclass chain;

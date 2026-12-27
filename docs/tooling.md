@@ -110,7 +110,7 @@ that reference has `implied = true` and the range of `list`.
 - a public field that meets a protocol's requirement (`msg count -> int32;` and `count: int32`), with the requirement's
   family: the field is an `implements`.
 
-These are on their own: a class-side message (they aren't inherited), a private field beside a message with its name, a
+These are on their own: a class-side message with other parameter or result types than the inherited one, which it replaces instead of overriding, a private field beside a message with its name, a
 getter and a setter without a field that no send needs both of, and a message that `extends` adds to a type of another module or a built-in one. A
 message added by `extends` to a type of the same unit is that type's own.
 
@@ -322,7 +322,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
-5. checking and compiling: `keeps fails abiFails contract contractFrame reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
+5. checking and compiling: `keeps fails abiFails contract contractFrame unbuildable reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
 
 Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 

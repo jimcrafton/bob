@@ -1479,7 +1479,9 @@ Completions Workspace::complete(const std::string& path, Position position)
             for (const sema::ClassInfo* c : classes) {
                 if (classSide) {
                     for (const auto& [selector, message] : c->classMethods) {
-                        add(selector, "message", messageDetail(c->name, message));
+                        if (type->classInfo->lookupClassSide(selector) == message) {
+                            add(selector, "message", messageDetail(c->name, message));
+                        }
                     }
                     continue;
                 }

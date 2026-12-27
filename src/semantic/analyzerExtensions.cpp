@@ -222,7 +222,7 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
     if (isClass(type)) {
         const ClassInfo* info = type->classInfo;
         if (classSide) {
-            if (info->classMethods.count(selector) != 0 || selector == "new" || selector == "class") {
+            if (info->lookupClassSide(selector) != nullptr || selector == "new" || selector == "class") {
                 return true;
             }
             // `Point x: 1 y: 2`: a keyword selector made of field names constructs one.

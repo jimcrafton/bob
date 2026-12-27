@@ -542,6 +542,23 @@ TEST(References, OverriddenAccessorsAreOneFamily)
               (Lines{"locals:3 declaration legs", "locals:4 override legs", "locals:4 send legs", "locals:7 send legs", "locals:8 send legs"}));
 }
 
+TEST(References, ClassSideOverridesAreOneFamily)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg twice -> int32 { return self kind; } }\n"
+                             "    class Dog inherits Animal { @[static] msg kind -> int32 { return super kind; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        return Dog twice + Dog kind;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:3 send kind", "locals:4 override kind", "locals:4 send kind",
+                                                         "locals:6 send kind"}));
+    EXPECT_EQ(three.references("locals", "twice"), (Lines{"locals:3 declaration twice", "locals:6 send twice"}));
+}
+
 TEST(References, ChangesThroughAccessors)
 {
     Three three({});

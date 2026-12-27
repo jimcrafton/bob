@@ -2790,6 +2790,165 @@ TEST(Semantic, AccessorOverrides)
     }
 }
 
+TEST(Semantic, InheritedClassSideMessages)
+{
+    const std::string animal = "class Animal { public { name: string; legs: int32 := 4; }\n"
+                               "    @[static] msg named: (n: string) -> Self { return self name: n; }\n"
+                               "    @[static] msg pair: (n: string) -> Animal { return self named: n; }\n"
+                               "    @[static] msg kind -> int32 { return 1; }\n"
+                               "    @[static] msg twice -> int32 { return self kind * 2; }\n"
+                               "    private { @[static] msg hidden -> int32 { return 3; } }\n}\n";
+    auto a = analyzeMain("d := Dog named: \"a\"; pet := Dog pair: \"b\"; n := Dog twice; return 0;", "",
+                         animal + "class Dog inherits Animal { @[static] msg kind -> int32 { return super kind + self hidden; } }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "d")->type), "Dog");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "pet")->type), "Animal");
+    // Only a send to `self` that a subclass replaces goes through the class table.
+    std::multiset<std::string> tables;
+    for (const auto& [id, send] : a->model.sends) {
+        if (send.kind == bob::sema::SendKind::classVtableCall) {
+            tables.insert(send.op);
+        }
+    }
+    EXPECT_EQ(tables, std::multiset<std::string>{"kind"});
+
+    const char* fine[] = {
+        "class Dog inherits Animal { public { breed: { -> int32 }; } }",   // nothing sends it `named:`
+        "class Dog inherits Animal { public { breed: { -> int32 }; } @[static] msg named: (n: string) -> Self { return self name: n breed: { return 1; }; } }\n"
+        "msg f { d := Dog named: \"a\"; e := Dog pair: \"b\"; }",
+        "class Dog inherits Animal { @[static] msg any: (n: string) -> Self { return if n = \"\" { self name: \"x\" } else { super named: n }; } }",
+        "class Dog inherits Animal { @[static] msg any: (n: string) -> Self? { if n = \"\" { return nil; } return self named: n; } "
+        "@[static] msg sure: (n: string) -> Self { return (self any: n) ifNil: (self named: n); } }",
+        "class A { @[static, extern: \"C\"] msg abs: (n: int32) -> int32; } class B inherits A { @[static] msg abs: (n: int64) -> int64 { return n; } }",
+        "class A { @[static, extern: \"C\"] msg abs: (n: int32) -> int32; @[static] unsafe msg f -> int32 { return self abs: 1; } } "
+        "class B inherits A { @[static, extern: \"C\"] msg abs: (n: int32) -> int32; }",
+        "class Point { public { x: int32; } @[static] msg origin -> Point { return self x: 0; } }",
+        // A different signature replaces the message for Leaf and Twig; Root's own is untouched.
+        "class Root { private { at: int32; } @[static, fails: string] msg holding: (n: int32) -> Root { pre { check that: n > 0; } r: Root; r.at := n; return r; } "
+        "@[static] msg other -> Root? { return Root holding: 1 ifFailed { return nil; }; } }\n"
+        "class Leaf inherits Root { @[static] msg holding: (n: string) -> Leaf { r: Leaf; r.at := 1; fail 5; } } class Twig inherits Leaf { }\n"
+        "msg f { a := Leaf holding: \"x\" ifFailed { [e] n: int32 := e; return; }; b := Twig holding: \"y\" ifFailed { return; }; c: Leaf := b; }",
+        "class Quiet { @[static, noalloc] msg size: (n: int32) -> int32 { return n; } } "
+        "class Loud inherits Quiet { @[static] msg size: (s: string) -> string { return s + \"!\"; } }",
+        // The inherited message comes before the constructor generated for Dog.
+        "class Base { public { size: int32; } @[static] msg size: (n: int32) -> int32 { return n; } } class Sub inherits Base { } msg f -> int32 { return Sub size: 3; }",
+    };
+    for (const char* extra : fine) {
+        auto ok = analyzeMain("return 0;", "", animal + extra);
+        EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << extra << "\n" << ok->text();
+    }
+
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"class Dog inherits Animal { public { breed: { -> int32 }; } } msg f { d := Dog named: \"a\"; }", "sema.missingConstructorArgument",
+         "'Dog named:' can't build a 'Dog': 'named:' comes from 'Animal' and doesn't give 'breed'"},
+        {"class Dog inherits Animal { public { breed: { -> int32 }; } } class Puppy inherits Dog { } msg f { d := Puppy pair: \"a\"; }",
+         "sema.missingConstructorArgument", "'Puppy pair:' can't build a 'Puppy'"},
+        {"class Dog inherits Animal { public { breed: { -> int32 }; } @[static] msg any: (n: string) -> Self { return super named: n; } } msg f { d := Dog any: \"a\"; }",
+         "sema.missingConstructorArgument", "doesn't give 'breed'"},
+        // Only a message that inherited code sends to `self` has to keep its signature.
+        {"class Dog inherits Animal { @[static] msg kind -> int64 { return 1; } }", "sema.overrideMismatch",
+         "as 'Animal kind', because 'Animal twice' sends it to 'self', which can be 'Dog'"},
+        {"class Dog inherits Animal { @[static] msg named: (n: string) -> Dog { return self name: n; } }", "sema.overrideMismatch", "'Animal pair:' sends it"},
+        {"class Dog inherits Animal { @[static, extern: \"C\"] msg kind -> int64; }", "sema.overrideMismatch", "which can be 'Dog'"},
+        {"class Dog inherits Animal { @[static] msg hidden -> int32 { return 1; } }", "sema.overrideMismatch", "must be private too"},
+        {"class Dog inherits Animal { @[static, async] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
+        {"class Dog inherits Animal { @[static, compiletime] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "isn't @[compiletime]"},
+        {"class Dog inherits Animal { @[static, extern: \"C\"] msg kind -> int32; }", "sema.overrideMismatch", "a C function can't override 'Animal kind'"},
+        {"class Dog inherits Animal { @[static] msg any -> Self { return Dog name: \"x\"; } }", "sema.typeMismatch", "its objects come from 'self'"},
+        {"class Dog inherits Animal { @[static] msg any: (n: string) -> Self { return if n = \"\" { self name: n } else { Dog name: n }; } }", "sema.typeMismatch",
+         "its objects come from 'self'"},
+        {"class Dog inherits Animal { msg twin -> Self { return self; } }", "sema.invalidSelf", "result ('-> Self' or '-> Self?') of a class-side message"},
+        {"class Dog inherits Animal { @[static] msg all -> array of: Self { return []; } }", "sema.invalidSelf", "class-side message"},
+        {"class Dog inherits Animal { @[static] msg of: (other: Self) { } }", "sema.invalidSelf", "class-side message"},
+        {"msg any -> Self { return 1; }", "sema.invalidSelf", "class-side message"},
+        {"msg f { n := Dog hidden; } class Dog inherits Animal { }", "sema.privateMessage", "private class-side message of 'Animal'"},
+        {"class A { @[static, extern: \"C\"] msg abs: (n: int32) -> int32; } class B inherits A { } msg f { unsafe { n := B abs: 1; } }", "sema.unknownMessage",
+         "'B' has no class-side message 'abs:'"},
+        {"class Top { @[static] msg any -> int32 { return super any; } }", "sema.invalidSuper", "a class with a superclass"},
+        {"class Dog inherits Animal { } class Vet { @[static] msg f { } } class Cat inherits Animal { @[static] msg any { @[stack] c := self name: \"x\"; } } "
+         "class Kitten inherits Cat { }", "sema.invalidAttribute", "'self' may be a subclass of 'Cat'"},
+        {"class Dog inherits Animal { } msg f { Dog named; }", "sema.unknownMessage", "'Dog' has no class-side message 'named'"},
+    };
+    for (const Case& c : cases) {
+        auto bad = analyzeMain("return 0;", "", animal + c.items);
+        EXPECT_TRUE(bad->hasCode(c.code)) << c.items << "\n" << bad->text();
+        EXPECT_NE(bad->text().find(c.expected), std::string::npos) << c.items << "\n" << bad->text();
+    }
+}
+
+// A send to `self` in a class-side message can reach any class below, so what those do counts.
+TEST(Semantic, ClassSideOverridesAreChecked)
+{
+    const std::string factory = "class Item { public { n: int32; } }\n"
+                                "class Shelf { public { item: Item; } @[static] msg make: (i: Item) -> int32 { return i n; } }\n";
+    const std::string base = "class Maker { @[static] msg step: (i: Item) -> int32 { return i n; }\n"
+                             "    @[static] msg run: (i: Item) -> int32 { return self step: i; } }\n";
+
+    // Failures: the override's reaches the inherited message's senders.
+    const std::string failing = "class Bad inherits Maker { @[static] msg step: (i: Item) -> int32 { if i n > 1 { fail 7; } return 1; } }";
+    auto inside = analyzeMain("return 0;", "", factory + base + failing);
+    EXPECT_TRUE(inside->hasCode("sema.unhandledFailure")) << inside->text();
+    const std::string passing = "class Maker { @[static] msg step: (i: Item) -> int32 { return i n; }\n"
+                                "    @[static] msg run: (i: Item) -> int32 { return self step: i ifFailed { [e] fail e; }; } }\n";
+    auto unhandled = analyzeMain("i: Item; n := Bad run: i; return 0;", "", factory + passing + failing);
+    EXPECT_TRUE(unhandled->hasCode("sema.unhandledFailure")) << unhandled->text();
+    auto handled = analyzeMain("i: Item; n := Bad run: i ifFailed { [e] return e; }; return 0;", "", factory + passing + failing);
+    EXPECT_EQ(handled->diagnostics.errorCount(), 0u) << handled->text();
+    auto declared = analyzeMain("return 0;", "",
+                                "class M { @[static, fails: int32] msg go -> int32 { fail 1; } } class N inherits M { @[static] msg go -> int32 { fail \"no\"; } }");
+    EXPECT_TRUE(declared->hasCode("sema.declaredFailure")) << declared->text();
+
+    // Allocation: `@[noalloc]` counts the override, and an override of a @[noalloc] message has to be one.
+    const std::string allocating = "class Heavy inherits Maker { @[static] msg step: (i: Item) -> int32 { s := \"a\"; t := s + \"b\"; return 1; } }";
+    auto allocates = analyzeMain("return 0;", "", factory + "class Maker { @[static] msg step: (i: Item) -> int32 { return i n; }\n"
+                                                            "    @[static, noalloc] msg run: (i: Item) -> int32 { return self step: i; } }\n" + allocating);
+    EXPECT_TRUE(allocates->hasCode("sema.noalloc.allocates")) << allocates->text();
+    auto inherits = analyzeMain("return 0;", "", factory + "class Maker { @[static, noalloc] msg step: (i: Item) -> int32 { return i n; } }\n" + allocating);
+    EXPECT_TRUE(inherits->hasCode("sema.noalloc.allocates")) << inherits->text();
+
+    // Contracts: the inherited ones hold for an override, and not for a message with other types.
+    auto contracts = analyzeMain("return 0;", "",
+                                 "class M { @[static] msg go: (k: int32) -> int32 { pre { check that: k > 0; } return k; } }\n"
+                                 "class N inherits M { @[static] msg go: (k: int32) -> int32 { return 1; } }\n"
+                                 "class O inherits M { @[static] msg go: (k: string) -> int32 { return 1; } }");
+    EXPECT_EQ(contracts->diagnostics.errorCount(), 0u) << contracts->text();
+    const bob::sema::MessageInfo* go = contracts->model.classNamed("M")->classMethods.at("go:");
+    EXPECT_EQ(contracts->model.classNamed("N")->classMethods.at("go:")->inheritedContracts, std::vector<const bob::sema::MessageInfo*>{go});
+    EXPECT_TRUE(contracts->model.classNamed("O")->classMethods.at("go:")->inheritedContracts.empty());
+
+    // Interrupts: a handler's send to `self` may run the override.
+    const std::string handler = "class Irq { public { n: int32; } @[interrupt, static] msg tick: (frame: pointer to: InterruptFrame) { k := Irq step; }\n"
+                                "    @[static] msg step -> int32 { return self size; } @[static] msg size -> int32 { return 1; } }\n";
+    auto safe = analyzeMain("return 0;", "", handler + "class Fast inherits Irq { @[static] msg size -> int32 { return 2; } }");
+    EXPECT_EQ(safe->diagnostics.errorCount(), 0u) << safe->text();
+    auto unsafe = analyzeMain("return 0;", "", handler + "class Slow inherits Irq { @[static] msg size -> int32 { t := 5 printString; return 2; } }");
+    EXPECT_TRUE(unsafe->hasCode("sema.interruptUnsafe")) << unsafe->text();
+
+    // Escape: an override that keeps its argument keeps the object off the stack.
+    const std::string keeping = "class Keeper inherits Maker { @[static] msg step: (i: Item) -> int32 { s := Shelf item: i; return Keeper hold: s; }\n"
+                                "    @[static] msg hold: (s: Shelf) -> int32 { t := s start; return 1; } }\n"
+                                "extends Shelf { msg start -> Shelf { return self; } }";
+    auto stays = analyzeMain("i: Item; return Maker run: i;", "", factory + base);
+    EXPECT_EQ(stays->diagnostics.errorCount(), 0u) << stays->text();
+    EXPECT_EQ(stays->model.stackObjects.size(), 1u);
+    auto kept = analyzeMain("i: Item; return Maker run: i;", "", factory + base + keeping);
+    EXPECT_EQ(kept->diagnostics.errorCount(), 0u) << kept->text();
+    const auto inMain = [](const Analyzed& a) {
+        size_t count = 0;
+        for (const auto& [id, object] : a.model.stackObjects) {
+            count += object.message != nullptr && object.message->isMain ? 1 : 0;
+        }
+        return count;
+    };
+    EXPECT_EQ(inMain(*stays), 1u);
+    EXPECT_EQ(inMain(*kept), 0u);
+}
+
 TEST(Semantic, IncrAndDecr)
 {
     const std::string items = "enum Color { red; green; }\nenum Shape { dot; circle: int32; }\ntype Percent := 0 to: 100;\n"

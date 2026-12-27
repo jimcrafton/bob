@@ -251,13 +251,13 @@ void Analyzer::layOutContractFrame(MessageInfo* message, size_t first)
 void Analyzer::collectInheritedContracts(MessageInfo* message)
 {
     const ClassInfo* owner = message->owner;
-    if (owner == nullptr || owner->isProtocol || !message->isInstance || message->isGenerated() || message->isInit) {
+    if (owner == nullptr || owner->isProtocol || message->self == nullptr || message->isGenerated() || message->isInit) {
         return;
     }
     std::vector<MessageInfo*> candidates;
     for (const ClassInfo* protocol : owner->conformedProtocols()) {
         auto own = protocol->methods.find(message->selector);
-        if (own != protocol->methods.end()) {
+        if (message->isInstance && own != protocol->methods.end()) {
             candidates.push_back(own->second);
         }
     }
@@ -267,9 +267,12 @@ void Analyzer::collectInheritedContracts(MessageInfo* message)
     }
     for (const ClassInfo* base : bases) {
         auto own = base->methods.find(message->selector);
-        if (own != base->methods.end() && own->second->owner == base) {
+        if (message->isInstance && own != base->methods.end() && own->second->owner == base) {
             candidates.push_back(own->second);
         }
+    }
+    for (const MessageInfo* each = message->overridden; each != nullptr; each = each->overridden) {
+        candidates.insert(candidates.begin(), const_cast<MessageInfo*>(each));
     }
     for (MessageInfo* candidate : candidates) {
         if (candidate == message ||

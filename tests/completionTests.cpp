@@ -115,6 +115,14 @@ TEST(Completion, WithAndWithoutTheSemicolon)
     }
 }
 
+TEST(Completion, InheritedClassSideMessages)
+{
+    const std::string pets = "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg named: (n: string) -> Self { return self title: n; }\n"
+                             "        @[static, extern: \"C\"] msg abs: (n: int32) -> int32; public { title: string; } }\n"
+                             "    class Dog inherits Animal { @[static] msg bark { } @[static] msg kind -> int32 { return 2; } }\n";
+    EXPECT_EQ(namesOf(completionsAt(demo("Dog |", pets))), Names({"bark", "kind", "named:"}));
+}
+
 TEST(Completion, WhereverTheStatementStops)
 {
     const char* lines[] = {

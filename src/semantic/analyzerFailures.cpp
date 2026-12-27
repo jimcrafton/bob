@@ -281,14 +281,14 @@ const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
 {
     std::vector<MessageInfo*> implementations{const_cast<MessageInfo*>(target)};
     const SendInfo& info = model_.sends[send->id];
-    if (info.kind == SendKind::vtableCall && info.classInfo != nullptr) {
+    if ((info.kind == SendKind::vtableCall || info.kind == SendKind::classVtableCall) && info.classInfo != nullptr) {
         std::vector<ClassInfo*> pending(info.classInfo->subclasses.begin(), info.classInfo->subclasses.end());
         while (!pending.empty()) {
             ClassInfo* subclass = pending.back();
             pending.pop_back();
             pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
-            auto own = subclass->methods.find(target->selector);
-            if (own != subclass->methods.end()) {
+            auto own = subclass->sideOf(target).find(target->selector);
+            if (own != subclass->sideOf(target).end()) {
                 implementations.push_back(own->second);
             }
         }
@@ -847,7 +847,8 @@ void Analyzer::resolveFailureSlots()
     std::vector<MessageInfo*> members;
     for (const auto& owned : model_.messages) {
         MessageInfo* message = owned.get();
-        if (message->owner != nullptr && message->isInstance && !message->isGenerated() && !message->isInit && !message->isDestroy) {
+        const bool isInherited = message->isInstance || message->self != nullptr;
+        if (message->owner != nullptr && isInherited && !message->isGenerated() && !message->isInit && !message->isDestroy) {
             parent[message] = message;
             members.push_back(message);
         }
@@ -875,6 +876,10 @@ void Analyzer::resolveFailureSlots()
     };
     for (MessageInfo* message : members) {
         const ClassInfo* owner = message->owner;
+        if (!message->isInstance) {
+            unite(message, const_cast<MessageInfo*>(message->overridden));
+            continue;
+        }
         for (const ClassInfo* base = owner->superclass; base != nullptr && message->failureType != nullptr; base = base->superclass) {
             auto replaced = base->methods.find(message->selector);
             if (replaced != base->methods.end() && replaced->second->accessorField != nullptr) {
@@ -928,18 +933,19 @@ void Analyzer::resolveFailureSlots()
         // `@[fails: T]` on an ordinary message binds its overrides too.
         std::unordered_set<const MessageInfo*> violating;
         for (const MessageInfo* member : family) {
-            for (const ClassInfo* base = member->owner->superclass; base != nullptr; base = base->superclass) {
+            const MessageInfo* declaring = nullptr;
+            for (const MessageInfo* each = member->overridden; each != nullptr && declaring == nullptr; each = each->overridden) {
+                declaring = each->declaresFailure() ? each : nullptr;
+            }
+            for (const ClassInfo* base = member->owner->superclass; member->isInstance && base != nullptr && declaring == nullptr; base = base->superclass) {
                 auto own = base->methods.find(member->selector);
-                if (own == base->methods.end() || !own->second->declaresFailure()) {
-                    continue;
-                }
-                if (!failureConforms(member->failureType, own->second->failureType)) {
-                    violating.insert(member);
-                    error(site(member), "sema.declaredFailure",
-                          "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(own->second) +
-                              "', which it overrides, is declared '@[fails: " + typeName(own->second->failureType) + "]'");
-                }
-                break;
+                declaring = own != base->methods.end() && own->second->declaresFailure() ? own->second : nullptr;
+            }
+            if (declaring != nullptr && !failureConforms(member->failureType, declaring->failureType)) {
+                violating.insert(member);
+                error(site(member), "sema.declaredFailure",
+                      "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(declaring) +
+                          "', which it overrides, is declared '@[fails: " + typeName(declaring->failureType) + "]'");
             }
         }
         const Type* slot = nullptr;

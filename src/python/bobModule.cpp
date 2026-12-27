@@ -375,8 +375,7 @@ PYBIND11_MODULE(bob, m)
         .def("message", [](const Class& c, const std::string& selector) -> std::optional<Message> {
             sema::MessageInfo* found = c.info->lookup(selector);
             if (found == nullptr) {
-                auto side = c.info->classMethods.find(selector);
-                found = side != c.info->classMethods.end() ? side->second : nullptr;
+                found = c.info->lookupClassSide(selector);
             }
             if (found == nullptr) {
                 return std::nullopt;

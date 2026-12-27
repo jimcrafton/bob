@@ -321,6 +321,12 @@ private:
             if (info->isProtocol) {
                 continue;
             }
+            for (const sema::MessageInfo* message : info->classMethodList) {
+                if (message->overridden != nullptr) {
+                    link(symbolOf(message), symbolOf(message->overridden));
+                    relate(message->decl, ReferenceKind::override);
+                }
+            }
             for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
                 for (const sema::MessageInfo* required : protocol->methodList) {
                     const sema::MessageInfo* found = info->lookup(required->selector);

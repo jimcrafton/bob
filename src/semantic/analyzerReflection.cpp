@@ -24,6 +24,7 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
         }
         addSend(send, SendKind::namedClass, selector, nullptr, classObject);
         model_.sends[send->id].classInfo = info;
+        model_.sends[send->id].ofReceivingClass = isReceivingClass(send->receiver) && !info->subclasses.empty();
         return classObject;
     }
     if (canonical(receiver)->kind != TypeKind::classObject) {
@@ -116,7 +117,7 @@ size_t colonCount(const std::string& selector)
 const ClassInfo* Analyzer::staticClassOf(const Node* receiver) const
 {
     const SendInfo* send = model_.sendOf(receiver);
-    return send != nullptr && send->kind == SendKind::namedClass ? send->classInfo : nullptr;
+    return send != nullptr && send->kind == SendKind::namedClass && !send->ofReceivingClass ? send->classInfo : nullptr;
 }
 
 bool Analyzer::noteInvokeUse(const Node* site, const std::string& what)

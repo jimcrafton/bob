@@ -137,7 +137,7 @@ void Generator::describeLocal(const sema::LocalInfo* local)
     unsigned argument = 0;
     if (local->owner == block_) {
         const std::vector<sema::LocalInfo*>* params = block_ != nullptr ? &block_->params : message_ != nullptr ? &message_->params : nullptr;
-        unsigned first = block_ == nullptr && message_ != nullptr && message_->isInstance ? 2 : 1;
+        unsigned first = block_ == nullptr && message_ != nullptr && message_->self != nullptr ? 2 : 1;
         if (isSelf) {
             argument = 1;
         }

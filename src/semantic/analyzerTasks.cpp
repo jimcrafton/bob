@@ -434,10 +434,15 @@ void Analyzer::checkWaitOnOwnQueue(const Node* taskNode)
     }
 }
 
-const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
+const Type* Analyzer::sentType(const Node* site, const MessageInfo* target, const Type* receiver)
 {
+    const Type* answer = target->returnType;
+    if (isSelfType(answer)) {
+        const Type* self = receiver != nullptr ? receiver : target->owner->type;
+        answer = answer->kind == TypeKind::optional ? types_.optionalOf(self) : self;
+    }
     if (!target->isAsync) {
-        return target->returnType;
+        return answer;
     }
     if (asyncMarks_.count(site) != 0) {
         asyncMarksUsed_.insert(site);
@@ -455,7 +460,7 @@ const Type* Analyzer::sentType(const Node* site, const MessageInfo* target)
     if (context_.compileTime) {
         error(site, "sema.invalidAsync", "compile-time code can't start tasks; '" + target->selector + "' is @[async]");
     }
-    return types_.taskOf(canonical(target->returnType));
+    return types_.taskOf(canonical(answer));
 }
 
 // `async send` (design §10.4 decision 2): the mark belongs on a send of an @[async]

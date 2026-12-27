@@ -676,6 +676,17 @@ bool Analyzer::declaredHere(const std::string& name) const
     return types_.builtin(name) != nullptr || name == unitProgram_->name;
 }
 
+void Analyzer::readUnbuildable(ClassInfo* info, const ClassDecl* decl)
+{
+    std::stringstream entries(stringAttribute(decl, "unbuildable"));
+    for (std::string entry; std::getline(entries, entry, ';');) {
+        const size_t space = entry.find(' ');
+        if (space != std::string::npos) {
+            info->unbuildable[entry.substr(0, space)] = entry.substr(space + 1);
+        }
+    }
+}
+
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)
 {
     message->imported = true;

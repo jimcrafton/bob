@@ -374,6 +374,12 @@ private:
             return result;
         };
         for (const auto& info : model.classes) {
+            const sema::MessageInfo* classSide = info->lookupClassSide(old_.whole);
+            const sema::MessageInfo* classTaken = classSide != nullptr && isOurs(declOf(classSide)) ? info->lookupClassSide(name_.whole) : nullptr;
+            if (classTaken != nullptr) {
+                const std::optional<UseIndex::Symbol> symbol = symbolOf(declOf(classTaken));
+                return collision(quoted(info->name), symbol ? declarationOf(*symbol, uses_.searched) : std::nullopt);
+            }
             const sema::FieldInfo* field = fieldOf(info.get(), old_.whole);
             bool ours = field != nullptr && isOurs(field->decl);
             for (const std::string& selector : forms(old_)) {

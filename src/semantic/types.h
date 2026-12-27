@@ -126,6 +126,9 @@ struct Type {
     // classType: the class or protocol (instances are references); meta of a
     // class uses `instance`.
     ClassInfo* classInfo = nullptr;
+    // `Self`, the result of a class-side message: the class it was sent to, seen from inside. An
+    // object of `classInfo` or a class below it, so `resolved` is that class's type.
+    bool isSelf = false;
     // optional: the wrapped type. subrange: the base (an integer or enum type).
     // array, set, fixedArray: the element type. dictionary, hashtable: the value type.
     const Type* inner = nullptr;
@@ -186,6 +189,7 @@ public:
     Type* addProgram(ProgramInfo* program);
 
     Type* addClass(ClassInfo* info);
+    const Type* selfOf(const Type* classType);
     const Type* optionalOf(const Type* inner);
     const Type* nilType() const { return nil_; }
 
@@ -243,6 +247,7 @@ private:
     std::unordered_map<std::string, const Type*> builtins_;
     std::unordered_map<const Type*, const Type*> metas_;
     std::unordered_map<const Type*, const Type*> optionals_;
+    std::unordered_map<const Type*, const Type*> selves_;
     std::map<std::pair<int, std::pair<const Type*, const Type*>>, const Type*> containers_;
     // Subranges written inline, by base and bounds: `[0 to: 3]` is one type wherever it's written.
     std::map<std::tuple<const Type*, int64_t, int64_t>, const Type*> inlineSubranges_;
@@ -286,6 +291,8 @@ bool isVector(const Type* type);
 bool isFloating(const Type* type);
 bool isBlock(const Type* type);
 bool isClass(const Type* type);
+// `Self` or `Self?`.
+bool isSelfType(const Type* type);
 bool isOptional(const Type* type);
 bool isEnum(const Type* type);
 bool isPayloadEnum(const Type* type);

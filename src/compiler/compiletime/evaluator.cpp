@@ -333,9 +333,9 @@ private:
             }
             for (const sema::MessageInfo* target : message->calls) {
                 pending.push_back(target);
-                if (target->isInstance) {
+                if (target->isInstance || target->self != nullptr) {
                     for (const auto& other : model_.messages) {
-                        if (other->isInstance && other->selector == target->selector) {
+                        if (other->isInstance == target->isInstance && other->selector == target->selector) {
                             pending.push_back(other.get());
                         }
                     }

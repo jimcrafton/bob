@@ -991,6 +991,48 @@ TEST_F(Modules, AccessorOverridesCrossModules)
     }
 }
 
+TEST_F(Modules, ClassSideInheritanceCrossesModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("zoo.bob", "lib zoo, 1.0.0\n{\n    interface {\n"
+                     "        class Animal { public { name: string; legs: int32 := 4; }\n"
+                     "            @[static] msg named: (n: string) -> Self { a := self name: n; a legs := self start ifFailed { [e] fail e; }; return a; }\n"
+                     "            @[static] msg start -> int32 { return 4; }\n"
+                     "            @[static] msg maybe: (n: string) -> Self? { return self named: n ifFailed { [e] fail e; }; }\n"
+                     "            msg say -> string { return name; } }\n"
+                     "        class Dog inherits Animal { @[static] msg start -> int32 { return super start + 1; } msg say -> string { return \"dog \" + name; } }\n"
+                     "        class Tagged inherits Animal { public { tag: { -> int32 }; } }\n"
+                     "    }\n    implementation { class Hidden inherits Dog { @[static] msg start -> int32 { fail 3; } } }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport zoo;\n{\n"
+                     "    msg main: (args: array) -> int32 {\n"
+                     "        d := Dog named: \"Rex\" ifFailed { return 1; };\n        wag: Dog := d;\n        a := Animal named: \"Cat\" ifFailed { return 2; };\n"
+                     "        m := Dog maybe: \"Bo\" ifFailed { return 3; };\n"
+                     "        check that: wag say = \"dog Rex\" and d legs = 5 and a legs = 4 and a say = \"Cat\" and Dog start = 5;\n"
+                     "        if m <> nil {\n            check that: m say = \"dog Bo\";\n        }\n"
+                     "        return 0;\n    }\n}\n");
+    write("bad.bob", "program bad, 1.0.0\nimport zoo;\n{\n    msg main: (args: array) -> int32 { t := Tagged maybe: \"x\"; return 0; }\n}\n");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+        EXPECT_NE(buildWith("bad.bob", false, output), 0);
+        EXPECT_NE(output.find("'Tagged maybe:' can't build a 'Tagged'"), std::string::npos) << output;
+    }
+}
+
 // `@[noalloc]` crosses modules through the interface: declared messages (not inferred ones),
 // protocol contracts and @[noalloc] block types. An importer's noalloc code may call only
 // what the module declared @[noalloc].

@@ -336,12 +336,13 @@ const Type* Analyzer::armsType(const Node* at, const std::vector<std::pair<const
     }
     // Given a type to produce, the arms only have to fit it (`x: Node? := if c { nil } else { n }`).
     if (expected != nullptr && isValueType(expected) && !expected->pending) {
+        const bool isSelf = isSelfType(expected);
         bool fit = true;
         for (const auto& arm : giving) {
-            fit = fit && canWiden(arm.second, expected);
+            fit = fit && canWiden(arm.second, expected) && (!isSelf || isSelfType(arm.second) || arm.second->kind == TypeKind::nilType);
         }
         if (fit) {
-            return canonical(expected);
+            return isSelf ? expected : canonical(expected);
         }
     }
     const Type* result = giving.front().second;

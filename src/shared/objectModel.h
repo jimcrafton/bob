@@ -119,6 +119,9 @@ struct BobClass {
     // linked into several images that share a runtime has a copy of its classes in each;
     // class identity matches the copies up by this.
     const char* identity;
+    // For `self` in class-side messages of a class with subclasses, else null: `fields` and `inits`,
+    // which construct one, then a slot per class-side message (null unless it's overridden).
+    void* const* classTable;
     // void* vtable[];
 };
 
@@ -266,7 +269,12 @@ extern BobClass bobTaskClass;
 namespace bob::abi {
 
 inline constexpr uint32_t objectHeaderSize = 16;
-inline constexpr uint32_t classVtableOffset = 80;
+inline constexpr uint32_t classTableOffset = 80;
+inline constexpr uint32_t classVtableOffset = 88;
+// Class table slots before those of the class-side messages.
+inline constexpr uint32_t classTableFields = 0;
+inline constexpr uint32_t classTableInits = 1;
+inline constexpr uint32_t classTableFirstMessage = 2;
 // FieldMeta { name, typeName, offset, size } and MessageMeta { selector,
 // argumentTypes, resultType }: the fields of the synthesized classes behind
 // `c fields` / `T meta fields` and `c messages`, after the object header.
@@ -290,4 +298,5 @@ inline constexpr uint32_t spinLockSize = 8;
 
 }
 
+static_assert(sizeof(BobClass) == bob::abi::classVtableOffset);
 static_assert(sizeof(BobMutex) == bob::abi::mutexSize);

@@ -180,6 +180,10 @@ private:
         if (owner != nullptr && !result.classSide && sendable) {
             relate(result, owner);
         }
+        else if (owner != nullptr && result.classSide) {
+            auto own = owner->classMethods.find(decl->selector);
+            result.overrides = own != owner->classMethods.end() && own->second->overridden != nullptr;
+        }
     }
 
     // What the message replaces: a superclass's message or a protocol's default; and whether a protocol asks for it.

@@ -604,6 +604,12 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     EXPECT_FALSE(messageNamed(square, "area")->implements);
     EXPECT_TRUE(messageNamed(square, "redraw")->overrides);
     EXPECT_TRUE(messageNamed(square, "redraw")->implements);
+    EXPECT_FALSE(sides->overrides);
+    workspace.open("pets.bob", "program pets, 1.0.0\n{\n    class Animal { @[static] msg kind -> int32 { return 1; } }\n"
+                               "    class Dog inherits Animal { @[static] msg kind -> int32 { return 2; } @[static] msg own { } }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> pets = workspace.classes("pets.bob");
+    EXPECT_TRUE(messageNamed(*namedItem(pets, "Dog"), "kind")->overrides);
+    EXPECT_FALSE(messageNamed(*namedItem(pets, "Dog"), "own")->overrides);
     const bob::tooling::MessageItem* corners = messageNamed(square, "corners");
     ASSERT_NE(corners, nullptr);
     EXPECT_TRUE(corners->isExtension);

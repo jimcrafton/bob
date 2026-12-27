@@ -170,7 +170,8 @@ private:
 
     std::optional<InterruptViolation> sendViolation(const Node* node, const SendInfo& send)
     {
-        if (send.classInfo != nullptr && send.classInfo->isShareable && (send.takesTurn || (send.target != nullptr && send.target->isAsync))) {
+        const bool toClass = send.kind == SendKind::classStaticCall || send.kind == SendKind::classVtableCall;
+        if (!toClass && send.classInfo != nullptr && send.classInfo->isShareable && (send.takesTurn || (send.target != nullptr && send.target->isAsync))) {
             return InterruptViolation{node, "sends to @[shareable] '" + send.classInfo->name + "', whose turn the interrupted thread may hold", {}, true};
         }
         if (send.kind == SendKind::lockOperation) {
@@ -198,9 +199,9 @@ private:
         case SendKind::extensionCall:
             return through(target);
         case SendKind::vtableCall:
+        case SendKind::classVtableCall:
             for (const auto& each : model_.messages) {
-                if (each->isInstance && !each->isRequired && each->owner != nullptr && each->selector == target->selector &&
-                    (each->owner->isKindOf(send.classInfo) || each.get() == target)) {
+                if (mayRun(send, each.get())) {
                     if (auto violation = through(each.get())) {
                         return violation;
                     }

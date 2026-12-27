@@ -182,7 +182,17 @@ struct MessageInfo {
     bool isRequired = false;
     // Declared in `private { }` (design §4.3): sendable only to self or super, from the class's own code.
     bool isPrivate = false;
+    // The receiver. For a class-side message, the class it's sent to (a `Class`), passed as a hidden
+    // first argument; null for a C function, an interrupt handler and a unit's or an extension's one.
     LocalInfo* self = nullptr;
+    // What a class-side message does with that class: messages sent to `self` and `super`, and the
+    // fields it gives when it constructs one. Decides which subclasses can use it (findUnbuildable).
+    // The superclass's class-side message this one overrides; null too when the signatures differ,
+    // which replaces it for this class and those below.
+    const MessageInfo* overridden = nullptr;
+    std::vector<std::string> selfSends;
+    std::vector<const MessageInfo*> superSends;
+    std::vector<std::vector<const FieldInfo*>> selfBuilds;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;
     // `msg destroy { }`: run by the generated destroy function (subclass first) before fields are released; not sendable.
@@ -318,6 +328,11 @@ struct ClassInfo {
     std::vector<MessageInfo*> methodList;
     std::unordered_map<std::string, MessageInfo*> methods;
     std::unordered_map<std::string, MessageInfo*> classMethods;
+    // Its own class-side messages, in order, and their slots in the class table: inherited first.
+    std::vector<MessageInfo*> classMethodList;
+    std::vector<std::string> classSlots;
+    // Class-side messages that would construct one without a field it requires: selector to the fields missing.
+    std::map<std::string, std::string> unbuildable;
     // Vtable slots: inherited slots first, then one per new selector.
     std::vector<std::string> slotSelectors;
     std::vector<const MessageInfo*> vtable;
@@ -340,6 +355,16 @@ struct ClassInfo {
     // Instance message visible on this class or protocol (own, inherited, protocol default).
     MessageInfo* lookup(const std::string& selector) const;
     int slotOf(const std::string& selector) const;
+    // Class-side message (own or inherited). C functions and interrupt handlers aren't inherited.
+    MessageInfo* lookupClassSide(const std::string& selector) const;
+    int classSlotOf(const std::string& selector) const;
+    // The messages this class itself declares, on the side `message` is on.
+    const std::unordered_map<std::string, MessageInfo*>& sideOf(const MessageInfo* message) const
+    {
+        return message->isInstance ? methods : classMethods;
+    }
+    // This class and every class below it.
+    std::vector<const ClassInfo*> withSubclasses() const;
     // Protocol: its witness-table slots. Refined protocols' messages come first
     // (in the order they're refined), then its own in declaration order.
     std::vector<std::string> witnessSelectors() const;
@@ -491,6 +516,7 @@ enum class SendKind : uint8_t {
     inlineIfNil,
     newObject,
     classStaticCall,
+    classVtableCall,   // a class-side message sent to `self`, overridden below: through the class table
     directMethodCall,
     vtableCall,
     dynamicSend,
@@ -735,6 +761,9 @@ struct SendInfo {
     // A send or field read from outside a @[shareable] object: it takes the object's turn
     // (an @[async] target is queued on the object instead).
     bool takesTurn = false;
+    // constructObject, namedClass: of the class a class-side message was sent to, which may be a
+    // subclass of `classInfo`.
+    bool ofReceivingClass = false;
     // The message has no result (`resultType` is void) and the send's value is used: it
     // answers the instance it operates on (D16), of this type.
     const Type* answers = nullptr;
@@ -742,6 +771,8 @@ struct SendInfo {
 
 // The node a send is sent to; null when `send` isn't one.
 const ast::Node* sendReceiver(const ast::Node* send);
+// Whether sending can run `message`: the target, or for a table call an override of it.
+bool mayRun(const SendInfo& send, const MessageInfo* message);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
 

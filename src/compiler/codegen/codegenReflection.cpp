@@ -144,7 +144,7 @@ llvm::Value* Generator::emitReflectionSend(const Node* node, const sema::SendInf
         return isa;
     }
     case SendKind::namedClass:
-        return classGlobals_.at(send.classInfo);
+        return receivingClass(receiver, send);
     case SendKind::className:
         // An immortal string constant, or null (the empty string) below `identity`.
         return stringOfObject(builder_.CreateLoad(ptr, builder_.CreateConstInBoundsGEP1_64(i8, emitAs(receiver, nullptr), 8), "class.name"));

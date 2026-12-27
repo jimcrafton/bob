@@ -146,8 +146,8 @@ bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* targe
         const ClassInfo* subclass = pending.back();
         pending.pop_back();
         pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
-        auto own = subclass->methods.find(target->selector);
-        if (own != subclass->methods.end() && own->second != target) {
+        auto own = subclass->sideOf(target).find(target->selector);
+        if (own != subclass->sideOf(target).end() && own->second != target) {
             return true;
         }
     }
@@ -344,7 +344,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
 // Returns null when the selector isn't a constructor, so the caller reports
 // an unknown message.
 const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const std::string& selector, const std::vector<Node*>& arguments,
-                                       SourceRange selectorRange)
+                                       SourceRange selectorRange, bool ofReceivingClass)
 {
     if (selector == "new") {
         error(selectorRange, "sema.unknownMessage",
@@ -378,7 +378,8 @@ const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const 
             return types_.error();
         }
     }
-    if (info->fields.size() > 64) {
+    const std::vector<const ClassInfo*> classes = ofReceivingClass ? info->withSubclasses() : std::vector<const ClassInfo*>{info};
+    if (std::any_of(classes.begin(), classes.end(), [](const ClassInfo* each) { return each->fields.size() > 64; })) {
         unsupported(send, "constructing a class with more than 64 fields", "a later phase");
         return types_.error();
     }
@@ -396,11 +397,83 @@ const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const 
               "constructing a '" + info->name + "' needs " + missing + " (no default can be built for it)");
         return types_.error();
     }
-    noteConstruct(info);
+    for (const ClassInfo* each : classes) {
+        noteConstruct(each);
+    }
+    if (ofReceivingClass) {
+        context_.message->selfBuilds.push_back(fields);
+    }
     addSend(send, SendKind::constructObject, selector, nullptr, info->type);
     model_.sends[send->id].classInfo = info;
     model_.sends[send->id].fields = fields;
+    model_.sends[send->id].ofReceivingClass = classes.size() > 1;
     return info->type;
+}
+
+// The required fields of `info` that `target`, sent to it, would construct one without.
+std::string Analyzer::missingFields(const ClassInfo* info, const MessageInfo* target) const
+{
+    std::vector<const MessageInfo*> pending{target};
+    std::unordered_set<const MessageInfo*> seen;
+    std::vector<bool> isMissing(info->fields.size(), false);
+    while (!pending.empty()) {
+        const MessageInfo* message = pending.back();
+        pending.pop_back();
+        if (message == nullptr || !seen.insert(message).second) {
+            continue;
+        }
+        for (const std::vector<const FieldInfo*>& given : message->selfBuilds) {
+            for (const FieldInfo& field : info->fields) {
+                const bool isGiven = std::any_of(given.begin(), given.end(), [&](const FieldInfo* each) { return each->index == field.index; });
+                if (field.required && !isGiven) {
+                    isMissing[field.index] = true;
+                }
+            }
+        }
+        for (const std::string& selector : message->selfSends) {
+            pending.push_back(info->lookupClassSide(selector));
+        }
+        pending.insert(pending.end(), message->superSends.begin(), message->superSends.end());
+        pending.insert(pending.end(), message->inheritedContracts.begin(), message->inheritedContracts.end());
+    }
+    std::string missing;
+    for (const FieldInfo& field : info->fields) {
+        if (isMissing[field.index]) {
+            missing += (missing.empty() ? "" : ", ") + field.name;
+        }
+    }
+    return missing;
+}
+
+void Analyzer::checkUnbuildable()
+{
+    for (const auto& info : model_.classes) {
+        if (info->isProtocol || info->origin.module != nullptr) {
+            continue;
+        }
+        for (const ClassInfo* level = info.get(); level != nullptr; level = level->superclass) {
+            for (const MessageInfo* message : level->classMethodList) {
+                if (message->self == nullptr || info->lookupClassSide(message->selector) != message) {
+                    continue;
+                }
+                if (std::string missing = missingFields(info.get(), message); !missing.empty()) {
+                    info->unbuildable[message->selector] = missing;
+                }
+            }
+        }
+    }
+    for (const ClassSend& send : classSends_) {
+        const std::string& selector = send.target->selector;
+        auto found = send.info->unbuildable.find(selector);
+        if (found == send.info->unbuildable.end()) {
+            continue;
+        }
+        const std::string& name = send.info->name;
+        error(send.selectorRange, "sema.missingConstructorArgument",
+              "'" + name + " " + selector + "' can't build a '" + name + "': '" + selector + "' comes from '" + send.target->owner->name +
+                  "' and doesn't give '" + found->second + "', which has no default; give it one, make it optional, or define '" + selector + "' in '" +
+                  name + "'");
+    }
 }
 
 void Analyzer::checkDefaultObject(const VariableDecl* decl, const Type* type)
@@ -462,6 +535,10 @@ void Analyzer::checkPlacementAttributes(const Node* statement)
     }
     const SendInfo* send = model_.sendOf(value);
     if (send != nullptr && send->kind == SendKind::constructObject) {
+        if (send->ofReceivingClass && placement->name == "stack") {
+            error(placement, "sema.invalidAttribute",
+                  "'@[stack]' needs the object's class to be known here, and 'self' may be a subclass of '" + send->classInfo->name + "'");
+        }
         return;
     }
     const Type* type = value != nullptr ? model_.typeOf(value) : model_.typeOf(statement);
