@@ -1,0 +1,150 @@
+# expect-exit: 0
+# A message without a body: each subclass defines it, and a class that has one left can't be constructed.
+program abstractMessages, 0.1.0
+{
+    @[protocol] class Named { msg label -> string; msg size -> int64; }
+
+    @[reflect: invoke] class Shape implements Named {
+        public { name: string := "shape"; }
+        msg area -> real64;
+        # Only a contract: every subclass runs it.
+        msg grow: (by: real64) -> real64 {
+            pre { check that: by > 0.0; }
+            post { [r] check that: r > 0.0; }
+        }
+        msg label -> string;
+        msg size -> int64 { return 1; }
+        msg twice -> real64 { return self area * 2.0; }
+        msg reveal -> int64 { return self secret + 1; }
+        private { msg secret -> int64; }
+
+        @[static] msg titled: (n: string) -> Self { return self name: n; }
+        @[static] msg family -> string { return "shapes"; }
+        @[static] msg kind -> Class { return self; }
+    }
+
+    @[reflect: invoke] class Circle inherits Shape {
+        public { radius: real64 := 1.0; }
+        msg area -> real64 { return radius * radius * 3.0; }
+        msg grow: (by: real64) -> real64 { radius := radius + by; return radius; }
+        msg label -> string { return "circle " + name; }
+        private { msg secret -> int64 { return 41; } }
+    }
+
+    # Abstract too, since 'label' is left. Its public field defines 'area'.
+    @[reflect: invoke] class Flat inherits Shape {
+        public { area: real64 := 5.0; }
+        msg grow: (by: real64) -> real64 { area := area + by; return area; }
+        private { msg secret -> int64 { return 1; } }
+    }
+
+    @[reflect: invoke] class Tile inherits Flat {
+        msg label -> string { return "tile"; }
+        @[override] msg size -> int64 { return super size + 1; }
+    }
+
+    # Takes a body away again.
+    class Blob inherits Circle { @[override] msg area -> real64; }
+    class Drop inherits Blob { msg area -> real64 { return 9.0; } }
+
+    # What a subclass fails with, a send to the abstract message can fail with.
+    class ReadError { public { code: int32; } }
+    class Reader { msg read -> int32; }
+    class Broken inherits Reader { msg read -> int32 { fail ReadError code: 7; } }
+    class Working inherits Reader { msg read -> int32 { return 5; } }
+
+    # A getter and a setter, defined by one field or by messages.
+    class Dial { msg level -> int64; msg level := (v: int64); }
+    class PlainDial inherits Dial { public { level: int64; } }
+    class HalfDial inherits Dial {
+        private { half: int64; }
+        msg level -> int64 { return half * 2; }
+        msg level := (v: int64) { half := v / 2; }
+    }
+
+    @[shareable] class Counter {
+        private { n: int64; }
+        msg step -> int64;
+        @[async] msg jump -> int64;
+        msg bump { n := n + self step; }
+        msg total -> int64 { return n; }
+    }
+    class ByTwo inherits Counter {
+        msg step -> int64 { return 2; }
+        @[async] msg jump -> int64 { return self step * 10; }
+    }
+
+    msg kindOf: (s: Shape) -> int64 {
+        # No entry for 'Shape', 'Flat' or 'Blob': no object is exactly one of those.
+        case s of {
+            Drop: { return 3; }
+            Circle: { return 1; }
+            Tile: { return 2; }
+        }
+    }
+
+    msg make: (kind: Class of: Shape) -> Shape { return kind titled: "made"; }
+
+    msg read: (r: Reader) -> int32 {
+        return r read;
+        error { [e] return e code; }
+    }
+
+    msg turn: (d: Dial) -> int64 {
+        d level := 10;
+        d level incr;
+        return d level;
+    }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        shapes: array of: Shape := [Circle radius: 2.0, Tile name: "t", (Drop titled: "d")];
+        areas := 0.0;
+        kinds: int64 := 0;
+        for s in shapes {
+            areas := areas + s twice;
+            kinds := kinds * 10 + (self kindOf: s);
+        }
+        check that: areas = 52.0 because: "areas";
+        check that: kinds = 123 because: "kinds";
+
+        c := Circle titled: "c";
+        check that: c label = "circle c" and c reveal = 42;
+        check that: (c grow: 1.5) = 2.5;
+        tag: Named := c;
+        check that: tag label = "circle c" and tag size = 1;
+        t: Tile;
+        check that: t reveal = 2 and t size = 2 and (t grow: 1.0) = 6.0;
+        t area := 8.0;
+        s: Shape := t;
+        check that: s area = 8.0;
+
+        check that: (self make: Circle) label = "circle made";
+        check that: (self make: Tile) label = "tile";
+        check that: Shape family = "shapes" and Circle kind = Circle;
+        # An abstract class's name is a plain Class.
+        plain: Class := Shape;
+        check that: plain name = "Shape" and (c class isKindOf: Shape) and c class <> plain;
+
+        broken: Broken;
+        working: Working;
+        check that: (self read: broken) = 7 and (self read: working) = 5;
+        plainDial: PlainDial;
+        halfDial: HalfDial;
+        check that: (self turn: plainDial) = 11 and (self turn: halfDial) = 10;
+
+        two: ByTwo;
+        n: Counter := two;
+        n bump;
+        n bump;
+        check that: n total = 4 and (async n jump) wait = 20;
+
+        # Reflection runs the object's own, and a class that can't be constructed has no 'new'.
+        viaShape: real64 := Shape class perform: "area" on: c;
+        check that: viaShape = 18.75 and (Circle class respondsTo: "area") and (plain respondsTo: "area") isFalse;
+        found := Class named: "abstractMessages.Tile";
+        if found = nil { return 1; }
+        made: Shape := found new;
+        check that: made area = 5.0;
+        return 0;
+    }
+}
