@@ -597,7 +597,7 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
     if (cls->meta == nullptr || cls->meta->create == nullptr) {
         writeError("bob: reflection: '");
         writeClassName(cls);
-        writeError("' can't be created by reflection: it needs @[reflect: invoke] and a default for every field\n");
+        writeError("' can't be created by reflection: it needs @[reflect: invoke], a default for every field and no abstract messages\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::reflectionMismatch));
     }
     bool fits = expectedProtocol == nullptr ? bobClassIsKindOf(cls, expectedClass) : false;

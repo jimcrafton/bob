@@ -696,7 +696,7 @@ The central idea: syntactically every operation is a send, and semantically the 
 | Tier | When | Lowered to |
 |---|---|---|
 | 0 Intrinsic | Receiver is a primitive, or a built-in with an intrinsic selector (`array at:`, `bool ifTrue:ifFalse:` and collection `do:` with literal blocks) | Inline LLVM IR (`add nsw`, `icmp`, branch, bounds-checked GEP) |
-| 1 Static | Receiver static type is a record; or class message (`@[static]`); or selector is `@[final]`; or class-hierarchy analysis shows exactly one implementation reachable in the module's closed hierarchy; or the exact dynamic type is known (just constructed, flow analysis) | Direct call, candidate for inlining |
+| 1 Static | Receiver static type is a record; or class message (`@[static]`); or class-hierarchy analysis shows exactly one implementation reachable in the module's closed hierarchy; or the exact dynamic type is known (just constructed, flow analysis) | Direct call, candidate for inlining |
 | 1v Vtable | Receiver static type is a class and several overrides are reachable in its closed hierarchy (§5.4) | One indexed load from the class's vtable + indirect call |
 | 2 Protocol | Receiver static type is a `@[protocol]` class | itable: the class's witness table for the protocol, then a slot (phase 8, `docs/proposals.md` §2) |
 | 3 Dynamic | Reflection `perform:`; dynamically loaded library | `bob_msgSend(self, sel, args...)` |
@@ -728,7 +728,9 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 
 **Rule.** A concrete class can only be subclassed (`inherits`) by classes in the same module, with no exceptions and no `@[open]` escape hatch. Extension from outside a module always goes through a `@[protocol]` class (§4.4). Inheritance is a code-reuse tool inside one module, and protocols are the extension point between modules.
 
-`@[final]` on a class (no subclasses at all) or on a message (never overridden) was planned as an optimisation hint and a statement of intent inside the module. The compiler can usually work it out on its own. It isn't built: today it's `sema.unknownAttribute`. Roadmap phase 27 builds it or drops it.
+`@[final]` on a class (no subclasses at all) or on a message (never overridden) was planned as an optimisation hint and a statement of intent inside the module. **[Dropped 2026-12-27, D12]** The compiler knows which messages are overridden, `@[override]` prevents overriding one by accident, and what isn't `@[open]` (phase 28) is closed to other modules anyway.
+
+**Abstract messages [decided and built 2026-12-27, P27-03].** A message without a body leaves it to the subclasses, and makes its class one that can't be constructed. It's for bases with fields, where a protocol can't help. No word marks the class: the missing body says it, and the error names the message.
 
 **What the compiler does with a closed hierarchy.** When compiling module `geometry`, it computes for each class and selector the set of implementations reachable from that static type:
 - **One implementation** (the common case, for example an `area` that nobody overrides): a direct call, usable for inlining. Tier 1.

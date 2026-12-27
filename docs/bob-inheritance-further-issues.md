@@ -1,6 +1,6 @@
 # bob: further inheritance issues
 
-> **Superseded.** Merged into `bob-classes-and-core-types.md`, which has the current status. As of 2026-12-26, issues 1, 2, 3d, 3e and 7 and `supports:` (4B) are done. Privacy (3a–3c) and abstract messages (8) are phase 27. Kept for the reasoning.
+> **Superseded.** Merged into `bob-classes-and-core-types.md`, which has the current status. As of 2026-12-27, issues 1, 2, 3, 7 and `supports:` (4B) are done. Abstract messages (8) are what's left of phase 27. Kept for the reasoning.
 
 Companion to `bob-proposal-inheritance.md`. Written 2026-12-09 against `main` at `1ac0fe8`. Found by reading the code; nothing was compiled, so the "likely bug" items need a test to confirm.
 

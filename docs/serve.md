@@ -73,8 +73,9 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
   "parameters": [{"keyword", "name", "range", "nameRange", "type"}...], "returnType"}`.
   - `side` is `class` (`@[static]`, `@[extern]`) or `instance`. `returnType` is `null` when there is no result.
     `keyword` is `at:`, or empty for a binary message or a setter.
-  - `abstract`: a protocol message without a default. `overrides`: it replaces a superclass's message or a protocol's
-    default. `implements`: a protocol the type conforms to declares it. All three can only be true on the instance side.
+  - `abstract`: it has no body: a protocol message without a default, or a class's abstract one. `overrides`: it replaces
+    a superclass's message or a protocol's default. `implements`: a protocol the type conforms to declares it, or a
+    superclass does without a body. `abstract` and `implements` can only be true on the instance side.
   - `extension`: written in an `extends T { }` of a `T` declared in the same document, so its `range` is outside the
     type's. Protocols such an `extends` adds are in `protocols`.
 - A type use: `{"text", "range", "resolved", "optional"}` and either a container or a name. A field's or parameter's

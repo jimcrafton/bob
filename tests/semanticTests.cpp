@@ -1265,6 +1265,77 @@ TEST(Semantic, ReadableFields)
     EXPECT_TRUE(set->hasCode("sema.readOnlyField")) << set->text();
 }
 
+TEST(Semantic, AbstractMessages)
+{
+    const std::string shapes = "class Shape { public { name: string; } msg area -> real64; msg twice -> real64 { return self area * 2.0; }\n"
+                               "    @[static] msg titled: (n: string) -> Self { return self name: n; }\n"
+                               "    @[static] msg other: (n: string) -> Self { return self titled: n; }\n"
+                               "    @[static] msg family -> string { return \"f\"; } @[static] msg kind -> Class { return self; } }\n"
+                               "class Circle inherits Shape { msg area -> real64 { return 3.0; } }\n"
+                               "class Square inherits Shape { public { area: real64; } }\n";
+    const char* allowed[] = {
+        "msg f: (s: Shape) -> real64 { return s area + s twice; }",
+        "msg f { c: Circle; s: Shape := c; o: Shape?; n := Shape family; }",
+        "msg f { k: Class of: Shape := Circle; s := k titled: \"a\"; t := k name: \"b\"; c := k kind; }",
+        "msg f { k: Class := Shape; b := Shape = k; }",
+        "msg f { s := Circle titled: \"a\"; t := Square area: 2.0; }",
+        "class Half inherits Shape { } class Full inherits Half { msg area -> real64 { return 1.0; } } msg f { x: Full; }",
+        "class Half inherits Circle { @[override] msg area -> real64; } class Full inherits Half { msg area -> real64 { return 1.0; } } msg f { x: Full; }",
+        "class Half inherits Shape { readable { area: real64; } } msg f { x: Half; }",
+        "msg f: (s: Shape) { case s of { Circle: { return; } Square: { return; } } }",
+        "class Half inherits Shape { } msg f: (s: Shape) { case s of { Circle: { return; } Square: { return; } } }",
+        "class A { msg x: (n: int32) -> int32 { pre { check that: n > 0; } } } class B inherits A { msg x: (n: int32) -> int32 { return n; } } msg f { b: B; }",
+        "class A { private { msg x; } msg y { self x; } } class B inherits A { private { msg x { } } } msg f { b: B; b y; }",
+        "@[protocol] class P { msg d -> int32 { return 1; } } class A implements P { @[override] msg d -> int32; } class B inherits A { msg d -> int32 { return 2; } }",
+        "class A { msg v -> int32; msg v := (n: int32); } class B inherits A { public { v: int32; } } msg f { a: A := B v: 1; a v := 5; a v incr; }",
+        "class A { msg abstract; } class Holder { public { s: Shape; } } msg f { c: Circle; h := Holder s: c; }",
+    };
+    for (const char* item : allowed) {
+        auto a = analyzeMain("return 0;", "", shapes + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << item << "\n" << a->text();
+    }
+    struct Case {
+        const char* item;
+        const char* code;
+        const char* expected;
+    };
+    const Case refused[] = {
+        {"msg f { s: Shape; }", "sema.abstractClass", "'Shape' is abstract: 'area' has no body, so 's' can't be built"},
+        {"msg f { s := Shape name: \"a\"; }", "sema.abstractClass", "construct one of its subclasses"},
+        {"msg f { s := Shape titled: \"a\"; }", "sema.abstractClass", "'titled:' constructs one"},
+        {"msg f { s := Shape other: \"a\"; }", "sema.abstractClass", "'other:' constructs one"},
+        {"msg f { k := Shape kind; }", "sema.abstractClass", "uses the class as a value"},
+        {"msg f { k: Class of: Shape := Shape; }", "sema.typeMismatch", "only holds classes that can be constructed"},
+        {"msg f { k: Class of: Shape := Shape class; }", "sema.typeMismatch", "only holds classes that can be constructed"},
+        {"class Half inherits Shape { } msg f { h: Half; }", "sema.abstractClass", "'Half' is abstract: 'area' of 'Shape' has no body"},
+        {"class Half inherits Circle { @[override] msg area -> real64; } msg f { h: Half; }", "sema.abstractClass", "'Half' is abstract: 'area' has no body"},
+        {"class Half inherits Circle { msg area -> real64; }", "sema.missingOverride", ""},
+        {"class Half inherits Shape { @[override] msg area -> real64 { return 1.0; } }", "sema.nothingToOverride", "'Shape' only declares it"},
+        {"class Half inherits Shape { msg area -> int32 { return 1; } }", "sema.overrideMismatch", ""},
+        {"class Half inherits Shape { public { area: int32; } }", "sema.overrideMismatch", "has another type"},
+        {"class A { private { msg x -> int32; } } class B inherits A { public { x: int32; } }", "sema.overrideMismatch", "is private"},
+        {"class Half inherits Shape { msg area -> real64 { return super area; } }", "sema.unknownMessage", "only declares 'area'"},
+        {"class Holder { private { s: Shape; } }", "sema.uninitializedReference", "'Shape' is abstract"},
+        {"msg f { h: Holder; } class Holder { public { s: Shape; } }", "sema.uninitializedReference", ""},
+        {"class A { @[static] msg x -> int32; }", "sema.missingBody", "a class-side message"},
+        {"class A { @[compiletime] msg x -> int32; }", "sema.missingBody", "a @[compiletime] message"},
+        {"class A { @[abstract] msg x { } }", "sema.invalidAttribute", "without a body"},
+        {"@[protocol] class P { msg x -> int32; } class A inherits Shape implements P { }", "sema.missingRequiredMessage", "'x'"},
+        {"@[protocol] class P { msg d -> int32 { return 1; } } class A implements P { msg d -> int32; }", "sema.missingOverride", ""},
+        {"msg f: (s: Shape) { case s of { Circle: { return; } } }", "sema.caseNotExhaustive", "(missing: Square)"},
+        {"msg f: (s: Shape) { case s of { Circle: { return; } Square: { return; } Shape: { return; } } }", "sema.overlappingCaseLabels", ""},
+        {"class Half inherits Shape { } msg f: (s: Shape) { if s supports: Half { } }", "sema.neverSupports", "no class below it can be constructed"},
+        {"class A { @[noalloc] msg x; } class B inherits A { msg x { c: Circle; } }", "sema.noalloc.allocates", ""},
+        {"class E { } class A { msg x; } class B inherits A { msg x { e: E; fail e; } } msg f: (a: A) { a x; }", "sema.unhandledFailure", "'E'"},
+    };
+    for (const Case& c : refused) {
+        auto a = analyzeMain("return 0;", "", shapes + c.item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.item << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.item << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.item << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ContractsChangeOnlyLocals)
 {
     const std::string shared = "record Spot { v: int32; }\n"

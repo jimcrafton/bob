@@ -1077,7 +1077,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class values you can send messages to. Proposed: `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Planned: `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1119,6 +1119,27 @@ q count := 0;        # sema.readOnlyField
 q items add: "b";    # sema.notAssignable
 ```
 Only the class changes it, and a subclass on its own `self`: the same rule as for private fields. Its constructor can still set it (`Queue count: 3`), so a class with only readable fields and no messages that change them is fixed once it's made. If the field holds an object, that object can still be changed; only the field is protected.
+
+### How do I leave a message to the subclasses?
+Declare it without a body:
+```
+class Shape {
+    public { name: string := "shape"; }
+    msg area -> real64;                              # each subclass defines it
+    msg twice -> real64 { return self area * 2.0; }
+}
+class Circle inherits Shape {
+    public { radius: real64 := 1.0; }
+    msg area -> real64 { return 3.14159 * radius * radius; }
+}
+class Tile inherits Shape { public { area: real64; } }    # a public field defines it too
+
+s: Shape;            # sema.abstractClass: 'area' has no body
+t: Shape := Circle radius: 2.0;
+```
+`Shape` is now abstract: you can use it as a type, but only construct its subclasses. A subclass that doesn't define `area` is abstract as well. Defining `area` takes no `@[override]`, because there's nothing to replace. A body with only `pre` and `post` counts as no body, and every subclass's version then runs that contract. In a `case`, an abstract class needs no entry once its subclasses have theirs.
+
+Use a protocol when classes only share what they can be asked. Use an abstract class when they also share fields and code.
 
 ### How do I change a field from outside? What's a setter?
 `r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
@@ -1414,13 +1435,13 @@ The loop runs as `list do: { [s] … }`, and its body keeps its loop meaning. Re
 You can still send `do:` with a block of your own (`list do: { [s] Console printLine: s; return true; };`). Unlike the built-in `do:`, yours isn't inlined. The block is a real closure, but one that doesn't escape lives on the stack and allocates nothing.
 
 ### Does bob have generics?
-No, by decision. There are no type parameters on classes, records or messages. What covers most of what generics are used for:
+Not yet. There are no type parameters on classes, records or messages today. What covers most of what generics are used for:
 - **The built-in containers** are generic, and their element types are inferred (`array`, `dictionary`, `hashtable`, `set`).
 - **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover `Optional<T>` and `Result<T, E>`.
 - **Protocols** cover code that works on anything with certain messages.
 - **Plain `block` parameters** get their types from how the message uses them, as in `apply:to:` in Part 5. The message is still compiled once.
 
-What's decided but not built is a narrower form: compile-time messages that answer a type (`RingBuffer of: int32`), like Zig's, with limits on what they can do. `design.md` §4.5 has the plan.
+A narrow form is being built: a `generic [T: type] { … }` block around ordinary classes, filled in where it's used (`RingBuffer of: int32`). It's compile-time only: each set of types becomes an ordinary class. There will be no free-standing generic messages.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -1474,7 +1495,7 @@ When the compiler can prove it doesn't outlive the message that creates it. It i
 ```
 objects.bob:65:13: 'Owner' object 'o' -> stack (it doesn't outlive this frame; no reference counting)
 ```
-Objects up to 4 KB qualify. `@[stack] x := C f: …;` makes it a requirement: if the object escapes, it's a compile error at the place it escapes, with the reason. `@[heap]` forces the heap. `obj isOnStack` asks at run time.
+Objects up to 4 KB qualify. `@[stack] x := C f: …;` makes it a requirement: if the object escapes, it's a compile error at the place it escapes, with the reason. `@[heap]` forces the heap. `obj isOnStack` asks at run time. One case always uses the heap: an object built through `self` or a class value (`self name: n`, `kind named: "Rex"`) when the class has subclasses, because its size isn't known there.
 
 ### What are weak and unowned references? How do I break a reference cycle?
 Reference counting can't free a cycle: a parent that holds its children, each holding the parent, keeps every count above zero. Mark one direction as not owning:
@@ -2176,10 +2197,10 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ## Part 16: Debugging and tools
 
 ### Can I use a debugger?
-Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Strings, dictionaries and optionals still show as raw structs. `debugging.md` has the commands and the limits.
+Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. `debugging.md` has the commands and the limits.
 
 What bob gives you without one:
-- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: put a breakpoint on `bobRuntimeTrap` in a debugger, or a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
+- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: build with `-g` and put a breakpoint on `bobRuntimeTrap` (its caller is the line that trapped), or put a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
 - **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` clause prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
@@ -2200,7 +2221,7 @@ The code's prefix says which stage found it: `lex.` (characters), `parse.` (gram
 `bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
-The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover and completion, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
+The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover, completion, references and rename, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
 
 ### Can I drive the compiler from Python?
 The `bob` Python module gives read-only access to the semantic model (`python.md`):
@@ -2240,7 +2261,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 Reserved words: `return fail defer self super nil true false and or xor shl shr if else while for in loop break continue case`. Words such as `class`, `msg`, `type` and `of` are only special in their positions, so they can still name things.
 
 ### B. Diagnostic code reference
-There are about 200 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
+There are more than 250 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
 
 | Code | Means |
 |---|---|
@@ -2263,11 +2284,14 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
 | `sema.readOnlyField` | a `readable { }` field, or one of a `@[shareable]` object, changed from outside |
+| `sema.abstractClass` | the class has a message without a body, so only its subclasses can be constructed |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
 | `sema.missingOverride`, `sema.nothingToOverride` | a message that replaces an inherited one, or a protocol's default, says `@[override]`, and only such a message does; `bobc --fix` adds it |
+| `sema.alwaysSupports`, `sema.neverSupports` | a `supports:` test whose answer is already known |
+| `sema.supportsNeedsParentheses` | `and` or `or` beside `supports:`; write `(x supports: Dog) and …` (`bobc --fix`) |
 | `sema.asyncUnmarked`, `sema.asyncMark` | a send of an `@[async]` message is written `async x foo`, and only such a send is; `bobc --fix` adds or removes the mark |
 | `parse.oldFailureHandler` | the old `ifFailed: { … }`; the handler is written `ifFailed { … }`, without the colon (`bobc --fix`) |
 | `sema.unsafeRequired` | the operation needs an `unsafe` region |
@@ -2290,8 +2314,8 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `division by zero` | `/` or `%` by zero |
 | `conversion out of range` | an `asX` conversion whose value doesn't fit, or a NaN |
 | `shift amount out of range` | a negative shift, or one of the width or more |
-| `value out of range` | a write into a subrange that doesn't fit |
-| `no next or previous member` | `succ` past an enum's last member, `pred` before its first |
+| `value out of range` | a write into a subrange that doesn't fit, or a bad `ThreadOptions` value |
+| `no next or previous member` | `succ` or `incr` past an enum's last member, `pred` or `decr` before its first |
 | `index out of range` | an array, slice, `bytes at:` or vector lane index |
 | `key not found` | `at:` on a missing hashtable key |
 | `invalid UTF-8` | text that has to be valid isn't |
@@ -2312,6 +2336,10 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `a message sent through perform: failed` | a reflective send that failed with nothing to handle it |
 | `a 'do:' ran a for loop's body after the loop stopped` | a class's own `do:`, driving a `for`, that kept going after its block answered `false`, or ran it after the loop |
 | `a string passed to C contains a NUL` | a `string` argument to C with a NUL byte in it |
+| `a string doesn't fit the buffer it's written into` | `utf16Into:` with too small a buffer |
+| `couldn't start a thread` | `startOnNewThread` when Windows can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
+| `no native thread handle` | asking for the handle of a task that has no thread of its own, such as one on a pool |
+| `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 
@@ -2324,6 +2352,7 @@ In canonical order (the order `--lint=fix` writes them):
 | `override` | message | replaces an inherited message or a protocol's default; required there | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
 | `constant` | unit-level declaration | a compile-time constant | 7 |
+| `threadLocal` | unit-level declaration | a variable each thread has its own copy of | 12 |
 | `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
 | `async` | message | sending starts a task | 12 |
 | `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
@@ -2351,7 +2380,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2363,7 +2392,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **`return`, not `^`.** In a block it returns from that block, like a lambda, and it's the only way a block answers a value: there's no last-expression rule. Everywhere else, the bodies of `if`, `for` and `case` included, it returns from the message. There are no non-local returns.
 - **Running a block** is `run`, `run: x` or `run: [x, y]`, not `value` and `value:value:`. Negation is `isFalse`, not `not`.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
-- **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`. Reflection exists but is gated by levels.
+- **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`; they're inherited, and a class is a value (`Class of: Animal`). Reflection exists but is gated by levels.
 - **Memory is reference counted**, not garbage collected: break cycles with `@[weak]`.
 - **Not equal is `<>`** (as in Smalltalk), and `==` doesn't exist; `=` on objects compares identity.
 
@@ -2387,15 +2416,15 @@ In canonical order (the order `--lint=fix` writes them):
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, user-defined `=` and hashing.
+As of 2026-12-27, after phase 27. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic classes (`generic [T: type] { … }`, being built); block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
+- **Classes (decided or proposed, Part 8):** `@[open]`, user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF; trap locations; a check that a new DLL interface is compatible with the old.
+- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations; a check that a new DLL interface is compatible with the old.
 - **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

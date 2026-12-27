@@ -1,6 +1,6 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **Not built.** Branch: `generics`, which has no commits of its own yet and is two behind `main` (`4678a92`: class values and `supports:`, both large analyzer changes). Merge `main` in before step 1. The missing pieces in §4 were rechecked at `4678a92` and are unchanged. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
+Written 2026-12-26 against `a1969e4`. **Steps 1–5 and Check 1 are built** on branch `generics` (`1f52d2d`, 2026-12-27). Steps 1–3 are reviewed in `bob-generics-branch-review-2026-12-27.md`, which proposes a stricter form of §3.3 rule 2. Steps 4 and 5 haven't been reviewed; the branch's own copy of this document and its `semantics.md` say what rule was built. The branch is 14 commits behind `main` (`89dc276`), and merging now conflicts in `types.cpp` and `grammar.md` as well as the tracker and the generics documents. In `types.cpp`, keep both functions (`addBlank` and `classOf`). The missing pieces in §4 were rechecked at `4678a92` and are unchanged. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
 
 Block types are written `block { … }` here, as decided in `bob-proposal-block-types.md`. Bob doesn't accept that spelling yet.
 

@@ -18,11 +18,11 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
 | 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
-| 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove. `sema.unknownAttribute` **built in P14-08**, so `@[final]` is rejected today; build-or-drop is D12, **P27-03** |
+| 1.4 | `@[final]` | **Dropped (user, D12, 2026-12-27).** It stays `sema.unknownAttribute` |
 | 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** named `destroy`. **Built in phase 18** (2026-12-11), with scope-exit release and `defer` |
 | 1.6 | Two protocols with the same default | **Fixed in P14-08** (`sema.conflictingDefaults`) |
 | 1.7, 1.8, 1.10 | `super` to protocol defaults, overrides during `init`, covariant results | Open; not scheduled |
-| 1.9 | Abstract messages in a concrete class | Recommended. **P27-03** |
+| 1.9 | Abstract messages in a concrete class | **Built in P27-03**: a message without a body |
 | 1.11 | Interface diffing for built importers | Recommended: build it **in P28-03**, which allows new DLL versions to add overrides |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
@@ -143,10 +143,10 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 
 **Later:** class-side messages in protocols.
 
-## 1.4 `@[final]` (decided: implement sensibly or remove)
+## 1.4 `@[final]` (dropped)
 **Done (P14-08):** `sema.unknownAttribute` rejects attributes nothing reads, so `@[final]` is an error today. design.md says so.
 
-**Still to decide (D12, P27-03):**
+**Decided (D12, 2026-12-27): dropped.** `@[override]` already prevents overriding by accident, and with `@[open]` (P28) whatever isn't marked open is closed to other modules. The options were:
 - **Implement:** subclassing a final class is `sema.finalClass`, and overriding a final message is `sema.finalMessage`. About 20 lines, written into interfaces. It matters most once `@[open]` (P28) exists: a final message in an open class can't be overridden from another module.
 - **Or drop** it from design.md, since class-hierarchy analysis already knows which messages are overridden.
 
@@ -178,7 +178,9 @@ class DmaBuffer {
 ## 1.8 Overrides reached during construction
 A base `init` that sends `self foo` reaches the subclass override before the subclass's `init` has run. Recommend a warning on sends to `self` of overridden messages inside `init`. (Delphi allows this; Swift forbids it.)
 
-## 1.9 Abstract messages in a concrete class
+## 1.9 Abstract messages in a concrete class (built in P27-03)
+**Built 2026-12-27** (semantics.md, "Abstract messages"), without an attribute. Not built: abstract class-side messages.
+
 A bodiless message (or `@[abstract]`) in a class makes it non-constructible. The closed hierarchy lets the compiler check that every constructible subclass defines it. It's for bases with fields, where a protocol can't help.
 
 ## 1.10 Covariant results
@@ -383,7 +385,7 @@ extends int64 {
 # Part 5: What this makes bob, and a guiding principle
 
 ## What's distinctive and what isn't
-**Catch-up, not unique:** `destroy`, `@[override]`, class-side inheritance, `@[final]`, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
+**Catch-up, not unique:** `destroy`, `@[override]`, class-side inheritance, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
 
 **Uncommon, and worth presenting in the Book of Bob:**
 1. **Built-in types defined in bob, loaded into the compiler and executable there.** This isn't a first. Nim already declares `+` on `int` in its `system` module, bound to a compiler built-in (the `magic` pragma, like `@[intrinsic:]`), and runs code at compile time in a VM. bob's addition is the Smalltalk framing: primitives are receivers with declared messages, the same model as user classes.

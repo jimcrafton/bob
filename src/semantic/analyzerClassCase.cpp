@@ -33,7 +33,7 @@ const ClassInfo* ClassCoverage::takenBy(const ClassInfo* info) const
 
 bool ClassCoverage::isPossible(const ClassInfo* info) const
 {
-    return !info->isProtocol && std::all_of(known_.begin(), known_.end(), [&](const ClassInfo* each) { return info->isKindOf(each); });
+    return !info->isProtocol && !info->isAbstract() && std::all_of(known_.begin(), known_.end(), [&](const ClassInfo* each) { return info->isKindOf(each); });
 }
 
 // Classes of other modules that this unit can't see, below a class with private subclasses or
@@ -208,7 +208,8 @@ void Analyzer::checkClassCase(const CaseStmt* statement, const Type* subject, co
                           "'" + caught->name + "' is never a '" + typeName(type) + "' here; it can be a '" + typeName(known.front()) + "'");
                 }
                 else {
-                    error(label, "sema.neverSupports", "no " + coverage.describeKnown() + " is a '" + typeName(type) + "'");
+                    error(label, "sema.neverSupports", "no " + coverage.describeKnown() + " is a '" + typeName(type) + "'" +
+                              (isClass(type) && type->classInfo->isAbstract() ? "; " + abstractText(type->classInfo) + ", and no class below it can be constructed" : ""));
                 }
                 continue;
             }

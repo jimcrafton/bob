@@ -187,9 +187,9 @@ struct MessageItem {
     std::string selector;
     std::string access;
     bool classSide = false;
-    bool isAbstract = false;           // a protocol message with no default
+    bool isAbstract = false;           // no body: a protocol message without a default, or an abstract one
     bool overrides = false;            // replaces a superclass's message or a protocol's default
-    bool implements = false;           // a protocol the type conforms to declares it
+    bool implements = false;           // a protocol it conforms to, or a superclass, declares it without a body
     bool isExtension = false;          // written in an `extends`, so outside the type's range
     Range range;
     Range nameRange;

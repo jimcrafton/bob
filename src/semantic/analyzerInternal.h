@@ -246,6 +246,8 @@ private:
     // A constructor message has a bit for each field.
     static constexpr size_t kMaxConstructorFields = 64;
     const Type* classValueOf(const Type* classType) const;
+    // The type of a class's name used as a value: a plain `Class` for an abstract one, which no `Class of:` can hold.
+    const Type* namedClassValue(const Node* name, const Type* classType);
     const Type* classNameValue(const Node* node, const Type* type);
     // ClassInfo::hidden, for the interface; and from an imported class's `@[subclassed:]` and `@[unsendable:]`.
     void describeHiddenSubclasses();
@@ -257,7 +259,10 @@ private:
     std::unordered_set<const MessageInfo*> clashing_;   // reported by checkReplacements
     // Of an imported class: its module's `@[unbuildable: "make: sound;named: breed, age"]`.
     void readUnbuildable(ClassInfo* info, const ClassDecl* decl);
-    std::string missingFields(const ClassInfo* info, const MessageInfo* target) const;
+    std::string missingFields(const ClassInfo* info, const MessageInfo* target, bool* needsClass = nullptr) const;
+    // "'Shape' is abstract: 'area' has no body"; only for an abstract class.
+    std::string abstractText(const ClassInfo* info) const;
+    void answerWithAccessors(ClassInfo* info);
     // `x: C;`: checks that C can be default-constructed and records it.
     void checkDefaultObject(const VariableDecl* decl, const Type* type);
     // `@[stack]` / `@[heap]` on a statement: only on declarations that create an object.

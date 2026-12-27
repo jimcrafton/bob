@@ -175,7 +175,7 @@ private:
         if (decl->returnType != nullptr) {
             result.returnType = typeUse(decl->returnType);
         }
-        result.isAbstract = item.kind == "protocol" && (decl->body == nullptr || isContractOnly(decl));
+        result.isAbstract = !result.classSide && (decl->body == nullptr || isContractOnly(decl)) && decl->selector != "init" && decl->selector != "destroy";
         const bool sendable = decl->selector != "init" && decl->selector != "destroy";
         if (owner != nullptr && !result.classSide && sendable) {
             relate(result, owner);
@@ -192,6 +192,7 @@ private:
         if (owner->superclass != nullptr) {
             const sema::MessageInfo* inherited = owner->superclass->lookup(message.selector);
             message.overrides = inherited != nullptr && !inherited->isCopy && !inherited->isRequired;
+            message.implements = inherited != nullptr && inherited->isRequired;
         }
         for (const sema::ClassInfo* protocol : owner->conformedProtocols()) {
             auto found = protocol->methods.find(message.selector);

@@ -2,7 +2,7 @@
 
 Written 2026-12-12; revised the same day to fold in `bob-newui-simplifications.md` (translate the domain logic, redesign the plumbing), and again to make the translation a **one-time stepping stone**: the bob framework is expected to diverge from C++ newui, and that's fine. Builds on `bob-port-newui.md` (gaps, design, §6 revised order) and `bob-cpp2bob.md` (the two tools). Baselines: newui `b06869f`, bob `a96131c`.
 
-**Status 2026-12-26 (bob `4678a92`).** Phases 18–24 are done and 25 has started (`supports:` works; `case` over classes doesn't yet). Changes that affect this plan:
+**Status 2026-12-27 (bob `89dc276`).** Phases 18–26 are done and 27 has one task left (abstract messages; `@[final]` was dropped). Changes that affect this plan:
 - `deinit` was built as **`destroy`**. Read `deinit` as `destroy` below.
 - **P31 has a new form.** Type-returning messages are replaced by `generic` blocks (`bob-proposal-generics.md`), being worked on now on their own branch. A delegate becomes a generic class filled with a tuple.
 - **The target form `connect: target do: { [me, …] … }` needs a generic message,** which that design allows only on a type or class. `bob-review-generics.md` §8 has the options; settle it before NB-5-2.

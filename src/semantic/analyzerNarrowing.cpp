@@ -247,7 +247,8 @@ const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receive
     }
     const ClassCoverage coverage(model_, known);
     if (coverage.reach(wanted->classInfo) == ClassCoverage::Reach::never) {
-        error(send, "sema.neverSupports", "this is always false: no " + coverage.describeKnown() + " is a '" + typeName(wanted) + "'");
+        error(send, "sema.neverSupports", "this is always false: no " + coverage.describeKnown() + " is a '" + typeName(wanted) + "'" +
+              (wanted->classInfo->isAbstract() ? "; " + abstractText(wanted->classInfo) + ", and no class below it can be constructed" : ""));
         return types_.error();
     }
     addSend(send, SendKind::objectSupports, send->selector, receiver, types_.boolType());

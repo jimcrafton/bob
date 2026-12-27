@@ -277,6 +277,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("owner", [](const Message& x) { return classOf(x.session, x.info->owner); }, "Its class, or None for the program's")
         .def_property_readonly("is_instance", [](const Message& x) { return x.info->isInstance; }, "False for @[static] (class-side) messages")
         .def_property_readonly("is_private", [](const Message& x) { return x.info->isPrivate; })
+        .def_property_readonly("is_abstract", [](const Message& x) { return x.info->isRequired; },
+                               "It has no body: a class's abstract message, or one a protocol requires")
         .def_property_readonly("is_mutating", [](const Message& x) { return x.info->isMutating; },
                                "@[mutating]: it changes the variable or field it's sent to")
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
@@ -332,6 +334,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("name", [](const Class& c) { return c.info->name; })
         .def_property_readonly("namespace", [](const Class& c) { return c.info->origin.space; }, "Its namespace path ('net.http'), '' at unit level")
         .def_property_readonly("is_protocol", [](const Class& c) { return c.info->isProtocol; })
+        .def_property_readonly("is_abstract", [](const Class& c) { return c.info->isAbstract(); },
+                               "A class with abstract messages it doesn't define: it can't be constructed")
         .def_property_readonly("is_shareable", [](const Class& c) { return c.info->isShareable; }, "@[shareable], written or inherited")
         .def_property_readonly("is_synchronized", [](const Class& c) { return c.info->isSynchronized; },
                                "Shareable because every field is @[atomic], @[mutex] or @[spinLock]")

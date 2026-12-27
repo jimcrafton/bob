@@ -100,7 +100,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         protocols.push_back(heapStringLiteral(protocol->name));
     }
 
-    llvm::Constant* create = invocable && info->defaultable ? static_cast<llvm::Constant*>(newFunctions_.at(info))
+    llvm::Constant* create = invocable && info->defaultable && !info->isAbstract() ? static_cast<llvm::Constant*>(newFunctions_.at(info))
                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     llvm::StructType* metaType = llvm::StructType::get(context_, {ptr, i64, ptr, i64, ptr, i64, ptr, ptr, i32, i32});
     llvm::Constant* meta = llvm::ConstantStruct::get(

@@ -189,6 +189,7 @@ struct MessageInfo {
     ClassInfo* owner = nullptr;
     bool isInstance = false;
     bool isProtocolDefault = false;
+    // A protocol's message without a default, or a class's without a body (an abstract message).
     bool isRequired = false;
     // Declared in `private { }` (design §4.3): sendable only to self or super, from the class's own code.
     bool isPrivate = false;
@@ -203,6 +204,8 @@ struct MessageInfo {
     std::vector<std::string> selfSends;
     std::vector<const MessageInfo*> superSends;
     std::vector<std::vector<const FieldInfo*>> selfBuilds;
+    // It uses `self`, the class, as a value: not possible when that's an abstract class.
+    bool selfAsValue = false;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;
     // `msg destroy { }`: run by the generated destroy function (subclass first) before fields are released; not sendable.
@@ -293,7 +296,7 @@ struct MessageInfo {
     bool preActive = false;
     bool postActive = false;
     LocalInfo* resultLocal = nullptr;
-    // A protocol message with only pre/post: a requirement whose contract every implementation runs.
+    // A protocol's or an abstract message with only pre/post: every implementation runs the contract.
     bool contractOnly = false;
     // A guard in its contract can fail, so every message running the contract can.
     bool contractFails = false;
@@ -397,6 +400,10 @@ struct ClassInfo {
     {
         return message->isInstance ? methods : classMethods;
     }
+    // The messages without a body it neither defines nor inherits a body for, in vtable order. Any make it abstract:
+    // it can't be constructed, and no object or `Class of:` value is of exactly this class.
+    std::vector<const MessageInfo*> abstractMessages() const;
+    bool isAbstract() const;
     // This class and every class below it.
     std::vector<const ClassInfo*> withSubclasses() const;
     // Protocol: its witness-table slots. Refined protocols' messages come first

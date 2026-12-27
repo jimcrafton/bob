@@ -22,7 +22,7 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
                   "'" + info->name + "' is a protocol and has no class object; ask an object for its class with 'obj class'");
             return types_.error();
         }
-        const Type* named = classValueOf(info->type);
+        const Type* named = namedClassValue(send->receiver, info->type);
         addSend(send, SendKind::namedClass, selector, nullptr, named);
         model_.sends[send->id].classInfo = info;
         model_.sends[send->id].ofReceivingClass = isReceivingClass(send->receiver) && info->hasSubclasses();
@@ -362,6 +362,10 @@ const Type* Analyzer::checkClassNew(const UnarySend* send, const Type* expected)
     if (const ClassInfo* info = staticClassOf(send->receiver)) {
         if (!info->isKindOf(wanted->classInfo)) {
             error(send->selectorRange, "sema.typeMismatch", "a new '" + info->name + "' isn't a '" + wanted->classInfo->name + "'");
+            return types_.error();
+        }
+        if (info->isAbstract()) {
+            error(send->selectorRange, "sema.abstractClass", abstractText(info) + ", so it can't be created");
             return types_.error();
         }
         if (info->reflectLevel < ReflectLevel::invoke || !info->defaultable) {

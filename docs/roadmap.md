@@ -26,7 +26,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
 | 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
 | 26 | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
-| 27 | Privacy rules, read-only fields, `@[final]`, abstract messages | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
+| 27 ✅ | Privacy rules, read-only fields, abstract messages; `@[final]` dropped | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
 | 28 | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
@@ -165,10 +165,10 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 |---|---|
 | P27-01 ✅ | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
 | P27-02 ✅ | Read-only public fields (D12) |
-| P27-03 | `@[final]` built or removed (D12); abstract messages in a concrete class |
+| P27-03 ✅ | **Done 2026-12-27** (semantics.md, "Abstract messages"). A message without a body makes its class abstract; `@[final]` is dropped (D12). Phase 27 is complete |
 
 ### Phase 28 — subclassing across modules (`@[open]`)
-Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (`@[final]`), which open classes need most.
+Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (privacy, abstract messages), which open classes need most.
 | ID | Task |
 |---|---|
 | P28-01 | Settle D15; `@[open]` on classes and messages: another module may subclass an open class and override its open messages; `sema.closedClass` points at `@[open]` |

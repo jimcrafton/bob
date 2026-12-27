@@ -320,6 +320,12 @@ private:
                 if (message->owner == info.get() && message->decl != nullptr) {
                     linkInherited(info.get(), message);
                 }
+                // A public field that defines an abstract message.
+                const sema::MessageInfo* above = message->accessorField != nullptr && info->superclass != nullptr ? info->superclass->lookup(message->selector) : nullptr;
+                if (above != nullptr && message->owner == info.get()) {
+                    link(symbolOf(message), symbolOf(above));
+                    relate(message->accessorField->decl, ReferenceKind::implements);
+                }
             }
             if (info->isProtocol) {
                 continue;

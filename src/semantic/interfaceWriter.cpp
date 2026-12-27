@@ -352,6 +352,9 @@ private:
         if (message.isProtocolDefault) {
             attributes.push_back("default");
         }
+        if (message.isRequired && !message.owner->isProtocol) {
+            attributes.push_back("abstract");
+        }
         // Kept in the interface for the vtable layout; importers can't send it.
         if (message.isPrivate) {
             attributes.push_back("private");
@@ -531,7 +534,7 @@ private:
         std::string shareable = info.extensionsInside ? ", shareable, extensionsInside" : info.isShareable ? ", shareable" : "";
         std::string unbuildable;
         for (const auto& [selector, fields] : info.unbuildable) {
-            unbuildable += (unbuildable.empty() ? ", unbuildable: \"" : ";") + selector + " " + fields;
+            unbuildable += (unbuildable.empty() ? ", unbuildable: \"" : ";") + selector + (fields.empty() ? "" : " " + fields);
         }
         if (!unbuildable.empty()) {
             unbuildable += "\"";

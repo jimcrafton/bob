@@ -227,7 +227,7 @@ A send whose message declares no result answers the instance the message operate
   - the getter or setter of a superclass's public field;
   - a protocol's default, its own class's protocols' or a superclass's. A protocol that redeclares a default of one it refines needs it too.
 - Without it: `sema.missingOverride`. The fix-it puts it in its canonical place in the attributes.
-- **Nothing to override** is `sema.nothingToOverride`: no such message above, a class-side message with other types than the inherited one, a protocol message that's only required, an extension to another type, a unit's own message, `init`, `destroy` and `copy`.
+- **Nothing to override** is `sema.nothingToOverride`: no such message above, a class-side message with other types than the inherited one, a protocol message that's only required, a message the superclass has without a body, an extension to another type, a unit's own message, `init`, `destroy` and `copy`.
 - A message whose types don't match the one it would replace is only `sema.overrideMismatch`, and an unknown superclass is only that error.
 - A superclass's implementation of a required message is an ordinary message: replacing it is an override.
 - `extends` of a class in the same unit is part of the class, so the same rules hold there.
@@ -257,6 +257,30 @@ A send whose message declares no result answers the instance the message operate
   - A send is a direct call. A send to `self` or to a class value that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
   - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with neither a superclass nor a subclass has none.
 - **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
+
+**Abstract messages** (P27-03; proposals-classes §1.9)
+```
+class Shape {
+    public { name: string; }
+    msg area -> real64;
+    msg grow: (by: real64) { pre { check that: by > 0.0; } }
+    msg twice -> real64 { return self area * 2.0; }
+}
+class Circle inherits Shape { msg area -> real64 { return 3.0; } msg grow: (by: real64) { } }
+```
+- **An instance message without a body is abstract.** Sends to it are checked as usual and go through the vtable. A body with only `pre` and `post` counts as none, as in a protocol, and every message that defines it runs the contract.
+- **A class is abstract** when it declares or inherits an abstract message that nothing defines (`ClassInfo::isAbstract`, `abstractMessages`). Nothing marks the class. A subclass that leaves one out is abstract too.
+- **No object is of exactly an abstract class.** `s: Shape;`, its constructors, `Shape class new`, and a class-side message that constructs one (`Shape titled: "a"`) are `sema.abstractClass`, which names the messages. `Circle titled: "a"` is fine. A field of type `Shape` has no default, so it has to be given.
+- **Defining one** takes no `@[override]`, since there's nothing to replace (`sema.nothingToOverride`). The signature, visibility and `@[async]` must match, as for any override. `super` to it is an error.
+- **A public or readable field defines it** with its accessor, by the rule for protocols: the same type, no contract, can't fail. Otherwise it's `sema.overrideMismatch`. `msg v := (n: T);` takes a public field.
+- **Taking a body away:** a subclass can declare an inherited message again without a body, or do so with a protocol's default. That replaces something, so it needs `@[override]`.
+- **Protocols:** an abstract class still has to declare every message its protocols require, without a body if it leaves it to subclasses (`sema.missingRequiredMessage`). An inherited abstract message comes before a protocol's default, as any inherited message does.
+- **Class values:** a `Class of: Shape` only holds classes that can be constructed, so what it's sent always works. An abstract class's name used as a value is a plain `Class`: `(c class) isKindOf: Shape` works, `k: Class of: Shape := Shape` is `sema.typeMismatch`. In its class-side messages `self` is still a `Class of: Shape`, so one that uses `self` as a value can't be sent to `Shape` itself (`sema.abstractClass`).
+- **`case` and `supports:`** don't count abstract classes: with every subclass covered, no entry for `Shape` is needed.
+- **Analyses:** what a send can fail with, allocate or keep comes from the messages that define it. `@[noalloc]` and `@[fails:]` on the abstract message bind them.
+- **Needs a body** (`sema.missingBody`): class-side, `@[interrupt]`, `@[deferred]` and `@[compiletime]` messages, `init` and `destroy`.
+- **Reflection:** an abstract class has no `new`. `respondsTo:` and the list of messages leave its abstract messages out; `perform:` runs the one the object's class defines.
+- **Interfaces** write `@[abstract]` on the message, which source can't (`sema.invalidAttribute`). In `@[unbuildable:]`, a selector without fields is one that an abstract class can't be sent.
 
 **Class values** (P24-04; proposals-classes §1.3)
 ```
@@ -638,7 +662,7 @@ case shape of {
 ```
 - **Entries** name classes and protocols; anything else is `sema.caseLabelNotType`. An entry takes the objects that are a kind of what it names and that no earlier entry took. It works as a statement and as an expression.
 - **Inside an entry with one label**, a subject that is a local, a parameter or `self` is narrowed as by `supports:`. `[c]` names the object, for any subject (**decided 2026-12-26**): read-only, with the class the entry names. For a protocol it has the subject's type, narrowed. With several labels nothing is narrowed, and `[c]` has the subject's own type. `else` proves nothing.
-- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist. An entry for the subject's own type takes all that's left, private subclasses of another module too. So a complete `case` always has that entry or an `else`, and a subclass added later is no error there.
+- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist, unless it's abstract. An entry for the subject's own type takes all that's left, private subclasses of another module too. So unless the subject's class is abstract, a complete `case` has that entry or an `else`, and a subclass added later is no error there. With an abstract one, leaving that entry out makes a new subclass an error.
 - **A protocol as subject** needs an `else` or an entry for the protocol itself, whatever implements it now.
 - **Unreachable entries are errors:** `sema.overlappingCaseLabels` when earlier entries take everything it would, `sema.neverSupports` when no such object can exist (the rule of `supports:`).
 - **The subject** can't be optional (`sema.invalidCaseSubject`: check for nil first) or a class value.

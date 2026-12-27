@@ -700,10 +700,9 @@ void Analyzer::readUnbuildable(ClassInfo* info, const ClassDecl* decl)
 {
     std::stringstream entries(stringAttribute(decl, "unbuildable"));
     for (std::string entry; std::getline(entries, entry, ';');) {
+        // No fields: the class is abstract.
         const size_t space = entry.find(' ');
-        if (space != std::string::npos) {
-            info->unbuildable[entry.substr(0, space)] = entry.substr(space + 1);
-        }
+        info->unbuildable[entry.substr(0, space)] = space != std::string::npos ? entry.substr(space + 1) : "";
     }
 }
 
@@ -734,6 +733,9 @@ void Analyzer::describeHiddenSubclasses()
                 if (message->self == nullptr || !sameSignature(message, above)) {
                     hidden.refused.insert({selector, {below->name, ""}});
                 }
+            }
+            if (below->isAbstract()) {
+                continue;
             }
             for (const auto& [selector, missing] : below->unbuildable) {
                 if (info->lookupClassSide(selector) != nullptr) {

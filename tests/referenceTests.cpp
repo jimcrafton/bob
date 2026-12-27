@@ -609,6 +609,27 @@ TEST(References, ThroughClassValues)
     EXPECT_EQ(three.references("locals", "size:").size(), 3u);
 }
 
+TEST(References, AbstractMessages)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Shape { msg area -> int32; }\n"
+                             "    class Circle inherits Shape { msg area -> int32 { return 3; } }\n"
+                             "    class Square inherits Shape { public { area: int32; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        s: Shape := Square area: 2;\n"
+                             "        return s area;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    const Lines found = three.references("locals", "area");
+    for (const char* line : {"locals:3 declaration area", "locals:4 implements area", "locals:8 send area"}) {
+        EXPECT_NE(std::find(found.begin(), found.end(), line), found.end()) << line;
+    }
+    EXPECT_EQ(found.size(), 5u) << "Square's field and the constructor message that gives it too";
+}
+
 TEST(References, ThroughSupports)
 {
     Three three({});

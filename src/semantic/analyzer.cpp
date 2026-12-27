@@ -744,7 +744,7 @@ void Analyzer::resolveClass(ClassInfo* info)
             }
             else if (parent->origin.module != info->origin.module) {
                 error(decl->superclass, "sema.closedClass",
-                      "'" + parent->name + "' is a concrete class of module '" + (parent->origin.module != nullptr ? parent->origin.module->name : std::string("?")) +
+                      "'" + parent->name + "' is a class of module '" + (parent->origin.module != nullptr ? parent->origin.module->name : std::string("?")) +
                           "', and classes are closed to their module; implement one of its protocols instead");
             }
             else {
@@ -972,9 +972,21 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         unsupported(decl, "class-side messages in protocols", "a later phase");
         return nullptr;
     }
+    const bool contractOnly = !isStatic && isContractOnly(decl);
+    const bool isAbstract = !info->isProtocol && (importing() ? hasAttribute(decl, "abstract") : !isStatic && (decl->body == nullptr || contractOnly));
     if (decl->body == nullptr && !info->isProtocol && !importing() && !hasAttribute(decl, "extern")) {
-        error(decl->selectorRange, "sema.missingBody",
-              "'" + decl->selector + "' needs a body; only protocols and C functions (@[extern: \"C\"]) declare messages without one");
+        const char* const what = isStatic                             ? "a class-side message"
+                                 : hasAttribute(decl, "interrupt")   ? "an interrupt handler"
+                                 : hasAttribute(decl, "deferred")    ? "a @[deferred] message"
+                                 : hasAttribute(decl, "compiletime") ? "a @[compiletime] message"
+                                                                     : nullptr;
+        if (what != nullptr) {
+            error(decl->selectorRange, "sema.missingBody",
+                  "'" + decl->selector + "' needs a body: " + what + " can't be left to the subclasses");
+        }
+    }
+    if (!importing() && hasAttribute(decl, "abstract")) {
+        error(decl->selectorRange, "sema.invalidAttribute", "an abstract message is written without a body, not with '@[abstract]'");
     }
 
     auto message = std::make_unique<MessageInfo>();
@@ -983,14 +995,13 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->owner = info;
     message->isInstance = !isStatic;
     // In an interface a protocol default has no body; @[default] marks it.
-    bool contractOnly = info->isProtocol && isContractOnly(decl);
     bool hasBody = (decl->body != nullptr && !contractOnly) || (importing() && hasAttribute(decl, "default"));
     message->isProtocolDefault = info->isProtocol && hasBody;
-    message->isRequired = info->isProtocol && !hasBody;
+    message->isRequired = info->isProtocol ? !hasBody : isAbstract;
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1212,14 +1223,16 @@ void Analyzer::checkOverrideMark(const ClassInfo* info, const MessageInfo* messa
     }
     const std::string name = "'" + message->selector + "'";
     const MessageInfo* replaced = message->overridden;
+    const ClassInfo* declaring = nullptr;
     if (message->isInstance && info->superclass != nullptr) {
         replaced = info->superclass->lookup(message->selector);
         if (replaced != nullptr && replaced->isRequired) {
+            declaring = replaced->owner;
             replaced = nullptr;
         }
     }
     bool isAnswered = false;
-    if (message->isInstance && replaced == nullptr && !message->isRequired) {
+    if (message->isInstance && replaced == nullptr && declaring == nullptr && !(info->isProtocol && message->isRequired)) {
         for (const ClassInfo* protocol : info->conformedProtocols()) {
             auto found = protocol->methods.find(message->selector);
             if (found == protocol->methods.end()) {
@@ -1251,10 +1264,13 @@ void Analyzer::checkOverrideMark(const ClassInfo* info, const MessageInfo* messa
     if (other != nullptr) {
         why = "the class-side " + name + " of '" + other->owner->name + "' has other parameter or return types, so this one is a new message beside it";
     }
+    else if (declaring != nullptr) {
+        why = "'" + declaring->name + "' only declares it, so there's nothing to replace; leave '@[override]' out";
+    }
     else if (isAnswered) {
         why = "the protocol only requires it, so there's nothing to replace; leave '@[override]' out";
     }
-    else if (message->isRequired) {
+    else if (message->isRequired && info->isProtocol) {
         why = "a message a protocol requires has no body to replace one with";
     }
     else if (info->superclass != nullptr) {
@@ -1326,6 +1342,7 @@ void Analyzer::completeClass(ClassInfo* info)
             }
             checkOverrideMark(info, message);
         }
+        answerWithAccessors(info);
         completeClassSide(info);
 
         std::vector<ClassInfo*> pending(info->protocols.begin(), info->protocols.end());
@@ -1658,6 +1675,9 @@ bool Analyzer::checkBuildsBelow(const Node* send, const ClassInfo* receiving, co
     const std::vector<const FieldInfo*>& given = model_.sends[send->id].fields;
     HiddenSubclasses::Refusal refusal;
     for (const ClassInfo* below : receiving->withSubclasses()) {
+        if (below->isAbstract()) {
+            continue;
+        }
         if (std::string missing = missingConstructorFields(below, given); refusal.className.empty() && !missing.empty()) {
             refusal = {below->name, missing};
         }
@@ -3998,6 +4018,11 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
     if (from->kind == TypeKind::nilType && isClass(to)) {
         message += "; a '" + to->name + "' is never nil, use '" + to->name + "?' to allow it";
     }
+    auto name = model_.classValues.find(node->id);
+    const ClassInfo* named = name != model_.classValues.end() ? name->second : staticClassOf(node);
+    if (named != nullptr && from == types_.classObject() && isClassValue(to) && named->isAbstract()) {
+        message += "; " + abstractText(named) + ", and a '" + typeName(to) + "' only holds classes that can be constructed";
+    }
     if (isNumeric(from) && isNumeric(to)) {
         message += "; convert it explicitly with 'as" + capitalize(to->name) + "'";
     }
@@ -4157,12 +4182,21 @@ const Type* Analyzer::classNameValue(const Node* node, const Type* type)
     if (parent != nullptr && (parent->kind == NodeKind::unarySend || parent->kind == NodeKind::keywordSend) && sendReceiver(parent) == node) {
         return type;
     }
-    const Type* value = classValueOf(type->instance);
-    if (!isClassValue(value)) {
+    const Type* value = namedClassValue(node, type->instance);
+    if (!isClassValue(value) && !canonical(type->instance)->classInfo->isAbstract()) {
         return type;
     }
     model_.classValues[node->id] = canonical(type->instance)->classInfo;
     return value;
+}
+
+const Type* Analyzer::namedClassValue(const Node* name, const Type* classType)
+{
+    if (!isReceivingClass(name)) {
+        return canonical(classType)->classInfo->isAbstract() ? types_.classObject() : classValueOf(classType);
+    }
+    context_.message->selfAsValue = true;
+    return classValueOf(classType);
 }
 
 // `File` and `Library` understand class-side messages of their own kind, which a value couldn't be sent.

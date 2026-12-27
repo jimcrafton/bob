@@ -1,6 +1,7 @@
 #include "semanticModel.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace bob::sema {
 
@@ -182,10 +183,29 @@ std::vector<const ClassInfo*> ClassInfo::withSubclasses() const
     return classes;
 }
 
+static bool isAbstractMessage(const MessageInfo* message)
+{
+    return message != nullptr && message->isRequired && !message->owner->isProtocol;
+}
+
+std::vector<const MessageInfo*> ClassInfo::abstractMessages() const
+{
+    std::vector<const MessageInfo*> messages;
+    std::copy_if(vtable.begin(), vtable.end(), std::back_inserter(messages), isAbstractMessage);
+    return messages;
+}
+
+bool ClassInfo::isAbstract() const
+{
+    return std::any_of(vtable.begin(), vtable.end(), isAbstractMessage);
+}
+
 bool mayRun(const SendInfo& send, const MessageInfo* message)
 {
     const MessageInfo* target = send.target;
-    if (target == nullptr || message->isRequired) {
+    // Another module's abstract message stands for the private subclasses that define it.
+    const bool hasUnseen = message->imported && message->owner != nullptr && !message->owner->isProtocol;
+    if (target == nullptr || (message->isRequired && !hasUnseen)) {
         return false;
     }
     if (message == target) {

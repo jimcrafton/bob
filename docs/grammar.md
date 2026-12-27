@@ -68,7 +68,7 @@ The unit's messages used to sit in `extends <unit> { … }`, each marked `@[stat
 
 ## Messages
 ```
-message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) message; MessageDecl::unsafe
+message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) or abstract (class) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator '(' keywordPart type ')'             # binary:  msg + (other: Point)
             | keywordPart binding { keywordPart binding }         # keyword: msg at: (i: int64) put: (value: int32)

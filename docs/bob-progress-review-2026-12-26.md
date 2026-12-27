@@ -1,5 +1,10 @@
 # bob progress review, 2026-12-26 (528197d → 4678a92)
 
+> **Follow-up, 2026-12-27 (`89dc276`).**
+> - **§1 is fixed** (P25-04). All the bad cases below are now refused, and tests were added. **Don't use `bob-defer-narrowing-fix.patch`:** it's obsolete and doesn't apply.
+> - **§2 is fixed** (P12-43, P12-44): interfaces record which compiler built them, and bob DLLs stay DLLs.
+> - **§4:** the `generics` branch now has steps 1–5. `block { … }` types still aren't built.
+
 Covers the tooling library (P12-31 to P12-37), debug info and Natvis (P12-38 to P12-40), references and rename (P12-41, P12-42), the end of phase 22, all of phases 23 and 24, and the first step of 25. 32 commits, about 20,500 lines added.
 
 **How it was checked.** bob's front end now builds without LLVM, so I built it on Linux (GCC compiles it as is, though its CMake files refuse anything but MSVC) and ran real programs through the analyzer: every program in `tests/programs/run` (no problems reported, as expected), the examples in the book, and about 60 small programs written to break phases 23–25. Code generation, the runtime, the debugger work and rename were not run. The tracker reports 753/753 tests, debug and release.

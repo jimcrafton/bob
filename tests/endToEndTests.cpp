@@ -2518,6 +2518,82 @@ TEST_F(Modules, ShareableClassesAcrossModules)
     EXPECT_NE(output.find("sema.privateMessage"), std::string::npos) << output;
 }
 
+TEST_F(Modules, AbstractMessagesAcrossModules)
+{
+    std::string output;
+    write("shapes.bob", "module shapes, 1.0.0\n{\n    interface {\n"
+                        "        class Oops { public { code: int32; } }\n"
+                        "        class Shape {\n"
+                        "            public { name: string := \"n\"; }\n"
+                        "            msg area -> real64;\n"
+                        "            msg check: (n: int32) -> int32 { pre { check that: n > 0; } }\n"
+                        "            msg load -> int32;\n"
+                        "            private { msg secret -> int32; }\n"
+                        "            msg reveal -> int32 { return self secret; }\n"
+                        "            msg hold: (s: Shape);\n"
+                        "            @[static] msg titled: (n: string) -> Self { return self name: n; }\n"
+                        "            @[static] msg family -> string { return \"f\"; }\n"
+                        "        }\n"
+                        "        class Circle inherits Shape {\n"
+                        "            msg area -> real64 { return 3.0; }\n"
+                        "            msg check: (n: int32) -> int32 { return n; }\n"
+                        "            msg load -> int32 { return 1; }\n"
+                        "            private { msg secret -> int32 { return 5; } }\n"
+                        "            msg hold: (s: Shape) { }\n"
+                        "        }\n    }\n"
+                        "    implementation {\n"
+                        "        class Odd inherits Shape {\n"
+                        "            private { kept: Shape?; msg secret -> int32 { return 6; } }\n"
+                        "            public { area: real64 := 8.0; }\n"
+                        "            msg check: (n: int32) -> int32 { return n + 1; }\n"
+                        "            msg load -> int32 { fail Oops code: 9; }\n"
+                        "            msg hold: (s: Shape) { kept := s; }\n"
+                        "        }\n    }\n"
+                        "    interface { msg odd -> Shape { return Odd titled: \"odd\"; } msg kind -> Class of: Shape { return Odd; } }\n"
+                        "}\n");
+    ASSERT_EQ(build("shapes.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("shapes.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    const std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("@[abstract] msg area -> real64;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[abstract, keeps: \"s\"] msg hold:"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("unbuildable: \"titled:\""), std::string::npos) << bobi;
+
+    write("draw.bob", "program draw, 1.0.0\nimport shapes;\n{\n"
+                      "    msg main: (args: array) -> int32 {\n"
+                      "        o := shapes odd;\n"
+                      "        c: shapes.Circle;\n"
+                      "        n := o load ifFailed { 4 };\n"
+                      "        k := shapes kind;\n"
+                      "        q := k titled: \"z\";\n"
+                      "        k := shapes.Circle;\n"
+                      "        r := k name: \"r\";\n"
+                      "        ok := o area = 8.0 and c area = 3.0 and n = 4 and o reveal = 6 and q area = 8.0 and q name = \"z\" and (o check: 2) = 3;\n"
+                      "        ok := ok and r area = 3.0 and shapes.Shape family = \"f\";\n"
+                      "        return if ok { 0 } else { 1 };\n"
+                      "    }\n}\n");
+    ASSERT_EQ(build("draw.bob", output), 0) << output;
+    RunResult run = runExe(workPath("draw.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    const std::pair<const char*, const char*> refused[] = {
+        {"msg f { s: Shape; }", "sema.abstractClass"},
+        {"msg f { s := Shape name: \"a\"; }", "sema.abstractClass"},
+        {"msg f { s := Shape titled: \"a\"; }", "sema.abstractClass"},
+        {"msg f { k: Class of: Shape := Shape; }", "sema.typeMismatch"},
+        {"msg f: (s: Shape) { n := s load; }", "sema.unhandledFailure"},
+        {"@[noalloc] msg f: (s: Shape) { n := s area; }", "sema.noalloc.unknownTarget"},
+        {"msg f: (s: Shape) { @[stack] c: Circle; s hold: c; }", "sema.stackEscape"},
+        {"msg f: (s: Shape) { case s of { Circle: { return; } } }", "any other class that is a 'Shape'"},
+    };
+    for (const auto& [item, expected] : refused) {
+        write("bad.bob", std::string("program bad, 1.0.0\nimport shapes;\nuse shapes { Shape, Circle };\n{\n    ") + item +
+                             "\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+        EXPECT_NE(build("bad.bob", output), 0) << item;
+        EXPECT_NE(output.find(expected), std::string::npos) << item << "\n" << output;
+    }
+}
+
 TEST_F(Modules, ReadableFieldsAcrossModules)
 {
     std::string output;

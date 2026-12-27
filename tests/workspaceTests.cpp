@@ -556,6 +556,27 @@ TEST(ServeWorkspace, ClassesGiveFieldTypesAsTextAndStructure)
     EXPECT_EQ(where->fields[2].type.kind, "enum");
 }
 
+TEST(ServeWorkspace, ClassesMarkAbstractMessages)
+{
+    Workspace workspace;
+    workspace.open("a.bob", "program p, 1.0.0\n{\n"
+                            "    class Shape { msg area -> int32; msg name -> int32 { return 1; } msg grow: (n: int32) { pre { check that: n > 0; } } msg init { } }\n"
+                            "    class Circle inherits Shape { msg area -> int32 { return 1; } @[override] msg name -> int32 { return 2; } msg grow: (n: int32) { } }\n"
+                            "}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("a.bob");
+    const bob::tooling::TypeItem& shape = *namedItem(types, "Shape");
+    const bob::tooling::TypeItem& circle = *namedItem(types, "Circle");
+    EXPECT_TRUE(messageNamed(shape, "area")->isAbstract);
+    EXPECT_TRUE(messageNamed(shape, "grow:")->isAbstract);
+    EXPECT_FALSE(messageNamed(shape, "name")->isAbstract);
+    EXPECT_FALSE(messageNamed(shape, "init")->isAbstract);
+    EXPECT_TRUE(messageNamed(circle, "area")->implements);
+    EXPECT_FALSE(messageNamed(circle, "area")->overrides);
+    EXPECT_FALSE(messageNamed(circle, "area")->isAbstract);
+    EXPECT_TRUE(messageNamed(circle, "name")->overrides);
+    EXPECT_FALSE(messageNamed(circle, "name")->implements);
+}
+
 TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
 {
     Workspace workspace;

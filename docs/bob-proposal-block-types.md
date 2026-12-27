@@ -1,6 +1,6 @@
 # bob: proposal — `block { … }` for block types
 
-Written 2026-12-24 against `fae264e`. **Accepted by the user 2026-12-24: the word is required. Not built yet** (rechecked 2026-12-26 at `4678a92`: the parser refuses `block { … }`, and the repo's roadmap and design don't mention the decision). "Checked" means run through the parser and analyzer.
+Written 2026-12-24 against `fae264e`. **Accepted by the user 2026-12-24: the word is required. Not built yet** (rechecked 2026-12-27 at `89dc276`: the parser refuses `block { … }`, and the repo's roadmap and design don't mention the decision). "Checked" means run through the parser and analyzer.
 
 ## 1. Problem
 A block's type and a block's code are both written in bare braces:
@@ -87,4 +87,4 @@ The analyzer and code generation don't change, because the syntax tree stays the
 |---|---|---|
 | B1 | Add `block` in front of block types? | Yes |
 | B2 | Required or optional? | Required |
-| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-26 (`4678a92`) phases 21–24 and P25-01 were done without this change. Suggested now: a short branch from `main`, merged before P25-02 and before the generics work starts |
+| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-27 (`89dc276`) phases 21–26 and part of 27 were done without this change, and generics steps 1–5 on their branch. Suggested now: do it on `main` right after `generics` is merged, so the generics code is converted in the same pass |
