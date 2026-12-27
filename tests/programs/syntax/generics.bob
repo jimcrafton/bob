@@ -1,0 +1,37 @@
+program generics, 0.1.0
+{
+    generic [T: type] {
+        class Vector {
+            private { items: array of: T; }
+
+            msg add: (value: T) { items add: value; }
+            msg do: (body: { T }) { for item in items { body run: item; } }
+        }
+    }
+
+    generic [T: type, size: int32] {
+        requires T {
+            msg < (rhs: T) -> bool;
+        }
+
+        class RingBuffer {
+            private { items: array of: T; }
+        }
+
+        extends array of: T {
+            msg largest -> T? { return nil; }
+        }
+    }
+
+    type Packets := RingBuffer of: [Packet, 64];
+    type Names := Cache of: [Key: string, Value: int32];
+    type Moves := Event of: [x: int32, y: int32];
+
+    msg main: (args: array) -> int32 {
+        nested: Vector of: [Vector of: int32];
+        maybe: [Vector of: int32]?;
+        generic := 1;
+        requires := generic + 1;
+        return requires;
+    }
+}
