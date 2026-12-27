@@ -317,7 +317,9 @@ void Analyzer::checkChangedContainer(const Node* receiver, const std::string& se
     if (accessor == nullptr) {
         if (!isAssignableTarget(receiver)) {
             error(receiver, "sema.notAssignable", "'" + selector + "' changes the " + what + ", so its receiver must be a variable or field");
+            return;
         }
+        refuseContractChange(receiver, receiver, selector);
         return;
     }
     std::string problem = prepareWriteBack(accessor);
@@ -341,12 +343,24 @@ void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const s
         error(receiver, "sema.notAssignable", "'" + selector + "' changes what it's sent to, but " + problem);
         return;
     }
-    const Node* place = model_.changedPlace(receiver);
-    if (inPlainContract() && (valueSelf(rootNode(place)) != nullptr || rootsAtObjectField(place) || reachesThroughPointer(place))) {
-        error(send, "sema.contractChanges",
-              "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + selector +
-                  "' may only change a local here");
+    refuseContractChange(send, model_.changedPlace(receiver), selector);
+}
+
+void Analyzer::refuseContractChange(const Node* at, const Node* place, const std::string& selector)
+{
+    if (!inPlainContract()) {
+        return;
     }
+    if (place != nullptr) {
+        const LocalInfo* root = rootLocal(place);
+        const bool locked = root != nullptr && root->isLockedValue;
+        if (!locked && valueSelf(rootNode(place)) == nullptr && !rootsAtObjectField(place) && !reachesThroughPointer(place)) {
+            return;
+        }
+    }
+    error(at, "sema.contractChanges",
+          "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + selector +
+              "' may only change a local here");
 }
 
 const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments)
@@ -375,6 +389,7 @@ const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const st
         if (context_.compileTime) {
             error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
         }
+        refuseContractChange(send, nullptr, selector);
         addSend(send, SendKind::lockOperation, up ? "atomic add:" : "atomic subtract:", field->type, field->type);
         model_.sends[send->id].field = field;
         return field->type;

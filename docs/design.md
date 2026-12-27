@@ -818,7 +818,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
       - The block is otherwise ordinary code (locals, `if`, loops), so conditions can be checked per element: `for v in values { check that: v >= 0; }`.
       - The first false `check that:` stops the block.
       - A bare `bool` statement in the block is a compile error pointing to `check that:`, so a forgotten `check` can't silently do nothing.
-      - `pre` and `post` must not change anything (no field assignments, no sends that change `self` or arguments), because checks may be compiled out. Exactly what counts is still to be pinned down.
+      - `pre` and `post` must not change anything (no field assignments, no sends that change `self` or arguments), because checks may be compiled out. **[Built (P11-21, 2026-12-27) for everything but a message that changes its object inside; `semantics.md`, "Contracts".]**
       - Not chosen: every top-level statement being a condition (no loops), assigning conditions to a test object (reads as a mistyped assignment).
    3. **An `error { … }` block inside a `pre` or `post` turns it into a checked guard** (the user's idea). A false check then becomes an ordinary failure: the block fails with a value (`fail StackError empty`), making the message fail with that type (inferred), or answers a stand-in result.
       - Its `fail` leaves the message directly, not through the message's own `error` section, which is for the body's failures.

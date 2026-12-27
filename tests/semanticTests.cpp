@@ -1165,6 +1165,51 @@ TEST(Semantic, NativeHandles)
     }
 }
 
+TEST(Semantic, ContractsChangeOnlyLocals)
+{
+    const std::string shared = "record Spot { v: int32; }\n"
+                               "class Bag { public { items: array of: int32; n: int32; } msg k := (v: int32) { n := v; } }\n"
+                               "@[threadLocal] scratch: array of: int32;\n";
+    const char* refused[] = {
+        "class D { private { xs: array of: int32; } msg f { pre { xs add: 3; } } }",
+        "class D { private { xs: array of: int32; } msg f { post { xs at: 0 put: 3; } } }",
+        "class D { private { xs: array of: int32; } msg f { pre { check that: xs removeLast = 3; } } }",
+        "class D { private { xs: dictionary of: int32; } msg f { pre { xs removeKey: \"a\"; } } }",
+        "class D { private { xs: array of: int32 by: [0 to: 3]; } msg f { pre { xs at: 0 put: 3; } } }",
+        "class D { private { b: array of: uint16 by: [0 to: 9]; } msg f { pre { \"a\" utf16Into: b; } } }",
+        "class D { private { xs: array of: int32; } msg f { pre { g := { xs add: 3; }; g run; } } }",
+        "class D { private { s: Spot; } msg f { pre { s.v := 3; } } }",
+        "class D { msg f { pre { scratch add: 3; } } }",
+        "class D { msg f: (b: Bag) { pre { b items add: 3; } } }",
+        "class D { msg f: (b: Bag) { pre { b n := 3; } } }",
+        "class D { msg f: (b: Bag) { pre { b k := 3; } } }",
+        "class D inherits Bag { msg f { pre { super n := 3; } } }",
+        "class D { private { @[atomic] n: int64; } msg f { pre { n add: 3; } } }",
+        "class D { private { @[mutex] n: int64; } msg f { pre { n use: { [v] v := 3; }; } } }",
+        "class D { private { @[mutex] n: array of: int64; } msg f { pre { n use: { [v] v add: 3; }; } } }",
+        "class D { unsafe msg f: (p: pointer to: int32) { pre { p contents := 3; } } }",
+        "class D { unsafe msg f: (p: pointer to: Spot) { pre { p.v := 3; } } }",
+        "class D { unsafe msg f: (p: slice of: int32) { pre { p at: 0 put: 3; } } }",
+    };
+    for (const char* item : refused) {
+        auto a = analyzeMain("return 0;", "", shared + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << item << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode("sema.contractChanges")) << item << "\n" << a->text();
+    }
+    const char* allowed[] = {
+        "class D { private { xs: array of: int32; } msg f { pre { ys := xs; ys add: 3; check that: ys count = 1; } } }",
+        "class D { msg f { pre { s: Spot; s.v := 3; s.v incr; check that: s.v = 4; } } }",
+        "class D { msg f { pre { b: array of: int32 by: [0 to: 3]; b at: 0 put: 3; check that: (b at: 0) = 3; } } }",
+        "class D { private { @[mutex] n: int64; } msg f { pre { n use: { [v] check that: v > 0; }; } } }",
+        "class D { private { xs: array of: int32; } msg f { pre { check that: xs isEmpty; error { xs removeLast; fail 3; } } } }",
+        "class D { private { xs: array of: int32; } msg f { xs add: 3; } }",
+    };
+    for (const char* item : allowed) {
+        auto a = analyzeMain("return 0;", "", shared + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << item << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ThreadLocals)
 {
     auto good = analyzeMain("count := count + 1;\ncache add: count;\ndeep.level := cache at: 0;\ndeep.spot.x := 3;\n"
@@ -3471,6 +3516,7 @@ TEST(Semantic, IncrAndDecr)
         {"s: Shared; s n incr; return 0;", "", "sema.notAssignable", "would be two turns"},
         {"n := 1; t := { n incr; } start; return 0;", "", "sema.startedBlockAssigns", "own copy of 'n'"},
         {"return 0;", "class C { public { n: int32; } msg m { pre { n incr; } } }", "sema.contractChanges", "may only change a local here"},
+        {"return 0;", "class C { private { @[atomic] n: int64; } msg m { pre { n incr; } } }", "sema.contractChanges", "'incr' may only change"},
         {"return 0;", "extends int32 { @[mutating] msg incr { self := self + 1; } }", "sema.extensionClash", "already understands 'incr'"},
     };
     for (const Case& c : cases) {

@@ -660,6 +660,8 @@ private:
     void finalizePendingContainers();
     // A mutating send (`add:`, `at:put:`) needs its receiver to be a variable or field.
     void requireMutable(const Node* receiver, const std::string& selector);
+    // In a plain contract, reports a change to anything but a local. A null place is never a local.
+    void refuseContractChange(const Node* at, const Node* place, const std::string& selector);
     // The element type of a literal's elements: one type they all convert to, or a shared class or protocol.
     const Type* mergeElementTypes(const std::vector<const Type*>& types, const Node* site);
 

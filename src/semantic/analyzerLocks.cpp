@@ -200,6 +200,7 @@ const Type* Analyzer::checkAtomicSend(const KeywordSend* send, const FieldInfo* 
     if (context_.compileTime) {
         error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
     }
+    refuseContractChange(send, nullptr, selector);
     const Type* result = selector == "compare:swap:" ? types_.boolType() : type;
     addSend(send, SendKind::lockOperation, "atomic " + selector, type, result);
     model_.sends[send->id].field = field;
@@ -243,6 +244,7 @@ const Type* Analyzer::checkMutexSend(const KeywordSend* send, const FieldInfo* f
         BlockInfo* info = newBlockInfo(literal, true);
         pushScope(literal);
         LocalInfo* value = declareLocal(param->name, field->type, param, param->range);
+        value->isLockedValue = true;
         info->params.push_back(value);
         model_.localRefs[param->id] = value;
         keyScope(&literal->statements);

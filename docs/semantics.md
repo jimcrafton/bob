@@ -1824,11 +1824,11 @@ msg pop -> int32 {
 - Inside a guard's `error` block it's `sema.checkOutsideContract`: the block runs once a check is already false.
 - A bare `bool` statement is `sema.bareCondition`, so a forgotten `check` can't silently do nothing.
 - **Plain sections must not change anything**, since they can be compiled out:
-  - assigning a field (bare or `x.f :=`) is `sema.contractChanges`;
+  - changing anything but a local is `sema.contractChanges`. That covers assigning a field or a setter (`x n := 3`), changing a container, `incr`, `@[atomic]` updates, changing the value in a `@[mutex]` field's `use:`, and writing through a pointer, slice or port;
   - `fail` is `sema.failInContract`;
   - `return` is `sema.returnInContract`.
   
-  Locals are fine. Sends that change objects aren't checked yet.
+  Locals are fine, their fields and elements too: `ys := xs; ys add: 3;` changes a copy. A message that changes its object inside (`log append: x`) isn't checked yet.
 - **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
 - `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
 - Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.

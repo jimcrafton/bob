@@ -3008,8 +3008,10 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 {
     if (inPlainContract()) {
         auto identifier = nodeCast<Identifier>(assignment->target);
-        bool field = assignment->target->kind == NodeKind::fieldAccess || assignment->target->kind == NodeKind::selfExpr ||
-                     (identifier != nullptr && lookupLocal(identifier->name) == nullptr &&
+        const LocalInfo* local = identifier != nullptr ? lookupLocal(identifier->name) : nullptr;
+        bool field = assignment->target->kind == NodeKind::selfExpr ||
+                     (local != nullptr && local->isLockedValue) ||
+                     (identifier != nullptr && local == nullptr &&
                       (selfField(identifier->name) != nullptr || lookupName(identifier->name).threadLocal != nullptr));
         if (field) {
             error(assignment->target, "sema.contractChanges",
@@ -3118,6 +3120,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     unionWriteTarget_ = assignment->target;
     const Type* targetType = check(assignment->target, nullptr);
     unionWriteTarget_ = savedWriteTarget;
+    refuseContractChange(assignment->target, assignment->target, ":=");
     if (namesThreadLocal(assignment->target)) {
         assignThreadLocal(assignment, targetType);
         return;
@@ -4797,6 +4800,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     if (send->receiver->kind == NodeKind::superExpr) {
+        if (isSetterSelector(selector)) {
+            refuseContractChange(send, nullptr, selector);
+        }
         return checkInstanceSend(send, send->receiver, nullptr, selector, send->arguments, selectorRange);
     }
     if (auto check = nodeCast<Identifier>(send->receiver);
@@ -4824,6 +4830,10 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     }
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);
+    }
+    // An extension's setter on a value is checked with the place it changes.
+    if (isSetterSelector(selector) && (isClass(receiver) || receiver->kind == TypeKind::meta || isPointer(receiver) || isPort(receiver))) {
+        refuseContractChange(send, nullptr, selector);
     }
     if (const Type* result = checkLockKeyword(send, receiver, expected)) {
         return result;

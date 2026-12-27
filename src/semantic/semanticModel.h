@@ -129,6 +129,8 @@ struct LocalInfo {
     bool readOnly = false;
     // The `[e]` of an `error` section or a `defer ifFailed`, whose `case` can name types.
     bool isCaughtError = false;
+    // The `[v]` of a @[mutex] or @[spinLock] field's `use:`: the field's own storage.
+    bool isLockedValue = false;
     uint32_t index = 0;
     // The block function that owns this variable's storage; null = the message itself.
     const BlockInfo* owner = nullptr;

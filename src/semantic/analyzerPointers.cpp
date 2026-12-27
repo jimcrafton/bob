@@ -189,6 +189,7 @@ const Type* Analyzer::checkPointerKeyword(const KeywordSend* send, const Type* r
             checkArgument(send->arguments[0], types_.int64());
             bool put = selector == "at:put:";
             if (put) {
+                refuseContractChange(send, nullptr, selector);
                 checkArgument(send->arguments[1], type->inner);
             }
             const Type* result = put ? types_.voidType() : type->inner;
