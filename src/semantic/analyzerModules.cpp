@@ -687,6 +687,84 @@ void Analyzer::readUnbuildable(ClassInfo* info, const ClassDecl* decl)
     }
 }
 
+// Importers see none of a module's private subclasses, but an object or a class value they're given can be one.
+void Analyzer::describeHiddenSubclasses()
+{
+    for (const auto& info : model_.classes) {
+        if (info->isProtocol || info->origin.module != nullptr || !info->origin.exported) {
+            continue;
+        }
+        HiddenSubclasses& hidden = info->hidden;
+        for (const ClassInfo* below : info->withSubclasses()) {
+            if (below->origin.exported) {
+                continue;
+            }
+            hidden.any = true;
+            for (const auto& [selector, message] : below->methods) {
+                if (info->lookup(selector) != nullptr) {
+                    hidden.messages.insert(selector);
+                }
+            }
+            for (const auto& [selector, message] : below->classMethods) {
+                const MessageInfo* above = info->lookupClassSide(selector);
+                if (above == nullptr || above->self == nullptr) {
+                    continue;
+                }
+                hidden.classMessages.insert(selector);
+                if (message->self == nullptr || !sameSignature(message, above)) {
+                    hidden.refused.insert({selector, {below->name, ""}});
+                }
+            }
+            for (const auto& [selector, missing] : below->unbuildable) {
+                if (info->lookupClassSide(selector) != nullptr) {
+                    hidden.refused.insert({selector, {below->name, missing}});
+                }
+            }
+            std::string missing;
+            for (const FieldInfo& field : below->fields) {
+                if (field.required && field.index >= info->fields.size()) {
+                    missing += (missing.empty() ? "" : ", ") + field.name;
+                }
+            }
+            if (below->fields.size() > kMaxConstructorFields) {
+                missing = std::to_string(below->fields.size()) + " fields";
+            }
+            if (!missing.empty()) {
+                hidden.refused.insert({"*", {below->name, missing}});
+            }
+        }
+    }
+}
+
+void Analyzer::readHiddenSubclasses(ClassInfo* info, const ClassDecl* decl)
+{
+    HiddenSubclasses& hidden = info->hidden;
+    if (hasAttribute(decl, "subclassed")) {
+        hidden.any = true;
+        // The instance messages overridden, then the class-side ones.
+        std::stringstream sides(stringAttribute(decl, "subclassed"));
+        for (std::set<std::string>* side : {&hidden.messages, &hidden.classMessages}) {
+            std::string selectors;
+            std::getline(sides, selectors, ';');
+            std::stringstream words(selectors);
+            for (std::string selector; words >> selector;) {
+                side->insert(selector);
+            }
+        }
+    }
+    std::stringstream entries(stringAttribute(decl, "unsendable"));
+    for (std::string entry; std::getline(entries, entry, ';');) {
+        std::stringstream words(entry);
+        std::string selector;
+        HiddenSubclasses::Refusal refusal;
+        words >> selector >> refusal.className >> std::ws;
+        std::getline(words, refusal.missing);
+        if (!refusal.className.empty()) {
+            hidden.refused[selector] = refusal;
+        }
+    }
+}
+
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)
 {
     message->imported = true;

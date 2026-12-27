@@ -141,6 +141,9 @@ void Analyzer::addCopyMessage(ClassInfo* info)
 
 bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* target) const
 {
+    if ((target->isInstance ? info->hidden.messages : info->hidden.classMessages).count(target->selector) != 0) {
+        return true;
+    }
     std::vector<const ClassInfo*> pending(info->subclasses.begin(), info->subclasses.end());
     while (!pending.empty()) {
         const ClassInfo* subclass = pending.back();
@@ -157,7 +160,7 @@ bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* targe
 // Before protocol defaults are adopted, so only messages written in the subclasses count.
 void Analyzer::addOverriddenAccessors(ClassInfo* info)
 {
-    if (info->isProtocol || info->subclasses.empty()) {
+    if (info->isProtocol || !info->hasSubclasses()) {
         return;
     }
     for (const FieldInfo& field : info->fields) {
@@ -169,7 +172,7 @@ void Analyzer::addOverriddenAccessors(ClassInfo* info)
                 continue;
             }
             std::vector<const ClassInfo*> pending(info->subclasses.begin(), info->subclasses.end());
-            bool isReplaced = false;
+            bool isReplaced = info->hidden.messages.count(selector) != 0;
             while (!pending.empty() && !isReplaced) {
                 const ClassInfo* subclass = pending.back();
                 pending.pop_back();
@@ -344,7 +347,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
 // Returns null when the selector isn't a constructor, so the caller reports
 // an unknown message.
 const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const std::string& selector, const std::vector<Node*>& arguments,
-                                       SourceRange selectorRange, bool ofReceivingClass)
+                                       SourceRange selectorRange, bool toSelf, bool varies)
 {
     if (selector == "new") {
         error(selectorRange, "sema.unknownMessage",
@@ -378,8 +381,8 @@ const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const 
             return types_.error();
         }
     }
-    const std::vector<const ClassInfo*> classes = ofReceivingClass ? info->withSubclasses() : std::vector<const ClassInfo*>{info};
-    if (std::any_of(classes.begin(), classes.end(), [](const ClassInfo* each) { return each->fields.size() > 64; })) {
+    const std::vector<const ClassInfo*> classes = varies ? info->withSubclasses() : std::vector<const ClassInfo*>{info};
+    if (std::any_of(classes.begin(), classes.end(), [](const ClassInfo* each) { return each->fields.size() > kMaxConstructorFields; })) {
         unsupported(send, "constructing a class with more than 64 fields", "a later phase");
         return types_.error();
     }
@@ -400,14 +403,26 @@ const Type* Analyzer::checkConstructor(const Node* send, ClassInfo* info, const 
     for (const ClassInfo* each : classes) {
         noteConstruct(each);
     }
-    if (ofReceivingClass) {
+    if (toSelf) {
         context_.message->selfBuilds.push_back(fields);
     }
     addSend(send, SendKind::constructObject, selector, nullptr, info->type);
     model_.sends[send->id].classInfo = info;
     model_.sends[send->id].fields = fields;
-    model_.sends[send->id].ofReceivingClass = classes.size() > 1;
+    model_.sends[send->id].ofReceivingClass = varies;
     return info->type;
+}
+
+std::string Analyzer::missingConstructorFields(const ClassInfo* info, const std::vector<const FieldInfo*>& given) const
+{
+    std::string missing;
+    for (const FieldInfo& field : info->fields) {
+        const bool isGiven = std::any_of(given.begin(), given.end(), [&](const FieldInfo* each) { return each->index == field.index; });
+        if (field.required && !isGiven) {
+            missing += (missing.empty() ? "" : ", ") + field.name;
+        }
+    }
+    return missing;
 }
 
 // The required fields of `info` that `target`, sent to it, would construct one without.
@@ -464,6 +479,21 @@ void Analyzer::checkUnbuildable()
     }
     for (const ClassSend& send : classSends_) {
         const std::string& selector = send.target->selector;
+        if (send.toValue) {
+            HiddenSubclasses::Refusal refusal;
+            for (const ClassInfo* below : send.info->withSubclasses()) {
+                if (auto found = below->unbuildable.find(selector); refusal.className.empty() && found != below->unbuildable.end()) {
+                    refusal = {below->name, found->second};
+                }
+            }
+            if (auto hidden = send.info->hidden.refused.find(selector); refusal.className.empty() && hidden != send.info->hidden.refused.end()) {
+                refusal = hidden->second;
+            }
+            if (!refusal.className.empty()) {
+                reportUnbuildableValue(send.selectorRange, send.info, selector, refusal);
+            }
+            continue;
+        }
         auto found = send.info->unbuildable.find(selector);
         if (found == send.info->unbuildable.end()) {
             continue;
@@ -537,7 +567,9 @@ void Analyzer::checkPlacementAttributes(const Node* statement)
     if (send != nullptr && send->kind == SendKind::constructObject) {
         if (send->ofReceivingClass && placement->name == "stack") {
             error(placement, "sema.invalidAttribute",
-                  "'@[stack]' needs the object's class to be known here, and 'self' may be a subclass of '" + send->classInfo->name + "'");
+                  "'@[stack]' needs the object's class to be known here, and " +
+                      std::string(isClassValue(model_.typeOf(sendReceiver(value))) ? "the class it's sent to" : "'self'") + " may be a subclass of '" +
+                      send->classInfo->name + "'");
         }
         return;
     }

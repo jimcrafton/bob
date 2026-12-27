@@ -1,0 +1,75 @@
+# expect-exit: 0
+# A class as a value: `cls hello`, `(obj class) hello` and `Counter hello` agree, also when it holds a subclass.
+program classValues, 1.0.0
+{
+    class Animal {
+        public { name: string; legs: int32 := 4; }
+        @[static] msg named: (n: string) -> Self { return self name: n; }
+        @[static] msg hello -> int32 { return 1; }
+        @[static] msg twice -> int32 { return self hello * 2; }
+        @[static] msg risky: (n: int32) -> int32 { return n; }
+        @[static] msg quiet { Animal hello; }
+        msg say -> string { return name; }
+        msg kin -> Class of: Animal { return self class; }
+        @[static] msg me -> Class of: Animal { return self; }
+    }
+    class Dog inherits Animal {
+        public { tail: int32 := 7; }
+        @[static, override] msg hello -> int32 { return 2; }
+        @[static, override] msg risky: (n: int32) -> int32 { if n > 5 { fail 9; } return n + 100; }
+        @[override] msg say -> string { return "dog \(name) \(tail)"; }
+    }
+    class Puppy inherits Dog { }
+    class Cat inherits Animal { @[static, override] msg hello -> int32 { return 3; } }
+    class Lone { public { n: int32 := 1; } @[static] msg hi -> int32 { return 5; } @[static] msg name -> string { return "own"; } }
+    class Farm {
+        public { kind: Class of: Animal; count: int32; maybe: [Class of: Dog]?; }
+        msg make: (n: string) -> Animal { count := count + 1; return kind named: n; }
+        msg pick -> Class of: Animal { count incr; return kind; }
+        msg lone -> Class of: Lone { count incr; return Lone; }
+    }
+    msg build: (c: Class of: Animal) name: (n: string) -> Animal { return c name: n legs: 3; }
+    msg main: (args: array) -> int32 {
+        cls := Animal;
+        check that: cls hello = 1 and cls twice = 2;
+        cls := Dog;
+        check that: cls hello = 2 and cls twice = 4;
+        cls := Puppy;
+        check that: cls hello = 2 and cls name = "Puppy";
+        a := cls named: "Rex";
+        check that: a say = "dog Rex 7" and a class = Puppy and a class hello = 2 and (a class) twice = 4;
+        b := self build: Dog name: "Bo";
+        check that: b say = "dog Bo 7" and b legs = 3;
+        f := Farm kind: Cat;
+        check that: (f make: "Tom") class = Cat and f kind hello = 3;
+        t := f pick name: "Tim";
+        check that: t class = Cat and f count = 2;
+        l := f lone n: 4;
+        check that: l n = 4 and f count = 3 and f lone hi = 5 and f lone name = "own" and f count = 5;
+        r := cls risky: 9 ifFailed { [e] e };
+        check that: r = 9 and (Animal risky: 9) = 9;
+        list := [Dog, Cat, Puppy];
+        sum := 0;
+        for each in list { sum := sum + each hello; }
+        check that: sum = 7;
+        k: Class := cls;
+        check that: k = Puppy and k <> Animal and k name = "Puppy";
+        o: [Class of: Animal]? := nil;
+        o := Dog;
+        o ifNotNil: { [c] check that: c hello = 2; };
+        f maybe := Puppy;
+        o := f maybe;
+        check that: o <> nil and b kin hello = 2 and Dog me hello = 2 and cls me = Puppy;
+        q := cls quiet;
+        check that: q hello = 2;
+        e := if sum = 7 { Dog } else { Cat };
+        check that: e hello = 2;
+        later := { return cls hello + b class hello; };
+        check that: later run = 4 and (Dog class isKindOf: Animal);
+        reg: hashtable keys: string values: [Class of: Animal];
+        reg at: "d" put: Dog;
+        d := reg at: "d" ifAbsent: { return Cat; };
+        check that: d hello = 2;
+        return 0;
+    }
+}

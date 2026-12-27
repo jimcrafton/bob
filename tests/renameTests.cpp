@@ -351,6 +351,13 @@ TEST(Rename, ClassSideFamilies)
     const std::string& text = texts.at("pets");
     const Texts after = prove(texts, "pets", text.find("kind"), "sort");
     EXPECT_FALSE(has(after.at("pets"), "kind"));
+    const Texts values{{"pets", "program pets, 1.0.0\n{\n"
+                                "    class Animal { public { size: int32; } @[static] msg kind -> int32 { return 1; } }\n"
+                                "    msg main: (args: array) -> int32 { c: Class of: Animal := Animal; a := c size: 3; return c kind + a size; }\n}\n"}};
+    const std::string& valueText = values.at("pets");
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("Animal"), "Pet").at("pets"), "Animal"));
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("kind"), "sort").at("pets"), "kind"));
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("size"), "weight").at("pets"), "size"));
     // It would turn into an override of Animal's.
     EXPECT_EQ(refusal(texts, "pets", "own", "size"), "rename.collision pets:3 size");
     EXPECT_EQ(refusal(texts, "pets", "size", "own"), "rename.collision pets:4 own");

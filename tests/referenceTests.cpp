@@ -559,6 +559,26 @@ TEST(References, ClassSideOverridesAreOneFamily)
     EXPECT_EQ(three.references("locals", "twice"), (Lines{"locals:3 declaration twice", "locals:6 send twice"}));
 }
 
+TEST(References, ThroughClassValues)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { public { size: int32; } @[static] msg kind -> int32 { return 1; } }\n"
+                             "    class Dog inherits Animal { @[static, override] msg kind -> int32 { return 2; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        c: Class of: Animal := Dog;\n"
+                             "        a := c size: 3;\n"
+                             "        return c kind + a size;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:4 override kind", "locals:8 send kind"}));
+    EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog"}));
+    EXPECT_EQ(three.references("locals", "Animal"), (Lines{"locals:3 declaration Animal", "locals:4 typeUse Animal", "locals:6 typeUse Animal"}));
+    EXPECT_EQ(three.references("locals", "size:").size(), 3u);
+}
+
 TEST(References, ChangesThroughAccessors)
 {
     Three three({});

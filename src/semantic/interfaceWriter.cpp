@@ -6,6 +6,7 @@
 
 #include "analyzer.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <functional>
@@ -172,6 +173,8 @@ private:
             return std::string(type->isVolatile ? "volatilePointer" : "pointer") + " to: " + spell(type->inner, true);
         case TypeKind::slice:
             return "slice of: " + spell(type->inner, true);
+        case TypeKind::classObject:
+            return type->inner != nullptr ? "Class of: " + spell(type->inner, true) : type->name;
         case TypeKind::ioPort:
             return "port of: " + spell(type->inner, true);
         case TypeKind::subrange:
@@ -363,12 +366,22 @@ private:
                 attributes.push_back("variadic: " + std::to_string(message.cVariadicFixed));
             }
         }
+        // What a private subclass's override keeps counts too: importers can't see it.
+        std::vector<const MessageInfo*> bodies{&message};
+        for (const auto& info : model_.classes) {
+            if (message.owner != nullptr && !message.owner->isProtocol && !info->origin.exported && info.get() != message.owner && info->isKindOf(message.owner)) {
+                const auto& own = info->sideOf(&message);
+                if (auto found = own.find(message.selector); found != own.end() && found->second->params.size() == message.params.size()) {
+                    bodies.push_back(found->second);
+                }
+            }
+        }
         std::string keeps;
-        if (message.selfEscapes) {
+        if (std::any_of(bodies.begin(), bodies.end(), [](const MessageInfo* body) { return body->selfEscapes; })) {
             keeps = "self";
         }
-        for (size_t i = 0; i < message.params.size() && i < message.paramEscapes.size(); ++i) {
-            if (message.paramEscapes[i]) {
+        for (size_t i = 0; i < message.params.size(); ++i) {
+            if (std::any_of(bodies.begin(), bodies.end(), [i](const MessageInfo* body) { return i < body->paramEscapes.size() && body->paramEscapes[i]; })) {
                 keeps += (keeps.empty() ? "" : " ") + message.params[i]->name;
             }
         }
@@ -522,6 +535,21 @@ private:
         if (!unbuildable.empty()) {
             unbuildable += "\"";
         }
+        if (info.hidden.any) {
+            const auto selectors = [](const std::set<std::string>& names) {
+                std::string all;
+                for (const std::string& name : names) {
+                    all += (all.empty() ? "" : " ") + name;
+                }
+                return all;
+            };
+            unbuildable += ", subclassed: \"" + selectors(info.hidden.messages) + ";" + selectors(info.hidden.classMessages) + "\"";
+        }
+        std::string refused;
+        for (const auto& [selector, refusal] : info.hidden.refused) {
+            refused += (refused.empty() ? ", unsendable: \"" : ";") + selector + " " + refusal.className + (refusal.missing.empty() ? "" : " " + refusal.missing);
+        }
+        unbuildable += refused.empty() ? "" : refused + "\"";
         out_ << "    "
              << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
              << "class " << info.name;

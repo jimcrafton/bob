@@ -11,7 +11,7 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
     const Type* classObject = types_.classObject();
     if (isClass(receiver) && (selector == "class" || selector == "isOnStack")) {
         bool isClassSend = selector == "class";
-        const Type* result = isClassSend ? classObject : types_.boolType();
+        const Type* result = isClassSend ? classValueOf(receiver) : types_.boolType();
         addSend(send, isClassSend ? SendKind::classOf : SendKind::objectIsOnStack, selector, receiver, result);
         return result;
     }
@@ -22,10 +22,11 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
                   "'" + info->name + "' is a protocol and has no class object; ask an object for its class with 'obj class'");
             return types_.error();
         }
-        addSend(send, SendKind::namedClass, selector, nullptr, classObject);
+        const Type* named = classValueOf(info->type);
+        addSend(send, SendKind::namedClass, selector, nullptr, named);
         model_.sends[send->id].classInfo = info;
-        model_.sends[send->id].ofReceivingClass = isReceivingClass(send->receiver) && !info->subclasses.empty();
-        return classObject;
+        model_.sends[send->id].ofReceivingClass = isReceivingClass(send->receiver) && info->hasSubclasses();
+        return named;
     }
     if (canonical(receiver)->kind != TypeKind::classObject) {
         return nullptr;
@@ -60,11 +61,11 @@ const Type* Analyzer::checkReflectionUnary(const UnarySend* send, const Type* re
     if (selector == "new") {
         return checkClassNew(send, expected);
     }
-    error(send->selectorRange, "sema.unknownMessage", "'Class' doesn't understand '" + selector + "'");
+    error(send->selectorRange, "sema.unknownMessage", "'" + typeName(receiver) + "' doesn't understand '" + selector + "'");
     return types_.error();
 }
 
-const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Type* expected)
+const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
 {
     const Type* classObject = types_.classObject();
     const std::string& selector = send->selector;
@@ -87,7 +88,7 @@ const Type* Analyzer::checkClassObjectKeyword(const KeywordSend* send, const Typ
     for (const Node* argument : send->arguments) {
         check(argument, nullptr);
     }
-    error(selectorRange, "sema.unknownMessage", "'Class' doesn't understand '" + selector + "'");
+    error(selectorRange, "sema.unknownMessage", "'" + typeName(receiver) + "' doesn't understand '" + selector + "'");
     return types_.error();
 }
 

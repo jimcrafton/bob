@@ -48,7 +48,8 @@ enum class TypeKind : uint8_t {
     // `s bytes`, `s codepoints`, `s graphemes`: the string itself, seen as a collection.
     // `count` is the view (0 bytes, 1 codepoints, 2 graphemes), `inner` the element type.
     stringView,
-    // `Class`: a class's static descriptor (design §9), a plain pointer value.
+    // `Class`: a class's static descriptor (design §9), a plain pointer value. `Class of: C`
+    // is C or a class below it: C is `inner`, and `key` is the plain `Class` it widens to.
     classObject,
     // `Reflector`: the build-time switch for invoke-level reflection; only `main`'s parameter.
     reflector,
@@ -211,6 +212,8 @@ public:
     const Type* metaInfoOf(const Type* subject);
     const Type* compilerObject() const { return compiler_; }
     const Type* classObject() const { return classObject_; }
+    // `Class of: C`.
+    const Type* classOf(const Type* classType) const;
     const Type* reflector() const { return reflector_; }
     // The one block type that stands for a block's shape (params and result); other types unchanged.
     const Type* blockShape(const Type* type);
@@ -336,6 +339,8 @@ bool isPointer(const Type* type);
 bool isSlice(const Type* type);
 bool isCFunction(const Type* type);
 bool isOpaque(const Type* type);
+// `Class of: C`, not the plain `Class`.
+bool isClassValue(const Type* type);
 bool isTask(const Type* type);
 bool isTaskPool(const Type* type);
 bool isSemaphore(const Type* type);

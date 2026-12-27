@@ -702,6 +702,27 @@ TEST(ServeWorkspace, ClassesNameTheModuleOfAnImportedType)
     EXPECT_EQ(types[1].space, "board");
 }
 
+TEST(ServeWorkspace, AClassOfAClassHoldsItsName)
+{
+    Workspace workspace;
+    workspace.open("pens.bob", "program pens, 1.0.0\n{\n    class A { }\n    @[alias] type Sort := Class of: A;\n"
+                               "    class Pen { public { sort: Class of: A; any: Class; many: array of: [Class of: A]; named: Sort; lost: Class of: Gone; } }\n"
+                               "    msg main: (args: array) -> int32 { return 0; }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("pens.bob");
+    const bob::tooling::TypeItem* pen = namedItem(types, "Pen");
+    ASSERT_NE(pen, nullptr);
+    const auto holds = [&](const char* name) {
+        const bob::tooling::TypeUse& type = namedItem(pen->fields, name)->type;
+        return type.container + type.kind + "/" + (type.value != nullptr ? type.value->text : std::string());
+    };
+    EXPECT_EQ(holds("sort"), "class/A");
+    EXPECT_EQ(holds("any"), "builtin/");
+    EXPECT_EQ(holds("many"), "array/Class of: A");
+    EXPECT_EQ(holds("named"), "class/A");
+    EXPECT_EQ(holds("lost"), "class/Gone");
+    EXPECT_FALSE(namedItem(pen->fields, "lost")->type.resolved);
+}
+
 TEST(ServeWorkspace, ClassesResolveEveryTypeOfTheRunPrograms)
 {
     size_t uses = 0;

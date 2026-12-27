@@ -60,7 +60,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 - `result`, `operand`: types, or `None`.
 - `answers_receiver`: true when the message has no result and the send's value is used, so the value is the receiver (or the class, for a class-side message); `result` is then its type.
 
-**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). `str(t)` is the name, and two types compare equal when they're the same type.
+**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). and `instance` (for a `Class of: C`, the type C; else `None`). `str(t)` is the name, and two types compare equal when they're the same type.
 
 **`Block`:** a block literal, with the same answers as `b meta …` (design §5.5, D18). `type`, `representation` (`"inlined"`, `"function"`, `"stackFunction"`, `"heapClosure"`, `"cFunction"`), `escapes`, `escape_reason` (`""` when it doesn't), `context` (what it captures, as `(name, held)` pairs, held `"reference"`, `"box"` or `"copy"`; a `context:` entry under its own name), `line`, `column`. `Unit.blocks` lists them in source order.
 

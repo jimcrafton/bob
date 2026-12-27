@@ -134,6 +134,19 @@ check(plain is not None and plain.init is None and plain.destroy is None, "Plain
 destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
 check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
 
+# Class values: `Class of: C` names C, and a send to one has its target.
+classes = bob.analyze_source('program p, 1.0.0 { class A { public { n: int32; } @[static] msg kind -> int32 { return 1; } } '
+                             'class B inherits A { @[static, override] msg kind -> int32 { return 2; } } '
+                             'class Pen { public { sort: Class of: A; any: Class; } } '
+                             'msg main: (args: array) -> int32 { c := (Pen sort: B any: A) sort; return c kind; } }')
+pen = classes.class_named("Pen") if classes.ok else None
+sorts = {f.name: f.type for f in pen.fields} if pen else {}
+check(pen is not None and str(sorts["sort"]) == "Class of: A" and sorts["sort"].kind == "classObject" and str(sorts["sort"].instance) == "A",
+      "a Class of: A field: " + "; ".join(str(d) for d in classes.diagnostics))
+check(pen is not None and sorts["any"].name == "Class" and sorts["any"].instance is None, "a Class field")
+kindSends = [s for s in classes.sends if s.selector == "kind"]
+check(len(kindSends) == 1 and kindSends[0].kind == "classVtableCall" and kindSends[0].target.owner.name == "A", "a send to a class value")
+
 # Blocks (D18): the same answers as `b meta …`.
 blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '
                             'msg main: (args: array) -> int32 { n := 3; add := { [x: int32] return x + n; }; '

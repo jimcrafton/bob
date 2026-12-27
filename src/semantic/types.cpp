@@ -87,7 +87,16 @@ Type* TypeTable::addClass(ClassInfo* info)
 {
     Type* type = own({TypeKind::classType, info->name});
     type->classInfo = info;
+    Type* value = own({TypeKind::classObject, "Class of: " + info->name});
+    value->inner = type;
+    value->key = classObject_;
+    info->classValue = value;
     return type;
+}
+
+const Type* TypeTable::classOf(const Type* classType) const
+{
+    return canonical(classType)->classInfo->classValue;
 }
 
 const Type* TypeTable::optionalOf(const Type* inner)
@@ -840,6 +849,12 @@ bool isCFunction(const Type* type)
     return type != nullptr && type->kind == TypeKind::cFunction;
 }
 
+bool isClassValue(const Type* type)
+{
+    type = canonical(type);
+    return type != nullptr && type->kind == TypeKind::classObject && type->inner != nullptr;
+}
+
 bool isOpaque(const Type* type)
 {
     type = canonical(type);
@@ -1071,6 +1086,9 @@ bool canWiden(const Type* from, const Type* to)
     if (isClass(from) && isClass(to)) {
         return from->classInfo->isKindOf(to->classInfo);
     }
+    if (from->kind == TypeKind::classObject && to->kind == TypeKind::classObject) {
+        return to->inner == nullptr || (from->inner != nullptr && canWiden(from->inner, to->inner));
+    }
     // A handle converts to the handles it inherits (`HBRUSH` is an `HGDIOBJ`).
     if (isOpaque(from) && isOpaque(to)) {
         for (const Type* base = from->inner; base != nullptr; base = base->inner) {
@@ -1082,7 +1100,8 @@ bool canWiden(const Type* from, const Type* to)
     }
     if (isOptional(to)) {
         if (isOptional(from)) {
-            bool covariant = (isReference(from) && isReference(to)) || (isOpaque(from->inner) && isOpaque(to->inner));
+            const bool classes = canonical(from->inner)->kind == TypeKind::classObject && canonical(to->inner)->kind == TypeKind::classObject;
+            bool covariant = (isReference(from) && isReference(to)) || (isOpaque(from->inner) && isOpaque(to->inner)) || classes;
             return covariant ? canWiden(from->inner, to->inner) : canonical(from->inner) == canonical(to->inner);
         }
         return canWiden(from, to->inner);
@@ -1117,6 +1136,15 @@ const Type* commonType(const Type* a, const Type* b)
     }
     if (canWiden(b, a)) {
         return canonical(a);
+    }
+    if (isClassValue(a) && isClassValue(b)) {
+        const ClassInfo* other = canonical(canonical(b)->inner)->classInfo;
+        for (const ClassInfo* each = canonical(canonical(a)->inner)->classInfo; each != nullptr; each = each->superclass) {
+            if (other->isKindOf(each)) {
+                return each->classValue;
+            }
+        }
+        return canonical(a)->key;
     }
     return nullptr;
 }

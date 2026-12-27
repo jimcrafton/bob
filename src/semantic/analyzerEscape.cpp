@@ -523,6 +523,11 @@ private:
             }
             return result;
         }
+        // A protocol that crosses modules has implementers this one can't see, so nothing is known.
+        const ClassInfo* protocol = send.kind == SendKind::dynamicSend ? target->owner : nullptr;
+        if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
+            return result;
+        }
         for (const auto& message : model_.messages) {
             if (mayRun(send, message.get())) {
                 result.push_back(message.get());
@@ -638,7 +643,7 @@ private:
             if (receiver->kind == NodeKind::superExpr && !toClass) {
                 apply(message_->self, receiver, receiverEffect);
             }
-            else if (!toClass) {
+            else if (!toClass || isClassValue(model_.typeOf(receiver))) {
                 walkExpression(receiver, receiverEffect);
             }
             for (size_t i = 0; i < arguments.size(); ++i) {
@@ -704,6 +709,9 @@ private:
             return;
         }
         case SendKind::constructObject:
+            if (isClassValue(model_.typeOf(receiver))) {
+                walkExpression(receiver, noEffect());
+            }
             walkArguments(escapeEffect("stored into a field of a new object"));
             return;
         case SendKind::inlineIfNil: {

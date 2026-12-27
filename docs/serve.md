@@ -81,7 +81,8 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
   also has `attributes`, the declaration's own as text without the `@[ ]`: `["weak"]`, `["unowned"]`, `["align: 16"]`.
   - `text` is the source. `optional` is true for `T?`, and the rest describes `T`.
   - A container: `container` is `array`, `fixedArray` (`array of: T by: I`), `dictionary`, `hashtable`, `set`,
-    `pointer`, `slice`, `port` or `task`. `value` is the type use of its elements or values. `key` is a hashtable's key
+    `pointer`, `slice`, `port`, `task` or `class` (`Class of: T`). `value` is the type use of its elements or values, or
+    of the class. `key` is a hashtable's key
     or a fixed array's index.
   - A name: `name`, `kind`, `module` and `namespace` (empty when built in). `kind` is `class` or `protocol` (a
     reference, which ARC owns), `record` or `enum` (a value), `type` (a distinct type, named subrange or handle),

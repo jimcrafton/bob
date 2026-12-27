@@ -861,6 +861,24 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.taskOf(canonical(result), failure);
     }
+    if (container == "Class" && message->selector == "of:") {
+        const Type* type = resolveType(message->arguments[0]);
+        if (type == types_.error()) {
+            return type;
+        }
+        if (!isClass(type) || isSelfType(type) || canonical(type)->classInfo->isProtocol) {
+            error(message->arguments[0], "sema.expectedType",
+                  isSelfType(type) ? "'Class of:' takes a class by name, not 'Self'"
+                  : isClass(type)  ? "'" + typeName(type) + "' is a protocol and has no class object; 'Class of:' takes a class"
+                                   : "'Class of:' takes a class, not a '" + typeName(type) + "'");
+            return types_.error();
+        }
+        if (!isClassValue(classValueOf(type))) {
+            error(message->arguments[0], "sema.expectedType", "'" + typeName(type) + "' is built in and nothing inherits from it; use the plain 'Class'");
+            return types_.error();
+        }
+        return types_.classOf(type);
+    }
     if (container == "port" && message->selector == "of:") {
         const Type* data = resolveType(message->arguments[0]);
         if (data == types_.error()) {
@@ -883,7 +901,7 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
     }
     error(message, "sema.expectedType",
           "unknown type message '" + message->selector + "'; expected 'array of: T', 'array of: T by: I', 'dictionary of: V', "
-          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T' or a subrange 'lo to: hi'");
+          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T', 'Class of: C' or a subrange 'lo to: hi'");
     return types_.error();
 }
 

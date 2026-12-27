@@ -1122,7 +1122,7 @@ class Counter {
 c: Counter;
 d := c bump;              # d is c
 ((c bump) bump) bump;     # so sends can be chained
-cls := Counter hello;     # class-side: the instance is the class, as in `Counter class`
+cls := Counter hello;     # class-side: the instance is the class, as in `cls := Counter`
 ys := xs add: 3;          # built-in messages too: the array after the change
 ```
 - The value has the receiver's type where you wrote the send, so a `Circle` stays a `Circle` even when the message comes from `Shape`.
@@ -1191,6 +1191,17 @@ d bark;
 - `Self` as the result means "the class it was sent to". With `-> Animal`, `d` would be an `Animal` to the compiler, and `d bark` an error.
 - If `Dog` had a field that must be given, which `named:` doesn't, `Dog named:` would be a compile error naming the field.
 - A class-side message with the same types as the inherited one overrides it, and says `@[static, override]`. With other types it's a new message in its place, without the mark, so each class can have its own `owning: (handle: …)`. That's an error only if inherited code sends it to `self`.
+
+A class is a value too. `Class of: Animal` holds `Animal` or any class below it, and understands what they do:
+```
+kind: Class of: Animal := Dog;     # often a field or a parameter
+pet := kind named: "Rex";          # a Dog, typed Animal
+same := pet class;                 # Class of: Animal; holds Dog
+kind name;                         # "Dog": what any Class understands works as well
+```
+- `cls hello`, `(obj class) hello` and `Dog hello` do the same when the class is `Dog`.
+- The compiler checks a send against every class the value can hold. If some subclass can't be built by `named:`, `kind named: "x"` is an error that names it.
+- A plain `Class` is any class at all. It understands only the reflection messages (Part 13).
 
 Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
@@ -2251,7 +2262,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

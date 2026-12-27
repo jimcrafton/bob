@@ -216,6 +216,7 @@ void Analyzer::run(const Unit* unit)
     resolvePendingDefers(nullptr, false);
     checkFailingMessages();
     checkUnbuildable();
+    describeHiddenSubclasses();
     checkExports(unit);
     checkReflector(unit);
     resolveBlockMeta();
@@ -651,6 +652,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "unbuildable" && importing()) {
             readUnbuildable(info.get(), decl);
         }
+        else if ((attribute->name == "subclassed" || attribute->name == "unsendable") && importing()) {
+            readHiddenSubclasses(info.get(), decl);
+        }
         else if (attribute->name != "reflect") {
             misplacedAttribute(attribute, "the class attribute '@[" + attribute->name + "]'");
         }
@@ -981,7 +985,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     if (message->isInstance || (!hasAttribute(decl, "extern") && !hasAttribute(decl, "interrupt"))) {
         auto self = std::make_unique<LocalInfo>();
         self->name = "self";
-        self->type = message->isInstance ? info->type : types_.classObject();
+        self->type = message->isInstance ? info->type : types_.classOf(info->type);
         self->isParameter = true;
         self->readOnly = true;
         message->self = self.get();
@@ -1464,19 +1468,26 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
     const bool toSelf = isReceivingClass(receiverNode);
     const bool isSuper = receiverNode->kind == NodeKind::superExpr;
     ClassInfo* receiving = toSelf ? context_.message->owner : const_cast<ClassInfo*>(info);
-    const bool varies = toSelf && !receiving->subclasses.empty();
+    // Or the class a value holds, a `Class of: C`: C or one below it.
+    const bool toValue = isClassValue(model_.typeOf(receiverNode));
+    const bool varies = (toSelf || toValue) && receiving->hasSubclasses();
     const Type* receiverType = toSelf && isSelfType(context_.message->returnType) ? types_.selfOf(receiving->type) : receiving->type;
     MessageInfo* target = info->lookupClassSide(selector);
-    if (target == nullptr && selector == "interruptEntry:") {
+    if (target == nullptr && selector == "interruptEntry:" && !toValue) {
         return checkInterruptEntry(send, info, arguments, false);
     }
     if (target == nullptr) {
-        if (const Type* constructed = checkConstructor(send, receiving, selector, arguments, selectorRange, toSelf)) {
-            if (constructed == types_.error()) {
-                return constructed;
+        const Type* constructed = toValue && selector == "new" ? nullptr
+                                                               : checkConstructor(send, receiving, selector, arguments, selectorRange, toSelf, varies);
+        if (constructed != nullptr) {
+            if (constructed == types_.error() || (toValue && !checkBuildsBelow(send, receiving, selector, selectorRange))) {
+                return types_.error();
             }
             model_.sends[send->id].resultType = receiverType;
             return receiverType;
+        }
+        if (toValue) {
+            return nullptr;
         }
         for (const Node* argument : arguments) {
             check(argument, nullptr);
@@ -1502,6 +1513,17 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
               "'" + selector + "' is a private class-side message of '" + owner + "'; only the messages of '" + owner + "' can send it");
         return types_.error();
     }
+    if (toValue && (target->self == nullptr || !checkSameBelow(receiving, target, selectorRange))) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        if (target->self == nullptr) {
+            error(selectorRange, "sema.unknownMessage",
+                  "'" + selector + "' is a C function, which subclasses don't inherit, so a '" + typeName(receiving->classValue) +
+                      "' doesn't understand it; send it to '" + target->owner->name + "'");
+        }
+        return types_.error();
+    }
     ensureChecked(target);
     noteCall(send, target);
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -1517,7 +1539,7 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
         }
     }
     else {
-        classSends_.push_back({selectorRange, info, target});
+        classSends_.push_back({selectorRange, info, target, toValue});
     }
     const bool usesTable = varies && !isSuper && target->self != nullptr && isOverriddenBelow(receiving, target);
     const Type* result = sentType(send, target, receiverType);
@@ -1526,6 +1548,82 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
     model_.sends[send->id].classInfo = receiving;
     model_.sends[send->id].slot = usesTable ? receiving->classSlotOf(selector) : -1;
     return noteFailingSend(send, target, result);
+}
+
+// `cls hello`, `cls name: "x"` for a `Class of: C`: what `C hello` would do, in the class it holds.
+// Null when C has no such message, so `Class`'s own are looked at.
+const Type* Analyzer::checkClassValueSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                          SourceRange selectorRange)
+{
+    if (!isClassValue(receiver)) {
+        return nullptr;
+    }
+    const Type* type = canonical(canonical(receiver)->inner);
+    if (const MessageInfo* target = extensionMessage(types_.metaOf(type), selector); target != nullptr) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.unknownMessage",
+              "'" + selector + "' is a class-side extension message, which subclasses don't inherit, so a '" + typeName(receiver) +
+                  "' doesn't understand it; send it to '" + typeName(type) + "'");
+        return types_.error();
+    }
+    return checkClassSideSend(send, sendReceiver(send), type->classInfo, selector, arguments, selectorRange);
+}
+
+// Every class a `Class of: C` can hold must understand the message with the same types.
+bool Analyzer::checkSameBelow(const ClassInfo* receiving, const MessageInfo* target, SourceRange selectorRange)
+{
+    std::string other;
+    for (const ClassInfo* below : receiving->withSubclasses()) {
+        auto own = below->classMethods.find(target->selector);
+        if (other.empty() && own != below->classMethods.end() && own->second != target && (own->second->self == nullptr || !sameSignature(own->second, target))) {
+            other = below->name;
+        }
+    }
+    if (auto hidden = receiving->hidden.refused.find(target->selector); other.empty() && hidden != receiving->hidden.refused.end() && hidden->second.missing.empty()) {
+        other = hidden->second.className;
+    }
+    if (other.empty()) {
+        return true;
+    }
+    error(selectorRange, "sema.overrideMismatch",
+          "'" + target->selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + other + "', whose own '" + target->selector +
+              "' has other parameter or result types");
+    return false;
+}
+
+// And a constructor message must give every field any of them requires.
+bool Analyzer::checkBuildsBelow(const Node* send, const ClassInfo* receiving, const std::string& selector, SourceRange selectorRange)
+{
+    const std::vector<const FieldInfo*>& given = model_.sends[send->id].fields;
+    HiddenSubclasses::Refusal refusal;
+    for (const ClassInfo* below : receiving->withSubclasses()) {
+        if (std::string missing = missingConstructorFields(below, given); refusal.className.empty() && !missing.empty()) {
+            refusal = {below->name, missing};
+        }
+    }
+    if (auto hidden = receiving->hidden.refused.find("*"); refusal.className.empty() && hidden != receiving->hidden.refused.end()) {
+        refusal = hidden->second;
+    }
+    if (refusal.className.empty()) {
+        return true;
+    }
+    reportUnbuildableValue(selectorRange, receiving, selector, refusal);
+    return false;
+}
+
+void Analyzer::reportUnbuildableValue(SourceRange selectorRange, const ClassInfo* receiving, const std::string& selector, const HiddenSubclasses::Refusal& refusal)
+{
+    if (std::isdigit(static_cast<unsigned char>(refusal.missing.front())) != 0) {
+        error(selectorRange, "sema.unsupported",
+              "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + refusal.className + "', which has " +
+                  refusal.missing + ", and a constructor message reaches " + std::to_string(kMaxConstructorFields));
+        return;
+    }
+    error(selectorRange, "sema.missingConstructorArgument",
+          "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + refusal.className + "', and '" + selector +
+              "' doesn't give '" + refusal.missing + "', which has no default; give it one, make it optional, or name the class to construct");
 }
 
 // Chooses the dispatch tier for an instance send: a direct call when the closed
@@ -1543,7 +1641,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             return types_.error();
         }
         if (ofClass) {
-            if (!current->subclasses.empty()) {
+            if (current->hasSubclasses()) {
                 model_.localRefs[receiverNode->id] = lookupLocal("self");
             }
             remember(receiverNode, types_.metaOf(current->superclass->type));
@@ -2745,7 +2843,9 @@ void Analyzer::checkStatement(const Node* statement)
         }
         else if (canonical(type)->kind == TypeKind::classObject) {
             error(decl->nameRange, "sema.uninitializedReference",
-                  "'" + decl->name + "' is a Class and has no default; give it one ('" + decl->name + " := obj class') or declare it 'Class?'");
+                  "'" + decl->name + "' is a '" + typeName(type) + "' and has no default; give it one ('" + decl->name + " := " +
+                      (isClassValue(type) ? typeName(canonical(type)->inner) : "obj class") + "') or declare it '" +
+                      (isClassValue(type) ? "[" + typeName(type) + "]" : typeName(type)) + "?'");
         }
         else if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
@@ -3664,7 +3764,7 @@ const Type* Analyzer::answerInstance(const Node* node, const Type* type)
         return instance;
     }
     if (instance != nullptr && instance->kind == TypeKind::meta && isClass(instance->instance) && !instance->instance->classInfo->isProtocol) {
-        send.answers = types_.classObject();
+        send.answers = classValueOf(instance->instance);
         return send.answers;
     }
     if (blockValueExpression_ == node) {
@@ -3853,7 +3953,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         else {
             type = types_.metaOf(message->owner->type);
             // Below it there may be others it was sent to, so the hidden argument says which.
-            if (message->self != nullptr && !message->owner->subclasses.empty()) {
+            if (message->self != nullptr && message->owner->hasSubclasses()) {
                 model_.localRefs[node->id] = lookupLocal("self");
             }
         }
@@ -3927,7 +4027,33 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         error(node, "sema.notAnExpression", std::string("expected an expression, found ") + nodeKindName(node->kind));
         break;
     }
-    return remember(node, answerInstance(node, type));
+    return remember(node, answerInstance(node, classNameValue(node, type)));
+}
+
+// `Counter` anywhere but as the receiver of a message is the class itself, a `Class of: Counter`.
+const Type* Analyzer::classNameValue(const Node* node, const Type* type)
+{
+    const bool isName = node->kind == NodeKind::identifier || node->kind == NodeKind::fieldAccess || node->kind == NodeKind::selfExpr;
+    if (!isName || type->kind != TypeKind::meta || !isClass(type->instance) || typeNames_.count(node) != 0) {
+        return type;
+    }
+    const Node* parent = node->parent;
+    if (parent != nullptr && (parent->kind == NodeKind::unarySend || parent->kind == NodeKind::keywordSend) && sendReceiver(parent) == node) {
+        return type;
+    }
+    const Type* value = classValueOf(type->instance);
+    if (!isClassValue(value)) {
+        return type;
+    }
+    model_.classValues[node->id] = canonical(type->instance)->classInfo;
+    return value;
+}
+
+// `File` and `Library` understand class-side messages of their own kind, which a value couldn't be sent.
+const Type* Analyzer::classValueOf(const Type* classType) const
+{
+    const ClassInfo* info = canonical(classType)->classInfo;
+    return info == model_.fileClass || info == model_.libraryClass || info->isProtocol ? types_.classObject() : types_.classOf(classType);
 }
 
 const Type* Analyzer::checkIntegerLiteral(const IntegerLiteral* literal, const Type* expected)
@@ -4256,6 +4382,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return result;
     }
     if (const Type* result = checkLockUnary(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkClassValueSend(send, receiver, selector, {}, send->selectorRange)) {
         return result;
     }
     if (const Type* result = checkReflectionUnary(send, receiver, expected)) {
@@ -4645,8 +4774,11 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && receiver->instance->kind == TypeKind::classObject) {
         return checkClassNamed(send);
     }
+    if (const Type* result = checkClassValueSend(send, receiver, selector, send->arguments, selectorRange)) {
+        return result;
+    }
     if (canonical(receiver)->kind == TypeKind::classObject) {
-        return checkClassObjectKeyword(send, expected);
+        return checkClassObjectKeyword(send, receiver, expected);
     }
     if (isOptional(receiver) && (selector == "ifNil:" || selector == "ifNotNil:" || selector == "ifNil:ifNotNil:" ||
                                  selector == "ifNotNil:ifNil:")) {

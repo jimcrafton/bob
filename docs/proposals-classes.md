@@ -139,7 +139,7 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 
 **Rule needed (1.3a).** Today a user `@[static]` message beats the generated constructor with the same selector. Once inherited, `Animal`'s `@[static] msg name:` would shadow `Dog`'s generated `name:`. Recommend that the inherited message wins and, with `self` = the receiver, builds a `Dog`. Either way, state the rule.
 
-**Polymorphic class values** (Delphi's `class of T`), which need a class-side vtable, are **P24-04** (added 2026-12-21): `cls := Counter; cls hello;`.
+**Polymorphic class values** (Delphi's `class of T`), which need a class-side vtable, are **P24-04** (added 2026-12-21): `cls := Counter; cls hello;`. **Built 2026-12-26** as `Class of: Counter` (semantics.md, "Class values").
 
 **Later:** class-side messages in protocols.
 

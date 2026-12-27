@@ -121,6 +121,11 @@ TEST(Completion, InheritedClassSideMessages)
                              "        @[static, extern: \"C\"] msg abs: (n: int32) -> int32; public { title: string; } }\n"
                              "    class Dog inherits Animal { @[static] msg bark { } @[static, override] msg kind -> int32 { return 2; } }\n";
     EXPECT_EQ(namesOf(completionsAt(demo("Dog |", pets))), Names({"bark", "kind", "named:"}));
+    // A class value has these, then what every class understands.
+    const Completions value = completionsAt(demo("c := Dog;\nc |", pets));
+    EXPECT_EQ(value.receiver, "Class of: Dog");
+    EXPECT_TRUE(has(value, "bark") && has(value, "kind") && has(value, "named:") && has(value, "superclass"));
+    EXPECT_FALSE(has(value, "abs:") || has(value, "title"));
 }
 
 TEST(Completion, WhereverTheStatementStops)

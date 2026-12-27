@@ -279,6 +279,10 @@ private:
             result.container = name;
             result.value = share(typeUse(arguments[0]));
         }
+        else if (selector == "of:" && name == "Class") {
+            result.container = "class";
+            result.value = share(typeUse(arguments[0]));
+        }
         else if (const sema::Type* type = resolved(message)) {
             result = typeOf(type);
         }
@@ -301,13 +305,14 @@ private:
         }
         result.resolved = true;
         result.text = sema::typeName(type);
-        const char* container = containerName(type->kind);
+        // The plain `Class` holds nothing in particular.
+        const char* container = type->kind == TypeKind::classObject && type->inner == nullptr ? nullptr : containerName(type->kind);
         if (container != nullptr) {
             result.container = container;
             if (type->inner != nullptr && type->inner->kind != TypeKind::voidType) {
                 result.value = share(typeOf(type->inner));
             }
-            if (type->key != nullptr && type->kind != TypeKind::task) {
+            if (type->key != nullptr && type->kind != TypeKind::task && type->kind != TypeKind::classObject) {
                 result.key = share(typeOf(type->key));
             }
             return result;
@@ -371,6 +376,8 @@ private:
             return "port";
         case TypeKind::task:
             return "task";
+        case TypeKind::classObject:
+            return "class";
         default:
             return nullptr;
         }

@@ -157,7 +157,7 @@ struct TypeUse {
     std::optional<Range> range;        // none for such a part
     bool resolved = false;
     bool optional = false;
-    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task
+    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task, class (`Class of: T`)
     std::shared_ptr<const TypeUse> key;     // hashtable: the keys; fixedArray: the index type
     std::shared_ptr<const TypeUse> value;   // the elements or values
     std::string name;

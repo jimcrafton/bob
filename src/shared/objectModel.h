@@ -119,8 +119,8 @@ struct BobClass {
     // linked into several images that share a runtime has a copy of its classes in each;
     // class identity matches the copies up by this.
     const char* identity;
-    // For `self` in class-side messages of a class with subclasses, else null: `fields` and `inits`,
-    // which construct one, then a slot per class-side message (null unless it's overridden).
+    // For sends to a class that may be one of several (`self`, `Class of: C`); null without a super- or
+    // subclass. `fields` and `inits`, which construct one, then a slot per class-side message (null unless it's overridden).
     void* const* classTable;
     // void* vtable[];
 };

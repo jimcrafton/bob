@@ -294,6 +294,10 @@ const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
         }
     }
     const Type* failure = nullptr;
+    // The family's calling convention carries what a private subclass's override fails with.
+    if (info.kind == SendKind::classVtableCall && info.classInfo->hidden.classMessages.count(target->selector) != 0) {
+        joinFailure(failure, target->slotFailureType);
+    }
     for (MessageInfo* implementation : implementations) {
         if (implementation != target) {
             ensureChecked(implementation);
@@ -650,6 +654,7 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
         std::vector<CaseRange> ranges;
         for (const Node* label : entry->labels) {
             std::string name = dottedName(label);
+            typeNames_.insert(label);
             const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
             if (meta == types_.error()) {
                 continue;

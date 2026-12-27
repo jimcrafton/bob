@@ -194,9 +194,22 @@ private:
     void addCopyMessage(ClassInfo* info);
     // Whether `x: C;` can build one with every field defaulted; marks required fields.
     bool resolveDefaultable(ClassInfo* info);
-    // `ofReceivingClass`: sent to `self` or `super` in a class-side message.
+    // `toSelf`: sent to `self` or `super` in a class-side message. `varies`: `info` or a class below it is constructed.
     const Type* checkConstructor(const Node* send, ClassInfo* info, const std::string& selector, const std::vector<Node*>& arguments,
-                                 SourceRange selectorRange, bool ofReceivingClass);
+                                 SourceRange selectorRange, bool toSelf, bool varies);
+    std::string missingConstructorFields(const ClassInfo* info, const std::vector<const FieldInfo*>& given) const;
+    const Type* checkClassValueSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                    SourceRange selectorRange);
+    bool checkSameBelow(const ClassInfo* receiving, const MessageInfo* target, SourceRange selectorRange);
+    bool checkBuildsBelow(const Node* send, const ClassInfo* receiving, const std::string& selector, SourceRange selectorRange);
+    void reportUnbuildableValue(SourceRange selectorRange, const ClassInfo* receiving, const std::string& selector, const HiddenSubclasses::Refusal& refusal);
+    // A constructor message has a bit for each field.
+    static constexpr size_t kMaxConstructorFields = 64;
+    const Type* classValueOf(const Type* classType) const;
+    const Type* classNameValue(const Node* node, const Type* type);
+    // ClassInfo::hidden, for the interface; and from an imported class's `@[subclassed:]` and `@[unsendable:]`.
+    void describeHiddenSubclasses();
+    void readHiddenSubclasses(ClassInfo* info, const ClassDecl* decl);
     // Which class-side messages can't construct which of the unit's classes (ClassInfo::unbuildable),
     // and the sends that would (`classSends_`).
     void checkUnbuildable();
@@ -522,7 +535,7 @@ private:
 
     // reflection: `obj class`, `Button class`, `Class` messages (analyzerReflection.cpp)
     const Type* checkReflectionUnary(const UnarySend* send, const Type* receiver, const Type* expected);
-    const Type* checkClassObjectKeyword(const KeywordSend* send, const Type* expected);
+    const Type* checkClassObjectKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     const Type* checkGetField(const KeywordSend* send, const Type* expected);
     const Type* checkSetField(const KeywordSend* send);
     const Type* checkPerform(const KeywordSend* send, const Type* expected);
@@ -732,6 +745,8 @@ private:
     // Every expression that is a send's receiver: `async` in front of one would cover
     // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
     std::unordered_set<const Node*> receivers_;
+    // Names that stand for a type where they're written, such as a label of a `case` over error types.
+    std::unordered_set<const Node*> typeNames_;
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
@@ -848,6 +863,7 @@ private:
         SourceRange selectorRange;
         const ClassInfo* info = nullptr;
         const MessageInfo* target = nullptr;
+        bool toValue = false;
     };
     std::vector<ClassSend> classSends_;
     // Sends already reported as unhandled: an operand can be checked twice (once for its type, once as a pair).

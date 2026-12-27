@@ -575,7 +575,7 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
-    if (info->classSlots.empty() || (info->superclass == nullptr && info->subclasses.empty())) {
+    if (info->superclass == nullptr && info->subclasses.empty()) {
         return none;
     }
     std::vector<llvm::Constant*> slots{initFunctions_.at(info), initsFunctions_.at(info)};
@@ -608,6 +608,9 @@ llvm::Value* Generator::classTableEntry(llvm::Value* cls, uint32_t slot, const c
 // The class a class-side send is sent to: `self` and `super` may be a subclass of the one they're written in.
 llvm::Value* Generator::receivingClass(const Node* receiver, const sema::SendInfo& send)
 {
+    if (sema::isClassValue(model_.typeOf(receiver))) {
+        return emitAs(receiver, nullptr);
+    }
     if (const sema::LocalInfo* self = model_.localOf(receiver)) {
         return builder_.CreateLoad(builder_.getPtrTy(), addressOf(self), "self");
     }
@@ -618,13 +621,16 @@ llvm::Value* Generator::receivingClass(const Node* receiver, const sema::SendInf
 // then run the other fields' initializers and each class's `init`.
 llvm::Value* Generator::emitConstruct(const KeywordSend* send, const sema::SendInfo& info, llvm::Value* place)
 {
+    llvm::Value* cls = info.ofReceivingClass || sema::isClassValue(model_.typeOf(send->receiver)) ? receivingClass(send->receiver, info) : nullptr;
+    if (!info.ofReceivingClass) {
+        cls = nullptr;
+    }
     std::vector<llvm::Value*> values;
     uint64_t passed = 0;
     for (size_t i = 0; i < send->arguments.size(); ++i) {
         values.push_back(emitOwnedAs(send->arguments[i], info.fields[i]->type));
         passed |= uint64_t(1) << info.fields[i]->index;
     }
-    llvm::Value* cls = info.ofReceivingClass ? receivingClass(send->receiver, info) : nullptr;
     llvm::Value* object = place;
     if (object == nullptr) {
         object = builder_.CreateCall(allocFunction_, {cls != nullptr ? cls : classGlobals_.at(info.classInfo)}, "object");
@@ -2194,6 +2200,10 @@ llvm::Value* Generator::emit(const Node* expression)
     }
     else if (held != heldReceivers_.end() && held->second.address != nullptr) {
         return builder_.CreateLoad(llvmType(held->second.type), held->second.address);
+    }
+    if (auto named = model_.classValues.find(expression->id); named != model_.classValues.end()) {
+        const sema::LocalInfo* self = model_.localOf(expression);
+        return self != nullptr ? static_cast<llvm::Value*>(builder_.CreateLoad(builder_.getPtrTy(), addressOf(self), "self")) : classGlobals_.at(named->second);
     }
     switch (expression->kind) {
     case NodeKind::integerLiteral:

@@ -1346,6 +1346,10 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
         }
         if (auto typed = model.expressionTypes.find(node->id); typed != model.expressionTypes.end()) {
             type = typed->second;
+            if (model.classValues.count(node->id) != 0) {
+                type = type->inner;   // a name with nothing sent to it yet
+                classSide = true;
+            }
         }
         else if (auto local = model.localRefs.find(node->id); local != model.localRefs.end() && local->second != nullptr) {
             type = local->second->type;
@@ -1468,18 +1472,21 @@ Completions Workspace::complete(const std::string& path, Position position)
             sortItems();
             return result;
         }
-        if (type->classInfo != nullptr) {
+        const bool classValue = sema::isClassValue(type);
+        const sema::ClassInfo* info = classValue ? type->inner->classInfo : type->classInfo;
+        if (info != nullptr) {
             std::vector<const sema::ClassInfo*> classes;
-            for (const sema::ClassInfo* c = type->classInfo; c != nullptr; c = c->superclass) {
+            for (const sema::ClassInfo* c = info; c != nullptr; c = c->superclass) {
                 classes.push_back(c);
             }
-            for (const sema::ClassInfo* protocol : type->classInfo->conformedProtocols()) {
+            for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
                 classes.push_back(protocol);
             }
             for (const sema::ClassInfo* c : classes) {
-                if (classSide) {
+                if (classSide || classValue) {
                     for (const auto& [selector, message] : c->classMethods) {
-                        if (type->classInfo->lookupClassSide(selector) == message) {
+                        // C functions belong to the class by name.
+                        if (info->lookupClassSide(selector) == message && (classSide || message->self != nullptr)) {
                             add(selector, "message", messageDetail(c->name, message));
                         }
                     }

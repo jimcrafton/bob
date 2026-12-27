@@ -1401,7 +1401,7 @@ TEST(Semantic, ReflectionThroughTheClassObject)
                          "@[reflect: everything] class Odd { }\n"
                          "class Kept { public { kind: Class; } }\n"
                          "record R { kind: Class; }");
-    EXPECT_EQ(localNamed(*a, "c")->type->name, "Class");
+    EXPECT_EQ(localNamed(*a, "c")->type->name, "Class of: Box");
     EXPECT_EQ(localNamed(*a, "n")->type->name, "string");
     EXPECT_EQ(localNamed(*a, "k")->type->name, "bool");
     EXPECT_EQ(localNamed(*a, "r")->type->name, "bool");
@@ -1409,7 +1409,7 @@ TEST(Semantic, ReflectionThroughTheClassObject)
     EXPECT_EQ(localNamed(*a, "stack")->type->name, "bool");
     EXPECT_TRUE(a->hasCode("sema.reservedSelector")) << a->text();
     EXPECT_NE(a->text().find("takes a level: none, identity, introspect or invoke"), std::string::npos) << a->text();
-    EXPECT_NE(a->text().find("'d' is a Class and has no default"), std::string::npos) << a->text();
+    EXPECT_NE(a->text().find("'d' is a 'Class' and has no default"), std::string::npos) << a->text();
     EXPECT_NE(a->text().find("'Shape' is a protocol and has no class object"), std::string::npos) << a->text();
     EXPECT_NE(a->text().find("a Class has no default, so it can't be a record field"), std::string::npos) << a->text();
     EXPECT_EQ(a->diagnostics.errorCount(), 5u) << a->text();
@@ -2951,6 +2951,80 @@ TEST(Semantic, InheritedClassSideMessages)
 }
 
 // A send to `self` in a class-side message can reach any class below, so what those do counts.
+TEST(Semantic, ClassValues)
+{
+    const std::string pets = "class Animal { public { name: string; }\n"
+                             "    @[static] msg named: (n: string) -> Self { return self name: n; }\n"
+                             "    @[static] msg kind -> int32 { return 1; }\n"
+                             "    @[static] msg alike -> int32 { return 1; }\n"
+                             "    @[static] msg hello { }\n"
+                             "    msg pal -> Class of: Animal { return self class; } }\n"
+                             "class Dog inherits Animal { @[static, override] msg kind -> int32 { return 2; } }\n"
+                             "class Cat inherits Animal { }\n"
+                             "class Rock { }\n";
+    auto a = analyzeMain("c := Animal; d := c kind; e := c alike; x := c named: \"a\"; y := c name: \"b\"; l := [Dog, Cat]; m := [Dog, Rock]; k := Dog;\n"
+                         "any: Class := k; s := k name; t := c hello; u := x class; w: [Class of: Animal]? := Dog; v := (Dog named: \"q\") pal; b := c = Dog; @[stack] z := k name: \"z\"; return 0;",
+                         "", pets);
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    const auto typeOf = [&](const char* name) { return bob::sema::typeName(localNamed(*a, name)->type); };
+    EXPECT_EQ(typeOf("c"), "Class of: Animal");
+    EXPECT_EQ(typeOf("k"), "Class of: Dog");
+    EXPECT_EQ(typeOf("x"), "Animal");
+    EXPECT_EQ(typeOf("y"), "Animal");
+    EXPECT_EQ(typeOf("l"), "array of: [Class of: Animal]");
+    EXPECT_EQ(typeOf("m"), "array of: Class");
+    EXPECT_EQ(typeOf("s"), "string");   // no class-side `name`, so the class's own
+    EXPECT_EQ(typeOf("t"), "Class of: Animal");
+    EXPECT_EQ(typeOf("u"), "Class of: Animal");
+    EXPECT_EQ(typeOf("v"), "Class of: Animal");
+    EXPECT_EQ(typeOf("b"), "bool");
+    // The class table only where a subclass has its own.
+    std::multiset<std::string> tables;
+    for (const auto& [id, send] : a->model.sends) {
+        if (send.kind == bob::sema::SendKind::classVtableCall) {
+            tables.insert(send.op);
+        }
+    }
+    EXPECT_EQ(tables, std::multiset<std::string>{"kind"});
+
+    const std::string breeds = "@[protocol] class P { msg x; }\n"
+                               "class Animal { public { name: string; }\n"
+                               "    @[static] msg named: (n: string) -> Self { return self name: n; }\n"
+                               "    @[static] msg make: (n: int32) -> int32 { return n; }\n"
+                               "    @[static] msg risky -> int32 { return 1; }\n"
+                               "    @[static, extern: \"C\"] msg cfun: (n: int32) -> int32 { return n; } }\n"
+                               "class Dog inherits Animal { public { breed: { -> int32 }; } @[static, override] msg risky -> int32 { fail 3; } }\n"
+                               "class Cat inherits Animal { @[static] msg make: (n: string) -> int32 { return 1; } }\n";
+    struct Case {
+        const char* body;
+        const char* code;
+        const char* text;
+    };
+    const Case cases[] = {
+        {"c := Animal; a := c named: \"x\";", "sema.missingConstructorArgument", "'named:' can't be sent to a 'Class of: Animal': it can be 'Dog', and 'named:' doesn't give 'breed'"},
+        {"c := Animal; a := c name: \"x\";", "sema.missingConstructorArgument", "it can be 'Dog', and 'name:' doesn't give 'breed'"},
+        {"c := Animal; n := c make: 3;", "sema.overrideMismatch", "it can be 'Cat', whose own 'make:' has other parameter or result types"},
+        {"c := Animal; n := c cfun: 3;", "sema.unknownMessage", "'cfun:' is a C function, which subclasses don't inherit"},
+        {"c := Animal; n := c risky;", "sema.unhandledFailure", "'risky' can fail with 'int32'"},
+        {"c := Animal; c nothing;", "sema.unknownMessage", "'Class of: Animal' doesn't understand 'nothing'"},
+        {"c: Class := Animal; n := c risky;", "sema.unknownMessage", "'Class' doesn't understand 'risky'"},
+        {"d: Class of: Dog := Animal;", "sema.typeMismatch", "can't initialize a value of type 'Class of: Animal' as 'Class of: Dog'"},
+        {"a: Class := Dog; d: Class of: Dog := a;", "sema.typeMismatch", "a value of type 'Class' as 'Class of: Dog'"},
+        {"d: Class of: P := Animal;", "sema.expectedType", "'P' is a protocol and has no class object"},
+        {"d: Class of: int32 := Animal;", "sema.expectedType", "'Class of:' takes a class, not a 'int32'"},
+        {"d: Class of: File := Animal;", "sema.expectedType", "'File' is built in and nothing inherits from it"},
+        {"d: Class of: Animal;", "sema.uninitializedReference", "give it one ('d := Animal') or declare it '[Class of: Animal]?'"},
+    };
+    for (const Case& each : cases) {
+        auto bad = analyzeMain(std::string(each.body) + " return 0;", "", breeds);
+        EXPECT_TRUE(bad->hasCode(each.code)) << each.body << "\n" << bad->text();
+        EXPECT_NE(bad->text().find(each.text), std::string::npos) << each.body << "\n" << bad->text();
+        EXPECT_EQ(bad->diagnostics.errorCount(), 1u) << each.body << "\n" << bad->text();
+    }
+    auto stack = analyzeMain("c := Animal; @[stack] a := c name: \"x\"; r := Rock; return 0;", "", pets);
+    EXPECT_NE(stack->text().find("the class it's sent to may be a subclass of 'Animal'"), std::string::npos) << stack->text();
+}
+
 TEST(Semantic, ClassSideOverridesAreChecked)
 {
     const std::string factory = "class Item { public { n: int32; } }\n"
@@ -4002,7 +4076,7 @@ TEST(Semantic, NoResultAnswersTheInstance)
     EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
     EXPECT_EQ(localNamed(*good, "a")->type->name, "C");
     EXPECT_EQ(localNamed(*good, "b")->type->name, "D");
-    EXPECT_EQ(localNamed(*good, "cls")->type->name, "Class");
+    EXPECT_EQ(localNamed(*good, "cls")->type->name, "Class of: C");
     EXPECT_EQ(localNamed(*good, "same")->type, localNamed(*good, "add")->type);
     EXPECT_EQ(localNamed(*good, "ys")->type->name, "array of: int32");
     EXPECT_EQ(bob::sema::typeName(localNamed(*good, "inner")->type), "{ -> C }");

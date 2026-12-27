@@ -205,6 +205,9 @@ PYBIND11_MODULE(bob, m)
             }
             return parameters;
         }, "A block or C function's parameters as (label, type); the label is '' when unlabelled. Empty for other types")
+        .def_property_readonly("instance", [](const Type& t) {
+            return sema::isClassValue(t.type) ? typeOf(t.session, sema::canonical(t.type)->inner) : std::nullopt;
+        }, "For a 'Class of: C', the type C: what the class makes an instance of; None for other types")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })

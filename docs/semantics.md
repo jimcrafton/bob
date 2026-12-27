@@ -77,7 +77,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 A send whose message declares no result answers the instance the message operates on, when its value is used (`SendInfo::answers`, `answerInstance`). Used as a statement (also through `unsafe ( )` or with an `ifFailed { }` clause) it answers nothing and its code is unchanged.
 - **What it answers:**
   - an instance message (direct, vtable, protocol, extension): the receiver, with its static type at the send; `super m` answers `self`;
-  - a class-side message of a class: the class, a `Class`, as `Counter class` gives. `Class` has no class-side messages yet, so `(Counter hello) hello` is `sema.unknownMessage` (P24-04);
+  - a class-side message of a class: the class, a `Class of: Counter`, as `Counter` by itself gives, so `(Counter hello) hello` works (see "Class values");
   - running a block with no result: the block;
   - a built-in message (`xs add: 3`, `at:put:`, `do:`, `timesRepeat:`, `f write: s`, `t wait` on a bare `Task`, `slots acquire`): the receiver.
 - **Value types.** A record or other value type answers the copy that was `self`, or after a `@[mutating]` message the updated value. A container or bit set answers its value after the change, independent of the variable from then on; `(xs add: 1) add: 2` is still `sema.notAssignable`. `xs do: { … }` answers the collection the loop ran over, even if the body assigned `xs`.
@@ -252,9 +252,38 @@ A send whose message declares no result answers the instance the message operate
 - **C callbacks:** a block that uses `self` captures it when the class has subclasses, so it can't become a `cFunction` (`sema.cFunctionCaptures`). Without subclasses `self` is known, and it can.
 - **Code generation.**
   - Each message is compiled once. The class is a hidden first argument, passed even where nothing reads it, so importers needn't know.
-  - A send is a direct call. A send to `self` that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
-  - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with no class-side messages or no relatives has none.
+  - A send is a direct call. A send to `self` or to a class value that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
+  - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with neither a superclass nor a subclass has none.
 - **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
+
+**Class values** (P24-04; proposals-classes §1.3)
+```
+cls := Dog;                      # a Class of: Dog
+kind: Class of: Animal := cls;
+a := kind named: "Rex";          # a Dog, typed Animal
+b := kind name: "Bo";            # constructor messages too
+```
+- **A class's name used as a value** is the class itself, typed `Class of: C`: assigned, passed, returned, compared, or an element. As the receiver of a message it's what it was, so `Dog named:` is still a direct call. In a class-side message `self` is one too. `obj class`, `Dog class` and a class-side send with no result (D16) have the same type.
+- **`Class of: C`** is C or any class below it. It converts to `Class of:` a superclass and to `Class`, never back (`sema.typeMismatch`). Classes with no such relation have the closest common superclass in a list or an `if`, and `Class` when there's none: `[Dog, Cat]` is an `array of: [Class of: Animal]`.
+- It's a plain pointer without a default, like `Class` (see "Reflection").
+- **C** is a class. A protocol has no class object, and `File` and `Library` are built in, so those are `sema.expectedType`; the class of a `File` is a plain `Class`.
+- **Sends.** `kind msg` does what the class it holds would do with it, so `kind hello`, `(a class) hello` and `Dog hello` agree when `kind` holds `Dog`:
+  1. C's class-side messages, own or inherited, then its constructor messages. `-> Self` gives a C.
+  2. Otherwise what every `Class` understands (`name`, `superclass`, `isKindOf:`, `new` …). So a class-side `name` in C comes before the class's own name; a plain `Class` always gives the latter.
+- **What it refuses.** The message must work for every class the value can hold, and the error names one for which it doesn't:
+  - a constructor or a message that can't give a field some subclass requires (`sema.missingConstructorArgument`);
+  - a message that some subclass replaces with other types (`sema.overrideMismatch`);
+  - C functions, and class-side messages from another module's extension, because subclasses don't inherit those (`sema.unknownMessage`).
+- **Failures, `@[noalloc]`, escapes and interrupts** count every override below C.
+- **Code.** A send is a direct call unless a class below C overrides the message; then it goes through the class table (`SendKind::classVtableCall`). Constructing through a value uses the table's `fields` and `inits` when C has subclasses, on the heap.
+- **Compile time:** compile-time code can use class values, but a constant can't hold one (`sema.notEmbeddable`).
+- **Model:** `TypeKind::classObject` with `inner` C (`isClassValue`), and `SemanticModel::classValues` for each name used as a value.
+
+**Private subclasses in interfaces** (P24-04)
+A module's interface doesn't show the subclasses in its implementation section, but objects and class values it hands out can be of them. So the interface says, on the class they inherit from:
+- `@[subclassed: "speak legs;hello"]`: it has such subclasses, and they override these instance messages (and accessors), then after the `;` these class-side ones. Importers send them through the tables. Before this, an importer called the superclass's message directly, and laid out the vtable without the accessors only a private subclass overrides.
+- `@[unsendable: "named: Dog breed;odd: Cat;* Dog breed"]`: what a `Class of:` it refuses. Each entry has the selector (`*` for the constructor messages), the subclass, and the fields missing (none: it replaces the message with other types).
+- A message's `@[keeps:]` includes what their overrides keep.
 
 **Creating**
 There's no `new` (design §4.3a).
@@ -291,7 +320,7 @@ There's no `new` (design §4.3a).
 **Where objects live** (`bobc --explain-dispatch` reports each allocation)
 - An object created by `x: C;` or `x := C f: …` goes **on the stack** when it provably doesn't outlive the function that creates it:
   - Nothing it's assigned to escapes. Escaping means it's stored into a field or container, returned, passed to a block, used as a key, captured by a heap closure, held by a weak or unowned variable, or passed to a message that keeps that parameter or `self`.
-  - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run.
+  - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run. A protocol that is imported, or in this unit's interface, can have implementers this unit can't see, so a send through it counts as keeping its receiver and arguments; private subclasses are covered by the interface ("Private subclasses in interfaces").
   - No `init` in the class chain keeps `self`.
   - Every variable it's assigned to is declared in the same function and the same loop body, in its variable's scope or one inside it. That lets the end of the scope destroy it, and the next pass of a loop reuse the memory, safely.
   - The object is at most 4 KB (larger ones need `@[stack]`).
@@ -398,7 +427,7 @@ There's no `new` (design §4.3a).
 - Every class has a reflection level: `none`, `identity`, `introspect` or `invoke`. It's `introspect` unless the class says `@[reflect: level]` or the unit header does (`@[reflect: none] program p, …`), which sets the default for the unit's classes. A value that isn't a level is `sema.invalidAttribute`.
 - `--reflect-max=level` caps every class the unit compiles. A class that explicitly asked for more is lowered and gets the warning `sema.reflectCapped`. An imported class keeps the level its module was compiled with; the interface writes it on every class (`@[reflect: introspect] class Square …`).
 - What each level emits: `none` gives no name and an empty method table. `identity` adds the name and the selectors. `introspect` adds the class's introspection table (`BobClassMeta`): its own public fields (name, type name, type key, offset, size, ownership), its own sendable instance messages with their signatures, and every protocol it conforms to. It also holds the qualified name and the level. `invoke` adds the implementations (the `.msgSend` thunks, in the method table and in the introspection table), the default constructor (only when every field has a default), and an entry in the class registry.
-- `obj class` is the object's dynamic class, a `Class`: a plain pointer to the class descriptor, never reference counted. `Button class` names one; a protocol has no class object (`sema.unknownMessage`). Both are tier 0: a load of the object's `isa`, or a constant.
+- `obj class` is the object's dynamic class, a `Class of:` its static class (a `Class` when that's a protocol): a plain pointer to the class descriptor, never reference counted. `Button class` names one; a protocol has no class object (`sema.unknownMessage`). Both are tier 0: a load of the object's `isa`, or a constant.
 - A `Class` has no default: a local needs a value (`sema.uninitializedReference`), a field without an initializer is required, and it can't be a record field. `Class?` is an ordinary value optional.
 - `c name` is a `string`: the class's name, or `""` at `none`. `c superclass` is a `Class?`, nil for a root class.
 - `c isKindOf: d` is true when `d` is `c` or one of its superclasses (`bobClassIsKindOf`). `c respondsTo: "sel"` looks the selector up in `c` and its superclasses by text, so a string built at runtime works too (`bobClassRespondsTo`). It's false at `none`.

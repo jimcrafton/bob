@@ -18,7 +18,7 @@ namespace {
 constexpr std::string_view canonicalOrder[] = {
     "interface", "depends", "source", "reflector", "static", "override", "compiletime", "constant", "mutating", "async", "interrupt", "deferred", "protocol", "default", "private",
     "shareable", "extensionsInside", "opaque", "alias", "extern", "symbol", "strings", "variadic", "links", "dll", "weak", "unowned", "atomic", "mutex", "spinLock", "stack",
-    "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "unbuildable", "reflect",
+    "heap", "initialized", "union", "packed", "align", "bits", "volatile", "keeps", "fails", "abiFails", "contract", "contractFrame", "unbuildable", "subclassed", "unsendable", "reflect",
     "noalloc", "allocates", "overflow", "contracts",
 };
 

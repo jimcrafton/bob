@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -302,6 +303,23 @@ struct MessageInfo {
     uint64_t frameAlign = 1;
 };
 
+// The subclasses a module keeps in its implementation section, as its interface describes them.
+struct HiddenSubclasses {
+    // Why a message can't be sent to a `Class of: C`: `className` constructs without `missing`,
+    // or, when that's empty, has a message of its own with other types.
+    struct Refusal {
+        std::string className;
+        std::string missing;
+    };
+
+    bool any = false;
+    // The selectors one of them overrides, on each side.
+    std::set<std::string> messages;
+    std::set<std::string> classMessages;
+    // By class-side selector; "*" is every constructor message.
+    std::map<std::string, Refusal> refused;
+};
+
 struct ClassInfo {
     Origin origin;
     // The unit that declares it, and its namespace path if any: symbols are
@@ -335,6 +353,8 @@ struct ClassInfo {
     std::vector<std::string> classSlots;
     // Class-side messages that would construct one without a field it requires: selector to the fields missing.
     std::map<std::string, std::string> unbuildable;
+    // What an importer has to know about the subclasses its interface doesn't show.
+    HiddenSubclasses hidden;
     // Vtable slots: inherited slots first, then one per new selector.
     std::vector<std::string> slotSelectors;
     std::vector<const MessageInfo*> vtable;
@@ -348,9 +368,12 @@ struct ClassInfo {
     bool defaultable = false;
     int defaultState = 0;
     Type* type = nullptr;
+    // `Class of: ` this class.
+    const Type* classValue = nullptr;
     bool resolved = false;
     bool resolving = false;
 
+    bool hasSubclasses() const { return !subclasses.empty() || hidden.any; }
     const FieldInfo* field(std::string_view fieldName) const;
     // Class: self or an ancestor or a conformed protocol; protocol: self or a refined protocol.
     bool isKindOf(const ClassInfo* other) const;
@@ -763,7 +786,7 @@ struct SendInfo {
     // A send or field read from outside a @[shareable] object: it takes the object's turn
     // (an @[async] target is queued on the object instead).
     bool takesTurn = false;
-    // constructObject, namedClass: of the class a class-side message was sent to, which may be a
+    // constructObject, namedClass: of the class a message was sent to, which may be a
     // subclass of `classInfo`.
     bool ofReceivingClass = false;
     // The message has no result (`resultType` is void) and the send's value is used: it
@@ -880,6 +903,8 @@ public:
     // The unit's own written names of types and constants (a TypeName, an Identifier, a qualified FieldAccess): the
     // declaration each resolved to, an alias's own and not what it stands for. It may be in an imported interface.
     std::unordered_map<ast::NodeId, const ast::Node*> nameDeclarations;
+    // A class's name (or a class-side `self`) used as a value, a `Class of: C`: the class it names.
+    std::unordered_map<ast::NodeId, const ClassInfo*> classValues;
     // The same for a `use x { A, B }` line's names, in order; null for one that isn't there.
     std::unordered_map<ast::NodeId, std::vector<const ast::Node*>> useDeclarations;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;

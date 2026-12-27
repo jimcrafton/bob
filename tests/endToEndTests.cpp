@@ -1033,6 +1033,176 @@ TEST_F(Modules, ClassSideInheritanceCrossesModules)
     }
 }
 
+// A module's private subclasses aren't in its interface, but its objects and class values can be of them.
+TEST_F(Modules, PrivateSubclassesAreReached)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("zoo.bob", R"bob(lib zoo, 1.0.0
+{
+    interface {
+        @[protocol] class Keeper { msg keep: (a: Animal); }
+        class Animal {
+            public { name: string; legs: int32 := 4; }
+            @[static] msg named: (n: string) -> Self { return self name: n; }
+            @[static] msg first -> int32 { return 10; }
+            @[static] msg hello -> int32 { return 1; }
+            @[static] msg risky: (n: int32) -> int32 { return n; }
+            @[static] msg odd: (n: int32) -> int32 { return n; }
+            msg speak -> int32 { return 1; }
+            msg hold: (k: Keeper) { }
+        }
+        class Cat inherits Animal { @[static, override] msg hello -> int32 { return 3; } @[override] msg speak -> int32 { return 3; } }
+        class Need { public { a: int32; } @[static] msg with: (n: int32) -> Self { return self a: n; } }
+        class Alone { public { a: int32; } @[static] msg with: (n: int32) -> Self { return self a: n; } }
+        class Shelter { public { kind: Class of: Animal; } msg adopt: (n: string) -> Animal { return kind named: n; } }
+        msg pet -> Animal { return Dog name: "d"; }
+        msg cat -> Cat { return Lion name: "l"; }
+        msg dogs -> Class of: Animal { return Dog; }
+        msg kinds -> array of: [Class of: Animal] { return [Animal, Cat, Dog, Lion]; }
+        msg needy -> Class of: Need { return Needy; }
+    }
+    implementation {
+        class Dog inherits Animal {
+            private { k: Keeper?; }
+            @[static, override] msg hello -> int32 { return 2; }
+            @[static, override] msg risky: (n: int32) -> int32 { if n > 5 { fail 9; } return n + 100; }
+            @[static] msg odd: (n: string) -> int32 { return 1; }
+            @[override] msg speak -> int32 { return 2; }
+            @[override] msg legs -> int32 { return super legs * 10; }
+            @[override] msg hold: (k: Keeper) { self.k := k; }
+        }
+        class Lion inherits Cat { @[override] msg speak -> int32 { return 4; } }
+        class Needy inherits Need { public { f: { -> int32 }; } }
+    }
+}
+)bob");
+    write("app.bob", R"bob(program app, 1.0.0
+import zoo;
+{
+    class Mine implements Keeper { public { a: int32; } msg keep: (a: Animal) { } }
+    msg give: (a: Animal) { m: Mine; m a := 5; a hold: m; }
+    msg main: (args: array) -> int32 {
+        a := zoo pet;
+        check that: a speak = 2 and a legs = 40 and (zoo cat) speak = 4;
+        self give: a;
+        d := zoo dogs;
+        check that: d hello = 2 and d first = 10 and a class = d;
+        b := d named: "Rex";
+        check that: b speak = 2 and b name = "Rex" and b class = d;
+        c := d name: "Bo" legs: 3;
+        check that: c legs = 30 and c class = d and (c copy) class = d;
+        r := d risky: 7 ifFailed { [e] e };
+        check that: r = 9;
+        sum := 0;
+        for each in zoo kinds { sum := sum * 10 + each hello; }
+        check that: sum = 1323;
+        cls := Cat;
+        check that: cls hello = 3 and (Shelter kind: cls) kind = Cat;
+        s := Shelter kind: d;
+        check that: (s adopt: "x") speak = 2;
+        al := Alone;
+        check that: (al with: 3) a = 3 and (al a: 4) a = 4;
+        return 0;
+    }
+}
+)bob");
+    write("bad.bob", R"bob(program bad, 1.0.0
+import zoo;
+{
+    msg main: (args: array) -> int32 {
+        n := zoo needy;
+        n with: 3;
+        n a: 3;
+        d := zoo dogs;
+        d odd: 3;
+        d risky: 3;
+        Animal risky: 3;
+        return 0;
+    }
+}
+)bob");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+        EXPECT_NE(buildWith("bad.bob", false, output), 0);
+        for (const char* expected : {"'a:' can't be sent to a 'Class of: Need': it can be 'Needy', and 'a:' doesn't give 'f'",
+                                     "'with:' can't be sent to a 'Class of: Need': it can be 'Needy', and 'with:' doesn't give 'f'",
+                                     "'odd:' can't be sent to a 'Class of: Animal': it can be 'Dog'", "'risky:' can fail with 'int32'"}) {
+            EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+        }
+    }
+}
+
+// What an unseen override or implementer keeps may not be on the sender's stack.
+TEST_F(Modules, UnseenCodeKeepsItsArguments)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("kz.bob", R"bob(lib kz, 1.0.0
+{
+    interface {
+        class Item { public { n: int32; } }
+        @[protocol] class Keeper { msg keep: (i: Item); msg last -> int32; }
+        class Base { msg hold: (i: Item) { } msg held -> int32 { return 0; } }
+        msg keeper -> Keeper { return Hoarder n: 1; }
+        msg base -> Base { return Deep n: 1; }
+    }
+    implementation {
+        class Hoarder implements Keeper { public { n: int32; } private { i: Item?; } msg keep: (i: Item) { self.i := i; } msg last -> int32 { return i ifNil: { return 0; } ifNotNil: { [x] return x n; }; } }
+        class Deep inherits Base { public { n: int32; } private { i: Item?; } @[override] msg hold: (i: Item) { self.i := i; } @[override] msg held -> int32 { return i ifNil: { return 0; } ifNotNil: { [x] return x n; }; } }
+    }
+}
+)bob");
+    write("ka.bob", R"bob(program ka, 1.0.0
+import kz;
+{
+    class Mine implements Keeper { public { a: int32; } msg keep: (i: Item) { } msg last -> int32 { return a; } }
+    msg one: (k: Keeper) { i := Item n: 7; k keep: i; }
+    msg two: (b: Base) { j := Item n: 8; b hold: j; }
+    msg main: (args: array) -> int32 {
+        k := kz keeper;
+        b := kz base;
+        self one: k;
+        self two: b;
+        check that: k last = 7;
+        check that: b held = 8;
+        return 0;
+    }
+}
+)bob");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("kz.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("ka.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("ka.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+}
+
 // `@[noalloc]` crosses modules through the interface: declared messages (not inferred ones),
 // protocol contracts and @[noalloc] block types. An importer's noalloc code may call only
 // what the module declared @[noalloc].
