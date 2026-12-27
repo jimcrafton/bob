@@ -17,7 +17,9 @@ namespace {
 
 class InterfaceWriter {
 public:
-    InterfaceWriter(const ast::Unit* unit, const SemanticModel& model) : unit_(unit), model_(model) {}
+    InterfaceWriter(const ast::Unit* unit, const SemanticModel& model, bool forIdentity = false) : unit_(unit), model_(model), forIdentity_(forIdentity) {}
+
+    std::string typeText(const Type* type, bool grouped) const { return spell(type, grouped); }
 
     std::string body()
     {
@@ -81,7 +83,11 @@ private:
     // `geometry.Point`, `io.net.Socket` (design §11.5a).
     std::string qualified(const Origin& origin, const std::string& name) const
     {
-        return moduleOf(origin) + (origin.space.empty() ? "" : "." + origin.space) + "." + name;
+        if (forIdentity_) {
+            return (origin.module != nullptr ? origin.module->name : std::string()) + "/" + origin.space + "/" + name;
+        }
+        const std::string inSpace = origin.space.empty() ? name : origin.space + "." + name;
+        return origin.module == nullptr && unit_ == nullptr ? inSpace : moduleOf(origin) + "." + inSpace;
     }
 
     // A declaration of a namespace goes in a block of its own: blocks may repeat.
@@ -622,6 +628,7 @@ private:
 
     const ast::Unit* unit_;
     const SemanticModel& model_;
+    bool forIdentity_ = false;
     std::ostringstream out_;
 };
 
@@ -636,6 +643,16 @@ std::string hash(const std::string& text)
     return hex;
 }
 
+}
+
+std::string qualifiedTypeName(const Type* type, const SemanticModel& model, bool grouped)
+{
+    return InterfaceWriter(nullptr, model).typeText(type, grouped);
+}
+
+std::string typeIdentity(const Type* type, const SemanticModel& model)
+{
+    return InterfaceWriter(nullptr, model, true).typeText(type, true);
 }
 
 std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath)

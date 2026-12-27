@@ -1,6 +1,5 @@
 # expect-exit: 0
-# Classes copied from generic blocks (docs/bob-proposal-generics.md, step 2). Each `of:` written
-# makes a class of its own for now, so each is written once and used through a name.
+# Classes copied from generic blocks (docs/bob-proposal-generics.md, step 2), used through a name.
 program genericCopies, 0.1.0
 {
     record Point { x: int32; y: int32; }

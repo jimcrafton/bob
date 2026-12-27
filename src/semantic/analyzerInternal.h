@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -474,7 +475,14 @@ private:
     void fillInUses(const Node* root);
     const Type* fillInGeneric(const TypeMessage* use);
     bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types);
-    const Type* copyClass(const TypeMessage* use, const GenericClass& generic, const std::vector<const Type*>& types);
+    // The one class of these types, made on first need; null when there are too many.
+    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types);
+    std::vector<std::string> identities(const std::vector<const Type*>& types) const;
+    const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<const Type*>& types) const;
+    // Inside a copy, the bare name of a class of the same block: it has the same blanks.
+    const GenericClass* sameBlock(const std::string& name) const;
+    static std::vector<const Type*> blankTypes(const GenericCopy* copy);
+    void reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name);
     // `Vector` without `of:`.
     void reportBareGeneric(const Node* name, const std::string& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
@@ -920,6 +928,9 @@ private:
     std::unordered_map<std::string, GenericClass> generics_;
     // By the `of:` type message's id: what it means, the error type included.
     std::unordered_map<ast::NodeId, const Type*> genericUses_;
+    // By the class in the block and the typeIdentity of what fills it in.
+    std::map<std::pair<const ClassDecl*, std::vector<std::string>>, const GenericCopy*> copiesByTypes_;
+    std::unordered_set<std::string> copyNames_;
     bool tooManyCopies_ = false;
     // While a copy's code is checked: its blanks come before other names.
     const GenericCopy* lookupCopy_ = nullptr;

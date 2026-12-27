@@ -4158,17 +4158,85 @@ TEST(Semantic, GenericClassesAreCopied)
         {"q: Pair of: [K: int32, K: int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V); 'K' is filled in twice [sema.genericArguments]"},
         {"q: Pair of: [K: int32, int32]; return 0;", pair, "'Pair' has 2 blanks to fill in (K, V): name all of them or none [sema.genericArguments]"},
         {"return 0;", "class Vector { }", "'Vector' is already declared [sema.redeclared]"},
+        {"v := (Vector of: int32) new; return 0;", "",
+         "'Vector of: …' is a type, and an expression can't spell one out; give it a name, as in '@[alias] type Filled := Vector of: …;', and use that "
+         "[sema.genericArguments]"},
+        // Another block's class has blanks of its own.
+        {"q: Other of: int32; return 0;", "generic [T: type] { class Other { public { v: Vector?; } } }",
+         "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},
+        // Two names for the same thing: the class is called by its types.
+        {"v: Vector of: int32; v add: \"a\"; return 0;", "", "can't pass a value of type 'string' as 'int32'"},
+        {"v: Vector of: int32; w: Vector of: [Vector of: int32] := v; return 0;", "", "can't initialize a value of type 'Vector of: int32' as 'Vector of: [Vector of: int32]' [sema.typeMismatch]"},
+        // Endless nesting: as a chain, through another generic, doubling each time, and with a name that doubles.
         {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: [array of: T]]?; } } }",
+         "'Loop' never stops needing more classes: 'Loop of: int32' needs 'Loop of: [array of: int32]', and so on; use 'Loop' with the same blanks inside itself "
+         "[sema.genericTooDeep]"},
+        {"l: Loop of: int32; return 0;",
+         "generic [T: type] { class Loop { public { next: [Back of: [dictionary of: T]]?; } } }\ngeneric [T: type] { class Back { public { to: [Loop of: T]?; } } }",
+         "'Loop' never stops needing more classes: 'Loop of: int32' needs 'Loop of: [dictionary of: int32]', and so on; use 'Loop' with the same blanks inside itself "
+         "[sema.genericTooDeep]"},
+        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { a: [Loop of: [array of: T]]?; b: [Loop of: [dictionary of: T]]?; } } }",
+         "'Loop' never stops needing more classes: 'Loop of: int32' needs 'Loop of: "},
+        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: [T, T]]?; } } }",
          "this type takes more than 10000 characters to write out; make part of it a record or a class [sema.typeTooLarge]"},
-        // Not an error once equal uses share a class (step 3).
-        {"l: Loop of: int32; return 0;", "generic [T: type] { class Loop { public { next: [Loop of: T]?; } } }",
-         "filling in generic classes makes more than 1000 classes; 'Loop' may be using itself without an end [sema.genericTooDeep]"},
     };
     for (const Case& c : errors) {
         auto e = analyzeMain(c.body, "", vector + c.items);
         EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << e->text();
         EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.body << "\n" << e->text();
     }
+}
+
+// Step 3: one class for each set of types, however they're written, named by them.
+TEST(Semantic, GenericClassesAreSharedByTypes)
+{
+    const auto names = [](const Analyzed& a) {
+        std::vector<std::string> result;
+        for (const auto& copy : a.model.genericCopies) {
+            EXPECT_EQ(copy->classInfo->name, bob::sema::typeName(copy->classInfo->type));
+            result.push_back(copy->classInfo->name);
+        }
+        std::sort(result.begin(), result.end());
+        return result;
+    };
+    using Names = std::vector<std::string>;
+    const std::string items = "namespace n { record Date { d: int32; } type Id := int32; }\nrecord Date { d: int32; }\n@[alias] type Word := string;\n"
+                              "generic [T: type] { class Box { public { held: T?; } } }\n"
+                              "generic [T: type] { class List2 { public { items: array of: T; } } }\n"
+                              "generic [K: type, V: type] { class Pair { public { key: K?; value: V?; } } }\n"
+                              "generic [T: type] { class Node { public { next: Node?; } } class List { public { head: Node?; } } class Unused { public { list: List; } } }\n";
+    auto same = analyzeMain("a: Box of: int32; b: Box of: int32 := a; c: Box of: Word; d: Box of: string := c;\n"
+                            "e: Pair of: [int32, string]; f: Pair of: [V: Word, K: int32] := e;\n"
+                            "g: Box of: { int32 -> bool }; h: Box of: { int32 -> bool } := g;\n"
+                            "i: Box of: [f: { int32 -> bool }, x: int32]; j: Box of: [f: { int32 -> bool }, x: int32] := i; return 0;",
+                            "", items);
+    EXPECT_EQ(same->diagnostics.errorCount(), 0u) << same->text();
+    EXPECT_EQ(names(*same), (Names{"Box of: [f: { int32 -> bool }, x: int32]", "Box of: int32", "Box of: string", "Box of: { int32 -> bool }",
+                                   "Pair of: [int32, string]"}));
+
+    auto different = analyzeMain("a: Box of: Date; b: Box of: n.Date; c: Box of: n.Id; d: Box of: [x: int32, y: int32]; e: Box of: [int32, int32]; \n"
+                                 "g: Box of: [array of: n.Date]; h: List2 of: string?; return 0;", "", items);
+    EXPECT_EQ(different->diagnostics.errorCount(), 0u) << different->text();
+    EXPECT_EQ(names(*different), (Names{"Box of: Date", "Box of: [array of: n.Date]", "Box of: [int32, int32]", "Box of: [x: int32, y: int32]",
+                                        "Box of: n.Date", "Box of: n.Id", "List2 of: string?"}));
+
+    // The bare names of one block's classes, and only the ones used.
+    auto block = analyzeMain("l: List of: int32; return 0;", "", items);
+    EXPECT_EQ(block->diagnostics.errorCount(), 0u) << block->text();
+    EXPECT_EQ(names(*block), (Names{"List of: int32", "Node of: int32"}));
+
+    // A module and a namespace of one name: two classes, so two names.
+    bob::sema::AnalyzeOptions options;
+    options.interfaces["n"].path = "n.bobi";
+    options.interfaces["n"].text = "@[interface: \"1\"]\nmodule n, 1.0.0\n{\n    record Day { d: int32; }\n}\n";
+    Analyzed clash;
+    clash.source = "program p, 1.0.0\nimport n;\n{\n namespace n { record Day { d: int32; } class In { public { v: Box of: Day; } } }\n"
+                   "generic [T: type] { class Box { public { held: T?; } } }\n"
+                   "msg main: (args: array) -> int32 { a: Box of: Day; b: n.In; return 0; }\n}\n";
+    clash.parsed = bob::parser::parseSource(clash.source, clash.diagnostics);
+    bob::sema::analyze(clash.parsed.unit, clash.model, clash.diagnostics, options);
+    EXPECT_EQ(clash.diagnostics.errorCount(), 0u) << clash.text();
+    EXPECT_EQ(names(clash).size(), 2u);
 }
 
 // Results are kept by node id, so no two trees of one analysis may share any.

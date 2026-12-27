@@ -1493,8 +1493,12 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
 - **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.
 - **When.** All uses in the unit, and in the copies they make, are filled in once declarations are collected and before classes are resolved, so a copy goes through every phase as other classes do (`Analyzer::fillInGenerics`).
 - **Node ids** (results are stored by them): the unit's start at 1, imported interfaces' at 2^24 one after another, the analyzer's own nodes at 2^30, copies at 2^31 (`SemanticModel::copiedNodes`).
-- **For now** each `of:` written makes its own class, even for the same type; `@[alias] type Ints := Vector of: int32;` gives one a name to share. More than 1000 copies is `sema.genericTooDeep`. A block no one uses isn't checked.
-- **Expressions.** `of:` fills in a class only where a type is written. `(Vector of: int32) new` in an expression isn't one; give the type a name with `@[alias]`, or declare the variable.
+- **One class per set of types** in a unit, however they're written: `Pair of: [int32, string]` and `Pair of: [V: string, K: int32]` are one class, and an alias counts as what it stands for. The key is `typeIdentity`. Two modules that use the same types have a class each.
+- **The class's name** is what a program would write: `Vector of: int32`, `Vector of: [Vector of: n.Date]`. Errors, reflection (`c name`) and the debugger show it. (Natvis can't read such names yet, so Visual Studio shows these objects without its display rules.) Types of namespaces and imported modules are written with where they're from; the blanks are in the block's order, without names.
+- **A bare name in the block**, of the class itself or another class of the same block, means "with the same blanks": `class Node { public { value: T; next: Node?; } }`. Anywhere else it's `sema.genericArguments`. `inherits` takes a plain name, so a generic class can inherit only from its own block; `@[alias]` gives others a name.
+- **Limits.** `sema.genericTooDeep`: classes that need one another more than 50 deep (`Loop of: T` holding a `Loop of: [array of: T]`), or more than 1000 in a unit. It's reported once.
+- **Unused** blocks and classes aren't checked.
+- **Expressions.** `of:` fills in a class only where a type is written. `(Vector of: int32) new` in an expression is `sema.genericArguments`; give the type a name with `@[alias]`, or declare the variable.
 - **Tools.** Find-references misses uses inside a generic block, and rename refuses there (step 10 of the proposal).
 - **Not built yet** (`sema.unsupported`, once at each): value parameters, `requires`, `extends`, and a block in a module's `interface`. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
 

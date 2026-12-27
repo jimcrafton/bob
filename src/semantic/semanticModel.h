@@ -432,9 +432,13 @@ struct NamedTypeInfo {
 // A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`. Its tree
 // is a copy with ids of its own, and an ordinary class to everything after name lookup.
 struct GenericCopy {
+    const ast::GenericDecl* block = nullptr;
     // The class in the generic block, which is never analyzed itself.
     const ast::ClassDecl* pattern = nullptr;
     ClassInfo* classInfo = nullptr;
+    // The copy whose code asked for this one first, and how many there are up to one the unit asked for.
+    const GenericCopy* neededBy = nullptr;
+    int depth = 1;
     // `T` as an alias of the type that fills it in, one per parameter in order.
     std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
 };
@@ -1032,6 +1036,12 @@ bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::strin
 enum class CaptureHolding : uint8_t { reference, box, copy };
 CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local);
 const char* captureHoldingName(CaptureHolding holding);
+// A type as bob source, `grouped` in brackets where a type message needs them: `[Vector of: n.Date]`. Types
+// of other modules and of namespaces are written with where they're from.
+std::string qualifiedTypeName(const Type* type, const SemanticModel& model, bool grouped);
+// The same text for two types only when they are the same type: a module and a namespace of the unit may
+// share a name, and two written tuples of blocks have a `Type` each.
+std::string typeIdentity(const Type* type, const SemanticModel& model);
 // The name a captured variable is written with: a context entry's hidden local gives the entry's name.
 std::string capturedName(const LocalInfo* local);
 

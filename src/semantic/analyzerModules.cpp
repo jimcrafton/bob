@@ -514,6 +514,11 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
                 return {.named = blank.get(), .origin = &blank->origin};
             }
         }
+        if (const GenericClass* generic = sameBlock(name)) {
+            if (const GenericCopy* copy = knownCopy(generic->decl, blankTypes(lookupCopy_))) {
+                return {.classInfo = copy->classInfo, .origin = &copy->classInfo->origin};
+            }
+        }
     }
     std::vector<Declaration> all = declarationsNamed(name);
     if (all.empty()) {
