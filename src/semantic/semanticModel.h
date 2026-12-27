@@ -181,6 +181,8 @@ struct MessageInfo {
     bool isOverride = false;
     // Another module's subclass may override it: `@[open]`, or in an open class an abstract message or an override of an open one.
     bool isOpen = false;
+    // An open message or one it overrides: subclasses in other modules run its contract.
+    bool contractElsewhere = false;
     // `@[mutating]` on an extension message of a value type: `self` is the caller's variable or field.
     bool isMutating = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).

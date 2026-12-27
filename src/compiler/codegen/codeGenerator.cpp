@@ -96,16 +96,21 @@ void Generator::emitSharedEntry()
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* i32 = builder_.getInt32Ty();
     llvm::ArrayType* slot = llvm::ArrayType::get(ptr, 1);
-    auto bracket = [&](const char* name, const char* section) {
-        auto global = new llvm::GlobalVariable(*module_, slot, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(slot), name);
+    llvm::ArrayType* linkSlot = llvm::ArrayType::get(ptr, 2);
+    auto bracket = [&](const char* name, const char* section, llvm::ArrayType* type) {
+        auto global = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(type), name);
         global->setSection(section);
         global->setAlignment(llvm::Align(8));
         llvm::appendToUsed(*module_, {global});
         return global;
     };
-    llvm::GlobalVariable* start = bracket("bob.registry.start", ".bobcls$a");
-    llvm::GlobalVariable* end = bracket("bob.registry.end", ".bobcls$z");
+    llvm::GlobalVariable* start = bracket("bob.registry.start", ".bobcls$a", slot);
+    llvm::GlobalVariable* end = bracket("bob.registry.end", ".bobcls$z", slot);
+    llvm::GlobalVariable* linkStart = bracket("bob.links.start", ".bobsup$a", linkSlot);
+    llvm::GlobalVariable* linkEnd = bracket("bob.links.end", ".bobsup$z", linkSlot);
     llvm::Constant* first = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, start, builder_.getInt64(1));
+    llvm::Constant* firstLink = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, linkStart, builder_.getInt64(2));
+    llvm::FunctionCallee linkClasses = module_->getOrInsertFunction("bobLinkClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr}, false));
     llvm::FunctionCallee registerClasses =
         module_->getOrInsertFunction("bobRegisterClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr, ptr}, false));
     llvm::IRBuilderBase::InsertPoint saved = builder_.saveIP();
@@ -114,6 +119,7 @@ void Generator::emitSharedEntry()
                                                        abi::entrySymbol, module_.get());
         builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
         llvm::Constant* imageBase = module_->getOrInsertGlobal("__ImageBase", builder_.getInt8Ty());
+        builder_.CreateCall(linkClasses, {firstLink, linkEnd});
         builder_.CreateCall(registerClasses, {first, end, imageBase});
         llvm::FunctionCallee runProgram =
             module_->getOrInsertFunction("bobRunProgram", llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false));
@@ -130,6 +136,7 @@ void Generator::emitSharedEntry()
         // DLL_PROCESS_ATTACH
         builder_.CreateCondBr(builder_.CreateICmpEQ(entry->getArg(1), builder_.getInt32(1)), attach, done);
         builder_.SetInsertPoint(attach);
+        builder_.CreateCall(linkClasses, {firstLink, linkEnd});
         builder_.CreateCall(registerClasses, {first, end, entry->getArg(0)});
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
@@ -565,13 +572,36 @@ void Generator::emitClass(const sema::ClassInfo* info)
     llvm::StructType* type = classInfoType(info->vtable.size());
     llvm::Constant* name = named ? heapStringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     uint64_t size = module_->getDataLayout().getTypeAllocSize(objectType(info));
-    llvm::Constant* superclass = info->superclass != nullptr ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
-                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    const bool linksLater = inOtherDll(info->superclass);
+    llvm::Constant* superclass = info->superclass != nullptr && !linksLater ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
+                                                                            : llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    if (linksLater) {
+        linkSuperclass(info);
+    }
     auto [conformances, conformanceCount] = emitConformances(info);
     classGlobals_.at(info)->setInitializer(llvm::ConstantStruct::get(
         type, {superclass, name, builder_.getInt64(size), destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
                builder_.getInt32(conformanceCount), llvm::ConstantPointerNull::get(builder_.getPtrTy()), conformances, emitClassMeta(info),
                classIdentity(info), emitClassTable(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
+}
+
+bool Generator::inOtherDll(const sema::ClassInfo* info) const
+{
+    return info != nullptr && info->origin.module != nullptr && shared_.dllUnits.count(info->origin.module->name) != 0;
+}
+
+void Generator::linkSuperclass(const sema::ClassInfo* info)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Constant* slot = module_->getOrInsertGlobal(("__imp_" + classGlobals_.at(info->superclass)->getName()).str(), ptr);
+    llvm::GlobalVariable* cls = classGlobals_.at(info);
+    cls->setExternallyInitialized(true);
+    llvm::ArrayType* type = llvm::ArrayType::get(ptr, 2);
+    auto link = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, {cls, slot}),
+                                         "link." + info->unitName + "." + info->name);
+    link->setSection(abi::classLinkSection);
+    link->setAlignment(llvm::Align(8));
+    llvm::appendToUsed(*module_, {link});
 }
 
 // BobClass::classTable (objectModel.h).
@@ -591,7 +621,9 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
         const std::vector<const sema::ClassInfo*> family = first->withSubclasses();
         const auto implementations = std::count_if(family.begin(), family.end(), [&](const sema::ClassInfo* each) { return each->classMethods.count(selector) != 0; });
         const sema::MessageInfo* message = info->lookupClassSide(selector);
-        const bool isOpen = std::any_of(family.begin(), family.end(), [&](const sema::ClassInfo* each) {
+        // Another module may send any message it declares through the table.
+        const bool isElsewhere = first->origin.module != nullptr;
+        const bool isOpen = isElsewhere || std::any_of(family.begin(), family.end(), [&](const sema::ClassInfo* each) {
             const sema::MessageInfo* answer = each->lookupClassSide(selector);
             return answer != nullptr && answer->isOpen;
         });

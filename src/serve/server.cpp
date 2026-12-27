@@ -181,6 +181,7 @@ json::Value toJson(const MessageItem& message)
     result.set("access", message.access);
     result.set("side", message.classSide ? "class" : "instance");
     result.set("abstract", message.isAbstract);
+    result.set("open", message.isOpen);
     result.set("overrides", message.overrides);
     result.set("implements", message.implements);
     result.set("extension", message.isExtension);
@@ -204,6 +205,7 @@ json::Value toJson(const TypeItem& item)
     json::Value result = json::Value::object();
     result.set("kind", item.kind);
     result.set("name", item.name);
+    result.set("open", item.isOpen);
     result.set("module", item.module);
     result.set("namespace", item.space);
     result.set("range", toJson(item.range));

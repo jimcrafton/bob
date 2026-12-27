@@ -214,6 +214,7 @@ A send whose message declares no result answers the instance the message operate
 - **Class-side (`@[static]`):** they can be sent only from code of the class or a subclass.
 - **Overriding:**
   - An override must keep the visibility, in either direction (`sema.overrideMismatch`).
+  - Its types must be the same as the message it overrides. Block types are the same when their parameters, result and `@[noalloc]` are (`sameType`), which also goes for implementing a protocol's message.
   - A private message dispatches like any other: `self step: n` in a base message reaches a subclass's private override through the vtable.
 - **Not allowed:**
   - meeting a protocol requirement (`sema.privateMessage`);
@@ -311,8 +312,8 @@ A module's interface doesn't show the subclasses in its implementation section, 
 - `@[unsendable: "named: Dog breed;odd: Cat;* Dog breed"]`: what a `Class of:` it refuses. Each entry has the selector (`*` for the constructor messages), the subclass, and the fields missing (none: it replaces the message with other types).
 - A message's `@[keeps:]` includes what their overrides keep.
 
-**Open classes** (P28-01; D15)
-`@[open] class View { @[open] msg draw: (c: Canvas) { … } }`: other modules may inherit the class, and override its open messages. Inheriting one from another module isn't built yet (`sema.unsupported`; P28-02). What's built is what the class's own module and its importers no longer assume.
+**Open classes** (P28-01, P28-02; D15)
+`@[open] class View { @[open] msg draw: (c: Canvas) { … } }`: other modules may inherit the class, and override its open messages.
 - **Where.** On a class in an `interface` section, and on its messages: instance, class-side, private or abstract. `sema.invalidOpen` elsewhere:
   - a class other modules can't see, and a protocol or its messages, which any module can implement;
   - a message of a class that isn't open;
@@ -327,6 +328,13 @@ A module's interface doesn't show the subclasses in its implementation section, 
 - **`@[noalloc]`.** Sending an open message counts as allocating unless it's declared `@[noalloc]` (`sema.noalloc.unknownTarget`).
 - **What it keeps.** An open message is assumed to keep its receiver and arguments (`mayRunUnseen`), so objects and blocks passed to it, and objects it's sent to, go on the heap.
 - **Interfaces** write `@[open]` on the class and on every message that's open.
+- **Inheriting one from another module** (P28-02) works as inside the module: fields, `init`, `destroy`, `copy`, class-side messages, class values, protocols, contracts, `@[async]` messages, and private fields and messages on `self`. The subclass can be `@[open]` itself, for a third module. What differs:
+  - **Only open messages can be overridden** (`sema.closedMessage` otherwise): not a message that isn't open, private ones included, not a protocol's default the class took over without redeclaring it `@[open]`, and not the accessor of a public field. A subclass's own new message needs another name, because the module calls its own directly.
+  - **An override fails with what the open message declares,** or not at all (`sema.declaredFailure`), and is `@[noalloc]` when it is.
+  - **A class-side override has the same types** as the one it overrides (`sema.overrideMismatch`), because the module can send it to a `Class of: View`. Inside a module, one with other types replaces it.
+  - **Every class-side message the subclass doesn't override must be able to build it** (`sema.missingConstructorArgument`, on the subclass). `@[static] msg titled: … -> Self { return self title: t; }` can't give a subclass's new required field, and the module may send it to that subclass. Private messages don't count. The interface says what a message does with the class it's sent to: `@[receiver: "builds title log;sends kind;value"]` (it constructs with those fields, sends `self` that message, uses `self` as a value).
+  - **Contracts.** A module compiles the contracts of open messages, and of the messages they override, for other modules to run (see "Contracts", "Across modules").
+- **From a bob DLL** it's the same. A class object can't hold the address of a superclass in another DLL as a constant, so it starts without one. The image lists such classes in the section `.bobsup$m`, and its entry sets them (`bobLinkClasses`) before it registers its classes. Adding overrides in a new version of the DLL, and noticing a changed layout, are P28-03: until then, rebuild what inherits a class when its module changes.
 
 **Creating**
 There's no `new` (design §4.3a).
@@ -922,7 +930,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
   - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
 - **An imported bob DLL's code** (symbols `bob.M.…` and `class.M.…`) isn't loaded into the JIT: it runs against `bobrt.dll`, not the compiler's runtime. Its symbols stand in as the same stubs, so a program that calls into the DLL can still evaluate its constants (including the DLL's own imported constants); compile-time code that calls the DLL stops with `linkedLater`.
-- A concrete class can't inherit an imported concrete class (`sema.closedClass`; for an `@[open]` one it's planned, see "Open classes"), but it can implement an imported protocol.
+- A concrete class can't inherit an imported concrete class (`sema.closedClass`) unless it's `@[open]` (see "Open classes"), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
 - Selectors are emitted once per module and merged by the linker, so protocol sends work across modules.
@@ -1125,7 +1133,7 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - `runtimeExports.inc` is also the hosted JIT's table (`hosted::runtimeSymbols()`). Every runtime name codegen uses must be in it (`RuntimeExports.ListEveryRuntimeFunctionCodegenCalls` checks).
 - **DLLs are never unloaded.** An object whose class lives in a DLL stays valid as long as the program runs.
 - **How identity crosses images:**
-  - each image brackets its own class registry section and registers it from its entry (`bobStart` for a program, `bobImageDllMain` for a bob DLL) with `bobRegisterClasses`;
+  - each image brackets its own class registry section and registers it from its entry (`bobStart` for a program, `bobImageDllMain` for a bob DLL) with `bobRegisterClasses`, after setting the superclasses that are in other DLLs (`bobLinkClasses`);
   - selectors, and protocol descriptors (now with a qualified name), are per-image copies, matched by address and then by name in the runtime's slow paths (`bobMsgSendLookup`, `bobWitness`, `bobClassNew`);
   - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
@@ -1950,8 +1958,8 @@ class Gauge implements Meter {
 - **Code generation.** The inherited contract's `self`, parameters and `[result]` share this function's slots. Its `pre` locals get slots of their own. Inherited `pre`s run before the message's own, and its own `post` runs before the inherited ones. A guard's `return` answers the stand-in result and skips the remaining posts.
 - **On a `@[shareable]` class** (design §10.4 decision 6). The implementation already holds the object's turn when it checks an inherited contract. The contract's sends to `self` go through the protocol (or the protocol's module), which takes the turn, so they would trap as re-entry. Instead, the message marks its turn around each inherited contract (`bobTurnContract`, +1 before and -1 after, also on a guard's early `return` or `fail`). While it's marked, a send back into the object from the owning thread runs nested (`BobTurn::contractDepth`, `nested`) instead of trapping. It's safe because a contract only reads, and pre and post run between the message's steps. Outside a contract, re-entry still traps.
 - **Across modules** (`codegenContracts.cpp`). An implementation in another module doesn't compile the protocol's contract itself. It calls functions that the protocol's own module compiled, so the check text, the trap's file and line, and the `@[contracts:]` / `--contracts=off` setting all stay with the unit that wrote the contract.
-  - **Which messages:** only protocol messages export their contracts. Classes are closed to their module (`sema.closedClass`), so an override is always in the same unit as the message it overrides.
-  - **The functions.** For every exported protocol message with a `pre` or `post`, its module defines:
+  - **Which messages:** protocol messages, `@[open]` messages, and the messages an open one overrides (`MessageInfo::contractElsewhere`). Any other message is only overridden in the unit that declares it.
+  - **The functions.** For every such exported message with a `pre` or `post`, its module defines:
     - `<symbol>.pre`: `i32 (self, params…, frame, failure, resultOut)`;
     - `<symbol>.post`: `i32 (self, params…, frame, [result,] failure, resultOut)`;
     - `<symbol>.drop`: `void (frame)`, only when the frame isn't empty.
@@ -1962,7 +1970,7 @@ class Gauge implements Meter {
     - `1`: a guard returned. Its stand-in result, owned, is in `*resultOut`, and the implementation returns it without running any post.
     - `2`: a guard failed. The protocol's failure slot `{ i1, E }` holds the error, and the implementation copies it into its own slot and returns.
   - **The frame.** pre's locals (`MessageInfo::frameLocals`, laid out by sema in `frameOffsets`, each slot at least a word so a closure's box pointer fits) live in a byte buffer of `frameSize` bytes that the implementation allocates in its own stack frame. It zeroes the buffer at entry, passes it to pre and post, and calls `drop` on every return. A heap object made in pre for one of these locals isn't placed on the stack: it would outlive pre.
-  - **The interface** writes `@[contract: "pre post fails", contractFrame: "<size> <align>"]` on the protocol message. `fails` means a guard can fail; `contractFrame` is left out when pre declares nothing. The importer reads these into `exportedPre`, `exportedPost`, `contractFails` and `frameSize`/`frameAlign`; the contract's source isn't in the `.bobi`.
+  - **The interface** writes `@[contract: "pre post fails", contractFrame: "<size> <align>"]` on the message. `fails` means a guard can fail; `contractFrame` is left out when pre declares nothing. The importer reads these into `exportedPre`, `exportedPost`, `contractFails` and `frameSize`/`frameAlign`; the contract's source isn't in the `.bobi`.
 
 **Code generation.**
 - pre's statements come first in the function.

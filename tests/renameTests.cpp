@@ -215,6 +215,20 @@ TEST(Rename, AMessageAndItsFamily)
     EXPECT_TRUE(has(proveWord("shapes", "unit ->", "single").at("app"), "Shape single count"));
 }
 
+TEST(Rename, OverridesInOtherModules)
+{
+    Texts texts;
+    texts["shapes"] = "module shapes, 1.0.0\n{\n    interface {\n        @[open] class View { @[open] msg draw: (n: int32) -> int32 { return n; } }\n    }\n}\n";
+    texts["app"] = "program app, 1.0.0\nimport shapes, 1.0;\n{\n"
+                   "    class Dial inherits View { @[override] msg draw: (n: int32) -> int32 { return super draw: n; } }\n"
+                   "    msg main: (args: array) -> int32 { d: Dial; return d draw: 1; }\n}\n";
+    for (const char* document : {"shapes", "app"}) {
+        const Texts after = prove(texts, document, texts.at(document).find("draw:"), "paint:");
+        EXPECT_FALSE(has(after.at("shapes"), "draw:"));
+        EXPECT_FALSE(has(after.at("app"), "draw:"));
+    }
+}
+
 TEST(Rename, KeywordMessages)
 {
     Texts after = proveWord("shapes", "from: (int32)", "start:end:every:");

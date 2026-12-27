@@ -322,7 +322,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
-5. checking and compiling: `keeps fails abiFails contract contractFrame unbuildable subclassed unsendable reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
+5. checking and compiling: `keeps receiver fails abiFails contract contractFrame unbuildable subclassed unsendable reflect noalloc allocates overflow contracts`. (`unsafe` is a keyword, not an attribute, and comes after the attributes: `@[static] unsafe msg`.)
 
 Unknown names go last, in the order written (and are a compile error, `sema.unknownAttribute`).
 

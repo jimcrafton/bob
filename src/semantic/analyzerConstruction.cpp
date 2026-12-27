@@ -243,7 +243,53 @@ void Analyzer::settleOpen(ClassInfo* info)
     // An override nobody here sees can fail only with what's declared, so nothing is inferred.
     for (MessageInfo* message : messages) {
         message->failureFixed = message->failureFixed || message->isOpen;
+        for (const ClassInfo* above = message->owner; above != nullptr && message->isOpen; above = above->superclass) {
+            if (auto own = above->sideOf(message).find(message->selector); own != above->sideOf(message).end()) {
+                own->second->contractElsewhere = true;
+            }
+        }
     }
+}
+
+bool Analyzer::refusesOverride(const ClassInfo* info, const MessageInfo* message)
+{
+    if (info->origin.module != nullptr || info->superclass == nullptr || message->owner != info || message->decl == nullptr ||
+        (message->isInstance && message->selector == "copy")) {
+        return false;
+    }
+    const std::string name = "'" + message->selector + "'";
+    const ClassInfo* above = info->superclass;
+    while (above != nullptr && above->sideOf(message).count(message->selector) == 0) {
+        above = above->superclass;
+    }
+    const MessageInfo* inherited = above != nullptr ? above->sideOf(message).at(message->selector) : nullptr;
+    const FieldInfo* field = inherited == nullptr && message->isInstance ? accessorFieldOf(info->superclass, message->selector)
+                             : inherited != nullptr                     ? inherited->accessorField
+                                                                         : nullptr;
+    const ClassInfo* declaring = field != nullptr ? field->owner : above;
+    if (declaring == nullptr || declaring->origin.module == nullptr) {
+        return false;
+    }
+    const std::string where = "'" + declaring->name + "' of module '" + declaring->origin.module->name + "'";
+    if (field != nullptr) {
+        error(message->decl->selectorRange, "sema.closedMessage",
+              name + " would replace the accessor of the public field '" + field->name + "' of " + where + ", which only that module can do; give it another name");
+        return true;
+    }
+    if (inherited->self == nullptr) {
+        return false;
+    }
+    if (!inherited->isOpen) {
+        error(message->decl->selectorRange, "sema.closedMessage",
+              name + " is " + (inherited->isPrivate ? "a private message" : "a message") + " of " + where + " that isn't '@[open]', so only that module can override it; give this one another name");
+        return true;
+    }
+    if (!message->isInstance && !sameSignature(message, inherited)) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              name + " overrides the one " + where + " has, which can be sent to a '" + typeName(declaring->classValue) + "', so it must have the same parameter and return types");
+        return true;
+    }
+    return false;
 }
 
 // Before protocol defaults are adopted, so only messages written in the subclasses count.
@@ -266,7 +312,8 @@ void Analyzer::addOverriddenAccessors(ClassInfo* info)
                 const ClassInfo* subclass = pending.back();
                 pending.pop_back();
                 pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
-                isReplaced = subclass->methods.count(selector) != 0;
+                // One in another module can't replace it, and mustn't change this class's vtable.
+                isReplaced = subclass->origin.module == info->origin.module && subclass->methods.count(selector) != 0;
             }
             if (isReplaced) {
                 addFieldAccessor(info, selector, &field);
@@ -329,7 +376,7 @@ const FieldInfo* Analyzer::accessorFieldFor(const ClassInfo* info, const Message
         return nullptr;
     }
     const Type* wanted = setter ? required->params[0]->type : required->returnType;
-    return canonical(wanted) == canonical(field->type) ? field : nullptr;
+    return sameType(canonical(wanted), canonical(field->type)) ? field : nullptr;
 }
 
 void Analyzer::addFieldAccessor(ClassInfo* info, const std::string& selector, const FieldInfo* field)
@@ -628,6 +675,9 @@ void Analyzer::checkUnbuildable()
             }
         }
     }
+    for (const auto& info : model_.classes) {
+        checkBuildsForSuperclass(info.get());
+    }
     for (const ClassSend& send : classSends_) {
         const std::string& selector = send.target->selector;
         if (send.toValue) {
@@ -662,6 +712,29 @@ void Analyzer::checkUnbuildable()
               "'" + name + " " + selector + "' can't build a '" + name + "': '" + selector + "' comes from '" + send.target->owner->name +
                   "' and doesn't give '" + found->second + "', which has no default; give it one, make it optional, or define '" + selector + "' in '" +
                   name + "'");
+    }
+}
+
+void Analyzer::checkBuildsForSuperclass(const ClassInfo* info)
+{
+    const ClassInfo* above = info->superclass;
+    while (above != nullptr && above->origin.module == nullptr) {
+        above = above->superclass;
+    }
+    if (above == nullptr || info->origin.module != nullptr || info->isAbstract()) {
+        return;
+    }
+    for (const auto& [selector, missing] : info->unbuildable) {
+        const MessageInfo* declared = above->lookupClassSide(selector);
+        if (declared == nullptr || declared->self == nullptr || declared->isPrivate) {
+            continue;
+        }
+        error(info->decl->nameRange, "sema.missingConstructorArgument",
+              "'" + selector + "', which '" + info->name + "' has from '" + declared->owner->name + "' of module '" + declared->owner->origin.module->name +
+                  "', can't build a '" + info->name + "': it doesn't give '" + missing + "', which has no default. That module can send it to a '" +
+                  typeName(above->classValue) + "'; give '" + missing + "' a default or make it optional" +
+                  (declared->isOpen ? ", or override '" + selector + "'" : ""));
+        return;
     }
 }
 

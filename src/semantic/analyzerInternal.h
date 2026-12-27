@@ -268,6 +268,7 @@ private:
     // `@[stack]` / `@[heap]` on a statement: only on declarations that create an object.
     void checkPlacementAttributes(const Node* statement);
     void checkFieldInitializers(ClassInfo* info);
+    bool sameType(const Type* a, const Type* b) const;
     bool sameSignature(const MessageInfo* a, const MessageInfo* b) const;
     const Type* checkInstanceSend(const Node* send, const Node* receiverNode, const Type* receiver, const std::string& selector,
                                   const std::vector<Node*>& arguments, SourceRange selectorRange);
@@ -504,6 +505,12 @@ private:
     void applyOpen(MessageInfo* message, const MessageDecl* decl);
     // Once its superclass is done: which messages are open without saying so, and what that fixes.
     void settleOpen(ClassInfo* info);
+    // A class of another module lets only its open messages be overridden; reports one that isn't.
+    bool refusesOverride(const ClassInfo* info, const MessageInfo* message);
+    // Class-side messages of another module's class, which it may send to this one, must be able to build one.
+    void checkBuildsForSuperclass(const ClassInfo* info);
+    // What a class-side message does with the class it's sent to, from an interface's `@[receiver:]`.
+    void readReceiverUses(MessageInfo* message, const MessageDecl* decl);
     // "declared '@[fails: T]'", or that it declares none.
     std::string declaredFailure(const MessageInfo* message) const;
     FixIt overrideFix(const MessageDecl* decl) const;

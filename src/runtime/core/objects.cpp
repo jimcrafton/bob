@@ -678,6 +678,16 @@ void* bobLibraryLoad(const BobStr* path, int32_t* error)
     return bob::runtime::platformLoadLibrary(bobStrBytes(path), bobStrCount(path), error);
 }
 
+void bobLinkClasses(const BobClassLink* first, const BobClassLink* last)
+{
+    for (const BobClassLink* link = first; link < last; ++link) {
+        // The linker may pad between contributions with zeros.
+        if (link->cls != nullptr) {
+            link->cls->superclass = *link->superclass;
+        }
+    }
+}
+
 void bobRegisterClasses(const BobClass* const* first, const BobClass* const* last, const void* image)
 {
     bob::runtime::LockScope scope(registryLock);

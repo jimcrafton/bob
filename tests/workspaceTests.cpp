@@ -577,6 +577,24 @@ TEST(ServeWorkspace, ClassesMarkAbstractMessages)
     EXPECT_FALSE(messageNamed(circle, "name")->implements);
 }
 
+TEST(ServeWorkspace, ClassesMarkWhatIsOpen)
+{
+    Workspace workspace;
+    workspace.open("a.bob", "module a, 1.0.0\n{\n    interface {\n"
+                            "        @[open] class View { msg area -> int32; @[open] msg draw { } msg show { } @[open, static] msg kind { } }\n"
+                            "        class Shut inherits View { @[override] msg draw { } msg area -> int32 { return 1; } }\n    }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("a.bob");
+    const bob::tooling::TypeItem& view = *namedItem(types, "View");
+    const bob::tooling::TypeItem& shut = *namedItem(types, "Shut");
+    EXPECT_TRUE(view.isOpen);
+    EXPECT_FALSE(shut.isOpen);
+    EXPECT_TRUE(messageNamed(view, "area")->isOpen) << "abstract";
+    EXPECT_TRUE(messageNamed(view, "draw")->isOpen);
+    EXPECT_FALSE(messageNamed(view, "show")->isOpen);
+    EXPECT_TRUE(messageNamed(view, "kind")->isOpen);
+    EXPECT_FALSE(messageNamed(shut, "draw")->isOpen);
+}
+
 TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
 {
     Workspace workspace;

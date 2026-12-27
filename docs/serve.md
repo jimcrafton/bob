@@ -63,19 +63,20 @@ field's type or a message's result, as written. `version` is the document versio
 
 **Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
 a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` mean the same as in the outline.
-- A type: `{"kind", "name", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
-  "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `module` is the unit's name (a program's too);
+- A type: `{"kind", "name", "open", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
+  "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `open`: a class other modules may inherit (`@[open]`). `module` is the unit's name (a program's too);
   `namespace` is the path inside it, or empty. `base` is what it `inherits` (a type use, below) or `null`; a protocol's
   is the protocol it refines. `protocols` are type uses. An enum's members are in the outline.
 - A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public`, `readable` or `private` (a record's are
   public). Inherited fields are listed only on the class that declares them.
-- A message: `{"selector", "access", "side", "abstract", "overrides", "implements", "extension", "range", "nameRange",
+- A message: `{"selector", "access", "side", "abstract", "open", "overrides", "implements", "extension", "range", "nameRange",
   "parameters": [{"keyword", "name", "range", "nameRange", "type"}...], "returnType"}`.
   - `side` is `class` (`@[static]`, `@[extern]`) or `instance`. `returnType` is `null` when there is no result.
     `keyword` is `at:`, or empty for a binary message or a setter.
   - `abstract`: it has no body: a protocol message without a default, or a class's abstract one. `overrides`: it replaces
     a superclass's message or a protocol's default. `implements`: a protocol the type conforms to declares it, or a
     superclass does without a body. `abstract` and `implements` can only be true on the instance side.
+  - `open`: subclasses in other modules may override it (`@[open]`, or open because its class is).
   - `extension`: written in an `extends T { }` of a `T` declared in the same document, so its `range` is outside the
     type's. Protocols such an `extends` adds are in `protocols`.
 - A type use: `{"text", "range", "resolved", "optional"}` and either a container or a name. A field's or parameter's

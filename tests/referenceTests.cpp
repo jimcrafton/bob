@@ -589,6 +589,33 @@ TEST(References, ClassSideOverridesAreOneFamily)
     EXPECT_EQ(three.references("locals", "twice"), (Lines{"locals:3 declaration twice", "locals:6 send twice"}));
 }
 
+TEST(References, OverridesInOtherModules)
+{
+    Three three({});
+    three.texts["shapes"] = "module shapes, 1.0.0\n{\n    interface {\n"
+                            "        @[open] class View {\n"
+                            "            public { size: int32; }\n"
+                            "            @[open] msg draw: (n: int32) -> int32 { return n; }\n"
+                            "            @[open, static] msg kind -> int32 { return 1; }\n"
+                            "        }\n    }\n}\n";
+    three.texts["app"] = "program app, 1.0.0\nimport shapes, 1.0;\n{\n"
+                         "    class Dial inherits View {\n"
+                         "        @[override] msg draw: (n: int32) -> int32 { return (super draw: n) + size; }\n"
+                         "        @[static, override] msg kind -> int32 { return super kind; }\n"
+                         "    }\n"
+                         "    msg main: (args: array) -> int32 { v: View := Dial size: 2; return (v draw: 1) + Dial kind; }\n}\n";
+    three.workspace.open(at("shapes"), three.texts["shapes"], 1);
+    three.workspace.open(at("app"), three.texts["app"], 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("app")).empty());
+    const Lines draws{"app:5 override draw:", "app:5 send draw:", "app:8 send draw:", "shapes:6 declaration draw:"};
+    const Lines kinds{"app:6 override kind", "app:6 send kind", "app:8 send kind", "shapes:7 declaration kind"};
+    for (const char* document : {"app", "shapes"}) {
+        EXPECT_EQ(three.references(document, "draw:"), draws) << document;
+        EXPECT_EQ(three.references(document, "kind"), kinds) << document;
+        EXPECT_EQ(three.references(document, "size").size(), 3u) << document;
+    }
+}
+
 TEST(References, ThroughClassValues)
 {
     Three three({});

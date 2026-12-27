@@ -745,13 +745,10 @@ void Analyzer::resolveClass(ClassInfo* info)
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
             }
-            else if (parent->origin.module != info->origin.module && parent->isOpen) {
-                unsupported(decl->superclass, "inheriting an @[open] class of another module", "a later step");
-            }
-            else if (parent->origin.module != info->origin.module) {
+            else if (parent->origin.module != info->origin.module && !parent->isOpen) {
                 error(decl->superclass, "sema.closedClass",
                       "'" + parent->name + "' is a class of module '" + (parent->origin.module != nullptr ? parent->origin.module->name : std::string("?")) +
-                          "', and classes are closed to their module; implement one of its protocols instead");
+                          "' that isn't '@[open]', so only that module can inherit it; implement one of its protocols instead");
             }
             else {
                 info->superclass = parent;
@@ -1008,7 +1005,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->overflow =
         overflowFrom(decl, unitOverflow_,
                      {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
-                      "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
+                      "fails", "abiFails", "contracts", "contract", "contractFrame", "receiver", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
@@ -1075,15 +1072,27 @@ void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& me
     }
 }
 
+// Every block type written is a type of its own, so two of one shape are the same here.
+bool Analyzer::sameType(const Type* a, const Type* b) const
+{
+    if (a == b) {
+        return true;
+    }
+    if (isOptional(a) && isOptional(b)) {
+        return sameType(canonical(a)->inner, canonical(b)->inner);
+    }
+    return isBlock(canonical(a)) && isBlock(canonical(b)) && types_.blockShape(a) == types_.blockShape(b);
+}
+
 bool Analyzer::sameSignature(const MessageInfo* a, const MessageInfo* b) const
 {
     // `Self` in each class is that class's own.
     const bool bothSelf = isSelfType(a->returnType) && isSelfType(b->returnType) && a->returnType->kind == b->returnType->kind;
-    if (a->params.size() != b->params.size() || (a->returnType != b->returnType && !bothSelf)) {
+    if (a->params.size() != b->params.size() || (!sameType(a->returnType, b->returnType) && !bothSelf)) {
         return false;
     }
     for (size_t i = 0; i < a->params.size(); ++i) {
-        if (a->params[i]->type != b->params[i]->type) {
+        if (!sameType(a->params[i]->type, b->params[i]->type)) {
             return false;
         }
     }
@@ -1298,6 +1307,9 @@ void Analyzer::completeClassSide(ClassInfo* info)
         info->classSlots = info->superclass->classSlots;
     }
     for (MessageInfo* message : info->classMethodList) {
+        if (refusesOverride(info, message)) {
+            continue;
+        }
         const MessageInfo* found = info->superclass != nullptr ? info->superclass->lookupClassSide(message->selector) : nullptr;
         const MessageInfo* inherited = found != nullptr && found->self != nullptr ? found : nullptr;
         if (inherited != nullptr && !sameSignature(message, inherited)) {
@@ -1335,6 +1347,9 @@ void Analyzer::completeClass(ClassInfo* info)
     }
     if (!info->isProtocol) {
         for (MessageInfo* message : info->methodList) {
+            if (refusesOverride(info, message)) {
+                continue;
+            }
             const MessageInfo* inherited = info->superclass != nullptr ? info->superclass->lookup(message->selector) : nullptr;
             const FieldInfo* replaced = inherited != nullptr ? inherited->accessorField : nullptr;
             if (replaced != nullptr && replaced->isAtomic) {
@@ -2808,8 +2823,9 @@ void Analyzer::checkMessage(MessageInfo* message)
             popScope();
             scopes_.back() = std::move(bodyScope);
         }
-        // Classes are closed to their module, so only a protocol's contracts run elsewhere.
-        if (message->owner != nullptr && message->owner->isProtocol && message->owner->origin.exported && !message->imported) {
+        // Another module's implementations of a protocol and overrides of an open message run its contract too.
+        const bool runsElsewhere = message->owner != nullptr && (message->owner->isProtocol || message->contractElsewhere);
+        if (runsElsewhere && message->owner->origin.exported && !message->imported) {
             message->exportedPre = message->pre != nullptr;
             message->exportedPost = message->post != nullptr;
         }

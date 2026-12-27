@@ -24,6 +24,7 @@ namespace {
 struct RunResult {
     int exitCode = -1;
     std::string stdOut;
+    std::string stdErr;   // only when asked for
 };
 
 class EndToEnd : public ::testing::Test {
@@ -57,18 +58,23 @@ protected:
         return driver.run(options);
     }
 
-    RunResult runExe(const std::string& exePath)
+    RunResult runExe(const std::string& exePath, bool withErrors = false)
     {
         RunResult result;
         std::string outPath = workPath("stdout.txt");
+        std::string errPath = workPath("stderr.txt");
         llvm::StringRef outRef(outPath);
-        std::optional<llvm::StringRef> redirects[] = {std::nullopt, outRef, std::nullopt};
+        std::optional<llvm::StringRef> redirects[] = {std::nullopt, outRef, withErrors ? std::optional<llvm::StringRef>(errPath) : std::nullopt};
         llvm::StringRef args[] = {exePath};
         std::string error;
         result.exitCode = llvm::sys::ExecuteAndWait(exePath, args, std::nullopt, redirects, 30, 0, &error);
         llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(outPath);
         if (buffer) {
             result.stdOut = std::string((*buffer)->getBuffer());
+        }
+        buffer = withErrors ? llvm::MemoryBuffer::getFile(errPath) : llvm::MemoryBuffer::getMemBuffer("");
+        if (buffer) {
+            result.stdErr = std::string((*buffer)->getBuffer());
         }
         return result;
     }
@@ -1669,7 +1675,6 @@ import ui;
     write("bad.bob", R"bob(program bad, 1.0.0
 import ui;
 {
-    class Mine inherits View { }
     @[noalloc] msg f: (v: View) { v measure; }
     msg g: (v: View) -> int32 { v load; k: Class of: View := v class; k x: 3; return 0; }
     msg main: (args: array) -> int32 { return 0; }
@@ -1690,8 +1695,319 @@ import ui;
         EXPECT_EQ(run.exitCode, 0) << run.stdOut;
         EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
         EXPECT_NE(buildWith("bad.bob", false, output), 0);
-        for (const char* expected : {"inheriting an @[open] class of another module", "'load' can fail with 'string'", "another module's class with more fields"}) {
+        for (const char* expected : {"'load' can fail with 'string'", "another module's class with more fields"}) {
             EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+        }
+    }
+}
+
+// An @[open] class inherited in another module (P28-02), and again in a third.
+TEST_F(Modules, SubclassesInOtherModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, int optLevel, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        options.optLevel = optLevel;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("ui.bob", R"bob(lib ui, 1.0.0
+{
+    interface {
+        class Log { public { text: string; } msg add: (s: string) { text := text + s; } }
+        @[protocol] class Named { msg name -> string; msg loud -> string { return self name + "!"; } }
+        class Widget {
+            public { log: Log; }
+            private { count: int32 := 1; }
+            msg measure: (n: int32) -> int32 { pre { check that: n > 0 because: "n is positive"; } return n; }
+            msg init { log add: "W"; }
+            msg destroy { log add: "w"; }
+        }
+        @[open] class View inherits Widget implements Named {
+            public { title: string := "view"; onDraw: { int32 -> int32 } := { [n: int32] return n + 1; }; }
+            private { secret: int32 := 5; items: array of: string := ["a"]; }
+            @[open] msg name -> string { return title; }
+            @[open] msg draw: (n: int32) -> int32 {
+                pre { before := count; check that: n < 100 because: "n is small"; }
+                post { [result] check that: result >= n because: "not less"; check that: before >= 1; }
+                return n;
+            }
+            msg show: (n: int32) -> int32 { return self draw: n; }
+            @[open, fails: string] msg load -> int32 { fail "view"; }
+            @[open, override] msg measure: (n: int32) -> int32 { return n * 2; }
+            @[open, static] msg kind -> int32 { return 1; }
+            @[static] msg kinds -> int32 { return self kind * 10; }
+            @[static] msg titled: (t: string) with: (l: Log) -> Self { return self log: l title: t; }
+            msg describe -> string { return self step; }
+            private { @[open] msg step -> string { return "step"; } msg peek -> int32 { return secret; } }
+            msg init { log add: "V"; }
+        }
+        @[open] class Shape { msg area -> int32; msg twice -> int32 { return self area * 2; } }
+        msg make: (k: Class of: View) log: (l: Log) -> View { return k titled: "made" with: l; }
+        msg drawAll: (views: array of: View) -> int32 { sum := 0; for v in views { sum := sum + (v draw: 1); } return sum; }
+        msg risky: (v: View) -> int32 { return v load ifFailed { [e] e bytes count asInt32 }; }
+        msg which: (v: View) -> int32 { k: Class of: View := v class; return k kinds; }
+        msg again: (s: Shape) -> Shape { return s copy; }
+    }
+}
+)bob");
+    write("mid.bob", R"bob(lib mid, 1.0.0
+import ui;
+{
+    interface {
+        @[open] class Panel inherits ui.View {
+            public { depth: int32 := 7; tags: array of: string; }
+            @[override] msg draw: (n: int32) -> int32 { return (super draw: n) + depth; }
+            @[override, static] msg kind -> int32 { return 2; }
+            @[open] msg fold -> int32 { return self draw: 2; }
+            msg init { log add: "P"; tags add: title; }
+            msg destroy { log add: "p"; }
+            msg spy -> int32 { return secret + (self peek) + (items count asInt32); }
+        }
+    }
+}
+)bob");
+    write("app.bob", R"bob(program app, 1.0.0
+import ui;
+import mid;
+{
+    class Dial inherits View {
+        public { n: int32 := 3; }
+        @[override] msg draw: (n: int32) -> int32 { return n * 10; }
+        @[override, fails: string] msg load -> int32 { if n = 3 { fail "four"; } return n; }
+        @[override] msg name -> string { return "clock " + super name; }
+        private { @[override] msg step -> string { return "tick"; } }
+    }
+    class Deep inherits Panel {
+        public { extra: string := "x"; }
+        @[override] msg fold -> int32 { return super fold + 1; }
+        @[override] msg measure: (n: int32) -> int32 { return super measure: n + 1; }
+        @[override, static] msg kind -> int32 { return super kind + 1; }
+        @[static] msg fresh: (l: Log) -> Self { return self log: l; }
+    }
+    class Square inherits Shape { public { side: int32; } msg area -> int32 { return side * side; } }
+    class Fixed inherits Shape { public { area: int32; } }
+    msg run: (l: Log) {
+        c := Dial log: l;
+        d := Deep log: l title: "deep";
+        v: View := c;
+        check that: (c show: 2) = 20 and (v show: 3) = 30 and (d show: 1) = 8 and d fold = 10;
+        check that: (ui drawAll: [c, d, View log: l]) = 10 + 8 + 1;
+        check that: (ui risky: c) = 4 and (ui risky: d) = 4;
+        check that: (ui which: c) = 10 and (ui which: d) = 30 and Panel kinds = 20;
+        m := ui make: Deep log: l;
+        check that: m title = "made" and (m draw: 1) = 8 and (ui which: m) = 30;
+        s: Named := d;
+        check that: s loud = "deep!" and c loud = "clock view!" and c describe = "tick" and d describe = "step";
+        check that: d spy = 11 and (d measure: 2) = 6 and (d onDraw run: 4) = 5;
+        z := ui again: (Square side: 6);
+        check that: (z supports: Square) and z area = 36 and z class = Square;
+        w := case v of { Dial: { [k] k n } } else { 0 };
+        check that: w = 3;
+        shapes: array of: Shape := [Square side: 3, Fixed area: 4];
+        t := 0;
+        for x in shapes { t := t + x twice; }
+        check that: t = 26;
+        f := Deep fresh: l;
+        check that: f extra = "x" and f tags count = 1;
+    }
+    msg main: (args: array) -> int32 {
+        l: Log;
+        self run: l;
+        Console printLine: l text;
+        return 0;
+    }
+}
+)bob");
+    const std::string trap = R"bob(program trap, 1.0.0
+import ui;
+{
+    class Dial inherits View {
+        @[override] msg draw: (n: int32) -> int32 { return n; }
+        @[override] msg measure: (n: int32) -> int32 { return n; }
+    }
+    class Low inherits View { @[override] msg draw: (n: int32) -> int32 { return n - 1; } }
+    msg main: (args: array) -> int32 {
+        l: Log;
+        v: View := Dial log: l;
+        w: View := Low log: l;
+        return SEND;
+    }
+}
+)bob";
+    write("bad.bob", R"bob(program bad, 1.0.0
+import ui;
+{
+    class A inherits Widget { }
+    class B inherits View { msg show: (n: int32) -> int32 { return 1; } }
+    class C inherits View { msg peek -> int32 { return 1; } }
+    class D inherits View { msg title -> string { return "x"; } }
+    class E inherits View { @[override, fails: string] msg draw: (n: int32) -> int32 { fail "x"; } }
+    class F inherits View { @[override, fails: int32] msg load -> int32 { fail 3; } }
+    class G inherits View { @[static, override] msg kind -> int64 { return 1; } }
+    class H inherits View { @[static, override] msg kinds -> int32 { return 1; } }
+    class I inherits Shape { }
+    class J inherits View { msg loud -> string { return "x"; } }
+    msg f: (v: View) -> int32 { return v peek; }
+    msg main: (args: array) -> int32 { i: I; return 0; }
+}
+)bob");
+    write("unbuildable.bob", R"bob(program unbuildable, 1.0.0
+import ui;
+{
+    class K inherits View { public { extra: { int32 -> int32 }; } }
+    msg main: (args: array) -> int32 { return 0; }
+}
+)bob");
+    struct Form {
+        const char* name;
+        bool uiDll;
+        bool midDll;
+    };
+    for (const Form& form : {Form{"static modules", false, false}, Form{"bob DLLs", true, true}, Form{"a static module on a bob DLL", true, false}}) {
+        SCOPED_TRACE(form.name);
+        std::string output;
+        ASSERT_EQ(buildWith("ui.bob", form.uiDll, 0, output), 0) << output;
+        ASSERT_EQ(buildWith("mid.bob", form.midDll, 0, output), 0) << output;
+        for (int optLevel : {0, 2}) {
+            ASSERT_EQ(buildWith("app.bob", false, optLevel, output), 0) << output;
+            RunResult run = runExe(workPath("app.exe"));
+            EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+            // Each class's `init` once, superclass first; `destroy` the other way round.
+            EXPECT_NE(run.stdOut.find("WVWVPWVwWVPWVPpwpwpww"), std::string::npos) << run.stdOut;
+        }
+    }
+    struct Broken {
+        const char* send;
+        const char* report;
+    };
+    for (const Broken& broken : {Broken{"v show: 200", "precondition failed in 'View draw:': n is small (ui.bob:"},
+                                 Broken{"w show: 3", "postcondition failed in 'View draw:': not less (ui.bob:"},
+                                 Broken{"v measure: -1", "precondition failed in 'Widget measure:': n is positive (ui.bob:"}}) {
+        std::string text = trap;
+        text.replace(text.find("SEND"), 4, broken.send);
+        write("trap.bob", text);
+        std::string output;
+        ASSERT_EQ(buildWith("trap.bob", false, 0, output), 0) << output;
+        RunResult run = runExe(workPath("trap.exe"), true);
+        EXPECT_NE(run.exitCode, 0);
+        EXPECT_NE(run.stdErr.find(broken.report), std::string::npos) << run.stdErr;
+    }
+    std::string output;
+    EXPECT_NE(buildWith("bad.bob", false, 0, output), 0);
+    for (const char* expected : {"'Widget' is a class of module 'ui' that isn't '@[open]'", "'show:' is a message of 'View' of module 'ui' that isn't '@[open]'",
+                                 "'peek' is a private message of 'View' of module 'ui' that isn't '@[open]'", "'title' would replace the accessor of the public field 'title' of 'View'",
+                                 "'E draw:' fails with 'string', but 'View draw:', which it overrides, is @[open] and declared without",
+                                 "'F load' fails with 'int32', but 'View load', which it overrides, is declared '@[fails: string]'",
+                                 "'kind' overrides the one 'View' of module 'ui' has", "'kinds' is a message of 'View'", "'loud' is a message of",
+                                 "'peek' is a private message"}) {
+        EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+    }
+    EXPECT_NE(buildWith("unbuildable.bob", false, 0, output), 0);
+    EXPECT_NE(output.find("'titled:with:', which 'K' has from 'View' of module 'ui', can't build a 'K': it doesn't give 'extra'"), std::string::npos) << output;
+}
+
+// Guards, blocks, tasks, protocols, extensions and `copy` of subclasses elsewhere (P28-02).
+TEST_F(Modules, WhatSubclassesInOtherModulesTakeOver)
+{
+    write("lib.bob", R"bob(module lib, 1.0.0
+{
+    interface {
+        @[open, shareable] class Base {
+            private { n: int32 := 1; seen: array of: int32; }
+            @[open] msg draw: (k: int32) -> int32 { return k; }
+            @[open, fails: string] msg load: (k: int32) -> int32 {
+                pre { limit := k * 2; check that: k > 0; error { fail "low"; } }
+                post { [r] check that: r <= limit; }
+                return k;
+            }
+            msg run: (k: int32) -> int32 { return self draw: k; }
+            msg keep: (k: int32) { seen add: k; }
+            msg kept -> int64 { return seen count; }
+        }
+        @[open] class Node { public { next: Node?; @[weak] owner: Node?; name: string := "n"; } @[open] msg step: (f: { Node -> int32 }) -> int32 { return f run: self; } }
+        msg walk: (n: Node) -> int32 { return n step: { [m] return m name bytes count asInt32; }; }
+    }
+}
+)bob");
+    write("app.bob", R"bob(program app, 1.0.0
+import lib;
+{
+    @[protocol] class Drawer { msg draw: (k: int32) -> int32; }
+    class X inherits Base implements Drawer { @[override] msg draw: (k: int32) -> int32 { self keep: k; return k + 1; } @[override, fails: string] msg load: (k: int32) -> int32 { return k; } }
+    class Y inherits Base implements Drawer { }
+    class Tail inherits Node { public { kids: array of: Node; } @[override] msg step: (f: { Node -> int32 }) -> int32 { t := super step: f; for k in kids { t := t + (k step: f); } return t; } }
+    extends Node { msg shout -> string { return name + "!"; } }
+    class Sq inherits Node { msg copy -> Sq { return Sq name: "copied"; } }
+    msg go: (d: Drawer) -> int32 { return d draw: 4; }
+    msg main: (args: array) -> int32 {
+        x: X; y: Y; b: Base := x;
+        check that: (self go: x) = 5 and (self go: y) = 4 and (b run: 7) = 8 and x kept = 2;
+        r := (x load: 0) ifFailed { [e] -9 };
+        check that: r = -9 and ((x load: 3) ifFailed { [e] 0 }) = 3;
+        check that: ((b load: 0) ifFailed { [e] -8 }) = -8;
+        n: Node; sq: Sq;
+        t2 := Tail name: "abcd" kids: [n];
+        check that: (lib walk: t2) = 5;
+        check that: t2 shout = "abcd!";
+        s: Node := sq;
+        check that: s copy name = "copied";
+        return 0;
+    }
+}
+)bob");
+    write("meters.bob", R"bob(module meters, 1.0.0
+{
+    interface {
+        @[open, shareable] class Meter {
+            private { total: int32; }
+            @[open] msg add: (n: int32) { total := total + n; }
+            @[open, async] msg slow: (n: int32) -> int32 { self add: n; return total; }
+            msg sum -> int32 { return total; }
+        }
+        msg feed: (m: Meter) -> int32 { t := async m slow: 5; return t wait; }
+    }
+}
+)bob");
+    write("queue.bob", R"bob(program queue, 1.0.0
+import meters;
+{
+    class Double inherits Meter {
+        public { calls: int32; }
+        @[override] msg add: (n: int32) { calls := calls + 1; super add: n * 2; }
+        @[async, override] msg slow: (n: int32) -> int32 { self add: n; return calls + 100; }
+    }
+    msg main: (args: array) -> int32 {
+        d: Double;
+        r := meters feed: d;
+        check that: r = 101 and d sum = 10 and d calls = 1;
+        return 0;
+    }
+}
+)bob");
+    auto build = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    for (bool bobDll : {false, true}) {
+        SCOPED_TRACE(bobDll ? "bob DLL" : "static module");
+        for (const auto& [module, program] : {std::pair<std::string, std::string>{"lib", "app"}, {"meters", "queue"}}) {
+            std::string output;
+            ASSERT_EQ(build(module + ".bob", bobDll, output), 0) << output;
+            ASSERT_EQ(build(program + ".bob", false, output), 0) << output;
+            EXPECT_EQ(runExe(workPath((program + ".exe").c_str())).exitCode, 0) << program;
         }
     }
 }
@@ -2434,7 +2750,7 @@ TEST_F(Modules, InterfaceRules)
     EXPECT_NE(output.find("needs 'a' 1.2"), std::string::npos) << output;
     EXPECT_NE(output.find("needs 'b' 1.0"), std::string::npos) << output;
     EXPECT_NE(output.find("can't find module 'nowhere'"), std::string::npos) << output;
-    EXPECT_NE(output.find("classes are closed to their module"), std::string::npos) << output;
+    EXPECT_NE(output.find("that isn't '@[open]', so only that module can inherit it"), std::string::npos) << output;
 
     // An interface can't use an implementation type; programs have no sections.
     write("leaky.bob", "module leaky, 1.0.0\n{\n    interface { record Pair { inner: Hidden; } }\n    implementation { record Hidden { v: int32; } }\n}\n");

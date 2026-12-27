@@ -995,15 +995,16 @@ void Analyzer::resolveFailureSlots()
             }
         }
         // `@[fails: T]` on an ordinary message binds its overrides too.
+        const auto binds = [](const MessageInfo* message) { return message->declaresFailure() || (message->imported && message->isOpen); };
         std::unordered_set<const MessageInfo*> violating;
         for (const MessageInfo* member : family) {
             const MessageInfo* declaring = nullptr;
             for (const MessageInfo* each = member->overridden; each != nullptr && declaring == nullptr; each = each->overridden) {
-                declaring = each->declaresFailure() ? each : nullptr;
+                declaring = binds(each) ? each : nullptr;
             }
             for (const ClassInfo* base = member->owner->superclass; member->isInstance && base != nullptr && declaring == nullptr; base = base->superclass) {
                 auto own = base->methods.find(member->selector);
-                declaring = own != base->methods.end() && own->second->declaresFailure() ? own->second : nullptr;
+                declaring = own != base->methods.end() && binds(own->second) ? own->second : nullptr;
             }
             if (declaring != nullptr && !failureConforms(member->failureType, declaring->failureType)) {
                 violating.insert(member);
@@ -1049,6 +1050,12 @@ void Analyzer::resolveFailureSlots()
                           "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(first) +
                               "' fails with '" + typeName(first->failureType) + "'; a message and its overrides fail with one type, or not at all");
                 }
+            }
+        }
+        // Another module's messages were compiled already, with a slot or without.
+        for (const MessageInfo* member : family) {
+            if (member->imported && member->slotFailureType != nullptr) {
+                slot = member->slotFailureType;
             }
         }
         for (MessageInfo* member : family) {

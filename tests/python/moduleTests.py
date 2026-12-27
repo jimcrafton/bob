@@ -5,7 +5,9 @@
 Prints one line per failed check and exits with the number of failures.
 """
 
+import os
 import sys
+import tempfile
 
 sys.path.insert(0, sys.argv[1])
 programs = sys.argv[2]
@@ -39,6 +41,13 @@ shapes = bob.analyze(programs + "/run/abstractMessages.bob")
 check([c.name for c in shapes.classes if c.is_abstract] == ["Shape", "Flat", "Blob", "Reader", "Dial", "Counter"], "abstract classes")
 check(shapes.class_named("Shape").message("area").is_abstract and not shapes.class_named("Circle").message("area").is_abstract, "abstract messages")
 check(all(f.owner == stats for f in stats.fields), "field owners")
+check(not shapes.class_named("Shape").is_open and not shapes.class_named("Shape").message("area").is_open, "closed by default")
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "views.bob")
+    with open(path, "w") as file:
+        file.write("module views, 1.0.0 { interface { @[open] class View { msg area -> int32; @[open] msg draw { } msg show { } } } }")
+    views = bob.analyze(path).class_named("View")
+check(views.is_open and [m.selector for m in views.messages if m.is_open] == ["area", "draw"], "open classes and messages")
 
 take = stats.message("take")
 check(take is not None and take.result.name == "int64" and take.parameters == [], "take's signature")

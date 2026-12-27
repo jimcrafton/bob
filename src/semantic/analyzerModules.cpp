@@ -787,6 +787,32 @@ void Analyzer::readHiddenSubclasses(ClassInfo* info, const ClassDecl* decl)
     }
 }
 
+void Analyzer::readReceiverUses(MessageInfo* message, const MessageDecl* decl)
+{
+    std::stringstream uses(stringAttribute(decl, "receiver"));
+    for (std::string use; std::getline(uses, use, ';');) {
+        std::stringstream words(use);
+        std::string word;
+        words >> word;
+        if (word == "value") {
+            message->selfAsValue = true;
+        }
+        else if (word == "sends") {
+            while (words >> word) {
+                message->selfSends.push_back(word);
+            }
+        }
+        else if (word == "builds" && message->owner != nullptr) {
+            std::vector<const FieldInfo*>& given = message->selfBuilds.emplace_back();
+            while (words >> word) {
+                if (const FieldInfo* field = message->owner->field(word)) {
+                    given.push_back(field);
+                }
+            }
+        }
+    }
+}
+
 void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl)
 {
     message->imported = true;
@@ -804,6 +830,7 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
             }
         }
     }
+    readReceiverUses(message, decl);
     // A contract its module compiled for other modules to run (design §5.6 item 3, decision 6).
     std::stringstream contract(stringAttribute(decl, "contract"));
     while (contract >> name) {

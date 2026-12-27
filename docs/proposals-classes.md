@@ -15,7 +15,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 
 | § | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; P28-01 built |
+| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; P28-01 and P28-02 built |
 | 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
 | 1.4 | `@[final]` | **Dropped (user, D12, 2026-12-27).** It stays `sema.unknownAttribute` |
@@ -82,7 +82,7 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 3. run every `init`, superclass first.
 
 ## 1.1 Subclassing across modules
-**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:690`). There's no `@[open]`, and protocols are the extension point between modules.
+**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:690`). There's no `@[open]`, and protocols are the extension point between modules. **[Built 2026-12-27, P28-02: `@[open]` classes can be inherited from other modules.]**
 
 **What the closed hierarchy buys:**
 - direct calls and module-private vtable layout;

@@ -10,6 +10,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <functional>
+#include <set>
 #include <sstream>
 
 namespace bob::sema {
@@ -321,6 +322,45 @@ private:
         }
     }
 
+    // What a class-side message that another module's subclass inherits does with the class it's sent to,
+    // with what its `super` sends and contracts do: that module checks it can build the subclass.
+    static std::string receiverUses(const MessageInfo& message)
+    {
+        if (message.isInstance || message.self == nullptr || message.owner->openBelow == nullptr) {
+            return "";
+        }
+        std::set<std::string> uses;
+        std::set<const MessageInfo*> seen;
+        std::vector<const MessageInfo*> pending{&message};
+        while (!pending.empty()) {
+            const MessageInfo* each = pending.back();
+            pending.pop_back();
+            if (each == nullptr || !seen.insert(each).second) {
+                continue;
+            }
+            if (each->selfAsValue) {
+                uses.insert("value");
+            }
+            for (const std::string& selector : each->selfSends) {
+                uses.insert("sends " + selector);
+            }
+            for (const std::vector<const FieldInfo*>& given : each->selfBuilds) {
+                std::string build = "builds";
+                for (const FieldInfo* field : given) {
+                    build += " " + field->name;
+                }
+                uses.insert(build);
+            }
+            pending.insert(pending.end(), each->superSends.begin(), each->superSends.end());
+            pending.insert(pending.end(), each->inheritedContracts.begin(), each->inheritedContracts.end());
+        }
+        std::string text;
+        for (const std::string& use : uses) {
+            text += (text.empty() ? "" : ";") + use;
+        }
+        return text;
+    }
+
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
@@ -394,6 +434,9 @@ private:
         }
         if (!keeps.empty()) {
             attributes.push_back("keeps: \"" + keeps + "\"");
+        }
+        if (const std::string uses = receiverUses(message); !uses.empty()) {
+            attributes.push_back("receiver: " + quote(uses));
         }
         // Failure (design §5.6 item 4): what a send from an importer must handle (overrides
         // below the class count, since importers don't see private subclasses; a class-side

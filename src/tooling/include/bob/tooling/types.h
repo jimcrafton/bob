@@ -195,6 +195,7 @@ struct MessageItem {
     Range nameRange;
     std::vector<ParameterItem> parameters;
     std::optional<TypeUse> returnType;
+    bool isOpen = false;               // subclasses in other modules may override it
 };
 
 struct TypeItem {
@@ -208,6 +209,7 @@ struct TypeItem {
     std::vector<TypeUse> protocols;
     std::vector<FieldItem> fields;
     std::vector<MessageItem> messages;
+    bool isOpen = false;               // a class other modules may inherit
 };
 
 }

@@ -1085,7 +1085,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Under way: `@[open]` classes, which other modules will be able to inherit (the attribute works, inheriting from another module doesn't yet; `semantics.md` "Open classes"). Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Under way: new versions of a bob DLL whose `@[open]` classes others inherit (phase 28). Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1465,11 +1465,40 @@ Every send is checked at compile time. Then the compiler picks one of these, per
 Code you write without reflection never reaches tier 3. In the `Animal` example, `self sound` in `speak` is tier 1v (overridden below `Animal`), `super sound` is tier 1, and `a speak` is tier 1 (`speak` has one implementation).
 
 ### What is a closed class hierarchy, and why would I want one?
-In bob, a concrete class can only be subclassed **inside its own module**. Another module can use it, extend it with new messages, or implement its protocols, but it can't inherit from it (`sema.closedClass`).
+In bob, a concrete class can only be subclassed **inside its own module**, unless it's marked `@[open]` (next question). Another module can use it, extend it with new messages, or implement its protocols, but it can't inherit from it (`sema.closedClass`).
 
 The reason is the table above. For a send to `s area` with `s: Shape` to become a direct call, the compiler has to know every class that could be behind `s`. If any module compiled later could subclass `Shape` and override `area`, it never could. With closed hierarchies, the module that declares a class always knows all its subclasses, so it can make direct calls where there's one implementation and fixed vtables where there are several, and write those facts into its interface for importers. It also avoids C++'s fragile base classes, since nobody outside can depend on a vtable layout.
 
-The cost: you can't subclass a library's concrete base class. You use a protocol plus composition instead, as Go and Rust do. Inheritance is for reuse inside a module; protocols are the extension point between modules.
+The cost: you can't subclass a library's concrete base class. You use a protocol plus composition instead, as Go and Rust do. Inheritance is for reuse inside a module; protocols are the usual extension point between modules.
+
+### How do I let other modules subclass my class?
+Mark the class `@[open]`, and each message they may override:
+```
+module ui, 1.0.0
+{
+    interface {
+        @[open] class View {
+            public { title: string := ""; }
+            @[open] msg draw: (depth: int32) -> int32 { pre { check that: depth > 0; } return depth; }
+            msg show -> int32 { return self draw: 1; }
+        }
+    }
+}
+```
+```
+import ui;
+class Dial inherits View {
+    @[override] msg draw: (depth: int32) -> int32 { return (super draw: depth) + 10; }
+}
+```
+`Dial title: "speed"` is a `View` like any other: `show` runs `Dial`'s `draw:`, after checking the contract `ui` wrote. A subclass in another module gets the same `init` and `destroy` chain, and may use `View`'s private fields and messages on `self`, as one in the module can.
+
+Overriding anything else, such as `show`, is `sema.closedMessage`. Each open message is a promise the module has to keep, and it costs a little:
+- sends to it go through the vtable;
+- it can only fail with what its `@[fails:]` declares, and so can its overrides;
+- objects and blocks passed to it go on the heap, because an override nobody has seen might keep them.
+
+A message without a body in an open class is open without saying so, and so is an override of an open message.
 
 ### How do I see how the compiler dispatched each send?
 `bobc --explain-dispatch prog.bob` prints a line for every send, block and allocation, saying how it was compiled and why:
@@ -2295,7 +2324,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.abstractClass` | the class has a message without a body, so only its subclasses can be constructed |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
 | `sema.missingInitializer` | the type has no default, such as a `Task`, `TaskPool` or `Semaphore`, or a fixed array or tuple of objects; give a value, or make it (or its parts) optional |
-| `sema.closedClass` | a class can't inherit another module's concrete class |
+| `sema.closedClass`, `sema.closedMessage` | a class can only inherit another module's class that's `@[open]`, and only override its `@[open]` messages |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
 | `sema.missingOverride`, `sema.nothingToOverride` | a message that replaces an inherited one, or a protocol's default, says `@[override]`, and only such a message does; `bobc --fix` adds it |
@@ -2389,7 +2418,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abstract`, `abiFails`, `contract`, `contractFrame`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abstract`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2420,14 +2449,14 @@ In canonical order (the order `--lint=fix` writes them):
 
 ### F. bob for Swift and Objective-C programmers
 - **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, enums with payloads, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`), and stack placement of objects is automatic.
-- **Unlike Swift:** no generics or associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
+- **Unlike Swift:** no generics or associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and `@[open]` is on the class and on each message, as in Swift, with everything else closed to its module.
 - **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (used for reflection), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
 As of 2026-12-27, after phase 27. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic classes (`generic [T: type] { … }`, being built); block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** `@[open]`, user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

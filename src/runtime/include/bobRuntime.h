@@ -3,6 +3,7 @@
 #include <cstdint>
 
 struct BobClass;
+struct BobClassLink;
 struct BobElementType;
 struct BobThreadLocal;
 struct BobString;
@@ -69,6 +70,8 @@ void* bobClassNew(const BobClass* cls, const BobClass* expectedClass, const void
 const BobClass* bobClassNamed(const BobStr* name);
 // An image sharing this runtime (a program or bob DLL, design §6.9) lists its classes:
 // [first, last) of its class registry section; `image` is its module handle.
+// Sets the superclasses that are in other DLLs; an image does this before it registers its classes.
+void bobLinkClasses(const BobClassLink* first, const BobClassLink* last);
 void bobRegisterClasses(const BobClass* const* first, const BobClass* const* last, const void* image);
 // `Library load: path`: the DLL's image handle, or null with `error` (an IoError) set.
 void* bobLibraryLoad(const BobStr* path, int32_t* error);

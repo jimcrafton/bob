@@ -181,6 +181,9 @@ private:
     void emitCopy(const sema::MessageInfo* message);
     void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
+    bool inOtherDll(const sema::ClassInfo* info) const;
+    // Has the image's entry set the superclass, whose address in another DLL no constant can hold.
+    void linkSuperclass(const sema::ClassInfo* info);
     llvm::Constant* emitClassTable(const sema::ClassInfo* info);
     llvm::Value* classTableEntry(llvm::Value* cls, uint32_t slot, const char* name);
     llvm::Value* receivingClass(const Node* receiver, const sema::SendInfo& send);

@@ -91,6 +91,7 @@ private:
         }
         auto found = classes_.find(decl);
         const sema::ClassInfo* info = found != classes_.end() ? found->second : nullptr;
+        item.isOpen = info != nullptr && info->isOpen;
         for (const Node* member : decl->members) {
             if (auto message = nodeCast<MessageDecl>(member)) {
                 addMessage(item, message, info, "public");
@@ -176,6 +177,11 @@ private:
             result.returnType = typeUse(decl->returnType);
         }
         result.isAbstract = !result.classSide && (decl->body == nullptr || isContractOnly(decl)) && decl->selector != "init" && decl->selector != "destroy";
+        if (owner != nullptr) {
+            const auto& own = result.classSide ? owner->classMethods : owner->methods;
+            auto declared = own.find(decl->selector);
+            result.isOpen = declared != own.end() && declared->second->isOpen;
+        }
         const bool sendable = decl->selector != "init" && decl->selector != "destroy";
         if (owner != nullptr && !result.classSide && sendable) {
             relate(result, owner);
