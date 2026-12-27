@@ -524,6 +524,24 @@ TEST(References, IncrIsAWrite)
     EXPECT_EQ(three.references("locals", "hits"), (Lines{"locals:3 declaration hits", "locals:3 write hits", "locals:3 write hits"}));
 }
 
+TEST(References, OverriddenAccessorsAreOneFamily)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { public { legs: int32; } }\n"
+                             "    class Dog inherits Animal { msg legs -> int32 { return super legs; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        a: Animal;\n"
+                             "        a legs incr;\n"
+                             "        return a legs;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "legs"),
+              (Lines{"locals:3 declaration legs", "locals:4 override legs", "locals:4 send legs", "locals:7 send legs", "locals:8 send legs"}));
+}
+
 TEST(References, ChangesThroughAccessors)
 {
     Three three({});

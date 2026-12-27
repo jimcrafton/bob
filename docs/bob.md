@@ -1105,6 +1105,7 @@ class Temperature {
 }
 ```
 - A setter takes one parameter and answers nothing. Yours replaces the generated one.
+- A subclass can override the getter or setter of an inherited public field, like any message. `super name` then reads the field itself. (Not for an `@[atomic]` field.)
 - A setter with no field behind it, like `fahrenheit`, is a **computed property**.
 - A protocol can require one (`msg frame := (r: Rect);`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
 - `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.

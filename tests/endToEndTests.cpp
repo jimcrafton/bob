@@ -97,10 +97,9 @@ TEST_F(EndToEnd, HelloWritesToStdout)
     EXPECT_EQ(result.stdOut, "hello from bob\n");
 }
 
-// Known bug (proposals-classes.md 2.5), pinned so it stays visible: enable with P24-03.
-TEST_F(EndToEnd, DISABLED_AccessorShadowedBySubclassMessage)
+TEST_F(EndToEnd, AccessorOverriddenBySubclassMessage)
 {
-    RunResult result = compileAndRun("pending/accessorShadowing.bob");
+    RunResult result = compileAndRun("accessorShadowing.bob");
     EXPECT_EQ(result.exitCode, 0);
     EXPECT_EQ(result.stdOut, "dog dog\n");
 }
@@ -944,6 +943,47 @@ TEST_F(Modules, SettersCrossModules)
         std::string interface = std::string((*written)->getBuffer());
         EXPECT_NE(interface.find("msg level := (n: int64);"), std::string::npos) << interface;
         EXPECT_EQ(interface.find("msg frame := (f: string);", interface.find("class Box")), std::string::npos) << interface;
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+}
+
+// Which accessors are overridden isn't written in the interface: the importer works it out, with the same vtable.
+TEST_F(Modules, AccessorOverridesCrossModules)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("zoo.bob", "lib zoo, 1.0.0\n{\n    interface {\n"
+                     "        class Animal { public { name: string := \"animal\"; legs: int32 := 4; } }\n"
+                     "        class Dog inherits Animal {\n"
+                     "            msg name -> string { return \"dog\"; }\n"
+                     "            msg legs := (n: int32) { super legs := n * 2; }\n"
+                     "            msg wag -> int32 { return 1; }\n"
+                     "        }\n"
+                     "        msg dog -> Animal { d: Dog; return d; }\n"
+                     "        msg nameOf: (a: Animal) -> string { return a name; }\n"
+                     "    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport zoo;\n{\n"
+                     "    msg main: (args: array) -> int32 {\n"
+                     "        plain: Animal;\n        a := zoo dog;\n        d: Dog;\n"
+                     "        check that: a name = \"dog\" and (zoo nameOf: a) = \"dog\" and plain name = \"animal\";\n"
+                     "        a legs := 5;\n        a legs incr;\n        plain legs incr;\n"
+                     "        check that: a legs = 22 and plain legs = 5 and d wag = 1;\n"
+                     "        return 0;\n    }\n}\n");
+    for (bool bobDll : {false, true}) {
+        std::string output;
+        ASSERT_EQ(buildWith("zoo.bob", bobDll, output), 0) << output;
         ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
         RunResult run = runExe(workPath("app.exe"));
         EXPECT_EQ(run.exitCode, 0) << (bobDll ? "dll: " : "static: ") << run.stdOut;

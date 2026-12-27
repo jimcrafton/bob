@@ -265,7 +265,14 @@ There's no `new` (design §4.3a).
 
 **Fields**
 - Inside the class (and its subclasses), fields are reached by bare name (`count := count + 1`) or with `.` on another instance (`other.x`).
-- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message with the same selector takes precedence.
+- Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message the class itself declares with the same selector replaces the accessor.
+- **Accessors are messages, and a subclass can override them** (P24-03): with `public { name: string; }` in `Animal` and `msg name -> string` in `Dog`, a `Dog` answers its own message however it's held. `super name` in `Dog` reads the field, and a setter is overridden the same way (`msg name := (n: string)`).
+  - **Cost:** an accessor nothing overrides stays a load or store. An overridden one gets a function and a vtable slot in the field's class (`addOverriddenAccessors`), and only sends that could reach the subclass go through it. Importers work out the same slots from the interface, which doesn't list them.
+  - **Rules:** the usual ones for overrides, or `sema.overrideMismatch`: the field's exact type, public, not `@[async]`. It also can't fail, since senders of an accessor handle no failure.
+  - **`@[atomic]` fields:** their accessors can't be overridden (`sema.overrideMismatch`), because `a hits incr` works on the field itself.
+  - **Inside a message,** the bare name and `other.name` are the field; `self name` and `other name` are messages. Changes through an accessor (`a legs incr`) use the overriding getter or setter.
+  - **Private fields** have no accessor to override: a subclass may use the name for an unrelated message.
+  - **Protocol defaults:** a public field's accessor, own or inherited, comes before a default of the same selector. If it can't stand in for it (another type, a contract), that's `sema.overrideMismatch`, and the class must define the message.
 
 **Setters** (phase 15)
 - `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.

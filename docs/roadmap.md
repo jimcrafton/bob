@@ -139,10 +139,10 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 24 — class-side inheritance and overrides
 | ID | Task |
 |---|---|
-| P24-01 | Class-side lookup walks the superclass chain; `self` is the receiving class (specialised per class); rule 1.3a |
-| P24-02 | Mandatory `@[override]` (D14), with a fix-it |
-| P24-03 | Generated accessors and setters as overridable messages (fixes PC 2.5) |
-| P24-04 | Class values (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
+| P24-01 | Class-side lookup walks the superclass chain; `self` is the receiving class (**decided 2026-12-26:** compiled once, the class passed as a hidden argument); `-> Self` as a class-side result type (decided with it); rule 1.3a |
+| P24-02 | Mandatory `@[override]` (D14), with a fix-it; not on a protocol's required messages (**decided 2026-12-26**). Built after P24-01 and P24-03, so the code is migrated once |
+| P24-03 ✅ | **Done 2026-12-26** (semantics.md, "Fields"). Generated accessors and setters as overridable messages (fixes PC 2.5) |
+| P24-04 | Class values, typed `Class of: Counter` (**decided 2026-12-26**) (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
 
 ### Phase 25 — `supports:` and class `case`
 | ID | Task |
@@ -241,7 +241,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | **Decided 2026-12-24** (user, with the phase 21 plan): a class per interface; lower-camel first word (P21-04). Methods that only return an `HRESULT` fail when it's negative and otherwise answer it. COM objects trap when used or released on another thread, unless the manifest says `anyThread` |
 | D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
 | D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
-| D14 | `@[override]` spelling (attribute or keyword) | P24-02 | Attribute |
+| D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |
 
 ## 4. Not scheduled (backlog)

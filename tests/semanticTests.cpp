@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <set>
 #include <string>
 
 namespace {
@@ -2723,6 +2724,70 @@ TEST(Semantic, ChangesThroughAccessors)
     EXPECT_EQ(kept->model.stackOnlyLocals.count(localNamed(*kept, "k")), 0u);
     auto read = analyzeMain("r: Registry; k := Keeper home: r; return k count;", "", items + keeps);
     EXPECT_EQ(read->model.stackOnlyLocals.count(localNamed(*read, "k")), 1u) << read->text();
+}
+
+// A subclass overrides the accessors of a public field (P24-03).
+TEST(Semantic, AccessorOverrides)
+{
+    const std::string animal = "class Animal { public { name: string; legs: int32; @[atomic] hits: int64; } private { secret: int32; } "
+                               "msg peek -> int32 { return self secret; } }\n";
+    auto sendKinds = [](const Analyzed& a, const std::string& selector) {
+        std::multiset<std::string> kinds;
+        for (const auto& [id, send] : a.model.sends) {
+            if (send.op == selector) {
+                kinds.insert(send.kind == bob::sema::SendKind::vtableCall ? "vtable" : send.kind == bob::sema::SendKind::fieldGet ? "load" : "other");
+            }
+        }
+        return kinds;
+    };
+    // Only the overridden accessor costs a call, and only where the object may be a Dog.
+    auto a = analyzeMain("a: Animal; d: Dog; n := a name; m := d name; k := a legs; h := a hits; return 0;", "",
+                         animal + "class Dog inherits Animal { msg name -> string { return super name; } }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(sendKinds(*a, "name"), (std::multiset<std::string>{"load", "other", "vtable"}));
+    EXPECT_EQ(sendKinds(*a, "legs"), std::multiset<std::string>{"load"});
+
+    const char* fine[] = {
+        "class Dog inherits Animal { private { m: int32; } msg legs := (n: int32) { m := n; } }",
+        "class Dog inherits Animal { } class Puppy inherits Dog { msg legs -> int32 { return 1; } }",
+        // A private field has no accessor outside its class, so the name is free.
+        "class Dog inherits Animal { msg secret -> string { return \"\"; } }",
+        "class Own { public { n: int32; } msg n -> int32 { return 1; } }",
+        "@[protocol] class P { msg name -> string { return \"p\"; } } class Dog inherits Animal implements P { }",
+        "class Dog inherits Animal { msg risky -> int32 { fail 1; } msg legs -> int32 { return self risky ifFailed { return 0; }; } }",
+    };
+    for (const char* extra : fine) {
+        auto ok = analyzeMain("return 0;", "", animal + extra);
+        EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << extra << "\n" << ok->text();
+    }
+
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"class Dog inherits Animal { msg name -> int32 { return 1; } }", "sema.overrideMismatch", "public field 'name', so it must answer 'string'"},
+        {"class Dog inherits Animal { msg legs := (n: int64) { } }", "sema.overrideMismatch", "public field 'legs', so it must take one 'int32'"},
+        {"class Dog inherits Animal { msg hits -> int64 { return 1; } }", "sema.overrideMismatch", "which is @[atomic]"},
+        {"class Dog inherits Animal { private { msg name -> string { return \"\"; } } }", "sema.overrideMismatch", "must be public too"},
+        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { @[async] msg n -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
+        {"class Dog inherits Animal { msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "whose senders expect it not to fail"},
+        {"class Dog inherits Animal { } class Puppy inherits Dog { msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "expect it not to fail"},
+        {"class Dog inherits Animal { msg legs -> int32 { return 1; } } class Puppy inherits Dog { msg legs -> int32 { fail 1; } }",
+         "sema.overrideMismatch", "expect it not to fail"},
+        {"@[protocol] class P { msg name -> int32 { return 1; } } class Dog inherits Animal implements P { }", "sema.overrideMismatch",
+         "can't take the place of the default 'name'"},
+        {"class Dog inherits Animal { msg legs -> int32 { s := \"a\"; t := s + \"b\"; return 1; } } @[noalloc] msg f: (a: Animal) -> int32 { return a legs; }",
+         "sema.noalloc.allocates", "legs makes a string"},
+        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { msg n := (v: int32) { n := v; } } "
+         "msg f: (m: M) { m n := 1; }", "sema.readOnlyField", "read-only from outside"},
+    };
+    for (const Case& c : cases) {
+        auto bad = analyzeMain("return 0;", "", animal + c.items);
+        EXPECT_TRUE(bad->hasCode(c.code)) << c.items << "\n" << bad->text();
+        EXPECT_NE(bad->text().find(c.expected), std::string::npos) << c.items << "\n" << bad->text();
+    }
 }
 
 TEST(Semantic, IncrAndDecr)

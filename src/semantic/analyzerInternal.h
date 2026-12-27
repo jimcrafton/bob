@@ -171,8 +171,13 @@ private:
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
     bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
+    // Gives each public field that a subclass has a message for its accessor as a message, so
+    // sends through the base class reach the subclass's.
+    void addOverriddenAccessors(ClassInfo* info);
+    bool isOverriddenBelow(const ClassInfo* info, const MessageInfo* target) const;
     const FieldInfo* accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const;
-    void addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field);
+    void addFieldAccessor(ClassInfo* info, const std::string& selector, const FieldInfo* field);
+    const FieldInfo* accessorFieldOf(const ClassInfo* info, const std::string& selector) const;
     void reportSetterSyntax(SourceRange selectorRange, const std::string& name);
     void declareParams(MessageInfo* message, const MessageDecl* decl);
     void completeClasses();

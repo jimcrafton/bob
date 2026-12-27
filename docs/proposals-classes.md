@@ -119,7 +119,9 @@ Why:
 
 Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `copy`. A fix-it migrates existing code.
 
-**Spelling (D14).** The roadmap recommends the attribute, `@[override] msg`. Phase 19 made `unsafe` a contextual keyword (`unsafe msg`, D5), which is precedent for `override msg`. Either works; decide in D14.
+**Decided 2026-12-26:** the attribute `@[override] msg`, required for superclass messages and protocol defaults but not for a protocol's required messages, where a misspelt one is already an error.
+
+**Spelling (D14).** The roadmap recommended the attribute, `@[override] msg`. Phase 19 made `unsafe` a contextual keyword (`unsafe msg`, D5), which is precedent for `override msg`. Either works.
 
 ## 1.3 Class-side inheritance (decided: implement)
 **Today (still true at `5d86b46`).** `checkClassSideSend` (`analyzer.cpp:1201`) looks only in the receiver's own `classMethods`, so `Dog named:` doesn't find `Animal`'s.
@@ -129,7 +131,7 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 - overrides follow the instance-message rules;
 - dispatch stays static, because the receiver is always a named class, or `self`/`super`.
 
-**`self` in an inherited class-side message is the receiving class** (Smalltalk, Delphi, Swift). So `Dog named: "Rex"` builds a `Dog`. Implement it by specializing per receiving class; that's finite, because the hierarchy is closed. A missing required field in `Dog` becomes a compile error at the send. The rejected alternative, `self` = the declaring class, makes inherited factories quietly return an `Animal`.
+**`self` in an inherited class-side message is the receiving class** (Smalltalk, Delphi, Swift). So `Dog named: "Rex"` builds a `Dog`. **Decided 2026-12-26:** it's compiled once, with the receiving class as a hidden argument (class values, P24-04, need that anyway), and a class-side `-> Self` types the result as the receiving class. A missing required field in `Dog` becomes a compile error at the send. The rejected alternative, `self` = the declaring class, makes inherited factories quietly return an `Animal`.
 
 **Rule needed (1.3a).** Today a user `@[static]` message beats the generated constructor with the same selector. Once inherited, `Animal`'s `@[static] msg name:` would shadow `Dog`'s generated `name:`. Recommend that the inherited message wins and, with `self` = the receiver, builds a `Dog`. Either way, state the rule.
 
@@ -205,8 +207,8 @@ A private message can be sent to any instance of the declaring class from that c
 ## 2.4 Read-only public fields (open)
 Today "public" includes a public setter. Options: a `readable { }` section that generates only the getter, or `@[readonly]` in `public { }`.
 
-## 2.5 An accessor shadowed by a message (likely bug)
-Sends look up messages before fields (`checkInstanceSend`, `analyzer.cpp:1250`). A test added in P14-08 pins the current behaviour; P24-03 fixes it. With a public field `name` in `Animal` and `msg name` in `Dog`, a `Dog` held as an `Animal` answers from the field, but held as a `Dog` it answers from the message.
+## 2.5 An accessor shadowed by a message (fixed)
+**Built 2026-12-26 (P24-03; semantics.md, "Fields").** Before that, sends looked up messages before fields: with a public field `name` in `Animal` and `msg name` in `Dog`, a `Dog` held as an `Animal` answers from the field, but held as a `Dog` it answers from the message.
 
 **Fix:** generated accessors (and setters, 2.6) become real messages in the override model. They're overridable with `@[override]`, and still a plain load or store where nothing overrides them. A class replacing its *own* generated accessor stays allowed (a custom getter over a backing field).
 

@@ -139,31 +139,86 @@ void Analyzer::addCopyMessage(ClassInfo* info)
     model_.messages.push_back(std::move(message));
 }
 
+bool Analyzer::isOverriddenBelow(const ClassInfo* info, const MessageInfo* target) const
+{
+    std::vector<const ClassInfo*> pending(info->subclasses.begin(), info->subclasses.end());
+    while (!pending.empty()) {
+        const ClassInfo* subclass = pending.back();
+        pending.pop_back();
+        pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
+        auto own = subclass->methods.find(target->selector);
+        if (own != subclass->methods.end() && own->second != target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Before protocol defaults are adopted, so only messages written in the subclasses count.
+void Analyzer::addOverriddenAccessors(ClassInfo* info)
+{
+    if (info->isProtocol || info->subclasses.empty()) {
+        return;
+    }
+    for (const FieldInfo& field : info->fields) {
+        if (field.owner != info) {
+            continue;
+        }
+        for (const std::string& selector : {field.name, field.name + ":="}) {
+            if (info->lookup(selector) != nullptr || accessorFieldOf(info, selector) != &field) {
+                continue;
+            }
+            std::vector<const ClassInfo*> pending(info->subclasses.begin(), info->subclasses.end());
+            bool isReplaced = false;
+            while (!pending.empty() && !isReplaced) {
+                const ClassInfo* subclass = pending.back();
+                pending.pop_back();
+                pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
+                isReplaced = subclass->methods.count(selector) != 0;
+            }
+            if (isReplaced) {
+                addFieldAccessor(info, selector, &field);
+            }
+        }
+    }
+}
+
+// The public field whose accessor `selector` is.
+const FieldInfo* Analyzer::accessorFieldOf(const ClassInfo* info, const std::string& selector) const
+{
+    const FieldInfo* field = info->field(isSetterSelector(selector) ? setterField(selector) : selector);
+    const bool isUsable = field != nullptr && field->isPublic && !field->isMutex && !field->isSpinLock && !field->isHidden;
+    return isUsable ? field : nullptr;
+}
+
 // A public field satisfies a protocol's required getter `x -> T` or setter `x := v:T`
-// when its type is T, and the requirement has no contract and can't fail.
+// when its type is T, and the requirement has no contract and can't fail. It comes before a default too.
 const FieldInfo* Analyzer::accessorFieldFor(const ClassInfo* info, const MessageInfo* required) const
 {
     bool setter = isSetterSelector(required->selector);
-    if (required->contractOnly || required->failureType != nullptr || (setter ? required->params.size() != 1 : !required->params.empty())) {
+    const ast::MessageDecl* decl = required->decl;
+    const bool hasContract = required->contractOnly || (decl != nullptr && (ast::contractSectionOf(decl, false) != nullptr ||
+                                                                            ast::contractSectionOf(decl, true) != nullptr || hasAttribute(decl, "contract")));
+    if (hasContract || required->failureType != nullptr || (setter ? required->params.size() != 1 : !required->params.empty())) {
         return nullptr;
     }
-    const FieldInfo* field = info->field(setter ? setterField(required->selector) : required->selector);
-    if (field == nullptr || !field->isPublic || field->isMutex || field->isSpinLock || field->isHidden) {
+    const FieldInfo* field = accessorFieldOf(info, required->selector);
+    if (field == nullptr) {
         return nullptr;
     }
     const Type* wanted = setter ? required->params[0]->type : required->returnType;
     return canonical(wanted) == canonical(field->type) ? field : nullptr;
 }
 
-void Analyzer::addFieldAccessor(ClassInfo* info, const MessageInfo* required, const FieldInfo* field)
+void Analyzer::addFieldAccessor(ClassInfo* info, const std::string& selector, const FieldInfo* field)
 {
     auto message = std::make_unique<MessageInfo>();
-    message->selector = required->selector;
+    message->selector = selector;
     message->owner = info;
     message->isInstance = true;
     message->accessorField = field;
     message->overflow = unitOverflow_;
-    message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(required->selector);
+    message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(selector);
     message->origin = info->origin;
     message->imported = info->origin.module != nullptr;
     auto self = std::make_unique<LocalInfo>();
@@ -174,7 +229,7 @@ void Analyzer::addFieldAccessor(ClassInfo* info, const MessageInfo* required, co
     message->self = self.get();
     message->locals.push_back(self.get());
     model_.locals.push_back(std::move(self));
-    if (isSetterSelector(required->selector)) {
+    if (isSetterSelector(selector)) {
         auto value = std::make_unique<LocalInfo>();
         value->name = "value";
         value->type = field->type;

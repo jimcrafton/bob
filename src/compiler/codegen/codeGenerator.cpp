@@ -2195,6 +2195,8 @@ llvm::Value* Generator::emit(const Node* expression)
         }
         return value;
     }
+    case NodeKind::superExpr:   // the object of a field's accessor, `super name`
+        return selfValue();
     case NodeKind::nilLiteral:
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     case NodeKind::blockLiteral:

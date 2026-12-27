@@ -1,0 +1,85 @@
+# expect-exit: 0
+# A public field's getter and setter are messages: a subclass can override them.
+program accessorOverride, 0.1.0
+{
+    record Size { w: int32; h: int32; }
+    extends Size { @[mutating] msg grow { w incr; h incr; } }
+
+    @[protocol] class Named { msg name -> string; }
+    @[protocol] class Ranked { msg rank -> int32 { return -1; } }
+
+    class Animal {
+        public { name: string := "animal"; legs: int32 := 4; size: Size; tags: array of: int32; plain: int32 := 7; }
+        msg describe -> string { return "\(self name)/\(self legs)/\(name)"; }
+        msg setLegs: (n: int32) { self legs := n; }
+        msg legsOf: (other: Animal) -> int32 { return other legs * 100 + other.legs; }
+    }
+    class Dog inherits Animal {
+        private { reads: int32; writes: int32; }
+        msg name -> string { return "dog " + super name; }
+        msg legs -> int32 { reads incr; return super legs + 10; }
+        msg legs := (n: int32) { writes incr; super legs := n - 10; }
+        msg size := (s: Size) { writes incr; size := s; }
+        msg tags -> array of: int32 { reads incr; return tags; }
+        msg counts -> int32 { return reads * 100 + writes; }
+    }
+    class Puppy inherits Dog implements Named {
+        msg name -> string { return "puppy"; }
+    }
+    class Cat inherits Animal implements Named, Ranked { }
+
+    class Item implements Ranked { public { rank: int32 := 3; } }
+
+    @[shareable] class Meter { public { value: int32; } msg bump { value incr; } }
+    @[shareable] class Doubled inherits Meter { msg value -> int32 { return value * 2; } }
+
+    @[noalloc] msg total: (a: Animal) -> int32 { return a legs + a plain; }
+
+    msg main: (args: array) -> int32 {
+        a: Animal;
+        d: Dog;
+        p: Puppy;
+        held: Animal := d;
+        check that: a describe = "animal/4/animal";
+        check that: held describe = "dog animal/14/animal" and d describe = held describe;
+        held := p;
+        check that: held name = "puppy" and p name = "puppy" and held legs = 14;
+        check that: (a legsOf: p) = 1404;
+
+        e: Dog;
+        held := e;
+        held legs := 20;
+        check that: held legs = 20 and e counts = 101;
+        held legs incr;                     # reads 20, stores 21
+        check that: e legs = 21 and e counts = 302;
+        held setLegs: 30;
+        check that: e legs = 30 and e counts = 403;
+        # A getter or a setter alone: the other half stays the generated one.
+        held size grow;
+        check that: (e size).w = 1 and e counts = 404;
+        held tags add: 5;
+        check that: e tags count = 1 and e counts = 604;
+        a legs incr: 3;
+        a size grow;
+        a tags add: 1;
+        check that: a legs = 7 and (a size).w = 1 and a tags count = 1;
+        check that: (self total: a) = 14 and (self total: e) = 37;
+
+        c: Cat;
+        n: Named := c;
+        check that: n name = "animal" and c rank = -1;
+        n := p;
+        check that: n name = "puppy";
+        # The accessor comes before a protocol's default.
+        item: Item;
+        r: Ranked := item;
+        check that: r rank = 3 and item rank = 3;
+
+        twice: Doubled;
+        m: Meter := twice;
+        m bump;
+        m bump;
+        check that: m value = 4;
+        return 0;
+    }
+}

@@ -875,6 +875,15 @@ void Analyzer::resolveFailureSlots()
     };
     for (MessageInfo* message : members) {
         const ClassInfo* owner = message->owner;
+        for (const ClassInfo* base = owner->superclass; base != nullptr && message->failureType != nullptr; base = base->superclass) {
+            auto replaced = base->methods.find(message->selector);
+            if (replaced != base->methods.end() && replaced->second->accessorField != nullptr) {
+                error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.overrideMismatch",
+                      "'" + message->selector + "' overrides the accessor of '" + replaced->second->accessorField->owner->name + "'s public field '" +
+                          replaced->second->accessorField->name + "', whose senders expect it not to fail; handle the failure here");
+                break;
+            }
+        }
         if (owner->superclass != nullptr) {
             unite(message, owner->superclass->lookup(message->selector));
         }

@@ -235,6 +235,9 @@ std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
     const MessageInfo* target = extensionMessage(type, setter);
     if (target == nullptr && info != nullptr) {
         target = info->lookup(setter);
+        if (target != nullptr && target->accessorField != nullptr && !isOverriddenBelow(info, target)) {
+            target = nullptr;
+        }
     }
     const FieldInfo* field = target == nullptr && info != nullptr && !info->isProtocol ? info->field(accessor->selector) : nullptr;
     if (field != nullptr && !field->isPublic && !canAccessField(field)) {

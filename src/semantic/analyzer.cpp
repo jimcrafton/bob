@@ -1070,6 +1070,9 @@ bool Analyzer::protocolExtends(const ClassInfo* protocol, const ClassInfo* base)
 
 void Analyzer::completeClasses()
 {
+    for (const auto& info : model_.classes) {
+        addOverriddenAccessors(info.get());
+    }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         ClassInfo* const info = model_.classes[i].get();
         if (info->superclass != nullptr) {
@@ -1092,7 +1095,18 @@ void Analyzer::completeClass(ClassInfo* info)
     if (!info->isProtocol) {
         for (MessageInfo* message : info->methodList) {
             const MessageInfo* inherited = info->superclass != nullptr ? info->superclass->lookup(message->selector) : nullptr;
-            if (inherited != nullptr && !inherited->isCopy && !sameSignature(message, inherited)) {
+            const FieldInfo* replaced = inherited != nullptr ? inherited->accessorField : nullptr;
+            if (replaced != nullptr && replaced->isAtomic) {
+                error(message->decl->selectorRange, "sema.overrideMismatch",
+                      "'" + message->selector + "' would replace the accessor of '" + replaced->owner->name + "'s field '" + replaced->name +
+                          "', which is @[atomic]: updates such as 'incr' go straight to the field, in one step; give the message another name");
+            }
+            else if (replaced != nullptr && !sameSignature(message, inherited)) {
+                error(message->decl->selectorRange, "sema.overrideMismatch",
+                      "'" + message->selector + "' overrides the accessor of '" + replaced->owner->name + "'s public field '" + replaced->name +
+                          "', so it must " + (inherited->params.empty() ? "answer '" : "take one '") + typeName(replaced->type) + "'");
+            }
+            else if (inherited != nullptr && !inherited->isCopy && !sameSignature(message, inherited)) {
                 error(message->decl->selectorRange, "sema.overrideMismatch",
                       "'" + message->selector + "' overrides '" + inherited->owner->name + " " + message->selector +
                           "' and must have the same parameter and return types");
@@ -1126,8 +1140,15 @@ void Analyzer::completeClass(ClassInfo* info)
                 if (found == nullptr || found->owner == nullptr || found->owner->isProtocol) {
                     bool otherDefault = found != nullptr && found != declared && found->owner != nullptr && found->owner->isProtocol;
                     const FieldInfo* backing = found == nullptr || found == declared ? accessorFieldFor(info, declared) : nullptr;
-                    if (declared->isRequired && backing != nullptr) {
-                        addFieldAccessor(info, declared, backing);
+                    if (backing != nullptr) {
+                        addFieldAccessor(info, selector, backing);
+                    }
+                    else if (const FieldInfo* field = declared->isProtocolDefault && (found == nullptr || found == declared)
+                                                          ? accessorFieldOf(info, selector) : nullptr) {
+                        error(field->owner == info && field->decl != nullptr ? field->decl->nameRange : info->decl->nameRange, "sema.overrideMismatch",
+                              "the accessor of the public field '" + field->name + "' can't take the place of the default '" + selector +
+                                  "' of protocol '" + protocol->name + "', which has another type, a contract or can fail; define '" + selector +
+                                  "' in '" + info->name + "'");
                     }
                     else if (declared->isRequired) {
                         error(info->decl->nameRange, "sema.missingRequiredMessage",
@@ -1153,6 +1174,11 @@ void Analyzer::completeClass(ClassInfo* info)
                         info->methods[selector] = declared;
                         info->methodList.push_back(declared);
                     }
+                }
+                else if (found->accessorField != nullptr && accessorFieldFor(info, declared) == nullptr) {
+                    error(info->decl->nameRange, declared->isRequired ? "sema.missingRequiredMessage" : "sema.overrideMismatch",
+                          "'" + info->name + "' implements '" + protocol->name + "', and the accessor of the field '" + found->accessorField->name +
+                              "' can't be its '" + selector + "': it has another type, a contract or can fail; define '" + selector + "'");
                 }
                 else if (!sameSignature(found, declared)) {
                     error(found->decl != nullptr ? found->decl->selectorRange : info->decl->nameRange, "sema.overrideMismatch",
@@ -1338,6 +1364,13 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
               "its IDT address with 'interruptEntry: \"" + selector.substr(0, selector.find(':')) + "\"'");
         return types_.error();
     }
+    // Unless a subclass replaces it, an accessor is a plain load or store.
+    if (target != nullptr && target->accessorField != nullptr) {
+        const bool fromOutside = isSetterSelector(selector) && info->isShareable && !insideShareable(receiverNode, info);
+        if (isSuper || fromOutside || !isOverriddenBelow(info, target)) {
+            target = nullptr;
+        }
+    }
     if (target == nullptr) {
         if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
             std::string name = selector.substr(0, selector.size() - 1);
@@ -1422,19 +1455,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         slot = info->witnessSlotOf(selector);
     }
     else {
-        std::vector<const MessageInfo*> implementations{target};
-        std::vector<ClassInfo*> pending(info->subclasses.begin(), info->subclasses.end());
-        while (!pending.empty()) {
-            ClassInfo* subclass = pending.back();
-            pending.pop_back();
-            pending.insert(pending.end(), subclass->subclasses.begin(), subclass->subclasses.end());
-            auto own = subclass->methods.find(selector);
-            if (own != subclass->methods.end() &&
-                std::find(implementations.begin(), implementations.end(), own->second) == implementations.end()) {
-                implementations.push_back(own->second);
-            }
-        }
-        if (implementations.size() > 1) {
+        if (isOverriddenBelow(info, target)) {
             kind = SendKind::vtableCall;
             slot = info->slotOf(selector);
         }
