@@ -1470,10 +1470,18 @@ const FieldInfo* Analyzer::selfField(const std::string& name)
     return message->owner->field(name);
 }
 
-bool Analyzer::canAccessField(const FieldInfo* field) const
+namespace {
+
+bool isSelfOrSuper(const Node* node)
 {
-    ClassInfo* current = currentClass();
-    return current != nullptr && field->owner != nullptr && current->isKindOf(field->owner);
+    return node != nullptr && (node->kind == NodeKind::selfExpr || node->kind == NodeKind::superExpr);
+}
+
+}
+
+bool Analyzer::canAccessField(const FieldInfo* field, const Node* receiver) const
+{
+    return canUsePrivate(currentClass(), field->owner, isSelfOrSuper(receiver));
 }
 
 bool Analyzer::isReceivingClass(const Node* node) const
@@ -1481,6 +1489,13 @@ bool Analyzer::isReceivingClass(const Node* node) const
     const MessageInfo* message = context_.message;
     return (node->kind == NodeKind::selfExpr || node->kind == NodeKind::superExpr) && message != nullptr && !message->isInstance &&
            message->owner != nullptr && message->self != nullptr;
+}
+
+// The rest of the rule, where it's what stopped the code: a subclass, on another object.
+std::string Analyzer::privateReach(const ClassInfo* declaring) const
+{
+    const ClassInfo* current = currentClass();
+    return current != nullptr && current->isKindOf(declaring) ? ", and '" + current->name + "' has it only on 'self'" : "";
 }
 
 // `info` is the class to look in: the receiver, or its superclass for `super`.
@@ -1714,7 +1729,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
             std::string name = selector.substr(0, selector.size() - 1);
             const FieldInfo* named = info->isProtocol ? nullptr : info->field(name);
-            if (info->lookup(name + ":=") != nullptr || (named != nullptr && (named->isPublic || canAccessField(named)))) {
+            if (info->lookup(name + ":=") != nullptr || (named != nullptr && (named->isPublic || canAccessField(named, receiverNode)))) {
                 reportSetterSyntax(selectorRange, name);
                 return checkInstanceSend(send, receiverNode, receiver, name + ":=", arguments, selectorRange);
             }
@@ -1725,7 +1740,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (!info->isProtocol && (arguments.empty() || setter)) {
             field = info->field(fieldName);
         }
-        if (field != nullptr && (field->isPublic || canAccessField(field))) {
+        if (field != nullptr && (field->isPublic || canAccessField(field, receiverNode))) {
             bool outside = info->isShareable && !insideShareable(receiverNode, info);
             checkMutexUse(send, field);
             if (setter) {
@@ -1748,7 +1763,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             check(argument, nullptr);
         }
         if (field != nullptr) {
-            error(selectorRange, "sema.privateField", "'" + fieldName + "' is a private field of '" + field->owner->name + "'");
+            error(selectorRange, "sema.privateField", "'" + fieldName + "' is a private field of '" + field->owner->name + "'" + privateReach(field->owner));
         }
         else if (setter) {
             error(selectorRange, "sema.unknownMessage", "'" + info->name + "' has no setter '" + fieldName + " :=' and no public field '" + fieldName + "'");
@@ -1767,12 +1782,16 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         error(selectorRange, "sema.unknownMessage", "'" + selector + "' is a class-side message; send it to '" + info->name + "'");
         return types_.error();
     }
-    if (target->isPrivate && !isSuper && receiverNode->kind != NodeKind::selfExpr) {
+    if (target->isPrivate && !canSendPrivate(currentClass(), target, info, isSelfOrSuper(receiverNode))) {
         for (const Node* argument : arguments) {
             check(argument, nullptr);
         }
+        const std::string& owner = target->owner->name;
+        const bool turns = info->isShareable && currentClass() != nullptr && currentClass()->isKindOf(target->owner);
         error(selectorRange, "sema.privateMessage",
-              "'" + selector + "' is a private message of '" + target->owner->name + "'; only its own messages can send it, to 'self'");
+              "'" + selector + "' is a private message of '" + owner + "'; " +
+                  (turns ? "'" + owner + "' is @[shareable], so another task may be inside the object, and only 'self' can be sent it"
+                         : "only the messages of '" + owner + "' can send it" + privateReach(target->owner)));
         return types_.error();
     }
     ensureChecked(target);
@@ -4341,10 +4360,12 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
             error(access->fieldRange, "sema.unknownField", "'" + receiver->name + "' has no field '" + access->field + "'");
             return types_.error();
         }
-        if (!canAccessField(field)) {
+        if (!canAccessField(field, access->receiver)) {
+            auto named = nodeCast<Identifier>(access->receiver);
+            const std::string accessor = (named != nullptr ? named->name + " " : "") + access->field;
             error(access->fieldRange, "sema.privateField",
-                  "fields of '" + field->owner->name + "' can only be reached with '.' inside the class" +
-                      std::string(field->isPublic ? "; use the accessor '" + access->field + "' instead" : ""));
+                  "'." + access->field + "' reaches a field of '" + field->owner->name + "' only inside that class" +
+                      privateReach(field->owner) + (field->isPublic ? "; use the accessor instead: '" + accessor + "'" : ""));
             return types_.error();
         }
         if (receiver->classInfo->isShareable && !insideShareable(access->receiver, receiver->classInfo)) {

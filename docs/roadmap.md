@@ -163,7 +163,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 ### Phase 27 — privacy and class rules
 | ID | Task |
 |---|---|
-| P27-01 | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
+| P27-01 ✅ | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
 | P27-02 | Read-only public fields (D12) |
 | P27-03 | `@[final]` built or removed (D12); abstract messages in a concrete class |
 
@@ -242,7 +242,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | **Built 2026-12-21** (P20-01a payload enums as error types, P20-01b several types in an `error` section). **Part decided 2026-12-17** (user, reversing "no unions for errors"): the `error` section receives every type the body fails with and `case`s on it (narrowing, completeness); the message itself still fails with one type; then reconsider `fail` inside `ifFailed { }`. **2026-12-21** (phase 20 plan approved): the enum is the failure type, never a member; no parentheses (`fail LoadError status: n;`); `fail` stays allowed inside `ifFailed { }`, because the section sees neither the body's locals nor which send failed; type arms only in `error` sections for now. Details in `design.md` §5.6 item 4, decision 3 |
 | D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`). Built 2026-12-21 |
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | **Decided 2026-12-24** (user, with the phase 21 plan): a class per interface; lower-camel first word (P21-04). Methods that only return an `HRESULT` fail when it's negative and otherwise answer it. COM objects trap when used or released on another thread, unless the manifest says `anyThread` |
-| D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
+| D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | **Decided 2026-12-27** (user, with the phase 27 plan): a `readable { }` section, whose fields a constructor can set; `@[final]` is dropped; an abstract message is one without a body, and defining it takes no `@[override]` |
 | D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |

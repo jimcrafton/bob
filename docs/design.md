@@ -401,7 +401,7 @@ import core.io;
 ### 4.3 Classes (reference types)
 - Objects with a header (§6.2): on the heap by default, on the stack when they provably don't escape (§4.3a). Single inheritance (`inherits`), plus any number of `@[protocol]` classes (`implements`).
 - **[Decided]** A concrete class can only be subclassed inside its own module. That gives the compiler complete class-hierarchy knowledge, which is what makes most sends static (§5). Extension across modules goes through protocols (§4.4). See §5.4 for the full rationale.
-- **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). Any other send is `sema.privateMessage`.
+- **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). **Changed 2026-12-27 (P27-01): the class that declares it can send it to any instance, as for private fields; only subclasses are held to `self`, and everyone for a `@[shareable]` class.** Any other send is `sema.privateMessage`.
   - Subclasses can send it to `self`, since that's the same object, so there's no separate `protected`.
   - An override of a private message stays private. Overriding a public message with a private one is an error, because base-typed callers rely on it.
   - It can't fulfil a protocol requirement.

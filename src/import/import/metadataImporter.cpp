@@ -938,7 +938,9 @@ void Importer::addOwnershipMessages(OwnerClass& owner)
     if (owner.base.empty()) {
         std::string wrongThread = "because: \"a " + std::string("COM object is used or released on another thread than the one it was wrapped on: see 'Threads' in docs/bobimport.md\"");
         std::string sameThread = "check that: comThread value = 0 or comThread = Thread current " + wrongThread + ";";
-        owner.messages.push_back("private {\n        comAddress: uint64;\n        comThread: ThreadId;  # the thread it was wrapped on; 0 is any\n    }");
+        owner.messages.push_back("private {\n        comAddress: uint64;\n        comThread: ThreadId;  # the thread it was wrapped on; 0 is any\n"
+                                 "        @[static] msg comWrap: (made: " + owner.name + ") at: (address: uint64) pinned: (bool) {\n            made.comAddress := address;\n"
+                                 "            if pinned {\n                made.comThread := Thread current;\n            }\n        }\n    }");
         owner.messages.push_back("msg raw -> " + owner.handle + " {\n        " + sameThread + "\n        handle := unsafe (" + owner.handle +
                                  " fromValue: comAddress);\n        if handle <> nil {\n            return handle;\n        }\n        none: array of: " +
                                  owner.handle + ";\n        return none at: 0;\n    }");
@@ -949,11 +951,8 @@ void Importer::addOwnershipMessages(OwnerClass& owner)
                                      owner.handle + "Vtbl := comTarget contents asPointer;\n                comTable.release run: comHandle;\n            }\n        }\n    }");
         }
     }
-    std::string wrap = "        made: " + owner.name + ";\n        made.comAddress := handle value;\n";
-    if (!owner.anyThread) {
-        wrap += "        made.comThread := Thread current;\n";
-    }
-    wrap += "        return made;\n    }";
+    const std::string wrap = "        made: " + owner.name + ";\n        self comWrap: made at: handle value pinned: " +
+                             (owner.anyThread ? "false" : "true") + ";\n        return made;\n    }";
     std::string head = "(handle: " + owner.handle + ") -> " + owner.name + " {\n";
     if (!owner.counted) {
         owner.messages.push_back("@[static] unsafe msg sharing: " + head + wrap);

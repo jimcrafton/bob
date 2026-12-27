@@ -208,7 +208,9 @@ A send whose message declares no result answers the instance the message operate
 - A concrete class can be subclassed only in its own module (design §5.4).
 
 **Private messages** (design §4.3): a `msg` in the `private { }` section.
-- **Instance messages:** they can be sent only to `self` or `super`, from the class's code, its subclasses' code or its same-unit extensions. Any other receiver is `sema.privateMessage`, even another instance of the same class.
+- **Instance messages** follow the rule for private fields (P27-01, `canSendPrivate`): code of the class that declares one, its same-unit extensions included, can send it to any instance (`other key`). A subclass can send it only to `self` or `super`. Anything else is `sema.privateMessage`.
+  - A class that overrides a private message declares it too, so it can send it to its own instances. The class it overrides can send it to all of them.
+  - An instance of a `@[shareable]` class is sent its private messages only through `self`, because another task may be inside any other one.
 - **Class-side (`@[static]`):** they can be sent only from code of the class or a subclass.
 - **Overriding:**
   - An override must keep the visibility, in either direction (`sema.overrideMismatch`).
@@ -330,7 +332,9 @@ There's no `new` (design §4.3a).
 - Both attributes apply only to declarations that create an object (`sema.invalidAttribute` otherwise). Records and other values already live in the variable.
 
 **Fields**
-- Inside the class (and its subclasses), fields are reached by bare name (`count := count + 1`) or with `.` on another instance (`other.x`).
+- Inside the class (and its subclasses), its own object's fields are reached by bare name (`count := count + 1`) or as `self.count`.
+- **On another object, `.` reaches only fields the current class itself declares** (P27-01): `other.x` in `Point`. In a subclass of `Point` it's `sema.privateField`, for a public `x` too; that one is read and set with its accessor, `other x`. A subclass has inherited private fields only on `self`.
+  - So a subclass's factory (`made: Brush; made.address := n;`) can't fill in a private field it inherits. The class that declares the field gives it a private class-side message: `@[static] msg fill: (made: Handle) with: (n: int32) { made.address := n; }`, sent as `self fill: made with: n`. The COM classes `bobimport` writes do this.
 - Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message the class itself declares with the same selector replaces the accessor.
 - **Accessors are messages, and a subclass can override them** (P24-03): with `public { name: string; }` in `Animal` and `msg name -> string` in `Dog`, a `Dog` answers its own message however it's held. `super name` in `Dog` reads the field, and a setter is overridden the same way (`msg name := (n: string)`).
   - **Cost:** an accessor nothing overrides stays a load or store. An overridden one gets a function and a vtable slot in the field's class (`addOverriddenAccessors`), and only sends that could reach the subclass go through it. Importers work out the same slots from the interface, which doesn't list them.

@@ -1165,6 +1165,53 @@ TEST(Semantic, NativeHandles)
     }
 }
 
+TEST(Semantic, PrivateMeansTheDeclaringClass)
+{
+    const std::string pets = "class Animal { public { name: string; tags: array of: string; } private { id: int32; msg key -> int32 { return id; } }\n"
+                             "    msg same: (o: Animal) -> bool { return id = o.id and self key = o key and name = o.name; } }\n"
+                             "class Cat inherits Animal { private { @[override] msg key -> int32 { return 9; } } }\n"
+                             "class Lion inherits Cat { }\n"
+                             "@[shareable] class Log { private { n: int32; msg up { n := n + 1; } } msg go { self up; } }\n";
+    const char* allowed[] = {
+        "extends Animal { msg f: (o: Animal) -> int32 { return o.id + o key + o id; } }",
+        "extends Animal { msg f: (o: Lion) -> int32 { return o.id + o key; } }",
+        "extends Animal { msg f: (o: Animal?) -> int32 { return if o <> nil { o key } else { 0 }; } }",
+        "extends Animal { msg f: (o: Animal) -> int32 { g := { return o key + self key; }; return g run; } }",
+        "extends Animal { @[static] msg f: (o: Animal) -> int32 { return o key + o.id; } }",
+        "extends Cat { msg f: (o: Lion) -> int32 { return o key; } }",
+        "class Dog inherits Animal { msg f -> int32 { return id + self.id + self key + super key; } }",
+        "class Dog inherits Animal { private { age: int32; } msg f: (o: Dog) -> int32 { return o.age; } }",
+        "class Dog inherits Animal { msg f: (o: Animal) { o name := \"a\"; o tags add: o name; } }",
+    };
+    for (const char* item : allowed) {
+        auto a = analyzeMain("return 0;", "", pets + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << item << "\n" << a->text();
+    }
+    struct Case {
+        const char* item;
+        const char* code;
+        const char* expected;
+    };
+    const Case refused[] = {
+        {"class Dog inherits Animal { msg f: (o: Animal) -> int32 { return o.id; } }", "sema.privateField", "'Dog' has it only on 'self'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) -> int32 { return o.id; } }", "sema.privateField", "'Dog' has it only on 'self'"},
+        {"class Dog inherits Animal { msg f: (o: Animal) -> int32 { return o id; } }", "sema.privateField", "a private field of 'Animal'"},
+        {"class Dog inherits Animal { msg f: (o: Animal) { o id := 3; } }", "sema.privateField", "a private field of 'Animal'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) -> string { return o.name; } }", "sema.privateField", "use the accessor instead: 'o name'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) { o.name := \"a\"; } }", "sema.privateField", "use the accessor instead: 'o name'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) -> int32 { return o key; } }", "sema.privateMessage", "'Dog' has it only on 'self'"},
+        {"extends Cat { msg f: (o: Animal) -> int32 { return o key; } }", "sema.privateMessage", "'Cat' has it only on 'self'"},
+        {"msg f: (o: Animal) -> int32 { return o key; }", "sema.privateMessage", "only the messages of 'Animal' can send it"},
+        {"extends Log { msg f: (o: Log) { o up; } }", "sema.privateMessage", "'Log' is @[shareable]"},
+    };
+    for (const Case& c : refused) {
+        auto a = analyzeMain("return 0;", "", pets + c.item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.item << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.item << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.item << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, ContractsChangeOnlyLocals)
 {
     const std::string shared = "record Spot { v: int32; }\n"
@@ -2894,7 +2941,7 @@ TEST(Semantic, PrivateMessages)
     const Case cases[] = {
         {"c: Cache;\nc bump: 1;\nreturn 0;", "", "sema.privateMessage", "'bump:' is a private message of 'Cache'"},
         {"return Cache seed;", "", "sema.privateMessage", "private class-side message of 'Cache'"},
-        {"return 0;", "class Other { msg poke: (c: Cache) { c bump: 1; } }", "sema.privateMessage", "only its own messages can send it"},
+        {"return 0;", "class Other { msg poke: (c: Cache) { c bump: 1; } }", "sema.privateMessage", "only the messages of 'Cache' can send it"},
         {"return 0;", "class Loud inherits Cache { @[override] msg bump: (n: int32) { } }", "sema.overrideMismatch", "so it must be private too"},
         {"return 0;", "class Quiet inherits Cache { private { @[override] msg touch -> int32 { return 0; } } }", "sema.overrideMismatch",
          "so it must be public too"},
@@ -3282,9 +3329,9 @@ TEST(Semantic, InheritedClassSideMessages)
         "class B inherits A { @[static, extern: \"C\"] msg abs: (n: int32) -> int32; }",
         "class Point { public { x: int32; } @[static] msg origin -> Point { return self x: 0; } }",
         // A different signature replaces the message for Leaf and Twig; Root's own is untouched.
-        "class Root { private { at: int32; } @[static, fails: string] msg holding: (n: int32) -> Root { pre { check that: n > 0; } r: Root; r.at := n; return r; } "
+        "class Root { private { at: int32; @[static] msg put: (r: Root) at: (n: int32) { r.at := n; } } @[static, fails: string] msg holding: (n: int32) -> Root { pre { check that: n > 0; } r: Root; r.at := n; return r; } "
         "@[static] msg other -> Root? { return Root holding: 1 ifFailed { return nil; }; } }\n"
-        "class Leaf inherits Root { @[static] msg holding: (n: string) -> Leaf { r: Leaf; r.at := 1; fail 5; } } class Twig inherits Leaf { }\n"
+        "class Leaf inherits Root { @[static] msg holding: (n: string) -> Leaf { r: Leaf; self put: r at: 1; fail 5; } } class Twig inherits Leaf { }\n"
         "msg f { a := Leaf holding: \"x\" ifFailed { [e] n: int32 := e; return; }; b := Twig holding: \"y\" ifFailed { return; }; c: Leaf := b; }",
         "class Quiet { @[static, noalloc] msg size: (n: int32) -> int32 { return n; } } "
         "class Loud inherits Quiet { @[static] msg size: (s: string) -> string { return s + \"!\"; } }",

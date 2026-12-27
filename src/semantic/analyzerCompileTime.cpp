@@ -474,7 +474,7 @@ const Type* Analyzer::checkMetaQuery(const UnarySend* send, const Type* metaType
         std::vector<const FieldInfo*> fields;
         const std::vector<FieldInfo>& all = subject->kind == TypeKind::record ? subject->record->fields : subject->classInfo->fields;
         for (const FieldInfo& field : all) {
-            if (field.owner == nullptr || field.isPublic || canAccessField(&field)) {
+            if (field.owner == nullptr || field.isPublic || canUsePrivate(currentClass(), field.owner, true)) {
                 fields.push_back(&field);
             }
         }

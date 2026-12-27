@@ -568,6 +568,24 @@ bool changesReceiver(const SendInfo& send)
     }
 }
 
+bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf)
+{
+    return code != nullptr && declaring != nullptr && (code == declaring || (onSelf && code->isKindOf(declaring)));
+}
+
+bool canSendPrivate(const ClassInfo* code, const MessageInfo* target, const ClassInfo* receiver, bool onSelf)
+{
+    if (code == nullptr || (!onSelf && receiver->isShareable)) {
+        return false;
+    }
+    if (canUsePrivate(code, target->owner, onSelf)) {
+        return true;
+    }
+    // A subclass's override is still the message this class declares.
+    auto declared = code->methods.find(target->selector);
+    return declared != code->methods.end() && declared->second->isPrivate && receiver->isKindOf(code);
+}
+
 std::string capturedName(const LocalInfo* local)
 {
     // `" context<send id>.<entry>"`, so it never clashes with a name that can be written.

@@ -128,6 +128,23 @@ TEST(Completion, InheritedClassSideMessages)
     EXPECT_FALSE(has(value, "abs:") || has(value, "title"));
 }
 
+TEST(Completion, PrivateMessagesWhereTheyCanBeSent)
+{
+    const auto pets = [](const std::string& animal, const std::string& dog) {
+        return "    class Animal { private { msg key -> int32 { return 1; } @[static] msg seed -> int32 { return 1; } } msg walk { }\n"
+               "        msg f: (o: Animal) { " + animal + " } }\n"
+               "    class Dog inherits Animal { msg g: (o: Animal) { " + dog + " } }\n";
+    };
+    EXPECT_TRUE(has(completionsAt(demo("", pets("self |", ""))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("o |", ""))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("", "self |"))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("", "Animal |"))), "seed"));
+    const Completions other = completionsAt(demo("", pets("", "o |")));
+    EXPECT_TRUE(has(other, "walk") && !has(other, "key"));
+    EXPECT_FALSE(has(completionsAt(demo("a: Animal;\na |", pets("", ""))), "key"));
+    EXPECT_FALSE(has(completionsAt(demo("Animal |", pets("", ""))), "seed"));
+}
+
 TEST(Completion, WhatSupportsProved)
 {
     const std::string pets = "    @[protocol] class Barker { msg bark; }\n    @[protocol] class Loud inherits Barker { msg shout; }\n"

@@ -11,6 +11,8 @@ program privateMessages, 0.1.0
         msg add: (n: int64) { self step: n; }
         msg addOne { self step: Counter unit; }
         msg stepCount -> int64 { return steps; }
+        # Any Counter's private members, from Counter's own code.
+        msg takeFrom: (other: Counter) { other step: 10; other.steps := other.steps + steps; }
     }
 
     # The override stays private and is reached through 'self' in the base's messages.
@@ -29,6 +31,11 @@ program privateMessages, 0.1.0
         doubled := self run: (Doubler total: 0);
         if plain <> 62 { return 1; }
         if doubled <> 122 { return 2; }
+        a := Counter total: 0;
+        a addOne;
+        b := Doubler total: 0;
+        a takeFrom: b;
+        if b total <> 20 or b stepCount <> 2 { return 3; }
         return 0;
     }
 }

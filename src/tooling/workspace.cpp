@@ -1462,6 +1462,20 @@ Completions Workspace::complete(const std::string& path, Position position)
         std::sort(result.items.begin(), result.items.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
     };
 
+    // The message (and blocks) the position is in.
+    const Node* inside = findInnermostNode(const_cast<Unit*>(session.unit()), start > 0 ? start - 1 : 0);
+    const sema::MessageInfo* message = nullptr;
+    for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
+        if (node->kind != NodeKind::messageDecl) {
+            continue;
+        }
+        for (const auto& candidate : model.messages) {
+            if (candidate->decl == node) {
+                message = candidate.get();
+            }
+        }
+    }
+
     uint32_t before = start;
     while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) {
         --before;
@@ -1495,6 +1509,12 @@ Completions Workspace::complete(const std::string& path, Position position)
         const bool classValue = sema::isClassValue(type);
         const sema::ClassInfo* info = classValue ? type->inner->classInfo : type->classInfo;
         if (info != nullptr) {
+            const std::string_view sent = std::string_view(text).substr(0, before);
+            const auto endsWithWord = [&](std::string_view word) {
+                return sent.ends_with(word) && (sent.size() == word.size() || !isWord(sent[sent.size() - word.size() - 1]));
+            };
+            const bool onSelf = endsWithWord("self") || endsWithWord("super");
+            const sema::ClassInfo* code = message != nullptr ? message->owner : nullptr;
             std::vector<const sema::ClassInfo*> classes;
             for (const sema::ClassInfo* c = info; c != nullptr; c = c->superclass) {
                 classes.push_back(c);
@@ -1511,17 +1531,18 @@ Completions Workspace::complete(const std::string& path, Position position)
             }
             for (const sema::ClassInfo* c : classes) {
                 if (classSide || classValue) {
-                    for (const auto& [selector, message] : c->classMethods) {
+                    for (const auto& [selector, offered] : c->classMethods) {
+                        const bool allowed = !offered->isPrivate || sema::canUsePrivate(code, offered->owner, true);
                         // C functions belong to the class by name.
-                        if (info->lookupClassSide(selector) == message && (classSide || message->self != nullptr)) {
-                            add(selector, "message", messageDetail(c->name, message));
+                        if (allowed && info->lookupClassSide(selector) == offered && (classSide || offered->self != nullptr)) {
+                            add(selector, "message", messageDetail(c->name, offered));
                         }
                     }
                     continue;
                 }
-                for (const sema::MessageInfo* message : c->methodList) {
-                    if (!message->isPrivate) {
-                        add(message->selector, "message", messageDetail(c->name, message));
+                for (const sema::MessageInfo* offered : c->methodList) {
+                    if (!offered->isPrivate || sema::canSendPrivate(code, offered, info, onSelf)) {
+                        add(offered->selector, "message", messageDetail(c->name, offered));
                     }
                 }
             }
@@ -1554,19 +1575,7 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
     }
     else {
-        // The message (and blocks) the position is in: its parameters and the locals declared before it.
-        const Node* inside = findInnermostNode(const_cast<Unit*>(session.unit()), start > 0 ? start - 1 : 0);
-        const sema::MessageInfo* message = nullptr;
-        for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
-            if (node->kind != NodeKind::messageDecl) {
-                continue;
-            }
-            for (const auto& candidate : model.messages) {
-                if (candidate->decl == node) {
-                    message = candidate.get();
-                }
-            }
-        }
+        // Its parameters and the locals declared before the position.
         const auto addLocal = [&](const sema::LocalInfo* local) {
             if (local->decl == nullptr || local->decl->range.begin < start) {
                 add(local->name, local->isParameter ? "parameter" : "local", sema::typeName(local->type));

@@ -1101,7 +1101,7 @@ class Rect implements Shape {
 - Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
 - Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
-- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
+- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all. Code of the class can also use `other.w` on another instance; a subclass uses the accessor, `other w`.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance. In it, `self` is the class. Subclasses inherit it.
 
 ### How do I change a field from outside? What's a setter?
@@ -1224,7 +1224,14 @@ kind name;                         # "Dog": what any Class understands works as 
 Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
 ### What are private messages, and who is allowed to send them?
-A message in a `private { }` section can only be sent to `self` or `super`, from the class's own code, its subclasses or its extensions in the same unit. Sending one to any other object, even another instance of the same class, is `sema.privateMessage`. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
+"Private" means the same for messages and fields. The code of the class that declares one (its extensions in the same unit included) can use it on any instance of the class:
+```
+class Account {
+    private { cents: int64; msg key -> int64 { return cents; } }
+    msg isRicherThan: (other: Account) -> bool { return self key > other key; }
+}
+```
+A subclass can use it only on its own `self`; anyone else can't use it at all (`sema.privateMessage`, `sema.privateField`). A `@[shareable]` class is stricter: only `self`, because another task may be using the other object. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
 
 ### What is a protocol? How is it different from a Java interface or a Swift protocol?
 A protocol is a class marked `@[protocol]`: a set of messages a class promises to understand.

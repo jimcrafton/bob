@@ -821,6 +821,11 @@ bool mayRun(const SendInfo& send, const MessageInfo* message);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
 
+// Whether code of `code` can use what `declaring` keeps private: on any object if it's the same class, on `self` in a subclass.
+bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf);
+// The same for sending `target`, a private message found in the class of the receiver.
+bool canSendPrivate(const ClassInfo* code, const MessageInfo* target, const ClassInfo* receiver, bool onSelf);
+
 // One case label as an inclusive range of the subject's values, stored as
 // two's-complement bit patterns and compared with the subject's signedness.
 struct CaseRange {

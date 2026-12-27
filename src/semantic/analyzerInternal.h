@@ -273,7 +273,9 @@ private:
     const Type* checkReferenceComparison(const BinarySend* send, const Type* left);
     const Type* checkInlinedIfNil(const KeywordSend* send, const Type* receiver, const Type* expected);
     const FieldInfo* selfField(const std::string& name);
-    bool canAccessField(const FieldInfo* field) const;
+    // `receiver` is the object the field is reached on.
+    bool canAccessField(const FieldInfo* field, const Node* receiver) const;
+    std::string privateReach(const ClassInfo* declaring) const;
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
     // Records what it answers in `model_.typeNodes`.
     const Type* resolveType(const Node* node);

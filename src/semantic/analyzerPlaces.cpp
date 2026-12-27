@@ -243,7 +243,7 @@ std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
         }
     }
     const FieldInfo* field = target == nullptr && info != nullptr && !info->isProtocol ? info->field(accessor->selector) : nullptr;
-    if (field != nullptr && !field->isPublic && !canAccessField(field)) {
+    if (field != nullptr && !field->isPublic && !canAccessField(field, holder)) {
         field = nullptr;
     }
     if (target == nullptr && field == nullptr) {

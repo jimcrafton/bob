@@ -25,8 +25,8 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 1.9 | Abstract messages in a concrete class | Recommended. **P27-03** |
 | 1.11 | Interface diffing for built importers | Recommended: build it **in P28-03**, which allows new DLL versions to add overrides |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
-| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** Still not built (`canAccessField`, `analyzer.cpp:1195`). **P27-01** |
-| 2.3 | Private messages follow the same rule | Recommended. **P27-01** |
+| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
+| 2.3 | Private messages follow the same rule | **Built in P27-01**; on a `@[shareable]` object only `self` |
 | 2.4 | Read-only public fields | Open: D12. **P27-02** |
 | 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
 | 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
@@ -193,8 +193,8 @@ Adding a subclass or override to an exported hierarchy changes the interface. A 
 
 **Today:**
 - From outside a class, a public field is reached through generated accessors, which compile to plain loads and stores. `p.x` from outside is `sema.privateField` (`analyzer.cpp:3311`). Outside code writes a public field with its setter, `p x := 5` (phase 15), except on `@[shareable]` objects.
-- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1195`). So `Dog` code can read `cat.name` when `name` is private in `Animal`. Still true at `5d86b46`; P27-01 changes it.
-- Private messages can be sent only to `self` or `super`.
+- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1195`). So `Dog` code can read `cat.name` when `name` is private in `Animal`. P27-01 changed that: `.` on another instance now needs the class that declares the field.
+- Private messages could be sent only to `self` or `super`, until P27-01.
 
 ## 2.1 Outside code goes through messages (recommended: keep)
 This is the uniform access principle (Eiffel, Smalltalk, Ruby; Swift and C# properties), at zero run-time cost.
@@ -202,10 +202,10 @@ This is the uniform access principle (Eiffel, Smalltalk, Ruby; Swift and C# prop
 - There's one place for rules. `@[shareable]` turns already depend on it; setter invariants, change notification and lock checks can attach later.
 - `.` keeps one meaning: raw storage, used only by its owner. Records are the type for direct `.` access.
 
-## 2.2 Private fields (decided)
+## 2.2 Private fields (built in P27-01)
 `.` on another instance is allowed for fields the *current class declares*. Inherited fields are reached only on `self`, by bare name. Another instance's inherited public fields go through accessors. This keeps `other.x` in `Point plus:` working and removes sibling access.
 
-## 2.3 Private messages: the same rule (recommended)
+## 2.3 Private messages: the same rule (built in P27-01)
 A private message can be sent to any instance of the declaring class from that class's code, and from subclasses only to `self`. Then "private" means one thing for fields and messages, and comparison code (`other privateKey`) works.
 
 ## 2.4 Read-only public fields (open)
