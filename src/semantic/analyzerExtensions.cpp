@@ -140,6 +140,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
             return;
         }
     }
+    refuseOverride(decl, "an extension of '" + typeName(type) + "' only adds messages, and can't replace one");
     bool mutating = hasAttribute(decl, "mutating");
     if (mutating && !checkMutatingDecl(decl, type, isStatic)) {
         return;
@@ -171,7 +172,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isInstance = !isStatic;
     message->isMutating = mutating;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin

@@ -140,7 +140,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P24-01 ✅ | **Done 2026-12-26** (semantics.md, "Class-side messages"). Class-side lookup walks the superclass chain; `self` is the receiving class (**decided 2026-12-26:** compiled once, the class passed as a hidden argument); `-> Self` as a class-side result type (decided with it); rule 1.3a |
-| P24-02 | Mandatory `@[override]` (D14), with a fix-it; not on a protocol's required messages (**decided 2026-12-26**). Built after P24-01 and P24-03, so the code is migrated once |
+| P24-02 ✅ | **Done 2026-12-26** (semantics.md, "`@[override]`"). Mandatory `@[override]` (D14), with a fix-it; not on a protocol's required messages (**decided 2026-12-26**). Built after P24-01 and P24-03, so the code is migrated once |
 | P24-03 ✅ | **Done 2026-12-26** (semantics.md, "Fields"). Generated accessors and setters as overridable messages (fixes PC 2.5) |
 | P24-04 | Class values, typed `Class of: Counter` (**decided 2026-12-26**) (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
 

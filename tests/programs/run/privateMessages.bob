@@ -15,7 +15,7 @@ program privateMessages, 0.1.0
 
     # The override stays private and is reached through 'self' in the base's messages.
     class Doubler inherits Counter {
-        private { msg step: (n: int64) { super step: n * 2; } }
+        private { @[override] msg step: (n: int64) { super step: n * 2; } }
     }
 
     msg run: (c: Counter) -> int64 {

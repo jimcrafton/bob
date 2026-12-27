@@ -16,7 +16,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | § | Topic | Status |
 |---|---|---|
 | 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
-| 1.2 | `@[override]` mandatory | Recommended. Spelling is D14 (attribute recommended). **P24-02** |
+| 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
 | 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove. `sema.unknownAttribute` **built in P14-08**, so `@[final]` is rejected today; build-or-drop is D12, **P27-03** |
 | 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** named `destroy`. **Built in phase 18** (2026-12-11), with scope-exit release and `defer` |
@@ -119,7 +119,7 @@ Why:
 
 Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `copy`. A fix-it migrates existing code.
 
-**Decided 2026-12-26:** the attribute `@[override] msg`, required for superclass messages and protocol defaults but not for a protocol's required messages, where a misspelt one is already an error.
+**Decided 2026-12-26:** the attribute `@[override] msg`, required for superclass messages and protocol defaults but not for a protocol's required messages, where a misspelt one is already an error. **Built the same day** (P24-02; semantics.md, "`@[override]`").
 
 **Spelling (D14).** The roadmap recommended the attribute, `@[override] msg`. Phase 19 made `unsafe` a contextual keyword (`unsafe msg`, D5), which is precedent for `override msg`. Either works.
 

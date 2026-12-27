@@ -79,7 +79,7 @@ program payloadErrors, 0.1.0
     }
 
     class QuietLoader inherits Loader {
-        msg load: (n: int32) -> string {
+        @[override] msg load: (n: int32) -> string {
             if n = 9 { fail LoadError text: "quiet \(n)"; }
             return "quiet";
         }

@@ -14,7 +14,7 @@ program largeArrays, 0.1.0
     }
 
     class Square inherits Shape {
-        msg weigh: (b: Big) -> int32 { return b.tag + (b.data at: 65535); }
+        @[override] msg weigh: (b: Big) -> int32 { return b.tag + (b.data at: 65535); }
     }
 
     class Holder {

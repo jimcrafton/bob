@@ -16,22 +16,22 @@ program accessorOverride, 0.1.0
     }
     class Dog inherits Animal {
         private { reads: int32; writes: int32; }
-        msg name -> string { return "dog " + super name; }
-        msg legs -> int32 { reads incr; return super legs + 10; }
-        msg legs := (n: int32) { writes incr; super legs := n - 10; }
-        msg size := (s: Size) { writes incr; size := s; }
-        msg tags -> array of: int32 { reads incr; return tags; }
+        @[override] msg name -> string { return "dog " + super name; }
+        @[override] msg legs -> int32 { reads incr; return super legs + 10; }
+        @[override] msg legs := (n: int32) { writes incr; super legs := n - 10; }
+        @[override] msg size := (s: Size) { writes incr; size := s; }
+        @[override] msg tags -> array of: int32 { reads incr; return tags; }
         msg counts -> int32 { return reads * 100 + writes; }
     }
     class Puppy inherits Dog implements Named {
-        msg name -> string { return "puppy"; }
+        @[override] msg name -> string { return "puppy"; }
     }
     class Cat inherits Animal implements Named, Ranked { }
 
     class Item implements Ranked { public { rank: int32 := 3; } }
 
     @[shareable] class Meter { public { value: int32; } msg bump { value incr; } }
-    @[shareable] class Doubled inherits Meter { msg value -> int32 { return value * 2; } }
+    @[shareable] class Doubled inherits Meter { @[override] msg value -> int32 { return value * 2; } }
 
     @[noalloc] msg total: (a: Animal) -> int32 { return a legs + a plain; }
 

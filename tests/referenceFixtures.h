@@ -41,11 +41,11 @@ inline const char* const kShapes = R"bob(module shapes, 1.0.0
             msg from: (int32) to: (last: int32) step: (by: int32) -> int32 { return (last - from) / by; }
         }
         class Square inherits Shape {
-            msg draw: (depth: int32) -> int32 { return (super draw: depth) * 2; }
-            msg label -> string { return "square"; }
+            @[override] msg draw: (depth: int32) -> int32 { return (super draw: depth) * 2; }
+            @[override] msg label -> string { return "square"; }
         }
         class Tile inherits Square {
-            msg draw: (depth: int32) -> int32 { return 3; }
+            @[override] msg draw: (depth: int32) -> int32 { return 3; }
         }
         class Row {
             private { items: array of: int32; }

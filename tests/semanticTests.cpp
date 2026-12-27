@@ -69,7 +69,7 @@ TEST(Semantic, ProtocolDefaultsClashUnlessOneRefinesTheOther)
     EXPECT_TRUE(clash->hasCode("sema.conflictingDefaults")) << clash->text();
     EXPECT_NE(clash->text().find("'C' gets a default 'm' from both"), std::string::npos) << clash->text();
 
-    auto chosen = analyzeMain("return 0;", "", std::string(unrelated) + "class C implements A, B { msg m -> int32 { return 3; } }\n");
+    auto chosen = analyzeMain("return 0;", "", std::string(unrelated) + "class C implements A, B { @[override] msg m -> int32 { return 3; } }\n");
     EXPECT_EQ(chosen->diagnostics.errorCount(), 0u) << chosen->text();
 
     auto differentTypes = analyzeMain("return 0;", "",
@@ -79,7 +79,7 @@ TEST(Semantic, ProtocolDefaultsClashUnlessOneRefinesTheOther)
     EXPECT_TRUE(differentTypes->hasCode("sema.conflictingDefaults")) << differentTypes->text();
 
     const char* refined = "@[protocol] class A { msg m -> int32 { return 1; } }\n"
-                          "@[protocol] class B inherits A { msg m -> int32 { return 2; } }\n";
+                          "@[protocol] class B inherits A { @[override] msg m -> int32 { return 2; } }\n";
     for (const char* list : {"A, B", "B, A", "B"}) {
         auto specific = analyzeMain("c: C; return c m;", "", std::string(refined) + "class C implements " + list + " { }\n");
         EXPECT_EQ(specific->diagnostics.errorCount(), 0u) << list << "\n" << specific->text();
@@ -673,7 +673,7 @@ TEST(Semantic, DispatchTierFollowsTheClosedHierarchy)
     auto a = analyzeMain("x: A;\ny: B;\nc: C;\nz: P := c;\nx f;\nx g;\ny f;\nz h;\nreturn 0;", "",
                          "@[protocol] class P { msg h -> int32; }\n"
                          "class A { msg f -> int32 { return 1; } msg g -> int32 { return 2; } }\n"
-                         "class B inherits A { msg f -> int32 { return 3; } }\n"
+                         "class B inherits A { @[override] msg f -> int32 { return 3; } }\n"
                          "class C implements P { msg h -> int32 { return 4; } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_EQ(kindOfSend(*a, "f", "A"), bob::sema::SendKind::vtableCall);
@@ -1829,7 +1829,7 @@ TEST(Semantic, Noalloc)
          "'C go' is @[noalloc]"},
         {"@[protocol] class Handler { @[noalloc] msg handle: (v: int32); }\nclass C implements Handler { msg handle: (v: int32) { t := v printString; } }",
          "sema.noalloc.allocates", "'C handle:' is @[noalloc] but may allocate: handle: makes a string"},
-        {"class A { @[noalloc] msg go { } }\nclass B inherits A { msg go { t := 3 printString; } }", "sema.noalloc.allocates",
+        {"class A { @[noalloc] msg go { } }\nclass B inherits A { @[override] msg go { t := 3 printString; } }", "sema.noalloc.allocates",
          "'B go' is @[noalloc] but may allocate"},
         {"@[protocol] class Handler { @[noalloc] msg handle: (v: int32); }\nclass C implements Handler { @[allocates] msg handle: (v: int32) { } }",
          "sema.overrideMismatch", "implements 'Handler handle:', which is @[noalloc], so it can't be @[allocates]"},
@@ -2488,7 +2488,7 @@ TEST(Semantic, PrivateMessages)
                         "    msg touch -> int32 { self bump: 1; return hits + Cache seed; }\n"
                         "}\n"
                         "class Big inherits Cache {\n"
-                        "    private { msg bump: (n: int32) { super bump: n + 1; } }\n"
+                        "    private { @[override] msg bump: (n: int32) { super bump: n + 1; } }\n"
                         "    msg twice { self bump: 2; }\n"
                         "}\n";
     auto clean = analyzeMain("c: Cache;\nreturn c touch;", "", cache);
@@ -2506,8 +2506,8 @@ TEST(Semantic, PrivateMessages)
         {"c: Cache;\nc bump: 1;\nreturn 0;", "", "sema.privateMessage", "'bump:' is a private message of 'Cache'"},
         {"return Cache seed;", "", "sema.privateMessage", "private class-side message of 'Cache'"},
         {"return 0;", "class Other { msg poke: (c: Cache) { c bump: 1; } }", "sema.privateMessage", "only its own messages can send it"},
-        {"return 0;", "class Loud inherits Cache { msg bump: (n: int32) { } }", "sema.overrideMismatch", "so it must be private too"},
-        {"return 0;", "class Quiet inherits Cache { private { msg touch -> int32 { return 0; } } }", "sema.overrideMismatch",
+        {"return 0;", "class Loud inherits Cache { @[override] msg bump: (n: int32) { } }", "sema.overrideMismatch", "so it must be private too"},
+        {"return 0;", "class Quiet inherits Cache { private { @[override] msg touch -> int32 { return 0; } } }", "sema.overrideMismatch",
          "so it must be public too"},
         {"return 0;", "@[protocol] class P { msg go; }\nclass Q implements P { private { msg go { } } }", "sema.privateMessage",
          "required by protocol 'P'"},
@@ -2742,19 +2742,19 @@ TEST(Semantic, AccessorOverrides)
     };
     // Only the overridden accessor costs a call, and only where the object may be a Dog.
     auto a = analyzeMain("a: Animal; d: Dog; n := a name; m := d name; k := a legs; h := a hits; return 0;", "",
-                         animal + "class Dog inherits Animal { msg name -> string { return super name; } }");
+                         animal + "class Dog inherits Animal { @[override] msg name -> string { return super name; } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_EQ(sendKinds(*a, "name"), (std::multiset<std::string>{"load", "other", "vtable"}));
     EXPECT_EQ(sendKinds(*a, "legs"), std::multiset<std::string>{"load"});
 
     const char* fine[] = {
-        "class Dog inherits Animal { private { m: int32; } msg legs := (n: int32) { m := n; } }",
-        "class Dog inherits Animal { } class Puppy inherits Dog { msg legs -> int32 { return 1; } }",
+        "class Dog inherits Animal { private { m: int32; } @[override] msg legs := (n: int32) { m := n; } }",
+        "class Dog inherits Animal { } class Puppy inherits Dog { @[override] msg legs -> int32 { return 1; } }",
         // A private field has no accessor outside its class, so the name is free.
         "class Dog inherits Animal { msg secret -> string { return \"\"; } }",
         "class Own { public { n: int32; } msg n -> int32 { return 1; } }",
         "@[protocol] class P { msg name -> string { return \"p\"; } } class Dog inherits Animal implements P { }",
-        "class Dog inherits Animal { msg risky -> int32 { fail 1; } msg legs -> int32 { return self risky ifFailed { return 0; }; } }",
+        "class Dog inherits Animal { msg risky -> int32 { fail 1; } @[override] msg legs -> int32 { return self risky ifFailed { return 0; }; } }",
     };
     for (const char* extra : fine) {
         auto ok = analyzeMain("return 0;", "", animal + extra);
@@ -2767,26 +2767,95 @@ TEST(Semantic, AccessorOverrides)
         const char* expected;
     };
     const Case cases[] = {
-        {"class Dog inherits Animal { msg name -> int32 { return 1; } }", "sema.overrideMismatch", "public field 'name', so it must answer 'string'"},
-        {"class Dog inherits Animal { msg legs := (n: int64) { } }", "sema.overrideMismatch", "public field 'legs', so it must take one 'int32'"},
-        {"class Dog inherits Animal { msg hits -> int64 { return 1; } }", "sema.overrideMismatch", "which is @[atomic]"},
-        {"class Dog inherits Animal { private { msg name -> string { return \"\"; } } }", "sema.overrideMismatch", "must be public too"},
-        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { @[async] msg n -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
-        {"class Dog inherits Animal { msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "whose senders expect it not to fail"},
-        {"class Dog inherits Animal { } class Puppy inherits Dog { msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "expect it not to fail"},
-        {"class Dog inherits Animal { msg legs -> int32 { return 1; } } class Puppy inherits Dog { msg legs -> int32 { fail 1; } }",
+        {"class Dog inherits Animal { @[override] msg name -> int32 { return 1; } }", "sema.overrideMismatch", "public field 'name', so it must answer 'string'"},
+        {"class Dog inherits Animal { @[override] msg legs := (n: int64) { } }", "sema.overrideMismatch", "public field 'legs', so it must take one 'int32'"},
+        {"class Dog inherits Animal { @[override] msg hits -> int64 { return 1; } }", "sema.overrideMismatch", "which is @[atomic]"},
+        {"class Dog inherits Animal { private { @[override] msg name -> string { return \"\"; } } }", "sema.overrideMismatch", "must be public too"},
+        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { @[override, async] msg n -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
+        {"class Dog inherits Animal { @[override] msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "whose senders expect it not to fail"},
+        {"class Dog inherits Animal { } class Puppy inherits Dog { @[override] msg legs -> int32 { fail 1; } }", "sema.overrideMismatch", "expect it not to fail"},
+        {"class Dog inherits Animal { @[override] msg legs -> int32 { return 1; } } class Puppy inherits Dog { @[override] msg legs -> int32 { fail 1; } }",
          "sema.overrideMismatch", "expect it not to fail"},
         {"@[protocol] class P { msg name -> int32 { return 1; } } class Dog inherits Animal implements P { }", "sema.overrideMismatch",
          "can't take the place of the default 'name'"},
-        {"class Dog inherits Animal { msg legs -> int32 { s := \"a\"; t := s + \"b\"; return 1; } } @[noalloc] msg f: (a: Animal) -> int32 { return a legs; }",
+        {"class Dog inherits Animal { @[override] msg legs -> int32 { s := \"a\"; t := s + \"b\"; return 1; } } @[noalloc] msg f: (a: Animal) -> int32 { return a legs; }",
          "sema.noalloc.allocates", "legs makes a string"},
-        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { msg n := (v: int32) { n := v; } } "
+        {"@[shareable] class M { public { n: int32; } } @[shareable] class N inherits M { @[override] msg n := (v: int32) { n := v; } } "
          "msg f: (m: M) { m n := 1; }", "sema.readOnlyField", "read-only from outside"},
     };
     for (const Case& c : cases) {
         auto bad = analyzeMain("return 0;", "", animal + c.items);
         EXPECT_TRUE(bad->hasCode(c.code)) << c.items << "\n" << bad->text();
         EXPECT_NE(bad->text().find(c.expected), std::string::npos) << c.items << "\n" << bad->text();
+    }
+}
+
+// P24-02: replacing a message says so, and saying so means replacing one.
+TEST(Semantic, OverridesAreMarked)
+{
+    const std::string base = "@[protocol] class Named { msg name -> string; msg title -> string { return \"t\"; } }\n"
+                             "class Base { public { n: int32; } msg go: (k: int32) -> int32 { return k; } msg n2 { } private { msg hid { } }\n"
+                             "    @[static] msg make -> int32 { return 1; } }\n";
+    const char* fine[] = {
+        "class Sub inherits Base implements Named { msg name -> string { return \"\"; } @[override] msg title -> string { return \"\"; }\n"
+        "    @[override] msg go: (k: int32) -> int32 { return 1; } private { @[override] msg hid { } } @[override] msg n -> int32 { return 1; }\n"
+        "    @[override] msg n := (v: int32) { } @[static, override] msg make -> int32 { return 2; } msg init { } msg destroy { } }",
+        "class Own { msg copy -> Own { return Own k: 1; } public { k: int32; } } class Below inherits Own { msg copy -> Own { return Own k: 2; } }",
+        // A superclass's answer to a protocol is its own message, so replacing that is an override.
+        "class A implements Named { msg name -> string { return \"a\"; } } class B inherits A { @[override] msg name -> string { return \"b\"; } "
+        "@[override] msg title -> string { return \"b\"; } }",
+        "@[protocol] class More inherits Named { @[override] msg title -> string { return \"more\"; } }",
+        "class Sub inherits Base { } extends Sub { @[override] msg go: (k: int32) -> int32 { return 2; } }",
+        "class Sub inherits Base { @[static] msg make -> string { return \"\"; } }",   // other types: a new message
+    };
+    for (const char* items : fine) {
+        auto ok = analyzeMain("return 0;", "", base + items);
+        EXPECT_EQ(ok->diagnostics.errorCount(), 0u) << items << "\n" << ok->text();
+    }
+
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+        const char* fix;
+    };
+    const Case cases[] = {
+        {"class Sub inherits Base { msg go: (k: int32) -> int32 { return 1; } }", "sema.missingOverride", "'go:' replaces the one 'Sub' inherits from 'Base'", "@[override] "},
+        {"class Sub inherits Base { @[noalloc] msg go: (k: int32) -> int32 { return 1; } }", "sema.missingOverride", "has to say '@[override]'", "override, "},
+        {"class Sub inherits Base { @[static] msg make -> int32 { return 1; } }", "sema.missingOverride", "'make' replaces", ", override"},
+        {"class Sub inherits Base { msg n -> int32 { return 1; } }", "sema.missingOverride", "the accessor of 'Base's public field 'n'", "@[override] "},
+        {"class Sub inherits Base { private { msg hid { } } }", "sema.missingOverride", "'hid' replaces", "@[override] "},
+        {"class Sub implements Named { msg name -> string { return \"\"; } msg title -> string { return \"\"; } }", "sema.missingOverride",
+         "'title' replaces the default of protocol 'Named'", "@[override] "},
+        {"@[protocol] class More inherits Named { msg title -> string { return \"\"; } }", "sema.missingOverride", "the default of protocol 'Named'", "@[override] "},
+        {"class Sub inherits Base { @[override] msg goes: (k: int32) -> int32 { return 1; } }", "sema.nothingToOverride", "'Base' has no such message", nullptr},
+        {"class Alone { @[override] msg go { } }", "sema.nothingToOverride", "'Alone' has no superclass", nullptr},
+        {"class Sub implements Named { @[override] msg name -> string { return \"\"; } }", "sema.nothingToOverride", "the protocol only requires it", nullptr},
+        {"class Sub inherits Base { @[static, override] msg make -> string { return \"\"; } }", "sema.nothingToOverride", "other parameter or return types", nullptr},
+        {"class Sub inherits Base { @[override] msg init { } }", "sema.nothingToOverride", "every class's own 'init' runs", nullptr},
+        {"class Sub inherits Base { @[override] msg destroy { } }", "sema.nothingToOverride", "every class's own 'destroy' runs", nullptr},
+        {"class Sub inherits Base { @[override] msg copy -> Sub { return Sub n: 1; } }", "sema.nothingToOverride", "every class has its own 'copy'", nullptr},
+        {"extends int32 { @[override] msg twice -> int32 { return self * 2; } }", "sema.nothingToOverride", "only adds messages", nullptr},
+        {"@[override] msg helper { }", "sema.nothingToOverride", "a unit's own messages", nullptr},
+    };
+    // An unknown superclass is one error, not one more for each override.
+    auto unknown = analyzeMain("return 0;", "", "class Sub inherits Missing { @[override] msg go { } }");
+    EXPECT_FALSE(unknown->hasCode("sema.nothingToOverride")) << unknown->text();
+    for (const Case& c : cases) {
+        auto bad = analyzeMain("return 0;", "", base + c.items);
+        EXPECT_TRUE(bad->hasCode(c.code)) << c.items << "\n" << bad->text();
+        EXPECT_NE(bad->text().find(c.expected), std::string::npos) << c.items << "\n" << bad->text();
+        ASSERT_EQ(bad->diagnostics.errorCount(), 1u) << c.items << "\n" << bad->text();
+        const auto& fixes = bad->diagnostics.diagnostics().front().fixIts;
+        ASSERT_EQ(fixes.size(), c.fix != nullptr ? 1u : 0u) << c.items;
+        if (c.fix != nullptr) {
+            EXPECT_EQ(fixes.front().replacement, c.fix) << c.items;
+            const std::string fixed = bob::lint::applyEdits(bad->source, {{fixes.front().range, fixes.front().replacement}});
+            const size_t begin = fixed.find("class ", fixed.find(base) + base.size());
+            const std::string items = (std::string(c.items).rfind("@[protocol]", 0) == 0 ? "@[protocol] " : "") + fixed.substr(begin, std::string(c.items).size() + fixes.front().replacement.size());
+            auto good = analyzeMain("return 0;", "", base + items.substr(0, items.find('\n')));
+            EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+        }
     }
 }
 
@@ -2799,7 +2868,7 @@ TEST(Semantic, InheritedClassSideMessages)
                                "    @[static] msg twice -> int32 { return self kind * 2; }\n"
                                "    private { @[static] msg hidden -> int32 { return 3; } }\n}\n";
     auto a = analyzeMain("d := Dog named: \"a\"; pet := Dog pair: \"b\"; n := Dog twice; return 0;", "",
-                         animal + "class Dog inherits Animal { @[static] msg kind -> int32 { return super kind + self hidden; } }");
+                         animal + "class Dog inherits Animal { @[static, override] msg kind -> int32 { return super kind + self hidden; } }");
     EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
     EXPECT_EQ(bob::sema::typeName(localNamed(*a, "d")->type), "Dog");
     EXPECT_EQ(bob::sema::typeName(localNamed(*a, "pet")->type), "Animal");
@@ -2814,7 +2883,7 @@ TEST(Semantic, InheritedClassSideMessages)
 
     const char* fine[] = {
         "class Dog inherits Animal { public { breed: { -> int32 }; } }",   // nothing sends it `named:`
-        "class Dog inherits Animal { public { breed: { -> int32 }; } @[static] msg named: (n: string) -> Self { return self name: n breed: { return 1; }; } }\n"
+        "class Dog inherits Animal { public { breed: { -> int32 }; } @[static, override] msg named: (n: string) -> Self { return self name: n breed: { return 1; }; } }\n"
         "msg f { d := Dog named: \"a\"; e := Dog pair: \"b\"; }",
         "class Dog inherits Animal { @[static] msg any: (n: string) -> Self { return if n = \"\" { self name: \"x\" } else { super named: n }; } }",
         "class Dog inherits Animal { @[static] msg any: (n: string) -> Self? { if n = \"\" { return nil; } return self named: n; } "
@@ -2855,9 +2924,9 @@ TEST(Semantic, InheritedClassSideMessages)
          "as 'Animal kind', because 'Animal twice' sends it to 'self', which can be 'Dog'"},
         {"class Dog inherits Animal { @[static] msg named: (n: string) -> Dog { return self name: n; } }", "sema.overrideMismatch", "'Animal pair:' sends it"},
         {"class Dog inherits Animal { @[static, extern: \"C\"] msg kind -> int64; }", "sema.overrideMismatch", "which can be 'Dog'"},
-        {"class Dog inherits Animal { @[static] msg hidden -> int32 { return 1; } }", "sema.overrideMismatch", "must be private too"},
-        {"class Dog inherits Animal { @[static, async] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
-        {"class Dog inherits Animal { @[static, compiletime] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "isn't @[compiletime]"},
+        {"class Dog inherits Animal { @[static, override] msg hidden -> int32 { return 1; } }", "sema.overrideMismatch", "must be private too"},
+        {"class Dog inherits Animal { @[static, override, async] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "not be @[async]"},
+        {"class Dog inherits Animal { @[static, override, compiletime] msg kind -> int32 { return 1; } }", "sema.overrideMismatch", "isn't @[compiletime]"},
         {"class Dog inherits Animal { @[static, extern: \"C\"] msg kind -> int32; }", "sema.overrideMismatch", "a C function can't override 'Animal kind'"},
         {"class Dog inherits Animal { @[static] msg any -> Self { return Dog name: \"x\"; } }", "sema.typeMismatch", "its objects come from 'self'"},
         {"class Dog inherits Animal { @[static] msg any: (n: string) -> Self { return if n = \"\" { self name: n } else { Dog name: n }; } }", "sema.typeMismatch",
@@ -2890,7 +2959,7 @@ TEST(Semantic, ClassSideOverridesAreChecked)
                              "    @[static] msg run: (i: Item) -> int32 { return self step: i; } }\n";
 
     // Failures: the override's reaches the inherited message's senders.
-    const std::string failing = "class Bad inherits Maker { @[static] msg step: (i: Item) -> int32 { if i n > 1 { fail 7; } return 1; } }";
+    const std::string failing = "class Bad inherits Maker { @[static, override] msg step: (i: Item) -> int32 { if i n > 1 { fail 7; } return 1; } }";
     auto inside = analyzeMain("return 0;", "", factory + base + failing);
     EXPECT_TRUE(inside->hasCode("sema.unhandledFailure")) << inside->text();
     const std::string passing = "class Maker { @[static] msg step: (i: Item) -> int32 { return i n; }\n"
@@ -2900,11 +2969,11 @@ TEST(Semantic, ClassSideOverridesAreChecked)
     auto handled = analyzeMain("i: Item; n := Bad run: i ifFailed { [e] return e; }; return 0;", "", factory + passing + failing);
     EXPECT_EQ(handled->diagnostics.errorCount(), 0u) << handled->text();
     auto declared = analyzeMain("return 0;", "",
-                                "class M { @[static, fails: int32] msg go -> int32 { fail 1; } } class N inherits M { @[static] msg go -> int32 { fail \"no\"; } }");
+                                "class M { @[static, fails: int32] msg go -> int32 { fail 1; } } class N inherits M { @[static, override] msg go -> int32 { fail \"no\"; } }");
     EXPECT_TRUE(declared->hasCode("sema.declaredFailure")) << declared->text();
 
     // Allocation: `@[noalloc]` counts the override, and an override of a @[noalloc] message has to be one.
-    const std::string allocating = "class Heavy inherits Maker { @[static] msg step: (i: Item) -> int32 { s := \"a\"; t := s + \"b\"; return 1; } }";
+    const std::string allocating = "class Heavy inherits Maker { @[static, override] msg step: (i: Item) -> int32 { s := \"a\"; t := s + \"b\"; return 1; } }";
     auto allocates = analyzeMain("return 0;", "", factory + "class Maker { @[static] msg step: (i: Item) -> int32 { return i n; }\n"
                                                             "    @[static, noalloc] msg run: (i: Item) -> int32 { return self step: i; } }\n" + allocating);
     EXPECT_TRUE(allocates->hasCode("sema.noalloc.allocates")) << allocates->text();
@@ -2914,7 +2983,7 @@ TEST(Semantic, ClassSideOverridesAreChecked)
     // Contracts: the inherited ones hold for an override, and not for a message with other types.
     auto contracts = analyzeMain("return 0;", "",
                                  "class M { @[static] msg go: (k: int32) -> int32 { pre { check that: k > 0; } return k; } }\n"
-                                 "class N inherits M { @[static] msg go: (k: int32) -> int32 { return 1; } }\n"
+                                 "class N inherits M { @[static, override] msg go: (k: int32) -> int32 { return 1; } }\n"
                                  "class O inherits M { @[static] msg go: (k: string) -> int32 { return 1; } }");
     EXPECT_EQ(contracts->diagnostics.errorCount(), 0u) << contracts->text();
     const bob::sema::MessageInfo* go = contracts->model.classNamed("M")->classMethods.at("go:");
@@ -2924,13 +2993,13 @@ TEST(Semantic, ClassSideOverridesAreChecked)
     // Interrupts: a handler's send to `self` may run the override.
     const std::string handler = "class Irq { public { n: int32; } @[interrupt, static] msg tick: (frame: pointer to: InterruptFrame) { k := Irq step; }\n"
                                 "    @[static] msg step -> int32 { return self size; } @[static] msg size -> int32 { return 1; } }\n";
-    auto safe = analyzeMain("return 0;", "", handler + "class Fast inherits Irq { @[static] msg size -> int32 { return 2; } }");
+    auto safe = analyzeMain("return 0;", "", handler + "class Fast inherits Irq { @[static, override] msg size -> int32 { return 2; } }");
     EXPECT_EQ(safe->diagnostics.errorCount(), 0u) << safe->text();
-    auto unsafe = analyzeMain("return 0;", "", handler + "class Slow inherits Irq { @[static] msg size -> int32 { t := 5 printString; return 2; } }");
+    auto unsafe = analyzeMain("return 0;", "", handler + "class Slow inherits Irq { @[static, override] msg size -> int32 { t := 5 printString; return 2; } }");
     EXPECT_TRUE(unsafe->hasCode("sema.interruptUnsafe")) << unsafe->text();
 
     // Escape: an override that keeps its argument keeps the object off the stack.
-    const std::string keeping = "class Keeper inherits Maker { @[static] msg step: (i: Item) -> int32 { s := Shelf item: i; return Keeper hold: s; }\n"
+    const std::string keeping = "class Keeper inherits Maker { @[static, override] msg step: (i: Item) -> int32 { s := Shelf item: i; return Keeper hold: s; }\n"
                                 "    @[static] msg hold: (s: Shelf) -> int32 { t := s start; return 1; } }\n"
                                 "extends Shelf { msg start -> Shelf { return self; } }";
     auto stays = analyzeMain("i: Item; return Maker run: i;", "", factory + base);
@@ -3072,7 +3141,7 @@ TEST(Semantic, FailureRules)
         {"return self h: 1;", std::string(fails) + "msg h: (n: int32) -> int32 { return self f: n; error { [e] return self f: n; } }\n",
          "", "sema.unhandledFailure", "the 'error' section's own failures aren't caught"},
         {"return self h;", "msg h -> int32 { fail nil; }", "", "sema.invalidFailure", "can't be an error"},
-        {"return 0;", "", "class A { msg m -> int32 { fail 1; } }\nclass B inherits A { msg m -> int32 { fail \"no\"; } }",
+        {"return 0;", "", "class A { msg m -> int32 { fail 1; } }\nclass B inherits A { @[override] msg m -> int32 { fail \"no\"; } }",
          "sema.overrideFailure", "a message and its overrides fail with one type, or not at all"},
         {"return 0;", "", "@[protocol] class P { msg m -> int32; }\nclass C implements P { msg m -> int32 { fail 1; } }", "sema.protocolFailure",
          "can't fail; declare '@[fails: int32]' on it"},
@@ -3255,7 +3324,7 @@ TEST(Semantic, ContractRules)
                         "  msg bump -> int32 { pre { n := 1; } return n; }\n"
                         "}\n"
                         "class Base { msg go: (k: int32) -> int32 { return k; } }\n"
-                        "class Sub inherits Base { msg go: (k: int32) -> int32 { pre { check that: k > 0; } return k; } }\n";
+                        "class Sub inherits Base { @[override] msg go: (k: int32) -> int32 { pre { check that: k > 0; } return k; } }\n";
     auto rules = analyzeMain("return 0;", "", items);
     EXPECT_TRUE(rules->hasCode("sema.contractChanges")) << rules->text();
     EXPECT_TRUE(rules->hasCode("sema.preOnOverride")) << rules->text();
@@ -3297,7 +3366,7 @@ TEST(Semantic, ProtocolContracts)
                         "  msg take: (n: int32) -> int32 { return n; }\n"
                         "}\n"
                         "class Base { msg go: (k: int32) -> int32 { post { [r] check that: r > 0; } return k; } }\n"
-                        "class Sub inherits Base { msg go: (k: int32) -> int32 { return 1; } }\n";
+                        "class Sub inherits Base { @[override] msg go: (k: int32) -> int32 { return 1; } }\n";
     auto clean = analyzeMain("g: Gauge; x := g take: 1 ifFailed { 0 }; return 0;", "", items);
     ASSERT_EQ(clean->diagnostics.errorCount(), 0u) << clean->text();
     const bob::sema::ClassInfo* meter = clean->model.classNamed("Meter");
@@ -3878,13 +3947,13 @@ TEST(Semantic, DeclaredFailuresAndBareFail)
     const Case cases[] = {
         // Declared: kept by the body and by overrides, handled by callers even if nothing fails yet.
         {"class C { @[fails: Net] msg m { fail Slow code: 1; } }", "", ""},
-        {"class C { @[fails: Net] msg m { } } class D inherits C { msg m { fail Slow code: 1; } }", "", ""},
+        {"class C { @[fails: Net] msg m { } } class D inherits C { @[override] msg m { fail Slow code: 1; } }", "", ""},
         {"class C { @[fails: int64] msg m: (n: int32) { fail n; } }", "", ""},
         {"class C { @[fails: A] msg m { fail B y; } }", "sema.declaredFailure", "is declared '@[fails: A]'"},
-        {"class C { @[fails: A] msg m { } } class D inherits C { msg m { fail B y; } }", "sema.declaredFailure", "'C m', which it overrides"},
-        {"class C { @[fails: Slow] msg m { } } class D inherits C { msg m { fail Net code: 1; } }", "sema.declaredFailure", "'D m' fails with 'Net'"},
+        {"class C { @[fails: A] msg m { } } class D inherits C { @[override] msg m { fail B y; } }", "sema.declaredFailure", "'C m', which it overrides"},
+        {"class C { @[fails: Slow] msg m { } } class D inherits C { @[override] msg m { fail Net code: 1; } }", "sema.declaredFailure", "'D m' fails with 'Net'"},
         {"class C { @[fails: A] msg m { } msg go { self m; } }", "sema.unhandledFailure", "'m' can fail with 'A'"},
-        {"class C { msg m { pre { check that: 1 > 2; error { fail; } } } } class D inherits C { @[fails: A] msg m { } }", "sema.declaredFailure",
+        {"class C { msg m { pre { check that: 1 > 2; error { fail; } } } } class D inherits C { @[override, fails: A] msg m { } }", "sema.declaredFailure",
          "the contract it takes over from 'C m'"},
         {"class C { @[fails: [array of: int32]] msg m { } }", "sema.invalidAttribute", "names the error type"},
         {"class C { @[fails: Nope] msg m { } }", "sema.unknownType", "Nope"},

@@ -1059,7 +1059,7 @@ There are no mutable global variables. A unit-level declaration without `@[const
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: a mandatory `@[override]`, and class values you can send messages to. Proposed: `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Decided but not built: class values you can send messages to. Proposed: `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1074,7 +1074,7 @@ class Rect implements Shape {
     private { label: string; }
     msg init { label := "rect"; }
     msg area -> real64 { return w * h; }
-    msg describe -> string { return label + " " + (self sides) printString; }
+    @[override] msg describe -> string { return label + " " + (self sides) printString; }
     private {
         msg sides -> int32 { return 4; }
     }
@@ -1105,7 +1105,7 @@ class Temperature {
 }
 ```
 - A setter takes one parameter and answers nothing. Yours replaces the generated one.
-- A subclass can override the getter or setter of an inherited public field, like any message. `super name` then reads the field itself. (Not for an `@[atomic]` field.)
+- A subclass can override the getter or setter of an inherited public field, like any message: `@[override] msg name -> string { … }`. `super name` then reads the field itself. (Not for an `@[atomic]` field.)
 - A setter with no field behind it, like `fahrenheit`, is a **computed property**.
 - A protocol can require one (`msg frame := (r: Rect);`). A public field of that type satisfies it, and so does a getter's requirement (`msg frame -> Rect;`).
 - `p count: 5`, without the `=`, would be an ordinary keyword message. Where there's a setter `count`, the compiler says so, and `bobc --fix file.bob` rewrites it.
@@ -1160,16 +1160,22 @@ class Animal {
     msg speak -> string { return name + " says " + self sound; }
 }
 class Dog inherits Animal {
-    msg sound -> string { return "woof"; }
+    @[override] msg sound -> string { return "woof"; }
 }
 class Puppy inherits Dog {
-    msg sound -> string { return super sound + "!"; }
+    @[override] msg sound -> string { return super sound + "!"; }
 }
 
 a: Animal := Puppy name: "Rex";
 Console printLine: a speak;          # Rex says woof!
 ```
 A subclass inherits fields and messages and may override messages, keeping their exact signature. `super sound` calls the superclass's implementation directly.
+
+**`@[override]` is required** on a message that replaces an inherited one, and an error on one that doesn't:
+- Leave it out and you get `sema.missingOverride`; `bobc --fix file.bob` adds it. So a new message in `Animal` can't silently take over one that `Dog` already had.
+- Misspell the message (`@[override] msg suond`) and you get `sema.nothingToOverride`.
+- It goes on replacements of a superclass's message (class-side ones too), of a public field's getter or setter, and of a protocol's default.
+- It doesn't go on a message a protocol only *requires*, where a misspelt one is an error anyway, nor on `init`, `destroy` and `copy`.
 
 Class-side messages are inherited too, and `self` in them is the class you sent the message to:
 ```
@@ -1184,10 +1190,9 @@ d bark;
 ```
 - `Self` as the result means "the class it was sent to". With `-> Animal`, `d` would be an `Animal` to the compiler, and `d bark` an error.
 - If `Dog` had a field that must be given, which `named:` doesn't, `Dog named:` would be a compile error naming the field.
-- A class-side message with the same types as the inherited one overrides it. With other types it replaces it, so each class can have its own `owning: (handle: …)`. That's an error only if inherited code sends it to `self`.
+- A class-side message with the same types as the inherited one overrides it, and says `@[static, override]`. With other types it's a new message in its place, without the mark, so each class can have its own `owning: (handle: …)`. That's an error only if inherited code sends it to `self`.
 
-One thing that will surprise Delphi programmers, and is scheduled to change:
-- **There's no `@[override]`.** A message with the same selector as an inherited one overrides it, and a misspelt one quietly declares a new message instead. Check with `--explain-dispatch` if in doubt: a real override makes the base class's sends tier 1v. Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
+Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
 ### What are private messages, and who is allowed to send them?
 A message in a `private { }` section can only be sent to `self` or `super`, from the class's own code, its subclasses or its extensions in the same unit. Sending one to any other object, even another instance of the same class, is `sema.privateMessage`. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
@@ -2125,6 +2130,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
+| `sema.missingOverride`, `sema.nothingToOverride` | a message that replaces an inherited one, or a protocol's default, says `@[override]`, and only such a message does; `bobc --fix` adds it |
 | `sema.asyncUnmarked`, `sema.asyncMark` | a send of an `@[async]` message is written `async x foo`, and only such a send is; `bobc --fix` adds or removes the mark |
 | `parse.oldFailureHandler` | the old `ifFailed: { … }`; the handler is written `ifFailed { … }`, without the colon (`bobc --fix`) |
 | `sema.unsafeRequired` | the operation needs an `unsafe` region |
@@ -2177,6 +2183,7 @@ In canonical order (the order `--lint=fix` writes them):
 | Attribute | On | Effect | Part |
 |---|---|---|---|
 | `static` | message | class-side | 8 |
+| `override` | message | replaces an inherited message or a protocol's default; required there | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
 | `constant` | unit-level declaration | a compile-time constant | 7 |
 | `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
@@ -2244,7 +2251,7 @@ In canonical order (the order `--lint=fix` writes them):
 ### G. What's not built yet
 As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** a mandatory `@[override]`, `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+- **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.

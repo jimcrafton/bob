@@ -73,12 +73,12 @@ program declaredFailures, 0.1.0
     }
 
     class SlowReader inherits Reader {
-        msg read: (n: int32) -> int32 {
+        @[override] msg read: (n: int32) -> int32 {
             if n = 1 { fail LoadError text: "slow \(n)"; }
             return n;
         }
-        msg size -> int32 { fail LoadError missing; }
-        msg fetch: (n: int32) -> int32 {
+        @[override] msg size -> int32 { fail LoadError missing; }
+        @[override] msg fetch: (n: int32) -> int32 {
             if n = 0 { fail TimeoutError code: 30; }
             return n;
         }

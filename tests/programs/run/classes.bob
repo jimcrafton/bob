@@ -40,7 +40,7 @@ program classes, 0.1.0
 
     class Bird inherits Animal {
         msg init2 { }
-        msg describe -> int32 { return super describe + 1; }
+        @[override] msg describe -> int32 { return super describe + 1; }
     }
 
     class Node {

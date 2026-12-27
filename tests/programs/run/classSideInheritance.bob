@@ -40,16 +40,16 @@ program classSideInheritance, 0.1.0
     }
     class Dog inherits Animal {
         public { tail: string := "a tail"; }
-        msg sound -> string { return "woof"; }
+        @[override] msg sound -> string { return "woof"; }
         msg describe -> string { return name + " has " + tail; }
-        @[static] msg defaultLegs -> int32 { return super defaultLegs + 1; }
-        @[static] msg guarded: (n: int32) -> int32 { return 0 - n; }   # Animal's contract holds here too
-        @[static] msg risky -> int32 { fail 9; }
+        @[static, override] msg defaultLegs -> int32 { return super defaultLegs + 1; }
+        @[static, override] msg guarded: (n: int32) -> int32 { return 0 - n; }   # Animal's contract holds here too
+        @[static, override] msg risky -> int32 { fail 9; }
     }
     class Puppy inherits Dog {
         private { log: array of: string; }
         public { age: int32 := 7; }
-        @[static] msg named: (n: string) -> Self {
+        @[static, override] msg named: (n: string) -> Self {
             made := super named: n + "y";
             made age := 1;
             return made;

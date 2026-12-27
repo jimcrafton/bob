@@ -529,7 +529,7 @@ TEST(References, OverriddenAccessorsAreOneFamily)
     Three three({});
     const std::string text = "program locals, 1.0.0\n{\n"
                              "    class Animal { public { legs: int32; } }\n"
-                             "    class Dog inherits Animal { msg legs -> int32 { return super legs; } }\n"
+                             "    class Dog inherits Animal { @[override] msg legs -> int32 { return super legs; } }\n"
                              "    msg main: (args: array) -> int32 {\n"
                              "        a: Animal;\n"
                              "        a legs incr;\n"
@@ -547,7 +547,7 @@ TEST(References, ClassSideOverridesAreOneFamily)
     Three three({});
     const std::string text = "program locals, 1.0.0\n{\n"
                              "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg twice -> int32 { return self kind; } }\n"
-                             "    class Dog inherits Animal { @[static] msg kind -> int32 { return super kind; } }\n"
+                             "    class Dog inherits Animal { @[static, override] msg kind -> int32 { return super kind; } }\n"
                              "    msg main: (args: array) -> int32 {\n"
                              "        return Dog twice + Dog kind;\n"
                              "    }\n}\n";

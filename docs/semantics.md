@@ -219,6 +219,18 @@ A send whose message declares no result answers the instance the message operate
 - **Interfaces:** an exported class's private messages are written marked `@[private]`, so importers keep the same vtable layout but can't send them.
 - **Reflection:** `c messages` doesn't list them, and `perform:` reports `sema.unknownMessage`.
 
+**`@[override]`** (P24-02, D14; proposals-classes §1.2)
+- **Required** on a message of a class or protocol that replaces, with the same types:
+  - a message it inherits from a superclass, private and class-side ones too;
+  - the getter or setter of a superclass's public field;
+  - a protocol's default, its own class's protocols' or a superclass's. A protocol that redeclares a default of one it refines needs it too.
+- Without it: `sema.missingOverride`. The fix-it puts it in its canonical place in the attributes.
+- **Nothing to override** is `sema.nothingToOverride`: no such message above, a class-side message with other types than the inherited one, a protocol message that's only required, an extension to another type, a unit's own message, `init`, `destroy` and `copy`.
+- A message whose types don't match the one it would replace is only `sema.overrideMismatch`, and an unknown superclass is only that error.
+- A superclass's implementation of a required message is an ordinary message: replacing it is an override.
+- `extends` of a class in the same unit is part of the class, so the same rules hold there.
+- **Interfaces** write it. Importers don't check it, as the module's own compile did.
+
 **Class-side messages** (P24-01; proposals-classes §1.3)
 - **They're inherited.** `Dog named: "Rex"` finds `Animal`'s `named:`. `super named: n` in a class-side message sends the superclass's.
 - **`self` is the class the message was sent to**, not the one it's written in. In `Animal`'s `named:`, sent to `Dog`:

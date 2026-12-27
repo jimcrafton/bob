@@ -917,6 +917,10 @@ bool Analyzer::checkSetterDecl(const MessageDecl* decl, bool isStatic)
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
     bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
+    if (!isStatic && (decl->selector == "init" || decl->selector == "destroy" || decl->selector == "copy")) {
+        refuseOverride(decl, decl->selector == "copy" ? "every class has its own 'copy', generated unless it declares one"
+                                                      : "every class's own '" + decl->selector + "' runs, so none replaces another");
+    }
     if (info->isProtocol && hasAttribute(decl, "interrupt")) {
         error(decl->selectorRange, "sema.invalidInterrupt", "a protocol can't declare interrupt handlers; declare them in a class");
         return nullptr;
@@ -959,12 +963,13 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "static", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
     refuseMutating(decl);
+    message->isOverride = hasAttribute(decl, "override");
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->symbolName = "bob." + info->unitName + "." + info->name + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
     message->origin = info->origin;
@@ -1132,6 +1137,107 @@ void Analyzer::checkReplacements(const ClassInfo* receiving, const MessageInfo* 
     }
 }
 
+void Analyzer::refuseOverride(const MessageDecl* decl, const std::string& why)
+{
+    if (hasAttribute(decl, "override")) {
+        error(decl->selectorRange, "sema.nothingToOverride", "'" + decl->selector + "' can't be @[override]: " + why);
+    }
+}
+
+// `@[override]` in its place in the attributes the declaration has.
+FixIt Analyzer::overrideFix(const MessageDecl* decl) const
+{
+    const int rank = lint::attributeRank("override");
+    for (const Attribute* attribute : decl->attributes) {
+        if (lint::attributeRank(attribute->name) > rank) {
+            return FixIt{{attribute->range.begin, attribute->range.begin}, "override, "};
+        }
+    }
+    if (!decl->attributes.empty()) {
+        const uint32_t end = decl->attributes.back()->range.end;
+        return FixIt{{end, end}, ", override"};
+    }
+    return FixIt{{decl->range.begin, decl->range.begin}, "@[override] "};
+}
+
+// False when a supertype it or one above it names is missing or wrong, which has its own error.
+bool Analyzer::supertypesResolved(const ClassInfo* info) const
+{
+    for (const ClassInfo* each = info; each != nullptr; each = each->superclass) {
+        const ClassDecl* decl = each->decl;
+        const bool hasBase = each->isProtocol ? !each->protocols.empty() : each->superclass != nullptr;
+        if (decl != nullptr && ((decl->superclass != nullptr && !hasBase) || decl->protocols.size() > each->protocols.size())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// `@[override]` says a message replaces one it inherits, so a misspelt override, or a message that a
+// new one above it would capture, is an error. A protocol's required messages don't need it: there's
+// nothing to replace, and leaving one out is already an error.
+void Analyzer::checkOverrideMark(const ClassInfo* info, const MessageInfo* message)
+{
+    if (info->origin.module != nullptr || message->owner != info || message->decl == nullptr || message->isGenerated() ||
+        (message->isInstance && message->selector == "copy")) {
+        return;
+    }
+    const std::string name = "'" + message->selector + "'";
+    const MessageInfo* replaced = message->overridden;
+    if (message->isInstance && info->superclass != nullptr) {
+        replaced = info->superclass->lookup(message->selector);
+        if (replaced != nullptr && replaced->isRequired) {
+            replaced = nullptr;
+        }
+    }
+    bool isAnswered = false;
+    if (message->isInstance && replaced == nullptr && !message->isRequired) {
+        for (const ClassInfo* protocol : info->conformedProtocols()) {
+            auto found = protocol->methods.find(message->selector);
+            if (found == protocol->methods.end()) {
+                continue;
+            }
+            isAnswered = true;
+            if (found->second->isProtocolDefault) {
+                replaced = found->second;
+                break;
+            }
+        }
+    }
+    if (replaced != nullptr) {
+        // A mismatch has its own error.
+        if (!message->isOverride && sameSignature(message, replaced)) {
+            const std::string what = replaced->accessorField != nullptr ? "the accessor of '" + replaced->accessorField->owner->name + "'s public field '" + replaced->accessorField->name + "'"
+                                     : replaced->isProtocolDefault      ? "the default of protocol '" + replaced->owner->name + "'"
+                                                                        : "the one '" + info->name + "' inherits from '" + replaced->owner->name + "'";
+            diagnostics_.error(message->decl->selectorRange, "sema.missingOverride",
+                               name + " replaces " + what + ", so it has to say '@[override]'; if that isn't meant, give it another name", {overrideFix(message->decl)});
+        }
+        return;
+    }
+    if (!message->isOverride || !supertypesResolved(info)) {
+        return;
+    }
+    const MessageInfo* other = !message->isInstance && info->superclass != nullptr ? info->superclass->lookupClassSide(message->selector) : nullptr;
+    std::string why;
+    if (other != nullptr) {
+        why = "the class-side " + name + " of '" + other->owner->name + "' has other parameter or return types, so this one is a new message beside it";
+    }
+    else if (isAnswered) {
+        why = "the protocol only requires it, so there's nothing to replace; leave '@[override]' out";
+    }
+    else if (message->isRequired) {
+        why = "a message a protocol requires has no body to replace one with";
+    }
+    else if (info->superclass != nullptr) {
+        why = "'" + info->superclass->name + "' has no such message" + (info->conformedProtocols().empty() ? "" : ", and no protocol gives '" + info->name + "' a default for it");
+    }
+    else {
+        why = "'" + info->name + "' has no superclass" + (info->conformedProtocols().empty() ? "" : ", and no protocol gives it a default for this");
+    }
+    error(message->decl->selectorRange, "sema.nothingToOverride", name + " overrides nothing: " + why);
+}
+
 void Analyzer::completeClassSide(ClassInfo* info)
 {
     if (info->superclass != nullptr) {
@@ -1157,6 +1263,9 @@ void Analyzer::completeClassSide(ClassInfo* info)
             message->overridden = inherited;
             checkOverride(message, inherited);
         }
+        if (inherited == nullptr || message->overridden != nullptr) {
+            checkOverrideMark(info, message);
+        }
         if (message->self != nullptr && info->classSlotOf(message->selector) < 0) {
             info->classSlots.push_back(message->selector);
         }
@@ -1167,6 +1276,9 @@ void Analyzer::completeClassSide(ClassInfo* info)
 // conformance, adopts protocol default implementations, lays out the vtable.
 void Analyzer::completeClass(ClassInfo* info)
 {
+    for (const MessageInfo* message : info->isProtocol ? info->methodList : std::vector<MessageInfo*>()) {
+        checkOverrideMark(info, message);
+    }
     if (!info->isProtocol) {
         for (MessageInfo* message : info->methodList) {
             const MessageInfo* inherited = info->superclass != nullptr ? info->superclass->lookup(message->selector) : nullptr;
@@ -1184,6 +1296,7 @@ void Analyzer::completeClass(ClassInfo* info)
             else if (inherited != nullptr && !inherited->isCopy) {
                 checkOverride(message, inherited);
             }
+            checkOverrideMark(info, message);
         }
         completeClassSide(info);
 
@@ -1826,9 +1939,10 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     refuseMutating(decl);
+    refuseOverride(decl, "a unit's own messages have no superclass");
     message->compileTimeOnly = hasAttribute(decl, "compiletime");
     message->isMain = !importing() && !platformHook && (decl->selector == "main"|| decl->selector == "main:" || decl->selector == "main:reflector:");
     message->origin = currentOrigin();

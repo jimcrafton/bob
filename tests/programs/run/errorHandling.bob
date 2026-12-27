@@ -153,7 +153,7 @@ program errorHandling, 0.1.0
         }
     }
     class Square inherits Shape {
-        msg area: (scale: int32) -> int32 {
+        @[override] msg area: (scale: int32) -> int32 {
             if scale < 0 {
                 fail ParseError tooBig;
             }
@@ -166,7 +166,7 @@ program errorHandling, 0.1.0
         msg read: (n: int32) -> int32 { return n; }
     }
     class StrictReader inherits Reader {
-        msg read: (n: int32) -> int32 {
+        @[override] msg read: (n: int32) -> int32 {
             if n < 0 {
                 fail ParseError empty;
             }
@@ -174,7 +174,7 @@ program errorHandling, 0.1.0
         }
     }
     class LooseReader inherits Reader {
-        msg read: (n: int32) -> int32 { return n * 2; }
+        @[override] msg read: (n: int32) -> int32 { return n * 2; }
     }
 
     # A protocol declares its failure; implementations fail with it or not at all.

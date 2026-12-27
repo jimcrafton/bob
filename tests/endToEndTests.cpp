@@ -967,8 +967,8 @@ TEST_F(Modules, AccessorOverridesCrossModules)
     write("zoo.bob", "lib zoo, 1.0.0\n{\n    interface {\n"
                      "        class Animal { public { name: string := \"animal\"; legs: int32 := 4; } }\n"
                      "        class Dog inherits Animal {\n"
-                     "            msg name -> string { return \"dog\"; }\n"
-                     "            msg legs := (n: int32) { super legs := n * 2; }\n"
+                     "            @[override] msg name -> string { return \"dog\"; }\n"
+                     "            @[override] msg legs := (n: int32) { super legs := n * 2; }\n"
                      "            msg wag -> int32 { return 1; }\n"
                      "        }\n"
                      "        msg dog -> Animal { d: Dog; return d; }\n"
@@ -1010,9 +1010,9 @@ TEST_F(Modules, ClassSideInheritanceCrossesModules)
                      "            @[static] msg start -> int32 { return 4; }\n"
                      "            @[static] msg maybe: (n: string) -> Self? { return self named: n ifFailed { [e] fail e; }; }\n"
                      "            msg say -> string { return name; } }\n"
-                     "        class Dog inherits Animal { @[static] msg start -> int32 { return super start + 1; } msg say -> string { return \"dog \" + name; } }\n"
+                     "        class Dog inherits Animal { @[static, override] msg start -> int32 { return super start + 1; } @[override] msg say -> string { return \"dog \" + name; } }\n"
                      "        class Tagged inherits Animal { public { tag: { -> int32 }; } }\n"
-                     "    }\n    implementation { class Hidden inherits Dog { @[static] msg start -> int32 { fail 3; } } }\n}\n");
+                     "    }\n    implementation { class Hidden inherits Dog { @[static, override] msg start -> int32 { fail 3; } } }\n}\n");
     write("app.bob", "program app, 1.0.0\nimport zoo;\n{\n"
                      "    msg main: (args: array) -> int32 {\n"
                      "        d := Dog named: \"Rex\" ifFailed { return 1; };\n        wag: Dog := d;\n        a := Animal named: \"Cat\" ifFailed { return 2; };\n"
@@ -2236,8 +2236,8 @@ TEST_F(Modules, FailuresAcrossModules)
                         "            msg next -> int32 { if value < 0 { fail Bad low; } return value; }\n"
                         "        }\n"
                         "        class Base { msg run: (n: int32) -> int32 { return n; } }\n"
-                        "        class Loud inherits Base { msg run: (n: int32) -> int32 { if n = 0 { fail Bad high; } return n; } }\n"
-                        "        class Quiet inherits Base { msg run: (n: int32) -> int32 { return n * 2; } }\n"
+                        "        class Loud inherits Base { @[override] msg run: (n: int32) -> int32 { if n = 0 { fail Bad high; } return n; } }\n"
+                        "        class Quiet inherits Base { @[override] msg run: (n: int32) -> int32 { return n * 2; } }\n"
                         "    }\n"
                         "}\n");
     ASSERT_EQ(build("errkit.bob", output), 0) << output;
@@ -2246,7 +2246,7 @@ TEST_F(Modules, FailuresAcrossModules)
     std::string bobi = std::string((*written)->getBuffer());
     EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg next -> int32;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("@[fails: errkit.Bad] msg run: (n: int32) -> int32;"), std::string::npos) << bobi;
-    EXPECT_NE(bobi.find("@[abiFails: errkit.Bad] msg run: (n: int32) -> int32;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("@[override, abiFails: errkit.Bad] msg run: (n: int32) -> int32;"), std::string::npos) << bobi;
 
     const std::string head = "program reader, 1.0.0\nimport errkit;\n{\n    msg main: (args: array) -> int32 {\n";
     write("reader.bob", head + "        g := Gauge value: -1;\n"

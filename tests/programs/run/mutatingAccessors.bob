@@ -63,7 +63,7 @@ program mutatingAccessors, 0.1.0
         msg shift { self position moveBy: 100; }
     }
     class Louder inherits Counted {
-        msg position := (p: Point) { super position := p; writes bump; }
+        @[override] msg position := (p: Point) { super position := p; writes bump; }
         msg shiftSuper { super position moveBy: 1; }
     }
 

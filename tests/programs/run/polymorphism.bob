@@ -24,7 +24,7 @@ program polymorphism, 0.1.0
         private { radius: int32 := 1; }
         msg area -> int32 { return 3 * radius * radius; }
         msg name -> int32 { return 2; }
-        msg describe -> int32 { return 999; }
+        @[override] msg describe -> int32 { return 999; }
     }
 
     class Animal {
@@ -34,16 +34,16 @@ program polymorphism, 0.1.0
     }
 
     class Dog inherits Animal {
-        msg sound -> int32 { return 1; }
+        @[override] msg sound -> int32 { return 1; }
     }
 
     class Puppy inherits Dog {
-        msg sound -> int32 { return super sound + 1; }
+        @[override] msg sound -> int32 { return super sound + 1; }
     }
 
     class Bird inherits Animal {
-        msg sound -> int32 { return 3; }
-        msg legs -> int32 { return 2; }
+        @[override] msg sound -> int32 { return 3; }
+        @[override] msg legs -> int32 { return 2; }
     }
 
     msg describe: (s: Shape) -> int32 {

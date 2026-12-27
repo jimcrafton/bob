@@ -589,8 +589,8 @@ TEST(ToolingDeep, DeclarationsThatNeedThemselves)
 {
     onToolStack([] {
         for (const auto& [text, code] : std::map<std::string, std::string>{
-                 {"class A inherits A { msg f { } }", "sema.recursiveClass"},
-                 {"class A inherits B { msg f { } } class B inherits C { } class C inherits A { msg f { } }", "sema.recursiveClass"},
+                 {"class A inherits A { @[override] msg f { } }", "sema.recursiveClass"},
+                 {"class A inherits B { @[override] msg f { } } class B inherits C { } class C inherits A { msg f { } }", "sema.recursiveClass"},
                  {"@[protocol] class P inherits Q { msg f; } @[protocol] class Q inherits P { }", "sema.recursiveClass"},
                  {"@[alias] type T := [a: U, b: int32]; @[alias] type U := array of: T;", "sema.recursiveType"},
                  {"@[constant] A := B + 1; @[constant] B := A + 1;", "sema.constantCycle"},

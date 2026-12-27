@@ -14,7 +14,7 @@ program reflectionInvoke, 0.1.0
     }
 
     @[reflect: invoke] class Square inherits Rect {
-        msg area -> int64 { return w * w; }
+        @[override] msg area -> int64 { return w * w; }
     }
 
     # Below invoke: introspectable, but not in the registry and not creatable.

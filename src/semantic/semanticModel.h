@@ -169,6 +169,8 @@ struct MessageInfo {
     // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
     // answers `Task of: returnType`. Only for class-side messages and value receivers.
     bool isAsync = false;
+    // `@[override]`: replaces a superclass's message or a protocol's default.
+    bool isOverride = false;
     // `@[mutating]` on an extension message of a value type: `self` is the caller's variable or field.
     bool isMutating = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).

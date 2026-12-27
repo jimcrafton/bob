@@ -416,6 +416,10 @@ private:
     // whether what one is sent to can be changed (empty: yes, otherwise why not).
     bool checkMutatingDecl(const MessageDecl* decl, const Type* type, bool isStatic);
     void refuseMutating(const MessageDecl* decl);
+    void refuseOverride(const MessageDecl* decl, const std::string& why);
+    FixIt overrideFix(const MessageDecl* decl) const;
+    bool supertypesResolved(const ClassInfo* info) const;
+    void checkOverrideMark(const ClassInfo* info, const MessageInfo* message);
     void checkSelfAssignment(const Assignment* assignment);
     void checkMutatedPlace(const Node* send, const Node* receiver, const std::string& selector, const Type* changes);
     // `n incr`, `n decr: 2` on a number, subrange or enum; null when it's another send.

@@ -32,7 +32,7 @@ program answersReceiver, 0.1.0
     }
 
     class Double inherits Counter {
-        msg bump { n := n + 2; }
+        @[override] msg bump { n := n + 2; }
         msg plain -> Counter { return super bump; }
     }
 

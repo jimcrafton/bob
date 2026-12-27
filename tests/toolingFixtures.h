@@ -115,8 +115,8 @@ inline const char* const kScene = R"(program scene, 1.0.0
         msg name := (n: string) { }
     }
     class Square inherits Shape {
-        msg area -> int64 { return 4; }
-        msg redraw { }
+        @[override] msg area -> int64 { return 4; }
+        @[override] msg redraw { }
     }
     extends Square {
         msg corners -> int32 { return 4; }

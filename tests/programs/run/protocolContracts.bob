@@ -62,7 +62,7 @@ program protocolContracts, 0.1.0
     }
 
     class Savings inherits Account {
-        msg withdraw: (n: int32) -> int32 { return 0; }
+        @[override] msg withdraw: (n: int32) -> int32 { return 0; }
     }
 
     msg viaProtocol: (m: Meter) -> int32 {

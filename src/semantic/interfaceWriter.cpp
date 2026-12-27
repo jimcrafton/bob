@@ -323,6 +323,9 @@ private:
         if (!isProgram && (message.owner != nullptr || message.extension != nullptr) && !message.isInstance) {
             attributes.push_back("static");
         }
+        if (message.isOverride) {
+            attributes.push_back("override");
+        }
         if (message.compileTimeOnly) {
             attributes.push_back("compiletime");
         }

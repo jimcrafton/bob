@@ -41,7 +41,7 @@ program debugNatvis, 0.1.0
 
     # Adds no fields.
     class Stray inherits Animal {
-        msg name -> string { return "stray"; }
+        @[override] msg name -> string { return "stray"; }
     }
 
     # The runtime doesn't know its name.
