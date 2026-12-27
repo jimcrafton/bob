@@ -108,16 +108,48 @@ llvm::Function* Generator::emitTaskThunk(const Type* blockType)
 
 // Starts a task for a block value (borrowed) on `pool` (a TaskPool, borrowed), or
 // the default pool when null: answers the task (+1).
-llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool)
+std::vector<llvm::Value*> Generator::startTaskArguments(llvm::Value* block, const Type* blockType)
 {
     llvm::Type* ptr = builder_.getPtrTy();
-    llvm::Type* i64 = builder_.getInt64Ty();
     const Type* resultType = sema::canonical(blockType->result);
     bool none = resultType->kind == TypeKind::voidType;
     uint64_t size = none ? 0 : static_cast<uint64_t>(module_->getDataLayout().getTypeAllocSize(llvmType(resultType)));
     llvm::Value* descriptor = none ? static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr)) : elementDescriptor(resultType);
-    std::vector<llvm::Value*> args{emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}),
-                                   builder_.getInt64(size), descriptor};
+    return {emitTaskThunk(blockType), builder_.CreateExtractValue(block, {0}), builder_.CreateExtractValue(block, {1}), builder_.getInt64(size),
+            descriptor};
+}
+
+llvm::Value* Generator::emitStartThreadWith(llvm::Value* block, const Type* blockType, llvm::Value* options)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i32 = builder_.getInt32Ty();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    auto field = [&](size_t index) {
+        const sema::FieldInfo& info = model_.threadOptionsClass->fields[index];
+        return builder_.CreateLoad(llvmType(info.type), fieldAddress(options, &info), info.name);
+    };
+    auto choice = [&](size_t index) {
+        const Type* type = model_.threadOptionsClass->fields[index].type;
+        llvm::Value* value = field(index);
+        return builder_.CreateSelect(optionalPresent(value, type), optionalValue(value, type),
+                                     llvm::ConstantInt::getSigned(i32, abi::threadOptionUnset));
+    };
+    std::vector<llvm::Value*> args = startTaskArguments(block, blockType);
+    llvm::Value* processors = field(3);
+    args.push_back(stringRef(field(0)));
+    args.push_back(field(1));
+    args.push_back(choice(2));
+    args.push_back(builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), processors, abi::arrayDataOffset));
+    args.push_back(arrayCount(processors));
+    args.push_back(choice(4));
+    return builder_.CreateCall(runtimeFunction("bobTaskStartThreadWith", ptr, {ptr, ptr, ptr, i64, ptr, ptr, i64, i32, ptr, i64, i32}), args);
+}
+
+llvm::Value* Generator::emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    std::vector<llvm::Value*> args = startTaskArguments(block, blockType);
     if (pool != nullptr) {
         args.insert(args.begin(), pool);
         return builder_.CreateCall(runtimeFunction("bobTaskStartIn", ptr, {ptr, ptr, ptr, ptr, i64, ptr}), args);
@@ -266,7 +298,12 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         }
         return value;
     }
-    if (send.op == "start:" || send.op == "start:on:") {
+    if (send.op == "startOnNewThread:") {
+        auto keyword = static_cast<const KeywordSend*>(node);
+        llvm::Value* block = emitAs(keyword->receiver, send.operandType);
+        return emitStartThreadWith(block, sema::canonical(send.operandType), emitAs(keyword->arguments[0], model_.threadOptionsClass->type));
+    }
+    if (send.op == "start:" || send.op == "start:on:" || send.op == "start:onNewThread:") {
         auto keyword = static_cast<const KeywordSend*>(node);
         const sema::LocalInfo* local = model_.localOf(keyword->receiver);
         llvm::Value* group = nullptr;
@@ -281,7 +318,10 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         if (send.op == "start:on:") {
             pool = emitAs(keyword->arguments[1], model_.types.taskPool());
         }
-        llvm::Value* task = emitStartTask(block, sema::canonical(send.operandType), false, pool);
+        const Type* blockType = sema::canonical(send.operandType);
+        llvm::Value* task = send.op == "start:onNewThread:"
+                                ? emitStartThreadWith(block, blockType, emitAs(keyword->arguments[1], model_.threadOptionsClass->type))
+                                : emitStartTask(block, blockType, false, pool);
         builder_.CreateCall(runtimeFunction("bobTaskGroupAdd", builder_.getVoidTy(), {ptr, ptr}), {group, task});
         return task;
     }

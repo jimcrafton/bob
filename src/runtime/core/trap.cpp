@@ -75,6 +75,8 @@ const char* reasonText(int32_t reason)
         return "a 'do:' ran a for loop's body after the loop stopped";
     case bob::abi::TrapReason::bufferTooSmall:
         return "a string doesn't fit the buffer it's written into";
+    case bob::abi::TrapReason::threadNotStarted:
+        return "couldn't start a thread";
     }
     return "unknown trap";
 }

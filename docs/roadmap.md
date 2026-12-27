@@ -156,7 +156,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P26-01 ✅ | **Done 2026-12-27** (semantics.md, "`Thread current`"). `Thread current` and `ThreadId`; bobimport's COM thread check uses it. Naming `Console`, `Clock`, `Cpu`, `Interrupts` or `Thread` as a type is `sema.notAValue` (it crashed `bobc`) |
-| P26-02 | Dedicated tasks with `ThreadOptions` (`name:`, `stackSize:`, then `priority:`, `affinity:`, `apartment:`) |
+| P26-02 ✅ | **Done 2026-12-27** (semantics.md, "Thread options"). `startOnNewThread: options` and `group start: { … } onNewThread: options`, with `name`, `stackSize`, `priority`, `processors` and `apartment`. A thread that can't be created traps |
 | P26-03 | Native handles: borrowed on dedicated tasks, then owned (`destroy` closes) |
 | P26-04 | `@[threadLocal]` on hosted targets |
 
@@ -243,7 +243,7 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`). Built 2026-12-21 |
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | **Decided 2026-12-24** (user, with the phase 21 plan): a class per interface; lower-camel first word (P21-04). Methods that only return an `HRESULT` fail when it's negative and otherwise answer it. COM objects trap when used or released on another thread, unless the manifest says `anyThread` |
 | D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
-| D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
+| D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |
 

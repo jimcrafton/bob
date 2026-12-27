@@ -2808,6 +2808,10 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                           "        msg firstPart -> ContractPart { return ContractPart pre; }\n"
                           "        msg read: (p: string) -> string { return File readText: p; error { [e] fail e; } }\n"
                           "        msg mode -> FileMode { return FileMode read; }\n"
+                          "        msg quiet: (o: ThreadOptions) -> ThreadPriority {\n"
+                          "            o priority := ThreadPriority low;\n"
+                          "            return ({ return ThreadPriority low; } startOnNewThread: o) wait;\n"
+                          "        }\n"
                           "        msg steps -> array of: TraceStep { return Console trace; }\n"
                           "    }\n"
                           "}\n");
@@ -2820,6 +2824,7 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
     EXPECT_NE(bobi.find("msg firstPart -> ContractPart;"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("fails: IoError] msg read:"), std::string::npos) << bobi;
     EXPECT_NE(bobi.find("msg mode -> FileMode;"), std::string::npos) << bobi;
+    EXPECT_NE(bobi.find("msg quiet: (o: ThreadOptions) -> ThreadPriority;"), std::string::npos) << bobi;
     EXPECT_EQ(bobi.find("guardkit.ContractFailure"), std::string::npos) << bobi;
 
     write("reader.bob", "program reader, 1.0.0\nimport guardkit;\n{\n"
@@ -2840,6 +2845,8 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                         "        r := guardkit read: \"no such file here.txt\" ifFailed { [e] (if e = IoError notFound { \"nf\" } else { \"other\" }) };\n"
                         "        ok := a = 5 and b = -2 and line = 12 and c = 8 and d = -4 and r = \"nf\";\n"
                         "        ok := ok and f = -6 and guardkit firstPart = ContractPart pre and guardkit mode = FileMode read;\n"
+                        "        o := ThreadOptions name: \"reader\";\n"
+                        "        ok := ok and (guardkit quiet: o) = ThreadPriority low and o priority <> nil and o name = \"reader\";\n"
                         "        return if ok { 0 } else { 1 };\n"
                         "    }\n}\n");
     ASSERT_EQ(build("reader.bob", output), 0) << output;

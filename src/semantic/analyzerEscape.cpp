@@ -875,6 +875,13 @@ private:
                 return;
             }
             walkExpression(receiver, escapeEffect("used here"));
+            if (send->op == "startOnNewThread:" || send->op == "start:onNewThread:") {
+                // The options are read during the send.
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    walkExpression(arguments[i], i + 1 == arguments.size() ? noEffect() : escapeEffect("stored in a container"));
+                }
+                return;
+            }
             walkArguments(escapeEffect("stored in a container"));
             return;
         default:

@@ -1089,6 +1089,47 @@ TEST(Semantic, ThreadCurrent)
     }
 }
 
+TEST(Semantic, ThreadOptions)
+{
+    auto good = analyzeMain("none: ThreadOptions;\n"
+                            "all := ThreadOptions name: \"a\" stackSize: 65536 priority: ThreadPriority high processors: [0, 1] apartment: ComApartment mta;\n"
+                            "all priority := nil;\n"
+                            "t := { return 1; } startOnNewThread: none;\n"
+                            "u := Tasks run: { [g] return (g start: { return 2; } onNewThread: all) wait; };\n"
+                            "return t wait + u;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+    EXPECT_EQ(localNamed(*good, "t")->type, good->model.types.taskOf(good->model.types.int32()));
+    EXPECT_EQ(good->model.startedBlocks.size(), 2u);
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"t := { return 1; } startOnNewThread: 3;\nreturn 0;", "", "sema.typeMismatch", "as 'ThreadOptions'"},
+        {"o: ThreadOptions;\nb := { return 1; };\nt := b startOnNewThread: o;\nreturn 0;", "", "sema.startNeedsBlock",
+         "'startOnNewThread:' needs a block literal without parameters"},
+        {"o: ThreadOptions;\nc: C;\nt := { return c n; } startOnNewThread: o;\nreturn 0;", "class C { public { n: int32; } }", "sema.notShareable",
+         "it's an object"},
+        {"o: ThreadOptions;\nTasks run: { [g] b := { g start: { 1 } onNewThread: o; }; b run; };\nreturn 0;", "", "sema.groupOutsideRun",
+         "'start:onNewThread:' must be sent to the group directly"},
+        {"o := ThreadOptions affinity: 1;\nreturn 0;", "", "sema.unknownMessage", "'affinity:'"},
+        {"o := ThreadOptions priority: ThreadPriority urgent;\nreturn 0;", "", "sema.unknownMember", "urgent"},
+        {"return 0;", "@[compiletime] msg f -> int32 { return ({ return 1; } startOnNewThread: (ThreadOptions name: \"a\")) wait; }", "sema.invalidThread",
+         "can't choose how a thread runs"},
+        // A unit's own type of the name isn't the built-in one, and doesn't get in its way.
+        {"o: ThreadOptions;\nt := { return 1; } startOnNewThread: o;\nreturn 0;", "class ThreadOptions { }", "sema.typeMismatch", "as 'ThreadOptions'"},
+        {"f := File open: \"a\" mode: FileMode a ifFailed { return 1; };\nreturn 0;", "enum FileMode { a; }", "sema.typeMismatch", "as 'FileMode'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, EqualityCannotBeDeclared)
 {
     const char* rejected[] = {
@@ -2085,6 +2126,15 @@ const char* const kernelEntry = "@[extern: \"C\"] msg kernelStart: (info: uint64
 
 }
 
+TEST(Semantic, ThreadOptionsNeedAnOperatingSystem)
+{
+    auto kernel = analyzeFreestanding("extends Platform {\n    unsafe msg allocatePages: (count: uint64) -> [pointer to: uint8]? { return nil; }\n"
+                                      "    unsafe msg freePages: (p: pointer to: uint8) count: (count: uint64) { }\n"
+                                      "    msg write: (b: slice of: uint8) stream: (s: int32) { }\n    msg halt: (reason: int32) { }\n}\n",
+                                      "@[extern: \"C\"] msg start -> int32 { t := { return 1; } startOnNewThread: (ThreadOptions name: \"a\"); return t wait; }\n");
+    EXPECT_TRUE(kernel->hasCode("sema.platformHosted")) << kernel->text();
+}
+
 TEST(Semantic, BoundInterruptHandlers)
 {
     const std::string frame = "(frame: pointer to: InterruptFrame)";
@@ -2384,7 +2434,7 @@ TEST(Semantic, TaskPools)
         {"Tasks run: { [g] g start: { 1 } on: 3; }; return 0;", "sema.typeMismatch", "'TaskPool'"},
         {"io := TaskPool threads: 2; Tasks run: { [g] b := { g start: { 1 } on: io; }; b value; }; return 0;", "sema.groupOutsideRun",
          "'start:on:' must be sent to the group directly"},
-        {"Tasks run: { [g] g start: { 1 } after: 2; }; return 0;", "sema.unknownMessage", "it understands 'start: { … }' and 'start: { … } on: pool'"},
+        {"Tasks run: { [g] g start: { 1 } after: 2; }; return 0;", "sema.unknownMessage", "it understands 'start: { … }', 'start: { … } on: pool' and 'start: { … } onNewThread: options'"},
     };
     for (const Case& c : cases) {
         auto a = analyzeMain(c.body, "", "class C { public { n: int32; } }");

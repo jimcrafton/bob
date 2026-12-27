@@ -1317,7 +1317,7 @@ total := Tasks run: { [group]
 ```
 - **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). What it returns is the send's value.
 - **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
-- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
+- **The group parameter** (type `Tasks`) understands only `start:`, `start:on:` and `start:onNewThread:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
 - **Every exit waits.** The end of the block, its `return`, and a failing send in it that nothing handles there (the failure goes on to the message's `error` section or its caller) all wait for the group's tasks first, innermost group first, then release them.
@@ -1502,6 +1502,33 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
 - **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
 - **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
 
+**Thread options** (P26-02, 2026-12-27) say how a task's own thread runs.
+```
+audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
+Tasks run: { [group]
+    group start: { self pumpMessages; } onNewThread: (ThreadOptions apartment: ComApartment sta);
+};
+```
+- **`ThreadOptions`** is a built-in class. Give only the fields you need; `options: ThreadOptions;` has every default. Its enums are `ThreadPriority` and `ComApartment`. All three are made on first use, unless the unit declares the name itself (as for `File`).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | `string` | What debuggers and profilers show. Empty: no name |
+| `stackSize` | `int64` | Bytes of address space for the stack, rounded up by Windows. 0: the program's default |
+| `priority` | `ThreadPriority?` | `idle`, `low`, `normal`, `high`, `realtime`: Windows' `IDLE`, `LOWEST`, `NORMAL`, `HIGHEST`, `TIME_CRITICAL`. nil: normal |
+| `processors` | `array of: int64` | The logical processors it may run on, 0 to 63. Empty: all |
+| `apartment` | `ComApartment?` | `sta` or `mta`: the COM apartment the thread joins. nil: none |
+
+- **The options are read when the task starts**, and set before its block runs. Changing the object later doesn't affect the task.
+- **The block** follows the rules of `{ … } start`.
+- **Bad options trap** in the starting code (`valueOutOfRange`): a negative `stackSize`, or a processor that doesn't exist or that the program may not use.
+- **When Windows can't create the thread**, `startOnNewThread` traps with or without options (`threadNotStarted`). It also does when COM can't be set up. Before P26-02 the block then silently ran on the caller's thread.
+- **`apartment`** calls `CoInitializeEx` before the block, and `CoUninitialize` after the task has let go of everything: the block's variables, what it captured, and a result nobody kept.
+  - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
+  - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
+- **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`. In compile-time code the messages are `sema.invalidThread`.
+- **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
+
 **`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
 ```
 @[shareable] class Log { private { owner: ThreadId := Thread current; } }
@@ -1527,7 +1554,7 @@ check that: Thread current = uiThread;
   - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
   - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
   - `group start:` and `@[async]` sends use the pool too, unless the group or the task names a `TaskPool`.
-- **`startOnNewThread`** (`bobTaskStartThread`) creates one thread for the task, which ends with it.
+- **`startOnNewThread`** (`bobTaskStartThread`, `bobTaskStartThreadWith` with options) creates one thread for the task, which ends with it, and traps if it can't.
 - Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
 - Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.

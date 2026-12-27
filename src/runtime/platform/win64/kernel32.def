@@ -8,9 +8,13 @@ EXPORTS
     ExitProcess
     GetCommandLineW
     GetConsoleMode
+    GetCurrentProcess
     GetCurrentThreadId
     GetFileSizeEx
     GetLastError
+    GetModuleHandleW
+    GetProcAddress
+    GetProcessAffinityMask
     GetProcessHeap
     GetStdHandle
     GetSystemInfo
@@ -26,9 +30,12 @@ EXPORTS
     ReadConsoleW
     ReadFile
     ReleaseSemaphore
+    ResumeThread
     SetEvent
     SetFilePointerEx
     SetLastError
+    SetThreadAffinityMask
+    SetThreadPriority
     TlsAlloc
     TlsFree
     TlsGetValue

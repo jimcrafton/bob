@@ -4,6 +4,7 @@
 // make a `Duration`. A started block copies what it captures and may not change
 // it, and everything it captures or answers must be shareable.
 
+#include "abi.h"
 #include "analyzerInternal.h"
 
 #include <algorithm>
@@ -179,6 +180,48 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
     };
     for (const Node* statement : literal->statements) {
         walk(statement);
+    }
+}
+
+void Analyzer::ensureThreadType(const std::string& name, const Node* where)
+{
+    if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment") {
+        return;
+    }
+    if (Declaration declared = lookupName(name); declared && declared.constant == nullptr) {
+        return;
+    }
+    if (options_.freestanding) {
+        error(where, "sema.platformHosted", "'" + name + "' needs an operating system's threads; a freestanding program has none");
+    }
+    makeThreadOptions();
+}
+
+void Analyzer::makeThreadOptions()
+{
+    if (model_.threadOptionsClass != nullptr) {
+        return;
+    }
+    model_.threadPriorityEnum = builtinEnum("ThreadPriority", abi::threadPriorityNames, std::size(abi::threadPriorityNames));
+    model_.comApartmentEnum = builtinEnum("ComApartment", abi::comApartmentNames, std::size(abi::comApartmentNames));
+    model_.threadOptionsClass = synthesizeMetaClass("ThreadOptions", {{"name", types_.string()},
+                                                                     {"stackSize", types_.int64()},
+                                                                     {"priority", types_.optionalOf(model_.threadPriorityEnum->type)},
+                                                                     {"processors", types_.arrayOf(types_.int64())},
+                                                                     {"apartment", types_.optionalOf(model_.comApartmentEnum->type)}});
+    model_.threadOptionsClass->reflectLevel = ReflectLevel::none;
+}
+
+// The argument of `startOnNewThread:` and `start:onNewThread:`.
+void Analyzer::checkThreadOptions(const Node* argument, const std::string& selector)
+{
+    makeThreadOptions();
+    checkArgument(argument, model_.threadOptionsClass->type);
+    if (options_.freestanding) {
+        error(argument, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime) {
+        error(argument, "sema.invalidThread", "compile-time code runs inside the compiler, so it can't choose how a thread runs");
     }
 }
 
@@ -536,7 +579,10 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
 const Type* Analyzer::checkStartIn(const KeywordSend* send, const std::string& op, const char* example)
 {
     const Type* block = check(send->arguments[0], nullptr);
-    if (send->arguments.size() == 2) {
+    if (op == "start:onNewThread:") {
+        checkThreadOptions(send->arguments[1], op);
+    }
+    else if (send->arguments.size() == 2) {
         checkArgument(send->arguments[1], types_.taskPool());
     }
     if (block == types_.error()) {
@@ -566,6 +612,14 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         error(selectorRange, "sema.unknownMessage", message);
         return types_.error();
     };
+    if (isBlock(type) && selector == "startOnNewThread:") {
+        const Type* task = checkStartedLiteral(send->receiver, type, selector.c_str(), "{ self renderLoop; } startOnNewThread: options");
+        checkThreadOptions(send->arguments[0], selector);
+        if (task != types_.error()) {
+            addSend(send, SendKind::taskOperation, selector, receiver, task);
+        }
+        return task;
+    }
     if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
         if (selector == "run:" || selector == "run:on:") {
             return checkTasksRun(send, expected);
@@ -590,7 +644,7 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         return checkStartIn(send, "pool start:", "pool start: { self crunch: chunk }");
     }
     if (type->kind == TypeKind::taskGroup) {
-        if (selector != "start:" && selector != "start:on:") {
+        if (selector != "start:" && selector != "start:on:" && selector != "start:onNewThread:") {
             return unknown("a task group doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         const LocalInfo* group = model_.localOf(send->receiver);

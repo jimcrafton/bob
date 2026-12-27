@@ -1109,7 +1109,8 @@ void Analyzer::completeClasses()
     }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         ClassInfo* const info = model_.classes[i].get();
-        if (info->superclass != nullptr) {
+        // A built-in class a signature mentions (File, ThreadOptions) was completed when it was made.
+        if (info->superclass != nullptr || info->initializer != nullptr) {
             continue;
         }
         std::vector<ClassInfo*> pending{info};

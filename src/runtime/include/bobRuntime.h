@@ -117,6 +117,11 @@ void bobTraceWrite(int32_t enabled);
 void* bobTaskStart(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
 // `startOnNewThread`: the same, on a thread of its own instead of the default pool.
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+// The same with the fields of a `ThreadOptions`; `priority` and `apartment` are enum values or
+// abi::threadOptionUnset. Bad ones trap.
+void* bobTaskStartThreadWith(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType,
+                             const BobStr* name, int64_t stackSize, int32_t priority, const int64_t* processors, uint64_t processorCount,
+                             int32_t apartment);
 bool bobTaskWait(void* task, int64_t timeoutNanoseconds);
 bool bobTaskIsDone(void* task);
 // `TaskPool threads: n` (owned; traps unless 1 ≤ n ≤ 65535) and `pool start: { … }`

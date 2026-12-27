@@ -75,14 +75,20 @@ void destroyTask(void* object)
 volatile uint32_t tasksRunning = 0;
 volatile uint32_t tasksFinishing = 0;
 
+void writeError(const char* text);
 void turnClaim(BobTurn* turn, const char* what);
 void turnLeave(BobTurn* turn);
 
 // On the task's own thread: run the block, publish the result, let go. A task
 // queued on a @[shareable] object was handed its turn; it runs inside it.
-void taskMain(void* argument)
+void taskMain(void* argument, int32_t apartment = bob::abi::threadOptionUnset)
 {
     auto* task = static_cast<BobTask*>(argument);
+    const bool inApartment = apartment != bob::abi::threadOptionUnset;
+    if (inApartment && !platformApartmentOpen(apartment)) {
+        writeError("bob: COM couldn't be set up on a new thread for its 'ThreadOptions apartment:'\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::threadNotStarted));
+    }
     if (task->turn != nullptr) {
         turnClaim(task->turn, task->what);
         task->run(task);
@@ -100,6 +106,10 @@ void taskMain(void* argument)
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);
     bobRelease(task);
+    // Last: what the block captured and a result nobody kept may be COM objects.
+    if (inApartment) {
+        platformApartmentClose();
+    }
     atomic::fetchAdd(&tasksRunning, static_cast<uint32_t>(-1));
     atomic::fetchAdd(&tasksFinishing, static_cast<uint32_t>(-1));
 }
@@ -194,12 +204,27 @@ void releasePool(Pool* pool)
 }
 
 // A task on a thread of its own.
-void taskThread(void* argument)
+void runTaskThread(void* argument, int32_t apartment)
 {
     ThreadState state{};
     beginThreadState(&state);
-    taskMain(argument);
+    taskMain(argument, apartment);
     endThreadState(&state);
+}
+
+void taskThread(void* argument)
+{
+    runTaskThread(argument, bob::abi::threadOptionUnset);
+}
+
+void staTaskThread(void* argument)
+{
+    runTaskThread(argument, static_cast<int32_t>(bob::abi::ComApartment::sta));
+}
+
+void mtaTaskThread(void* argument)
+{
+    runTaskThread(argument, static_cast<int32_t>(bob::abi::ComApartment::mta));
 }
 
 void workerLoop(Pool* pool);
@@ -245,7 +270,7 @@ void addWorker(Pool* pool)
     if (!pool->replacesBlocked) {
         atomic::fetchAdd(&pool->references, 1);
     }
-    if (platformThreadStart(poolWorker, pool)) {
+    if (platformThreadStart(poolWorker, pool, nullptr) == ThreadStart::started) {
         ++pool->workers;
     }
     else if (!pool->replacesBlocked) {
@@ -502,6 +527,23 @@ void turnLeave(BobTurn* turn)
 
 extern "C" {
 
+static void startTaskThread(BobTask* task, void (*entry)(void*), const ThreadOptions* options)
+{
+    switch (platformThreadStart(entry, task, options)) {
+    case ThreadStart::started:
+        return;
+    case ThreadStart::none:
+        taskMain(task);
+        return;
+    case ThreadStart::badProcessor:
+        writeError("bob: 'ThreadOptions processors:' has a processor this program can't use\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
+    case ThreadStart::failed:
+        writeError("bob: the system couldn't create a thread for 'startOnNewThread'\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::threadNotStarted));
+    }
+}
+
 BobClass bobTaskClass = {nullptr, nullptr, 0, destroyTask, nullptr, 0, 0, nullptr};
 BobClass bobTaskPoolClass = {nullptr, nullptr, 0, destroyTaskPool, nullptr, 0, 0, nullptr};
 
@@ -565,9 +607,29 @@ void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, vo
 void* bobTaskStartThread(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
 {
     BobTask* task = newTask(run, function, environment, resultSize, resultType);
-    if (!platformThreadStart(taskThread, task)) {
-        taskMain(task);
+    startTaskThread(task, taskThread, nullptr);
+    return task;
+}
+
+void* bobTaskStartThreadWith(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType,
+                             const BobStr* name, int64_t stackSize, int32_t priority, const int64_t* processors, uint64_t processorCount,
+                             int32_t apartment)
+{
+    if (stackSize < 0) {
+        writeError("bob: 'ThreadOptions stackSize:' takes a number of bytes, or 0 for the default\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
     }
+    ThreadOptions options{stringBytes(name), stringCount(name), static_cast<uint64_t>(stackSize), priority, 0};
+    for (uint64_t i = 0; i < processorCount; ++i) {
+        if (processors[i] < 0 || processors[i] > 63) {
+            writeError("bob: 'ThreadOptions processors:' takes numbers from 0 to 63\n");
+            bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::valueOutOfRange));
+        }
+        options.processors |= uint64_t(1) << processors[i];
+    }
+    BobTask* task = newTask(run, function, environment, resultSize, resultType);
+    const bool sta = apartment == static_cast<int32_t>(bob::abi::ComApartment::sta);
+    startTaskThread(task, apartment == bob::abi::threadOptionUnset ? taskThread : sta ? staTaskThread : mtaTaskThread, &options);
     return task;
 }
 

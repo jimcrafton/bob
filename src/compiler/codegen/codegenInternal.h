@@ -517,6 +517,9 @@ private:
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
     llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool = nullptr);
+    // The same on a new thread, with a `ThreadOptions` object.
+    llvm::Value* emitStartThreadWith(llvm::Value* block, const Type* blockType, llvm::Value* options);
+    std::vector<llvm::Value*> startTaskArguments(llvm::Value* block, const Type* blockType);
     // `@[async]` messages: `<symbol>.start` takes the message's arguments, copies them
     // into an environment object and starts a task that calls the body with them.
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;

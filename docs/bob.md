@@ -1802,6 +1802,21 @@ t := io start: { return self fetch: url; };
 ```
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 
+### How do I name a thread, or give it a priority, a bigger stack or a COM apartment?
+Pass `ThreadOptions`, with only the fields you need:
+```
+audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
+```
+| Field | Example |
+|---|---|
+| `name` | `"audio"`, for debuggers and profilers |
+| `stackSize` | `1048576` (bytes) |
+| `priority` | `ThreadPriority idle`, `low`, `normal`, `high` or `realtime` |
+| `processors` | `[0, 1]`: run only on these |
+| `apartment` | `ComApartment sta` or `mta`: COM is set up before the block runs and closed after its last object is gone |
+
+Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that Windows can't create.
+
 ### How do I know which thread my code runs on?
 `Thread current` answers a `ThreadId`, a value you can compare, store and print:
 ```

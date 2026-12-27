@@ -1,0 +1,10 @@
+# expect-exit: 101
+# expect-stderr: 'ThreadOptions stackSize:' takes a number of bytes, or 0 for the default
+# Bad options trap in the code that starts the thread.
+program trapThreadOptions, 0.1.0
+{
+    msg main: (args: array) -> int32 {
+        task := { return 1; } startOnNewThread: (ThreadOptions stackSize: -1);
+        return task wait;
+    }
+}

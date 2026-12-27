@@ -735,6 +735,7 @@ private:
     // parameters; answers its Task type (or the error type).
     const Type* checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example);
     // `pool start: { … }`, `group start: { … }` and `group start: { … } on: pool`, recorded as `op`.
+    void checkThreadOptions(const Node* argument, const std::string& selector);
     const Type* checkStartIn(const KeywordSend* send, const std::string& op, const char* example);
     // `Tasks run: { [group] … }` (stage 2): inlined; waits for the group's tasks on every exit.
     const Type* checkTasksRun(const KeywordSend* send, const Type* expected);
@@ -926,7 +927,10 @@ private:
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
-    // ensureIoType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
+    // Creates ThreadOptions and its enums when `name` is one of them, unless the unit declares it.
+    void ensureThreadType(const std::string& name, const Node* where);
+    void makeThreadOptions();
+    // ensureIoType and ensureThreadType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
     void ensureBuiltinType(const std::string& name, const Node* where);
     const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);
     EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);

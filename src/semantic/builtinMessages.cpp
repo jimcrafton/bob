@@ -115,7 +115,8 @@ std::vector<BuiltinMessages> makeTable()
           {"run:on:", "block; TaskPool", "T", false, Hosting::any, "run: { [group] … } on: pool"}}},
         {"task group", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::taskGroup); },
          {{"start:", "block", "Task", false, Hosting::any, "start: { … }"},
-          {"start:on:", "block; TaskPool", "Task", false, Hosting::any, "start: { … } on: pool"}}},
+          {"start:on:", "block; TaskPool", "Task", false, Hosting::any, "start: { … } on: pool"},
+          {"start:onNewThread:", "block; ThreadOptions", "Task", false, Hosting::hosted, "start: { … } onNewThread: options"}}},
         {"TaskPool", kClassSide, kNamed, [](const Type* t) { return isTaskPool(t); },
          {{"threads:", "int64", "TaskPool", false, Hosting::any, "threads: n"}}},
         {"TaskPool", kInstance, kGroup, [](const Type* t) { return isTaskPool(t); },
@@ -319,7 +320,8 @@ std::vector<BuiltinMessages> makeTable()
         {"block", kInstance, kGroup,
          [](const Type* t) { return isRunnable(t) && !(isOptional(t) ? canonical(t->inner) : t)->params.empty(); }, {{"run:", "arguments", "T"}}},
         {"block", kInstance, kGroup, [](const Type* t) { return isBlock(t) && t->params.empty(); },
-         {{"start", "", "Task", false, Hosting::any, nullptr, true}, {"startOnNewThread", "", "Task", false, Hosting::any, nullptr, true}}},
+         {{"start", "", "Task", false, Hosting::any, nullptr, true}, {"startOnNewThread", "", "Task", false, Hosting::any, nullptr, true},
+          {"startOnNewThread:", "ThreadOptions", "Task", false, Hosting::hosted, nullptr, true}}},
         {"Class", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::classObject); }, {{"named:", "string", "Class?"}}},
         {"Class", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::classObject); },
          {{"name", "", "string"},
@@ -531,7 +533,7 @@ std::vector<std::string> builtinReceiverNames(bool freestanding)
     // The built-in enums: their members are their class side.
     std::set<std::string> names{"IoError"};
     if (!freestanding) {
-        names.insert("FileMode");
+        names.insert({"FileMode", "ThreadOptions", "ThreadPriority", "ComApartment"});
     }
     for (const BuiltinMessages& group : builtinMessageTable()) {
         const bool usable = std::any_of(group.messages.begin(), group.messages.end(),

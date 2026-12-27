@@ -177,6 +177,7 @@ A `type` line binds an interface fully, with its bases: its class has a message 
 bob: check failed in 'Unknown raw': a COM object is used or released on another thread than the one it was wrapped on: …
 ```
 - **Why:** an object in a [single-threaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/single-threaded-apartments) may only be called on its own thread, and `Release` is a call like any other. bob's sharing rules don't prevent it: a `@[shareable]` class can hold a COM object in a private field, and its last reference can go on a pool thread.
+- **A thread of its own for COM:** `{ … } startOnNewThread: (ThreadOptions apartment: ComApartment sta)` sets COM up for the block, and closes it after the task's last object is gone (semantics.md, "Thread options").
 - **`anyThread ID2D1*`** in the manifest turns the check off for objects wrapped as those classes. Use it for:
   - objects of the [multithreaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/multithreaded-apartments), when every thread that uses them is in it;
   - agile objects;

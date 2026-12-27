@@ -46,9 +46,29 @@ int64_t platformReadInput(uint8_t* bytes, uint64_t count);
 // registers its classes) and answers its image handle, or null with `error` set.
 void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* error);
 
-// Threads (Task, design §10.4). Start `entry(argument)` on a new thread; false when
-// the platform has none (the runtime then runs it in place).
-bool platformThreadStart(void (*entry)(void*), void* argument);
+// Threads (Task, design §10.4). What `ThreadOptions` asks of a new thread, checked by the
+// runtime: a UTF-8 name (count 0: none), stack bytes (0: the default), an abi::ThreadPriority
+// or abi::threadOptionUnset, and a bit per processor it may use (0: all).
+struct ThreadOptions {
+    const uint8_t* name;
+    uint64_t nameCount;
+    uint64_t stackSize;
+    int32_t priority;
+    uint64_t processors;
+};
+enum class ThreadStart {
+    started,
+    // The platform has no threads: the runtime runs the entry in place.
+    none,
+    failed,
+    // `processors` has one the program can't use.
+    badProcessor,
+};
+// Start `entry(argument)` on a new thread; `options` may be null.
+ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options);
+// Joins the calling thread to an abi::ComApartment (false when it can't), and leaves it.
+bool platformApartmentOpen(int32_t apartment);
+void platformApartmentClose();
 // A manual-reset event, initially unset: created per task, set once when it's done.
 int64_t platformEventCreate();
 void platformEventSet(int64_t event);

@@ -384,7 +384,7 @@ std::string argumentFor(const std::string& type)
         {"array of: string", "[\"a\"]"}, {"array of: uint8", "[1, 2]"}, {"slice of: uint8", "buffer"}, {"slice of: uint16", "units"},
         {"real64x2", "(real64x2 all: 1.0)"}, {"real64x4", "(real64x4 all: 1.0)"}, {"real32x4", "(real32x4 all: 1.0)"},
         {"real32x8", "(real32x8 all: 1.0)"}, {"pointer to: uint8", "bytes"}, {"pointer to: uint16", "wide"}, {"type", "uint8"},
-        {"Color", "Color red"}, {"Class", "(Canvas class)"}, {"protocol", "Plugin"}, {"Meters", "(Meters fromValue: 1)"}, {"Digit", "digit"}};
+        {"Color", "Color red"}, {"Class", "(Canvas class)"}, {"protocol", "Plugin"}, {"Meters", "(Meters fromValue: 1)"}, {"ThreadOptions", "(ThreadOptions name: \"a\")"}, {"Digit", "digit"}};
     const auto found = known.find(type);
     return found != known.end() ? found->second : "1";
 }
@@ -472,7 +472,8 @@ std::vector<Sample> samples()
           {"ifNotNil:", "r ifNotNil: { [v] };"},
           {"ifNil:ifNotNil:", "r ifNil: { } ifNotNil: { [v] };"},
           {"ifNotNil:ifNil:", "r ifNotNil: { [v] } ifNil: { };"}}},
-        {"r := { return 1; };", "r", {{"start", "{ return 1; } start;"}, {"startOnNewThread", "{ return 1; } startOnNewThread;"}}},
+        {"r := { return 1; };", "r", {{"start", "{ return 1; } start;"}, {"startOnNewThread", "{ return 1; } startOnNewThread;"},
+          {"startOnNewThread:", "{ return 1; } startOnNewThread: (ThreadOptions name: \"a\");"}}},
         {"r := { [a: int32] return a; };", "r"},
         {"", "Class"},
         {"r := canvas class;", "r",

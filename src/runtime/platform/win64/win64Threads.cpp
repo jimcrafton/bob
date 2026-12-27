@@ -1,10 +1,11 @@
+#include "abi.h"
 #include "platform.h"
 
 #include <Windows.h>
 
 namespace {
 
-struct ThreadStart {
+struct StartRecord {
     void (*entry)(void*);
     void* argument;
 };
@@ -14,31 +15,117 @@ struct ThreadStart {
 // for the creating thread's own and race with it.
 DWORD WINAPI threadMain(LPVOID parameter)
 {
-    ThreadStart start = *static_cast<ThreadStart*>(parameter);
+    StartRecord start = *static_cast<StartRecord*>(parameter);
     HeapFree(GetProcessHeap(), 0, parameter);
     start.entry(start.argument);
     return 0;
+}
+
+int priorityOf(int32_t priority)
+{
+    switch (static_cast<bob::abi::ThreadPriority>(priority)) {
+    case bob::abi::ThreadPriority::idle:
+        return THREAD_PRIORITY_IDLE;
+    case bob::abi::ThreadPriority::low:
+        return THREAD_PRIORITY_LOWEST;
+    case bob::abi::ThreadPriority::high:
+        return THREAD_PRIORITY_HIGHEST;
+    case bob::abi::ThreadPriority::realtime:
+        return THREAD_PRIORITY_TIME_CRITICAL;
+    default:
+        return THREAD_PRIORITY_NORMAL;
+    }
+}
+
+// Only for debuggers and profilers, so a name that can't be set is no failure. Windows
+// before 10 1607 has no SetThreadDescription, so it isn't linked against.
+void nameThread(HANDLE thread, const uint8_t* name, uint64_t count)
+{
+    using Describe = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    auto describe = reinterpret_cast<Describe>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));
+    if (describe == nullptr || count > 32767) {
+        return;
+    }
+    auto* wide = static_cast<wchar_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (count + 1) * sizeof(wchar_t)));
+    if (wide == nullptr) {
+        return;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(name), static_cast<int>(count), wide, static_cast<int>(count));
+    describe(thread, wide);
+    HeapFree(GetProcessHeap(), 0, wide);
+}
+
+FARPROC oleFunction(const char* name)
+{
+    HMODULE ole = LoadLibraryW(L"ole32.dll");
+    return ole == nullptr ? nullptr : GetProcAddress(ole, name);
 }
 
 }
 
 namespace bob::runtime {
 
-bool platformThreadStart(void (*entry)(void*), void* argument)
+ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options)
 {
-    auto* start = static_cast<ThreadStart*>(HeapAlloc(GetProcessHeap(), 0, sizeof(ThreadStart)));
+    if (options != nullptr && options->processors != 0) {
+        DWORD_PTR usable = 0;
+        DWORD_PTR all = 0;
+        // 0 when the process already spans processor groups: then SetThreadAffinityMask decides.
+        if (GetProcessAffinityMask(GetCurrentProcess(), &usable, &all) && usable != 0 && (options->processors & ~usable) != 0) {
+            return ThreadStart::badProcessor;
+        }
+    }
+    auto* start = static_cast<StartRecord*>(HeapAlloc(GetProcessHeap(), 0, sizeof(StartRecord)));
     if (start == nullptr) {
-        return false;
+        return ThreadStart::failed;
     }
     start->entry = entry;
     start->argument = argument;
-    HANDLE thread = CreateThread(nullptr, 0, threadMain, start, 0, nullptr);
+    const SIZE_T stackSize = options != nullptr ? options->stackSize : 0;
+    // Suspended until its options are set, so the block never runs without them.
+    const DWORD flags = (options != nullptr ? CREATE_SUSPENDED : 0) | (stackSize != 0 ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0);
+    HANDLE thread = CreateThread(nullptr, stackSize, threadMain, start, flags, nullptr);
     if (thread == nullptr) {
         HeapFree(GetProcessHeap(), 0, start);
-        return false;
+        return ThreadStart::failed;
+    }
+    ThreadStart result = ThreadStart::started;
+    if (options != nullptr) {
+        if (options->nameCount != 0) {
+            nameThread(thread, options->name, options->nameCount);
+        }
+        if (options->processors != 0 && SetThreadAffinityMask(thread, options->processors) == 0) {
+            result = ThreadStart::badProcessor;
+        }
+        else if (options->priority != abi::threadOptionUnset && !SetThreadPriority(thread, priorityOf(options->priority))) {
+            result = ThreadStart::failed;
+        }
+        // The caller traps on a failure, so the thread it leaves behind never runs.
+        if (result == ThreadStart::started) {
+            ResumeThread(thread);
+        }
     }
     CloseHandle(thread);
-    return true;
+    return result;
+}
+
+// ole32 is loaded only here, so a program without COM doesn't depend on it.
+bool platformApartmentOpen(int32_t apartment)
+{
+    using Open = HRESULT(WINAPI*)(LPVOID, DWORD);
+    auto open = reinterpret_cast<Open>(oleFunction("CoInitializeEx"));
+    constexpr DWORD multithreadedApartment = 0;
+    constexpr DWORD singleThreadedApartment = 2;
+    return open != nullptr &&
+           open(nullptr, static_cast<abi::ComApartment>(apartment) == abi::ComApartment::sta ? singleThreadedApartment : multithreadedApartment) >= 0;
+}
+
+void platformApartmentClose()
+{
+    using Close = void(WINAPI*)();
+    if (auto close = reinterpret_cast<Close>(oleFunction("CoUninitialize"))) {
+        close();
+    }
 }
 
 int64_t platformEventCreate()

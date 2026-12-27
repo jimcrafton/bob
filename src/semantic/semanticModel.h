@@ -881,6 +881,11 @@ public:
     ClassInfo* libraryClass = nullptr;
     EnumInfo* ioErrorEnum = nullptr;
     EnumInfo* fileModeEnum = nullptr;
+    // `ThreadOptions` and the enums of its fields, `ThreadPriority` and `ComApartment`
+    // (docs/semantics.md "Thread options"), created together on first use.
+    ClassInfo* threadOptionsClass = nullptr;
+    EnumInfo* threadPriorityEnum = nullptr;
+    EnumInfo* comApartmentEnum = nullptr;
     // `extends Platform { … }`: the freestanding runtime's hooks (no `main`, not sendable).
     ProgramInfo platform;
     std::vector<std::unique_ptr<RecordInfo>> records;
