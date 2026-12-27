@@ -927,9 +927,13 @@ private:
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
-    // Creates ThreadOptions and its enums when `name` is one of them, unless the unit declares it.
+    // Creates ThreadOptions, its enums or NativeThread when `name` is one of them, unless the unit declares it.
     void ensureThreadType(const std::string& name, const Node* where);
     void makeThreadOptions();
+    void makeNativeThread();
+    // `nativeHandle` and `duplicateNativeHandle` of a task, of `Thread current` and of a NativeThread;
+    // null for any other send.
+    const Type* checkNativeHandle(const UnarySend* send, const Type* receiver);
     // ensureIoType and ensureThreadType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
     void ensureBuiltinType(const std::string& name, const Node* where);
     const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);

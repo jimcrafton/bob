@@ -349,6 +349,30 @@ llvm::Value* Generator::emitTaskSend(const Node* node, const sema::SendInfo& sen
         return value;
     };
 
+    if (op == "nativeHandle" || op == "duplicateNativeHandle") {
+        const sema::ClassInfo* native = model_.nativeThreadClass;
+        llvm::Value* handle = nullptr;
+        if (send.operandType == model_.types.threadId()) {
+            handle = builder_.CreateCall(runtimeFunction("bobThreadNativeHandle", i64, {}), {}, "threadHandle");
+        }
+        else if (native != nullptr && operand == native->type) {
+            llvm::Value* object = emitAs(receiver, native->type);
+            handle = builder_.CreateCall(runtimeFunction("bobNativeHandleCheck", i64, {i64}),
+                                         {builder_.CreateLoad(i64, fieldAddress(object, &native->fields[0]))}, "threadHandle");
+        }
+        else {
+            handle = builder_.CreateCall(runtimeFunction("bobTaskNativeHandle", i64, {ptr}), {emitAs(receiver, send.operandType)}, "threadHandle");
+        }
+        if (op == "nativeHandle") {
+            return handle;
+        }
+        handle = builder_.CreateCall(runtimeFunction("bobNativeHandleDuplicate", i64, {i64}), {handle});
+        llvm::Value* object = builder_.CreateCall(allocFunction_, {classGlobals_.at(native)}, "nativeThread");
+        builder_.CreateStore(handle, fieldAddress(object, &native->fields[0]));
+        builder_.CreateCall(initFunctions_.at(native), {object, builder_.getInt64(1)});
+        builder_.CreateCall(initsFunctions_.at(native), {object});
+        return object;
+    }
     if (op == "asNanoseconds") {
         return emitAs(receiver, model_.types.duration());
     }

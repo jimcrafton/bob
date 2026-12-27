@@ -1543,6 +1543,30 @@ check that: Thread current = uiThread;
 - **Compile-time code** can't use it (`sema.invalidThread`).
 - **Runtime:** `bobThreadCurrent`, from `platformThreadNumber`. `@[shareable]` turns keep using the OS's number.
 
+**Native handles** (P26-03, 2026-12-27) are for C functions that want the thread itself.
+```
+audio := { self renderLoop; } startOnNewThread;
+unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
+kept := audio duplicateNativeHandle;      # a NativeThread, which closes its handle itself
+```
+
+| Send | Answers | Open until |
+|---|---|---|
+| `t nativeHandle` | `uint64`, the Windows `HANDLE` of the task's own thread | the task's last reference goes, also after the thread has ended |
+| `Thread current nativeHandle` | `uint64`, the running thread's | that thread ends |
+| `t duplicateNativeHandle`, `Thread current duplicateNativeHandle` | a `NativeThread` with a new handle to the same thread | the `NativeThread`'s last reference goes |
+| `n nativeHandle` (a `NativeThread`) | `uint64`, its handle | as above |
+
+- **`nativeHandle` needs an unsafe region** (`sema.unsafeRequired`), since nothing stops the number from being used after the handle is closed. `duplicateNativeHandle` doesn't.
+- **For a handle type of your own**, write `HANDLE fromValue: t nativeHandle`.
+- **Only a task from `startOnNewThread` has one.** On a pool or `@[async]` task both messages trap (`noThreadHandle`): its thread belongs to the pool. So does `nativeHandle` of a `NativeThread` declared without a value.
+- **`Thread current` must be written there.** A stored `ThreadId` only identifies a thread, so `home nativeHandle` is `sema.invalidThread`.
+- **It's a real handle**, never the pseudo handle of `GetCurrentThread`, so another thread can use it. Threads that C code started have one too.
+- **`NativeThread`** is made on first use, as `File` is. It's shareable, because nothing changes it, and has no `copy`.
+- **Never close or misuse a handle you didn't duplicate yourself:** `CloseHandle` on one, `TerminateThread` and `SuspendThread` break the runtime.
+- **Hosted only** (`sema.platformHosted`), and not in compile-time code (`sema.invalidThread`).
+- **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
+
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
 - `d asNanoseconds` gets the `int64` back.

@@ -88,7 +88,7 @@ std::vector<const sema::ClassInfo*> Session::classes() const
     std::vector<const sema::ClassInfo*> result;
     for (const auto& info : model_.classes) {
         bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass ||
-                       info.get() == model_.threadOptionsClass;
+                       info.get() == model_.threadOptionsClass || info.get() == model_.nativeThreadClass;
         if (info->origin.module == nullptr && info->decl != nullptr && !builtIn) {
             result.push_back(info.get());
         }

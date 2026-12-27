@@ -204,6 +204,8 @@ TEST(Completion, NamesWhereAnExpressionIsMissing)
     }
     EXPECT_TRUE(has(completionsAt(demo("t := { return 1; } |")), "start"));
     EXPECT_FALSE(has(completionsAt(demo("b := { return 1; }; b |")), "start"));
+    EXPECT_TRUE(has(completionsAt(demo("n := Thread current |")), "duplicateNativeHandle"));
+    EXPECT_FALSE(has(completionsAt(demo("home := Thread current; home |")), "duplicateNativeHandle"));
     EXPECT_TRUE(has(completionsAt(demo("(1 = 1) ifTrue: { inner := 1; in|")), "inner"));
 }
 
@@ -412,6 +414,11 @@ std::vector<Sample> samples()
         {"", "Console"},
         {"", "Clock", {{"nanosecondsToRun:", "Clock nanosecondsToRun: { digit := 2; };"}}},
         {"", "Thread"},
+        {"r := Thread current;", "r",
+         {{"nativeHandle", "h := Thread current nativeHandle;"}, {"duplicateNativeHandle", "h := Thread current duplicateNativeHandle;"},
+          {"to:do:", "r to: r do: { [i] };"}, {"asPort", "q: port of: uint8 := r asPort;"},
+          {"asPointer", "q: pointer to: int8 := r asPointer;"}}},
+        {"r := Thread current duplicateNativeHandle;", "r"},
         {"", "File"},
         {"r := File open: \"a\" mode: FileMode read;", "r"},
         {"", "Library"},

@@ -77,6 +77,8 @@ const char* reasonText(int32_t reason)
         return "a string doesn't fit the buffer it's written into";
     case bob::abi::TrapReason::threadNotStarted:
         return "couldn't start a thread";
+    case bob::abi::TrapReason::noThreadHandle:
+        return "no native thread handle";
     }
     return "unknown trap";
 }

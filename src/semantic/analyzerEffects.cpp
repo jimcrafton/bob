@@ -750,6 +750,13 @@ private:
         }
         case SendKind::taskOperation: {
             const Type* operand = canonical(send.operandType);
+            if (send.op == "nativeHandle") {
+                return;
+            }
+            if (send.op == "duplicateNativeHandle") {
+                note({node, "makes a NativeThread"});
+                return;
+            }
             if (!isInteger(operand) && operand != canonical(model_.types.duration())) {
                 note({node, "starts, schedules or waits for a task"});
             }

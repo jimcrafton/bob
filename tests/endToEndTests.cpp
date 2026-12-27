@@ -1775,6 +1775,62 @@ TEST_F(Modules, VariadicCFunction)
 
 // `bobc --dll` (P12-07): a lib's C exports in a DLL, its import library and a C header. The
 // test process is the C caller: it loads the DLL and calls through the exported symbols.
+// A C program may unload a bob DLL while a thread that asked it for its native handle still runs
+// (P26-03): the handle is closed then, and nothing of the DLL is called when the thread ends.
+TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
+{
+    write("hand.bob", "module hand, 1.0.0\n"
+                      "{\n"
+                      "    interface {\n"
+                      "        @[extern: \"C\"] msg handOver -> uint64 { return unsafe (Thread current nativeHandle); }\n"
+                      "    }\n"
+                      "}\n");
+    write("host.bob", "program host, 1.0.0\n"
+                      "{\n"
+                      "    @[extern: \"C\", symbol: \"LoadLibraryW\", strings: utf16] msg loadLibrary: (name: string) -> uint64;\n"
+                      "    @[extern: \"C\", symbol: \"GetProcAddress\"] msg procAddress: (library: uint64) name: (name: string) -> uint64;\n"
+                      "    @[extern: \"C\", symbol: \"WaitForSingleObject\"] msg waitFor: (handle: uint64) milliseconds: (uint32) -> uint32;\n"
+                      "    type Hand := cFunction { -> uint64 };\n"
+                      "    type Free := cFunction { uint64 -> int32 };\n"
+                      "\n"
+                      "    msg useAndUnload -> bool {\n"
+                      "        unsafe {\n"
+                      "            library := self loadLibrary: \"hand.dll\";\n"
+                      "            check that: library <> 0;\n"
+                      "            hand := Hand fromValue: (self procAddress: library name: \"handOver\");\n"
+                      "            handle := hand run;\n"
+                      "            # The thread itself, still running.\n"
+                      "            check that: handle <> 0 and (self waitFor: handle milliseconds: 0) = 258;\n"
+                      "            free := Free fromValue: (self procAddress: (self loadLibrary: \"kernel32.dll\") name: \"FreeLibrary\");\n"
+                      "            check that: (free run: library) <> 0;\n"
+                      "            # Closed with the DLL; its code is gone, so nothing may call it when this thread ends.\n"
+                      "            return (self waitFor: handle milliseconds: 0) = 0xFFFFFFFF;\n"
+                      "        }\n"
+                      "    }\n"
+                      "\n"
+                      "    msg main: (args: array) -> int32 {\n"
+                      "        for i in 1 to: 5 {\n"
+                      "            t := { return self useAndUnload; } startOnNewThread;\n"
+                      "            check that: t wait;\n"
+                      "            check that: unsafe ((self waitFor: t nativeHandle milliseconds: 20000) = 0);\n"
+                      "        }\n"
+                      "        return 0;\n"
+                      "    }\n"
+                      "}\n");
+    bob::driver::DriverOptions options;
+    options.inputPath = workPath("hand.bob");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.dll = true;
+    std::string output;
+    {
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+    }
+    ASSERT_EQ(build("host.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 0);
+}
+
 TEST_F(Modules, DllWithCExports)
 {
     write("mathlib.bob", "lib mathlib, 1.0.0\n{\n    interface {\n"
@@ -2808,6 +2864,7 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                           "        msg firstPart -> ContractPart { return ContractPart pre; }\n"
                           "        msg read: (p: string) -> string { return File readText: p; error { [e] fail e; } }\n"
                           "        msg mode -> FileMode { return FileMode read; }\n"
+                          "        msg here -> NativeThread { return Thread current duplicateNativeHandle; }\n"
                           "        msg quiet: (o: ThreadOptions) -> ThreadPriority {\n"
                           "            o priority := ThreadPriority low;\n"
                           "            return ({ return ThreadPriority low; } startOnNewThread: o) wait;\n"
@@ -2846,6 +2903,7 @@ TEST_F(Modules, BuiltinErrorTypesAcrossModules)
                         "        ok := a = 5 and b = -2 and line = 12 and c = 8 and d = -4 and r = \"nf\";\n"
                         "        ok := ok and f = -6 and guardkit firstPart = ContractPart pre and guardkit mode = FileMode read;\n"
                         "        o := ThreadOptions name: \"reader\";\n"
+                        "        ok := ok and unsafe (guardkit here nativeHandle <> 0);\n"
                         "        ok := ok and (guardkit quiet: o) = ThreadPriority low and o priority <> nil and o name = \"reader\";\n"
                         "        return if ok { 0 } else { 1 };\n"
                         "    }\n}\n");

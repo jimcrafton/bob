@@ -25,7 +25,7 @@ struct BuiltinMessage {
     bool needsUnsafe = false;
     Hosting hosting = Hosting::any;
     const char* example = nullptr;    // shown instead of the selector in "it understands ..."
-    bool ofLiteral = false;           // only a block written there understands it, not a variable holding one
+    const char* receiverEnds = nullptr;   // only a receiver written like that understands it, not a variable: "}" (a block), "current"
 };
 
 // The messages of one type, or of the types `isReceiver` picks. `name`: the type's name when it is a single one, whose

@@ -1,0 +1,11 @@
+# expect-exit: 101
+# expect-stderr: only a task started with 'startOnNewThread' has a thread of its own
+# A task on the pool has no thread of its own to name.
+program trapPoolTaskHandle, 0.1.0
+{
+    msg main: (args: array) -> int32 {
+        task := { return 1; } start;
+        handle := unsafe (task nativeHandle);
+        return if handle = 0 { 1 } else { 0 };
+    }
+}

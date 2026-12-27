@@ -37,7 +37,7 @@ std::string Analyzer::notShareable(const Type* type)
     switch (type->kind) {
     case TypeKind::classType: {
         const ClassInfo* info = type->classInfo;
-        if (info != nullptr && (info->isShareable || info->isSynchronized)) {
+        if (info != nullptr && (info->isShareable || info->isSynchronized || info == model_.nativeThreadClass)) {
             return "";
         }
         const FieldInfo* plain = nullptr;
@@ -185,7 +185,7 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
 
 void Analyzer::ensureThreadType(const std::string& name, const Node* where)
 {
-    if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment") {
+    if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment" && name != "NativeThread") {
         return;
     }
     if (Declaration declared = lookupName(name); declared && declared.constant == nullptr) {
@@ -194,7 +194,58 @@ void Analyzer::ensureThreadType(const std::string& name, const Node* where)
     if (options_.freestanding) {
         error(where, "sema.platformHosted", "'" + name + "' needs an operating system's threads; a freestanding program has none");
     }
+    if (name == "NativeThread") {
+        makeNativeThread();
+        return;
+    }
     makeThreadOptions();
+}
+
+void Analyzer::makeNativeThread()
+{
+    if (model_.nativeThreadClass != nullptr) {
+        return;
+    }
+    model_.nativeThreadClass = synthesizeMetaClass("NativeThread", {{"handle", types_.integer(64, false)}});
+    model_.nativeThreadClass->fields[0].isPublic = false;
+    model_.nativeThreadClass->reflectLevel = ReflectLevel::none;
+}
+
+const Type* Analyzer::checkNativeHandle(const UnarySend* send, const Type* receiver)
+{
+    const std::string& selector = send->selector;
+    const Type* type = canonical(receiver);
+    const bool owned = model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type;
+    const bool current = receiver == types_.threadId();
+    const bool duplicates = selector == "duplicateNativeHandle";
+    if ((selector != "nativeHandle" && !duplicates) || (!owned && !current && !isTask(type)) || (owned && duplicates)) {
+        return nullptr;
+    }
+    if (current) {
+        auto asked = nodeCast<UnarySend>(send->receiver);
+        const SendInfo* info = asked != nullptr ? model_.sendOf(asked) : nullptr;
+        if (info == nullptr || info->operandType == nullptr || info->operandType->instance != types_.thread()) {
+            error(send->selectorRange, "sema.invalidThread",
+                  "a ThreadId only identifies a thread; '" + selector + "' is for the running one, written 'Thread current " + selector + "'");
+            return types_.error();
+        }
+    }
+    if (options_.freestanding) {
+        error(send->selectorRange, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime && !current) {
+        error(send->selectorRange, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+    }
+    if (duplicates) {
+        makeNativeThread();
+        addSend(send, SendKind::taskOperation, selector, receiver, model_.nativeThreadClass->type);
+        return model_.nativeThreadClass->type;
+    }
+    requireUnsafe(send, "'nativeHandle'", owned    ? "answers a handle that's closed with the 'NativeThread'"
+                                          : current ? "answers a handle that's closed when the thread ends"
+                                                    : "answers a handle that's closed with the task");
+    addSend(send, SendKind::taskOperation, selector, receiver, types_.integer(64, false));
+    return types_.integer(64, false);
 }
 
 void Analyzer::makeThreadOptions()
@@ -229,6 +280,13 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
 {
     const std::string& selector = send->selector;
     const Type* type = canonical(receiver);
+    if (const Type* handle = checkNativeHandle(send, receiver)) {
+        return handle;
+    }
+    if (model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type) {
+        error(send->selectorRange, "sema.unknownMessage", "'NativeThread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+        return types_.error();
+    }
     if (isInteger(type) && type->distinctOf == nullptr && receiver != types_.duration()) {
         for (const DurationUnit& unit : durationUnits) {
             if (selector == unit.selector) {

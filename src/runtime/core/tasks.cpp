@@ -67,6 +67,7 @@ void destroyTask(void* object)
     }
     bobRelease(task->environment);
     platformEventClose(task->event);
+    platformThreadHandleClose(task->threadHandle);
 }
 
 // Tasks started and not yet past their last release, and those of them already
@@ -270,7 +271,7 @@ void addWorker(Pool* pool)
     if (!pool->replacesBlocked) {
         atomic::fetchAdd(&pool->references, 1);
     }
-    if (platformThreadStart(poolWorker, pool, nullptr) == ThreadStart::started) {
+    if (platformThreadStart(poolWorker, pool, nullptr, nullptr) == ThreadStart::started) {
         ++pool->workers;
     }
     else if (!pool->replacesBlocked) {
@@ -319,6 +320,7 @@ BobTask* newTask(void (*run)(void* task), void* function, void* environment, uin
     task->turn = nullptr;
     task->what = nullptr;
     task->pool = nullptr;
+    task->threadHandle = 0;
     bobRetain(environment);
     task->event = platformEventCreate();
     multithreaded = true;
@@ -529,7 +531,7 @@ extern "C" {
 
 static void startTaskThread(BobTask* task, void (*entry)(void*), const ThreadOptions* options)
 {
-    switch (platformThreadStart(entry, task, options)) {
+    switch (platformThreadStart(entry, task, options, &task->threadHandle)) {
     case ThreadStart::started:
         return;
     case ThreadStart::none:
@@ -760,6 +762,50 @@ void* bobTaskStartOn(void* object, const char* what, void (*run)(void* task), vo
     writeError(destroyingClass);
     writeError("' has a 'destroy', and two copies would both release what it holds\n");
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::destroyCopy));
+}
+
+uint64_t bobTaskNativeHandle(void* object)
+{
+    const int64_t handle = static_cast<BobTask*>(object)->threadHandle;
+    if (handle == 0) {
+        writeError("bob: only a task started with 'startOnNewThread' has a thread of its own, and so a native handle\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(handle);
+}
+
+uint64_t bobThreadNativeHandle()
+{
+    const int64_t handle = platformThreadHandle();
+    if (handle == 0) {
+        writeError("bob: the system gave no handle for the current thread\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(handle);
+}
+
+uint64_t bobNativeHandleDuplicate(uint64_t handle)
+{
+    const int64_t made = platformThreadHandleDuplicate(static_cast<int64_t>(handle));
+    if (made == 0) {
+        writeError("bob: the system couldn't duplicate a thread's native handle\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return static_cast<uint64_t>(made);
+}
+
+uint64_t bobNativeHandleCheck(uint64_t handle)
+{
+    if (handle == 0) {
+        writeError("bob: this 'NativeThread' has no handle; 'duplicateNativeHandle' makes one that does\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::noThreadHandle));
+    }
+    return handle;
+}
+
+void bobNativeHandleClose(uint64_t handle)
+{
+    platformThreadHandleClose(static_cast<int64_t>(handle));
 }
 
 uint64_t bobThreadCurrent()

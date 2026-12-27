@@ -105,6 +105,14 @@ int64_t bobClockWallNanoseconds();
 // even one's that has ended. Threads bob didn't start have one too.
 uint64_t bobThreadCurrent();
 
+// `t nativeHandle` and `Thread current nativeHandle`: handles the runtime closes, with the task
+// and at the thread's end. Duplicate makes one a `NativeThread` owns; Check traps on its 0.
+uint64_t bobTaskNativeHandle(void* task);
+uint64_t bobThreadNativeHandle();
+uint64_t bobNativeHandleDuplicate(uint64_t handle);
+uint64_t bobNativeHandleCheck(uint64_t handle);
+void bobNativeHandleClose(uint64_t handle);
+
 // Error-return traces (design §5.6 item 4): `site` is a TraceStep constant. Fail starts
 // a new trace, step adds to it; `Console trace` reads it, `Console writeTrace` prints it.
 void bobTraceFail(const void* site);

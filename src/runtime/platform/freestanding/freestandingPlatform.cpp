@@ -112,9 +112,23 @@ int64_t platformReadInput(uint8_t*, uint64_t)
 }
 
 // No threads: a started task runs in place, so its event is never waited on.
-ThreadStart platformThreadStart(void (*)(void*), void*, const ThreadOptions*)
+ThreadStart platformThreadStart(void (*)(void*), void*, const ThreadOptions*, int64_t*)
 {
     return ThreadStart::none;
+}
+
+int64_t platformThreadHandle()
+{
+    return 0;
+}
+
+int64_t platformThreadHandleDuplicate(int64_t)
+{
+    return 0;
+}
+
+void platformThreadHandleClose(int64_t)
+{
 }
 
 bool platformApartmentOpen(int32_t)

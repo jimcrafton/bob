@@ -464,6 +464,10 @@ void Generator::emitClass(const sema::ClassInfo* info)
         llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
         builder_.CreateCall(runtimeFunction("bobFileClose", builder_.getVoidTy(), {builder_.getInt64Ty()}), {handle});
     }
+    if (info == model_.nativeThreadClass) {
+        llvm::Value* handle = builder_.CreateLoad(builder_.getInt64Ty(), fieldAddress(function_->getArg(0), &info->fields[0]));
+        builder_.CreateCall(runtimeFunction("bobNativeHandleClose", builder_.getVoidTy(), {builder_.getInt64Ty()}), {handle});
+    }
     for (const sema::FieldInfo& field : info->fields) {
         if (sema::needsCleanup(field.type)) {
             dropHeld(builder_.CreateLoad(llvmType(field.type), fieldAddress(function_->getArg(0), &field)), field.type, field.ownership);

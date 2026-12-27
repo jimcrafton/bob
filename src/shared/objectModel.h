@@ -256,6 +256,8 @@ struct BobTask {
     const char* what;
     // The pool it was queued on: null for the default pool and its own thread.
     void* pool;
+    // The native handle of its own thread, open as long as the task; 0 without one.
+    int64_t threadHandle;
     uint8_t result[8];
 };
 
@@ -289,7 +291,7 @@ inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
 inline constexpr uint32_t taskFunctionOffset = 40;
 inline constexpr uint32_t taskEnvironmentOffset = 48;
-inline constexpr uint32_t taskResultOffset = 88;
+inline constexpr uint32_t taskResultOffset = 96;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;
 // A @[mutex] field is stored as { BobMutex, value }; a @[spinLock] one as { lock word (8 bytes), value }.

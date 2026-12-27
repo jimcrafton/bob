@@ -1465,7 +1465,7 @@ Completions Workspace::complete(const std::string& path, Position position)
                 if (message->hosting != sema::Hosting::any && (message->hosting == sema::Hosting::freestanding) != freestanding) {
                     continue;
                 }
-                if (message->ofLiteral && text[before - 1] != '}') {
+                if (message->receiverEnds != nullptr && !std::string_view(text).substr(0, before).ends_with(message->receiverEnds)) {
                     continue;
                 }
                 const std::string answer = sema::resultType(*message, type);

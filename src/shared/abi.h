@@ -126,6 +126,7 @@ enum class TrapReason : int32_t {
     bufferTooSmall = 29,   // `utf16Into:` a buffer without room for the text and its NUL
     // phase 26
     threadNotStarted = 30, // the OS couldn't create the thread of a `startOnNewThread`, or set up COM on it
+    noThreadHandle = 31,   // the native handle of a task without a thread of its own, or of an empty NativeThread
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

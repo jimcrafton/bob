@@ -886,6 +886,9 @@ public:
     ClassInfo* threadOptionsClass = nullptr;
     EnumInfo* threadPriorityEnum = nullptr;
     EnumInfo* comApartmentEnum = nullptr;
+    // `NativeThread`, what `duplicateNativeHandle` answers: one private `handle: uint64`,
+    // closed with the object. Nothing changes it, so tasks can share one.
+    ClassInfo* nativeThreadClass = nullptr;
     // `extends Platform { … }`: the freestanding runtime's hooks (no `main`, not sendable).
     ProgramInfo platform;
     std::vector<std::unique_ptr<RecordInfo>> records;

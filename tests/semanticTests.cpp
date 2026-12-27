@@ -1130,6 +1130,41 @@ TEST(Semantic, ThreadOptions)
     }
 }
 
+TEST(Semantic, NativeHandles)
+{
+    auto good = analyzeMain("t := { return 1; } startOnNewThread;\n"
+                            "kept: NativeThread := t duplicateNativeHandle;\n"
+                            "me := Thread current duplicateNativeHandle;\n"
+                            "h := unsafe (t nativeHandle + kept nativeHandle + Thread current nativeHandle);\n"
+                            "u := { return unsafe (me nativeHandle); } start;\n"
+                            "return t wait;");
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"t := { return 1; } startOnNewThread;\nh := t nativeHandle;\nreturn 0;", "", "sema.unsafeRequired", "closed with the task"},
+        {"h := Thread current nativeHandle;\nreturn 0;", "", "sema.unsafeRequired", "closed when the thread ends"},
+        {"n: NativeThread;\nh := n nativeHandle;\nreturn 0;", "", "sema.unsafeRequired", "closed with the 'NativeThread'"},
+        {"home := Thread current;\nn := home duplicateNativeHandle;\nreturn 0;", "", "sema.invalidThread",
+         "written 'Thread current duplicateNativeHandle'"},
+        {"n := Thread current duplicateNativeHandle;\nm := n copy;\nreturn 0;", "", "sema.unknownMessage",
+         "'NativeThread' doesn't understand 'copy'; it understands nativeHandle"},
+        {"return 0;", "@[noalloc] msg f { n := Thread current duplicateNativeHandle; }", "sema.noalloc.allocates", "makes a NativeThread"},
+        {"return 0;", "@[compiletime] msg f -> uint64 { t := { return 1; } startOnNewThread; return unsafe (t nativeHandle); }", "sema.invalidThread",
+         "on no thread of the program"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(c.body, "", c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, EqualityCannotBeDeclared)
 {
     const char* rejected[] = {
@@ -2354,7 +2389,7 @@ TEST(Semantic, TasksAndDurations)
         {"b := { return 1; }; t := b start; return 0;", "sema.startNeedsBlock", "'start' needs a block literal without parameters"},
         {"t := { 1 } start; r := t wait: 5; return 0;", "sema.durationNeedsUnit", "write the unit: '5 milliseconds'"},
         {"t := { 1 } start; n: int64 := 5; r := t wait: n; return 0;", "sema.typeMismatch", "'Duration'"},
-        {"t := { 1 } start; t cancel; return 0;", "sema.unknownMessage", "it understands wait, wait:, wait:ifTimedOut: and isDone"},
+        {"t := { 1 } start; t cancel; return 0;", "sema.unknownMessage", "it understands wait, wait:, wait:ifTimedOut:, isDone, nativeHandle and duplicateNativeHandle"},
     };
     for (const Case& c : cases) {
         auto a = analyzeMain(c.body, "", "class C { public { n: int32; } }");

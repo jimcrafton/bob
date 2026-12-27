@@ -838,7 +838,7 @@ void Analyzer::checkExports(const Unit* unit)
         case TypeKind::classType:
             return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
                    type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass ||
-                   type->classInfo == model_.threadOptionsClass;
+                   type->classInfo == model_.threadOptionsClass || type->classInfo == model_.nativeThreadClass;
         case TypeKind::enumType:
         case TypeKind::payloadEnum:
             return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||

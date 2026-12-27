@@ -64,8 +64,14 @@ enum class ThreadStart {
     // `processors` has one the program can't use.
     badProcessor,
 };
-// Start `entry(argument)` on a new thread; `options` may be null.
-ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options);
+// Start `entry(argument)` on a new thread; `options` may be null. `handle` may be null too, else
+// it receives the thread's native handle, for the caller to close.
+ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options, int64_t* handle);
+// The calling thread's own native handle, open until the thread ends, whoever started it; a
+// new handle to the same thread; and closing one. 0 on failure.
+int64_t platformThreadHandle();
+int64_t platformThreadHandleDuplicate(int64_t handle);
+void platformThreadHandleClose(int64_t handle);
 // Joins the calling thread to an abi::ComApartment (false when it can't), and leaves it.
 bool platformApartmentOpen(int32_t apartment);
 void platformApartmentClose();

@@ -1817,6 +1817,13 @@ audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" pri
 
 Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that Windows can't create.
 
+### A C function wants the thread's handle. How do I get it?
+```
+audio := { self renderLoop; } startOnNewThread;
+unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
+```
+The task keeps the handle open for as long as you hold the task. `Thread current nativeHandle` is the running thread's, open until that thread ends. When the C side keeps the handle longer, use `audio duplicateNativeHandle`: it answers a `NativeThread`, which closes its handle when you let it go. Tasks on a pool have no thread of their own, so asking one for a handle traps.
+
 ### How do I know which thread my code runs on?
 `Thread current` answers a `ThreadId`, a value you can compare, store and print:
 ```

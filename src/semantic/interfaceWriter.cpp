@@ -145,7 +145,8 @@ private:
             }
             return qualified(type->record->origin, type->record->name);
         case TypeKind::classType:
-            if (type->classInfo == model_.fileClass || type->classInfo == model_.libraryClass || type->classInfo == model_.threadOptionsClass) {
+            if (type->classInfo == model_.fileClass || type->classInfo == model_.libraryClass || type->classInfo == model_.threadOptionsClass ||
+                type->classInfo == model_.nativeThreadClass) {
                 return type->classInfo->name;
             }
             return qualified(type->classInfo->origin, type->classInfo->name);

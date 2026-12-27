@@ -1,5 +1,6 @@
 #include "abi.h"
 #include "platform.h"
+#include "win64Platform.h"
 
 #include <Windows.h>
 
@@ -65,7 +66,7 @@ FARPROC oleFunction(const char* name)
 
 namespace bob::runtime {
 
-ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options)
+ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const ThreadOptions* options, int64_t* handle)
 {
     if (options != nullptr && options->processors != 0) {
         DWORD_PTR usable = 0;
@@ -105,8 +106,81 @@ ThreadStart platformThreadStart(void (*entry)(void*), void* argument, const Thre
             ResumeThread(thread);
         }
     }
-    CloseHandle(thread);
+    if (handle != nullptr && result == ThreadStart::started) {
+        *handle = reinterpret_cast<int64_t>(thread);
+    }
+    else {
+        CloseHandle(thread);
+    }
     return result;
+}
+
+namespace {
+
+// Fiber-local storage, for its callback: it closes the handle when a thread ends, also one
+// that C code started. Slot + 1, so 0 is "none yet".
+volatile LONG threadHandleSlot = 0;
+
+void WINAPI closeThreadHandle(void* handle)
+{
+    if (handle != nullptr) {
+        CloseHandle(handle);
+    }
+}
+
+HANDLE duplicate(HANDLE handle)
+{
+    HANDLE made = nullptr;
+    return DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &made, 0, FALSE, DUPLICATE_SAME_ACCESS) ? made : nullptr;
+}
+
+}
+
+int64_t platformThreadHandle()
+{
+    LONG slot = InterlockedCompareExchange(&threadHandleSlot, 0, 0);
+    if (slot == 0) {
+        const DWORD made = FlsAlloc(closeThreadHandle);
+        if (made == FLS_OUT_OF_INDEXES) {
+            return 0;
+        }
+        slot = InterlockedCompareExchange(&threadHandleSlot, static_cast<LONG>(made) + 1, 0);
+        if (slot == 0) {
+            slot = static_cast<LONG>(made) + 1;
+        }
+        else {
+            FlsFree(made);
+        }
+    }
+    HANDLE handle = FlsGetValue(static_cast<DWORD>(slot - 1));
+    if (handle == nullptr) {
+        // GetCurrentThread's own answer means "whoever asks", so it's no use to another thread.
+        handle = duplicate(GetCurrentThread());
+        if (handle != nullptr && !FlsSetValue(static_cast<DWORD>(slot - 1), handle)) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    }
+    return reinterpret_cast<int64_t>(handle);
+}
+
+int64_t platformThreadHandleDuplicate(int64_t handle)
+{
+    return reinterpret_cast<int64_t>(duplicate(reinterpret_cast<HANDLE>(handle)));
+}
+
+void platformThreadHandleClose(int64_t handle)
+{
+    if (handle != 0) {
+        CloseHandle(reinterpret_cast<HANDLE>(handle));
+    }
+}
+
+void win64::forgetThreadHandles()
+{
+    if (const LONG slot = InterlockedExchange(&threadHandleSlot, 0)) {
+        FlsFree(static_cast<DWORD>(slot - 1));
+    }
 }
 
 // ole32 is loaded only here, so a program without COM doesn't depend on it.
