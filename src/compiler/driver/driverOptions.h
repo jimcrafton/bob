@@ -110,9 +110,15 @@ std::string defaultOutputPath(const DriverOptions& options);
 
 bool isFreestanding(const DriverOptions& options);
 
-// The options a module's code depends on, as an interface records them (`built:`):
-// `--make` rebuilds a module built with others.
+// The options a module's code depends on.
 std::string buildStamp(const DriverOptions& options);
+
+// A hash of the sources bobc was built from (cmake/compilerId.cmake).
+const char* compilerId();
+
+// What an interface records as `built:`, the options and the compiler: `--make` rebuilds a
+// module built with others.
+std::string moduleStamp(const DriverOptions& options);
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

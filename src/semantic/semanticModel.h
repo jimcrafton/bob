@@ -966,7 +966,7 @@ public:
     std::vector<std::string> links;
     // Set by the driver for `bobc --dll=bob`: the DLL the unit's interface names.
     std::string dllName;
-    // Set by the driver: the options the unit was built with (driver::buildStamp), which its
+    // Set by the driver: the options the unit was built with (driver::moduleStamp), which its
     // interface records as `built:` (outside the fingerprint) so `bobc --make` can tell.
     std::string buildStamp;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.

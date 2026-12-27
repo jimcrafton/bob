@@ -305,6 +305,11 @@ std::string buildStamp(const DriverOptions& options)
            " contracts=" + (options.contractsOff ? "off" : "on") + " traces=" + (traces ? "on" : "off") + (options.debugInfo ? " debug=on" : "");
 }
 
+std::string moduleStamp(const DriverOptions& options)
+{
+    return buildStamp(options) + " compiler=" + compilerId();
+}
+
 std::string defaultOutputPath(const DriverOptions& options)
 {
     if (!options.outputPath.empty()) {

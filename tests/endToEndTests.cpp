@@ -529,6 +529,13 @@ protected:
         file << text;
     }
 
+    std::string readWork(const char* name)
+    {
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> text = llvm::MemoryBuffer::getFile(workPath(name), false, false, true);
+        EXPECT_TRUE(static_cast<bool>(text)) << name;
+        return text ? std::string((*text)->getBuffer()) : std::string();
+    }
+
     int build(const std::string& name, std::string& output, bool compileOnly = false, std::vector<std::string> linkInputs = {},
               std::vector<std::string> defInputs = {})
     {
@@ -609,7 +616,8 @@ TEST_F(Modules, MakeBuildsImportedModulesInOrder)
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("geometry.bobi"), false, false, true);
     ASSERT_TRUE(static_cast<bool>(written));
     std::string interface = std::string((*written)->getBuffer());
-    EXPECT_NE(interface.find("built: \"O0 cpu=baseline profile=hosted reflect=invoke contracts=on traces=on\""), std::string::npos) << interface;
+    EXPECT_NE(interface.find("built: \"O0 cpu=baseline profile=hosted reflect=invoke contracts=on traces=on compiler=" + std::string(bob::driver::compilerId()) + "\""), std::string::npos)
+        << interface;
 
     // Nothing changed: nothing is compiled again.
     auto geometryLib = modified("geometry.lib");
@@ -656,6 +664,89 @@ TEST_F(Modules, MakeBuildsImportedModulesInOrder)
         << output;
     EXPECT_NE(output.find("compiling 'geometry' (--build-all)"), std::string::npos) << output;
     EXPECT_NE(output.find("compiling 'shapes' (--build-all)"), std::string::npos) << output;
+}
+
+// A module another bobc built may not fit this one's classes and runtime, whatever its interface says.
+TEST_F(Modules, MakeRebuildsWhatAnotherCompilerBuilt)
+{
+    writeModuleProgram();
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    const std::string id = std::string(" compiler=") + bob::driver::compilerId();
+    for (const std::string& other : {std::string(" compiler=0123456789abcdef"), std::string()}) {   // and one from before the id
+        std::string interface = readWork("geometry.bobi");
+        ASSERT_NE(interface.find(id), std::string::npos) << interface;
+        interface.replace(interface.find(id), id.size(), other);
+        write("geometry.bobi", interface);
+        ASSERT_EQ(make("app.bob", output), 0) << output;
+        EXPECT_NE(output.find("compiling 'geometry' (it was built by another bobc)"), std::string::npos) << output;
+        EXPECT_NE(output.find("'shapes' is up to date"), std::string::npos) << output;
+        ASSERT_EQ(make("app.bob", output), 0) << output;
+        EXPECT_NE(output.find("'geometry' is up to date"), std::string::npos) << output;
+    }
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+}
+
+// A module built with --dll=bob stays a DLL when --make compiles it again, for the same reasons as any other.
+TEST_F(Modules, MakeKeepsBobDlls)
+{
+    auto writeApi = [&](const std::string& name, const std::string& answer) {
+        write(name + ".bob", "module " + name + ", 1.0.0\n{\n    interface {\n        class Box { public { size: int32 := 1; } }\n"
+                             "        msg answer -> int32 { return " + answer + "; }\n    }\n}\n");
+    };
+    auto makeDll = [&](const char* name) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name);
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = true;
+        options.bobDll = true;
+        std::string output;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        EXPECT_EQ(driver.run(options), 0) << output;
+    };
+    writeApi("first", "1");
+    writeApi("second", "10");
+    makeDll("first.bob");
+    makeDll("second.bob");
+    write("middle.bob", "module middle, 1.0.0\nimport first;\n{\n    interface {\n        msg more -> int32 { b: first.Box; return first answer + b size; }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport first;\nimport second;\nimport middle;\n{\n"
+                     "    msg main: (args: array) -> int32 { return first answer + second answer + middle more; }\n}\n");
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("'first' is up to date"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 13);
+
+    // Its code changes, not its interface: the import library stays as it was, and it's up to date afterwards.
+    writeApi("first", "2");
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'first' (its source changed)"), std::string::npos) << output;
+    EXPECT_NE(output.find("'middle' is up to date"), std::string::npos) << output;
+    EXPECT_NE(readWork("first.bobi").find("dll: \"first.dll\""), std::string::npos);
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 15);
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
+
+    ASSERT_FALSE(llvm::sys::fs::remove(workPath("second.dll")));
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'second' (not built yet)"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 15);
+
+    // Both at once, in child processes, with other options.
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) {
+                  options.optLevel = 2;
+                  options.buildAll = true;
+                  options.jobs = 4;
+                  options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+              }),
+              0)
+        << output;
+    for (const char* interface : {"first.bobi", "second.bobi"}) {
+        EXPECT_NE(readWork(interface).find("dll: \""), std::string::npos) << interface;
+        EXPECT_NE(readWork(interface).find("built: \"O2 "), std::string::npos) << interface;
+    }
+    EXPECT_EQ(readWork("middle.bobi").find("dll: \""), std::string::npos);
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 15);
 }
 
 // In parallel: each module in its own bobc process, as soon as its imports are built; the

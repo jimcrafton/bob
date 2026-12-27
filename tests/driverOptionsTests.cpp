@@ -132,6 +132,13 @@ TEST(DriverOptions, ModuleArguments)
     EXPECT_EQ(bob::driver::buildStamp(child), bob::driver::buildStamp(options));
     EXPECT_EQ(child.moduleInterfaces, module.moduleInterfaces);
 
+    // A module that is a bob DLL is built as one again.
+    module.dll = true;
+    module.bobDll = true;
+    DriverOptions dllChild;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), dllChild));
+    EXPECT_TRUE(dllChild.dll && dllChild.bobDll);
+
     // Debug info is one of them.
     EXPECT_FALSE(options.debugInfo);
     options.debugInfo = true;

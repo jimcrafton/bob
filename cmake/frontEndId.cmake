@@ -14,17 +14,23 @@ function(bobFrontEndSources result root)
     set(${result} "${sources}" PARENT_SCOPE)
 endfunction()
 
-if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
-    bobFrontEndSources(sources "${SOURCE_ROOT}")
-    set(all "")
+# 16 hex digits for the names and contents of `sources`, under `root`, and for `start`.
+function(bobHashSources result root sources start)
+    set(all "${start}")
     foreach(source IN LISTS sources)
-        file(READ "${SOURCE_ROOT}/${source}" text)
+        file(READ "${root}/${source}" text)
         string(REPLACE "\r\n" "\n" text "${text}")   # git may check out either
         string(SHA256 hash "${text}")
         string(APPEND all "${source} ${hash}\n")
     endforeach()
     string(SHA256 id "${all}")
     string(SUBSTRING "${id}" 0 16 id)
+    set(${result} "${id}" PARENT_SCOPE)
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+    bobFrontEndSources(sources "${SOURCE_ROOT}")
+    bobHashSources(id "${SOURCE_ROOT}" "${sources}" "")
     # Written only when it differs, so nothing is compiled or linked again without need.
     file(CONFIGURE OUTPUT "${OUTPUT}" CONTENT [[
 #include "bob/tooling/version.h"

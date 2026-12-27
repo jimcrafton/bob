@@ -441,7 +441,7 @@ int Driver::runBobSource(const DriverOptions& options)
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;
     }
-    model.buildStamp = buildStamp(options);
+    model.buildStamp = moduleStamp(options);
     if (options.explainDispatch) {
         out_ << sema::explainDispatch(model, *parsed.arena, file);
     }
@@ -808,6 +808,9 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
 std::vector<std::string> moduleArguments(const DriverOptions& module)
 {
     std::vector<std::string> arguments = {module.inputPath, "-o", module.outputPath, "-O" + std::to_string(module.optLevel), "--cpu=" + module.cpu};
+    if (module.bobDll) {
+        arguments.push_back("--dll=bob");
+    }
     if (module.profile != Profile::hosted) {
         arguments.push_back(module.profile == Profile::uefi ? "--profile=uefi" : "--profile=freestanding");
         if (!module.entrySymbol.empty()) {
@@ -893,7 +896,7 @@ int runCompiler(const std::string& compiler, const std::vector<std::string>& arg
 class ModuleMaker {
 public:
     ModuleMaker(const DriverOptions& options, const CompileHere& compileHere, llvm::raw_ostream& err)
-        : options_(options), compileHere_(compileHere), err_(err), stamp_(buildStamp(options))
+        : options_(options), compileHere_(compileHere), err_(err), stamp_(moduleStamp(options))
     {
     }
 
@@ -932,6 +935,7 @@ private:
         std::string source;  // empty: prebuilt, an interface without source
         std::string interfacePath;
         std::string libraryPath;
+        std::string dllPath;  // built with --dll=bob: --make keeps it a DLL
         std::vector<size_t> imports;
         State state = State::waiting;
         std::string fingerprint;  // once done
@@ -1015,6 +1019,9 @@ private:
             std::string output = options_.unitOutputDir.empty() ? directoryOf(module.source) : options_.unitOutputDir;
             module.libraryPath = joined(output, name + ".lib");
             module.interfacePath = joined(output, name + ".bobi");
+            if (InterfaceHeader header = readInterfaceHeader(module.interfacePath); !header.dll.empty()) {
+                module.dllPath = joined(output, header.dll);
+            }
             readFiles_.push_back(module.source);
         }
         size_t index = modules_.size();
@@ -1063,11 +1070,15 @@ private:
     // are done, so their fingerprints are the ones it will be compiled against.
     std::optional<std::string> staleReason(const Module& module) const
     {
+        if (!module.dllPath.empty() && isFreestanding(options_)) {
+            return std::nullopt;  // the input's compile says that it can't import a bob DLL
+        }
         if (options_.buildAll) {
             return std::string("--build-all");
         }
-        std::optional<llvm::sys::TimePoint<>> built = modifiedTime(module.libraryPath);
-        if (!built || !llvm::sys::fs::exists(module.interfacePath)) {
+        // The linker leaves an import library that wouldn't change as it is, so a DLL's own time counts.
+        std::optional<llvm::sys::TimePoint<>> built = modifiedTime(module.dllPath.empty() ? module.libraryPath : module.dllPath);
+        if (!built || !llvm::sys::fs::exists(module.libraryPath) || !llvm::sys::fs::exists(module.interfacePath)) {
             return std::string("not built yet");
         }
         if (std::optional<llvm::sys::TimePoint<>> edited = modifiedTime(module.source); edited && *edited > *built) {
@@ -1077,11 +1088,12 @@ private:
         if (!header.found) {
             return "'" + module.interfacePath + "' isn't an interface";
         }
-        if (!header.dll.empty()) {
-            return std::nullopt;  // a bob DLL: rebuilt with --dll=bob, not by --make
+        const auto [builtOptions, builtBy] = llvm::StringRef(header.built).split(" compiler=");
+        if (builtBy != compilerId()) {
+            return std::string("it was built by another bobc");
         }
         if (header.built != stamp_) {
-            return "it was built with other options (" + (header.built.empty() ? std::string("unknown") : header.built) + ")";
+            return "it was built with other options (" + builtOptions.str() + ")";
         }
         auto recorded = [&](const std::string& name) {
             return std::find_if(header.depends.begin(), header.depends.end(), [&](const auto& entry) { return entry.first == name; });
@@ -1162,6 +1174,7 @@ private:
         std::mutex starting;
         std::vector<std::thread> workers;
         size_t running = 0;
+        bool dllRunning = false;  // one at a time: each copies bobrt.dll next to its output
 
         bool progressed = true;
         while (true) {
@@ -1182,7 +1195,8 @@ private:
                         progressed = true;
                         continue;
                     }
-                    if (!ready || failed_ || (parallel && running >= jobs)) {
+                    const bool isDll = !modules_[i].dllPath.empty();
+                    if (!ready || failed_ || (parallel && running >= jobs) || (isDll && dllRunning)) {
                         continue;
                     }
                     std::optional<std::string> reason = staleReason(modules_[i]);
@@ -1197,13 +1211,16 @@ private:
                     if (options_.verbose) {
                         err_ << "bobc: compiling '" << modules_[i].name << "' (" << *reason << ")\n";
                     }
-                    DriverOptions module = moduleOptions(options_, modules_[i].source, modules_[i].libraryPath, interfacesFor(i));
+                    DriverOptions module = moduleOptions(options_, modules_[i].source, isDll ? modules_[i].dllPath : modules_[i].libraryPath, interfacesFor(i));
+                    module.dll = isDll;
+                    module.bobDll = isDll;
                     if (!parallel) {
                         finish(i, compileHere_(module) == 0);
                         continue;
                     }
                     modules_[i].state = State::running;
                     ++running;
+                    dllRunning = dllRunning || isDll;
                     workers.emplace_back([&, i, arguments = moduleArguments(module)]() {
                         Finished done{i, 1, {}};
                         done.exitCode = runCompiler(options_.compilerPath, arguments, starting, done.output);
@@ -1224,6 +1241,7 @@ private:
             }
             for (Finished& done : ended) {
                 --running;
+                dllRunning = dllRunning && modules_[done.index].dllPath.empty();
                 err_ << done.output;
                 finish(done.index, done.exitCode == 0);
             }

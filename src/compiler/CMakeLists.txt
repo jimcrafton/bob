@@ -3,6 +3,20 @@ llvm_map_components_to_libnames(bobLlvmLibs
     x86codegen x86asmparser x86desc x86info
 )
 
+# compilerId(), as src/tooling/CMakeLists.txt does for frontEndId().
+include("${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake")
+bobCompilerSources(bobCompilerFiles "${PROJECT_SOURCE_DIR}/src" CONFIGURE_DEPENDS)
+string(SHA256 bobCompilerList "${bobCompilerFiles}")
+list(TRANSFORM bobCompilerFiles PREPEND "${PROJECT_SOURCE_DIR}/src/")
+set(bobCompilerIdSource "${CMAKE_CURRENT_BINARY_DIR}/compilerId.cpp")
+add_custom_command(OUTPUT "${bobCompilerIdSource}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}/src" "-DLLVM_VERSION=${LLVM_PACKAGE_VERSION}"
+            "-DOUTPUT=${bobCompilerIdSource}" "-DFILE_LIST=${bobCompilerList}" -P "${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake"
+    DEPENDS ${bobCompilerFiles} "${PROJECT_SOURCE_DIR}/cmake/compilerId.cmake" "${PROJECT_SOURCE_DIR}/cmake/frontEndId.cmake"
+    COMMENT "Hashing bobc's sources"
+    VERBATIM
+)
+
 add_library(bobCompiler STATIC
     codegen/codeGenerator.cpp
     codegen/codegenContainers.cpp
@@ -33,6 +47,7 @@ add_library(bobCompiler STATIC
     driver/natvisFile.cpp
     driver/objectEmitter.cpp
     driver/toolchain.cpp
+    "${bobCompilerIdSource}"
 )
 
 target_include_directories(bobCompiler PUBLIC
