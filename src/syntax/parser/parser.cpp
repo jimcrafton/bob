@@ -785,7 +785,13 @@ Node* Parser::parseClass()
     decl->nameRange = name.range;
     if (atWord("inherits")) {
         advance();
+        const uint32_t baseBegin = current().range.begin;
         decl->superclass = parseTypeNameNode();
+        // `inherits Vector of: T implements P`: the protocols belong to the class.
+        if (at(TokenKind::keywordSelector)) {
+            ValueRestorer<bool> header(headerType_, true);
+            decl->superclass = parseTypeArguments(decl->superclass, baseBegin);
+        }
     }
     if (atWord("implements")) {
         advance();
@@ -1019,7 +1025,7 @@ Node* Parser::parseExtends(bool inGeneric)
     uint32_t begin = advance().range.begin;
     ExtendsDecl* decl = make<ExtendsDecl>(begin);
     if (inGeneric) {
-        ValueRestorer<bool> target(extendsTarget_, true);
+        ValueRestorer<bool> target(headerType_, true);
         decl->target = parseType(true);
     }
     else {
@@ -2472,23 +2478,28 @@ Node* Parser::parseType(bool allowTypeMessage, bool allowConstant)
     ValueRestorer<bool> notOfArgument(ofArgument_, false);
     Node* term = parseTypeTerm(allowConstant);
     if (allowTypeMessage && at(TokenKind::keywordSelector)) {
-        TypeMessage* message = make<TypeMessage>(begin);
-        message->receiver = term;
-        while (at(TokenKind::keywordSelector)) {
-            const std::string_view part = advance().text;
-            message->selector += part;
-            ValueRestorer<bool> argument(typeArgument_, true);
-            ValueRestorer<bool> ofArgument(ofArgument_, part == "of:");
-            message->arguments.push_back(parseTypeTerm(ofArgument_));
-        }
-        message->range = rangeFrom(begin);
-        return message;
+        return parseTypeArguments(term, begin);
     }
     if (!allowConstant && !isTypeNode(term) && term->kind != NodeKind::error) {
         fail(term->range, "parse.expectedType",
              "expected a type; a constant is only valid as part of a type message such as '0 to: 100'");
     }
     return term;
+}
+
+Node* Parser::parseTypeArguments(Node* receiver, uint32_t begin)
+{
+    TypeMessage* message = make<TypeMessage>(begin);
+    message->receiver = receiver;
+    while (at(TokenKind::keywordSelector)) {
+        const std::string_view part = advance().text;
+        message->selector += part;
+        ValueRestorer<bool> argument(typeArgument_, true);
+        ValueRestorer<bool> ofArgument(ofArgument_, part == "of:");
+        message->arguments.push_back(parseTypeTerm(ofArgument_));
+    }
+    message->range = rangeFrom(begin);
+    return message;
 }
 
 Node* Parser::parseTypeTerm(bool allowBool)
@@ -2530,8 +2541,8 @@ Node* Parser::parseTypeTerm(bool allowBool)
         // `opaque inherits HGDIOBJ`: the base belongs to the type declaration (parseTypeAlias).
         bool handleBase = name == "opaque" && atWord("inherits");
         // `extends array of: T implements P`: the protocols belong to the `extends`.
-        bool extendsProtocols = extendsTarget_ && atWord("implements");
-        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1) && !handleBase && !extendsProtocols) {
+        bool headerProtocols = headerType_ && atWord("implements");
+        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1) && !handleBase && !headerProtocols) {
             Identifier* identifier = make<Identifier>(begin);
             identifier->name = name;
             identifier->range = rangeFrom(begin);

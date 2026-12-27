@@ -1288,6 +1288,27 @@ TEST(Parser, OfTakesOneTypeOrAList)
     }
 }
 
+TEST(Parser, ClassInheritsAFilledInGeneric)
+{
+    EXPECT_EQ(expectClean("class Words inherits Stack of: string implements Named, n.Sized { }"),
+              "Class name=Words\n"
+              "  inherits: TypeMessage selector=of:\n"
+              "    receiver: Type name=Stack\n"
+              "    argument: Type name=string\n"
+              "  implements: Type name=Named\n"
+              "  implements: Type name=n.Sized\n");
+    EXPECT_EQ(expectClean("class Rows inherits Vector of: [array of: int32] { }"),
+              "Class name=Rows\n"
+              "  inherits: TypeMessage selector=of:\n"
+              "    receiver: Type name=Vector\n"
+              "    argument: TypeMessage selector=of:\n"
+              "      receiver: Type name=array\n"
+              "      argument: Type name=int32\n");
+    expectClean("class A inherits Event of: { int32 -> bool } { }");
+    expectClean("class A inherits Cache of: [Key: string, Value: int32?] { }");
+    expectClean("class A inherits Vector of: int32? implements Named { }");
+}
+
 TEST(Parser, GenericAndRequiresAreOrdinaryNames)
 {
     const char* source = "program p, 1.0.0\n{\n"

@@ -179,6 +179,8 @@ private:
     // `allowConstant`: an element of the list after `of:`, which may be a constant.
     ast::Node* parseType(bool allowTypeMessage, bool allowConstant = false);
     ast::Node* parseTypeTerm(bool allowBool = false);
+    // The keywords and arguments after `receiver`: `of: int32`.
+    ast::Node* parseTypeArguments(ast::Node* receiver, uint32_t begin);
     ast::Node* parseBracketType(bool allowConstants = false);
     void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
     ast::Node* parseBlockType();
@@ -209,8 +211,8 @@ private:
     bool typeArgument_ = false;
     // The type being read is what `of:` fills in, so a bracketed list may hold constants.
     bool ofArgument_ = false;
-    // Reading an `extends` target, which the word `implements` ends.
-    bool extendsTarget_ = false;
+    // Reading an `extends` target or a class's superclass, which the word `implements` ends.
+    bool headerType_ = false;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

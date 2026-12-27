@@ -2130,6 +2130,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (inner == types_.error()) {
             return inner;
         }
+        // `T?` where the program filled in `T` with an optional: nil inside nil can't be told apart.
+        if (isOptional(inner) && isBlank(optional->inner)) {
+            return inner;
+        }
         if (isOptional(inner) || !isValueType(inner) || inner->pending) {
             error(node, "sema.invalidOptional", "'" + typeName(inner) + "' can't be made optional");
             return types_.error();

@@ -481,6 +481,8 @@ private:
     const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<const Type*>& types) const;
     // Inside a copy, the bare name of a class of the same block: it has the same blanks.
     const GenericClass* sameBlock(const std::string& name) const;
+    // Whether `node` is just the name of one of the copy's blanks.
+    bool isBlank(const Node* node) const;
     static std::vector<const Type*> blankTypes(const GenericCopy* copy);
     void reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name);
     // `Vector` without `of:`.

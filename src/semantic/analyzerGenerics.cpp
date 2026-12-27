@@ -5,6 +5,8 @@
 #include "analyzerInternal.h"
 #include "ast/astClone.h"
 
+#include <algorithm>
+
 namespace bob::sema::detail {
 
 void Analyzer::declareGeneric(const GenericDecl* decl)
@@ -206,6 +208,13 @@ const Analyzer::GenericClass* Analyzer::sameBlock(const std::string& name) const
     }
     const auto found = generics_.find(name);
     return found != generics_.end() && found->second.block == lookupCopy_->block ? &found->second : nullptr;
+}
+
+bool Analyzer::isBlank(const Node* node) const
+{
+    auto name = nodeCast<TypeName>(node);
+    return name != nullptr && lookupCopy_ != nullptr &&
+           std::any_of(lookupCopy_->blanks.begin(), lookupCopy_->blanks.end(), [&](const auto& blank) { return blank->name == name->name; });
 }
 
 std::vector<const Type*> Analyzer::blankTypes(const GenericCopy* copy)

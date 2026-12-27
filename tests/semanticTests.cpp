@@ -4187,6 +4187,56 @@ TEST(Semantic, GenericClassesAreCopied)
     }
 }
 
+TEST(Semantic, GenericClassesAreInherited)
+{
+    const std::string vector = "generic [T: type] { class Vector { private { items: array of: T; } msg add: (v: T) { items add: v; }\n"
+                               "msg first -> T? { if items count = 0 { return nil; } return items at: 0; } } }\n";
+    auto a = analyzeMain("s: Scores; s add: 1; x := s first; w: Words; y := w top; return 0;", "",
+                         "class Scores inherits Vector of: int32 { }\n" + vector +
+                             "generic [E: type] { class Stack inherits Vector of: E { msg top -> E? { return self first; } } }\n"
+                             "class Words inherits Stack of: string { }");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(a->model.genericCopies.size(), 3u);
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "x")->type), "int32?");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "y")->type), "string?");
+
+    struct Case {
+        const char* items;
+        const char* expected;
+    };
+    const Case errors[] = {
+        {"class A inherits array of: int32 { }", "a class can only inherit another class, not 'array of: int32' [sema.invalidBase]"},
+        {"class A inherits Vector { }", "'Vector' is generic, so say what fills in T: 'Vector of: …' [sema.genericArguments]"},
+        {"class A inherits Vector of: Nope { }", "unknown type 'Nope' [sema.unknownType]"},
+        {"@[protocol] class P inherits Vector of: int32 { }", "a protocol can only inherit (refine) another protocol [sema.invalidBase]"},
+        {"class A inherits Vector of: int32 { msg add: (v: int32) { } }", "'add:' replaces the one 'A' inherits from 'Vector of: int32'"},
+        {"generic [T: type] { class Self inherits Self of: T { } }\nclass A inherits Self of: int32 { }", "'Self of: int32' inherits from itself [sema.recursiveClass]"},
+        {"generic [T: type] { class Loop inherits Loop of: [array of: T] { } }\nclass A inherits Loop of: int32 { }", "'Loop' never stops needing more classes"},
+    };
+    for (const Case& c : errors) {
+        auto e = analyzeMain("return 0;", "", vector + c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.items << "\n" << e->text();
+    }
+}
+
+// `T?` is `T` when what fills in `T` is optional already; written out, an optional of an optional is still an error.
+TEST(Semantic, GenericOptionalsOfOptionals)
+{
+    const std::string box = "generic [T: type] { class Box { public { value: T?; } msg read -> T? { return value; } msg list -> array of: T? { return [value]; } } }\n";
+    auto a = analyzeMain("b: Box of: int32?; x := b read; l := b list; c: Box of: int32; y := c read;\n"
+                         "n: Box of: Maybe; z := n read; return 0;", "", box + "@[alias] type Maybe := string?;");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "x")->type), "int32?");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "l")->type), "array of: int32?");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "y")->type), "int32?");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "z")->type), "string?");
+
+    auto written = analyzeMain("x: Maybe?; return 0;", "", "@[alias] type Maybe := int32?;");
+    EXPECT_EQ(written->diagnostics.errorCount(), 1u) << written->text();
+    EXPECT_TRUE(written->hasCode("sema.invalidOptional")) << written->text();
+}
+
 // A thousand classes in a unit are the most, nested or not; the one after it is reported, once.
 TEST(Semantic, GenericClassesHaveALimit)
 {

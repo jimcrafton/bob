@@ -45,10 +45,11 @@ A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 ```
 item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | generic | message | statement )
 namespace   = 'namespace' qualifiedName '{' {item} '}'
-class       = 'class' identifier ['inherits' typeName] ['implements' typeName {',' typeName}]
+class       = 'class' identifier ['inherits' typeName [typeArguments]] ['implements' typeName {',' typeName}]
               '{' {classMember} '}'
 classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
               # a message in 'public { }' is parse.messageInPublic: messages are public already
+typeArguments = keywordSelector typeTerm { keywordSelector typeTerm }   # `inherits Vector of: int32`: a TypeMessage
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {enumMember} '}'
