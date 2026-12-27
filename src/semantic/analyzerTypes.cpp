@@ -750,7 +750,10 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         if (!ok) {
             std::string why = "'" + typeName(type) +
                               "' can't be a key; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
-            if (isTuple(base)) {
+            if (isBlank(base)) {
+                why = "'" + base->name + "' can be any type, and not every type can be a key; 'requires' has no way to ask for one that can yet";
+            }
+            else if (isTuple(base)) {
                 const FieldInfo* element = uncomparableElement(base);
                 why = "'" + typeName(type) + "' can't be a key: its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
             }

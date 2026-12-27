@@ -47,15 +47,12 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
         }
     }
     for (const Node* item : decl->items) {
-        if (auto requirement = nodeCast<RequiresDecl>(item)) {
-            unsupported({requirement->range.begin, requirement->paramRange.end}, "a 'requires' block", later);
-            reported = true;
-        }
-        else if (auto extends = nodeCast<ExtendsDecl>(item)) {
+        if (auto extends = nodeCast<ExtendsDecl>(item)) {
             unsupported({extends->range.begin, extends->target->range.end}, "'extends' in a generic block", later);
             reported = true;
         }
     }
+    reported = !checkRequires(decl) || reported;
     for (GenericClass* generic : classes) {
         generic->isBuilt = !reported;
     }
@@ -86,6 +83,12 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
         return;
     }
     exporting_ = false;
+    if (isBlockCheck_) {
+        copyBlocks(items);
+    }
+    else {
+        checkBlocks();
+    }
     for (const UnitItem& item : items) {
         if (item.node->kind != NodeKind::genericDecl) {
             LookupScope scope(*this, Origin{nullptr, false, item.space});
@@ -94,9 +97,12 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
     }
     // A copy's own uses may make more copies.
     for (size_t i = 0; i < model_.genericCopies.size(); ++i) {
-        const ClassInfo* info = model_.genericCopies[i]->classInfo;
-        LookupScope scope(*this, info->origin);
-        fillInUses(info->decl);
+        const GenericCopy* copy = model_.genericCopies[i].get();
+        LookupScope scope(*this, copy->classInfo->origin);
+        fillInUses(copy->classInfo->decl);
+        for (const RequiresDecl* requirement : copy->requirements) {
+            fillInUses(requirement);
+        }
     }
 }
 
@@ -139,6 +145,9 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
     if (generic.isBuilt && genericArguments(use, generic, types)) {
         if (const GenericCopy* copy = copyClass(use, generic, types)) {
             type = copy->classInfo->type;
+            if (isBlockCheck_ && (lookupCopy_ == nullptr || lookupCopy_->isOwn)) {
+                usesToFit_.push_back({use, copy});
+            }
         }
     }
     genericUses_[use->id] = type;
@@ -210,7 +219,7 @@ const Analyzer::GenericClass* Analyzer::sameBlock(const std::string& name) const
     return found != generics_.end() && found->second.block == lookupCopy_->block ? &found->second : nullptr;
 }
 
-bool Analyzer::isBlank(const Node* node) const
+bool Analyzer::namesBlank(const Node* node) const
 {
     auto name = nodeCast<TypeName>(node);
     return name != nullptr && lookupCopy_ != nullptr &&
@@ -241,7 +250,7 @@ const GenericCopy* Analyzer::knownCopy(const ClassDecl* pattern, const std::vect
     return found != copiesByTypes_.end() ? found->second : nullptr;
 }
 
-const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types)
+const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types, CopyFor purpose)
 {
     constexpr int maxDepth = 50;
     constexpr size_t maxCopies = 1000;
@@ -269,7 +278,7 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     }
     // The name is in the class's symbols, so no two classes may share it.
     const std::string written = name;
-    for (int n = 2; copyNames_.count(name) != 0; ++n) {
+    for (int n = 2; copyNames_.count(name) != 0 && !isBlockCheck_; ++n) {
         name = written + " #" + std::to_string(n);
     }
 
@@ -284,6 +293,7 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     copy->pattern = generic.decl;
     copy->neededBy = lookupCopy_;
     copy->depth = depth;
+    copy->isOwn = purpose != CopyFor::use;
     for (size_t i = 0; i < types.size(); ++i) {
         auto blank = std::make_unique<NamedTypeInfo>();
         blank->name = static_cast<const GenericParam*>(generic.block->params[i])->name;
@@ -292,6 +302,10 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
         copy->blanks.push_back(std::move(blank));
     }
     model_.genericCopies.push_back(std::move(owned));
+    // The classes of a block share its blanks, so one of them reads what these need.
+    if (isBlockCheck_ && purpose != CopyFor::block) {
+        copyRequirements(copy);
+    }
     copiesByTypes_[{generic.decl, identities(types)}] = copy;
     copyNames_.insert(name);
     auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl));

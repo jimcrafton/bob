@@ -17,9 +17,11 @@ const char* severityName(Severity severity)
 
 void DiagnosticEngine::report(Severity severity, SourceRange range, std::string code, std::string message)
 {
-    diagnostics_.push_back({severity, range, std::move(code), std::move(message)});
     if (severity == Severity::error) {
         ++errorCount_;
+    }
+    if (!isMuted_) {
+        diagnostics_.push_back({severity, range, std::move(code), std::move(message)});
     }
 }
 
@@ -31,7 +33,9 @@ void DiagnosticEngine::error(SourceRange range, std::string code, std::string me
 void DiagnosticEngine::error(SourceRange range, std::string code, std::string message, std::vector<FixIt> fixIts)
 {
     report(Severity::error, range, std::move(code), std::move(message));
-    diagnostics_.back().fixIts = std::move(fixIts);
+    if (!isMuted_) {
+        diagnostics_.back().fixIts = std::move(fixIts);
+    }
 }
 
 void DiagnosticEngine::warning(SourceRange range, std::string code, std::string message)

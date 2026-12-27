@@ -38,6 +38,8 @@ public:
 
     const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }
     size_t errorCount() const { return errorCount_; }
+    // While muted, errors are counted but not kept.
+    void mute(bool isMuted) { isMuted_ = isMuted; }
     void clear();
 
     std::string format(const SourceFile& file) const;
@@ -45,6 +47,7 @@ public:
 private:
     std::vector<Diagnostic> diagnostics_;
     size_t errorCount_ = 0;
+    bool isMuted_ = false;
 };
 
 const char* severityName(Severity severity);

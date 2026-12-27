@@ -4088,9 +4088,6 @@ TEST(Semantic, GenericsNotBuiltYet)
         {"program p, 1.0.0 { generic [T: type, size: int32] { class Ring { } }\n"
          "msg main: (args: array) -> int32 { r: Ring of: [string, 64]; return 0; } }",
          "a value parameter ('size')"},
-        {"program p, 1.0.0 { generic [T: type] { requires T { msg < (rhs: T) -> bool; } class Sorted { } }\n"
-         "msg main: (args: array) -> int32 { return 0; } }",
-         "a 'requires' block"},
         {"program p, 1.0.0 { generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }\n"
          "msg main: (args: array) -> int32 { return 0; } }",
          "'extends' in a generic block"},
@@ -4210,7 +4207,7 @@ TEST(Semantic, GenericClassesAreInherited)
         {"class A inherits Vector of: Nope { }", "unknown type 'Nope' [sema.unknownType]"},
         {"@[protocol] class P inherits Vector of: int32 { }", "a protocol can only inherit (refine) another protocol [sema.invalidBase]"},
         {"class A inherits Vector of: int32 { msg add: (v: int32) { } }", "'add:' replaces the one 'A' inherits from 'Vector of: int32'"},
-        {"generic [T: type] { class Self inherits Self of: T { } }\nclass A inherits Self of: int32 { }", "'Self of: int32' inherits from itself [sema.recursiveClass]"},
+        {"generic [T: type] { class Self inherits Self of: T { } }\nclass A inherits Self of: int32 { }", "'Self of: T' inherits from itself [sema.recursiveClass]"},
         {"generic [T: type] { class Loop inherits Loop of: [array of: T] { } }\nclass A inherits Loop of: int32 { }", "'Loop' never stops needing more classes"},
     };
     for (const Case& c : errors) {
@@ -4235,6 +4232,111 @@ TEST(Semantic, GenericOptionalsOfOptionals)
     auto written = analyzeMain("x: Maybe?; return 0;", "", "@[alias] type Maybe := int32?;");
     EXPECT_EQ(written->diagnostics.errorCount(), 1u) << written->text();
     EXPECT_TRUE(written->hasCode("sema.invalidOptional")) << written->text();
+}
+
+// Step 4: a type fits if it has what `requires` lists, with those types; one that doesn't is reported at the use, once.
+TEST(Semantic, GenericRequirementsAreMet)
+{
+    const std::string sorted = "generic [T: type] { requires T { msg < (rhs: T) -> bool; } class Sorted { private { items: array of: T; }\n"
+                               "msg add: (v: T) { if items count = 0 { items add: v; return; } if v < (items at: 0) { items add: v; } } } }\n";
+    const std::string goer = "generic [T: type] { requires T { msg go; } class Goer { msg go: (v: T) { v go; } } }\n";
+    auto fits = analyzeMain("a: Sorted of: int32; a add: 1; b: Sorted of: string; c: Sorted of: Day; d: Sorted of: Color; e: Sorted of: real64; g: Goer of: Point; return 0;", "",
+                            sorted + goer + "class Day { msg < (rhs: Day) -> bool { return true; } }\nenum Color { red; green; }\n"
+                            "record Point { x: int32; }\nextends Point { msg go { } }");
+    EXPECT_EQ(fits->diagnostics.errorCount(), 0u) << fits->text();
+
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* expected;
+    };
+    const Case errors[] = {
+        // Written twice, reported at the first.
+        {"a: Sorted of: Packet; b: Sorted of: Packet; a add: (Packet a: 1); return 0;", "record Packet { a: int32; }", "'Sorted' needs '<', and 'Packet' doesn't have it [sema.genericRequirement]"},
+        {"a: Sorted of: Plain; return 0;", "class Plain { }", "'Sorted' needs '<', and 'Plain' doesn't have it [sema.genericRequirement]"},
+        {"a: Sorted of: bool; return 0;", "", "'Sorted' needs '<', and 'bool' doesn't have it [sema.genericRequirement]"},
+        {"a: Sorted of: int32?; return 0;", "", "'Sorted' needs '<', and 'int32?' doesn't have it [sema.genericRequirement]"},
+        {"a: Sorted of: Odd; return 0;", "class Odd { msg < (rhs: Odd) -> int32 { return 1; } }", "'Sorted' needs '< Odd -> bool', and 'Odd' answers 'int32' [sema.genericRequirement]"},
+        {"a: Sorted of: Odd; return 0;", "class Odd { msg < (rhs: int32) -> bool { return true; } }", "'Sorted' needs '< Odd -> bool', and 'Odd' has '< int32 -> bool' [sema.genericRequirement]"},
+        {"a: Goer of: Point; return 0;", "record Point { x: int32; }\nextends Point { @[mutating] msg go { x := 1; } }",
+         "'Goer' needs 'go', and the one 'Point' has is @[mutating] [sema.genericRequirement]"},
+        {"a: Goer of: Risky; return 0;", "class Risky { msg go { fail 3; } }", "'Goer' needs 'go', and the one 'Risky' has can fail [sema.genericRequirement]"},
+        {"a: Goer of: Shy; return 0;", "class Shy { private { msg go { } } }", "'Goer' needs 'go', and 'Shy' doesn't have it [sema.genericRequirement]"},
+        // A generic that uses another has to require as much itself; reported there, not where it's used.
+        {"a: Best of: int32; return 0;", "generic [E: type] { class Best { private { list: Sorted of: E; } } }",
+         "'Sorted' needs '<', and 'E' may not have it; list it in 'requires E { … }' too [sema.genericRequirement]"},
+    };
+    for (const Case& c : errors) {
+        auto e = analyzeMain(c.body, "", sorted + goer + c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << e->text();
+        EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.body << "\n" << e->text();
+    }
+
+    const Case declarations[] = {
+        {"", "requires U { msg a; }", "'U' isn't one of this generic block's blanks [sema.unknownType]"},
+        {"", "requires T { msg a; } requires T { msg b; }", "this block already has a 'requires T'; put all it needs in one [sema.redeclared]"},
+        {"", "requires T { msg a; msg a; }", "'a' is already required [sema.redeclared]"},
+        {"", "requires T { msg a { } }", "'requires' only says which messages 'T' must have; end this one with ';' [sema.invalidRequirement]"},
+        {"", "requires T { @[static] msg a; }", "a required message is a plain one, with no attributes and not 'unsafe' [sema.invalidRequirement]"},
+        {"", "requires T { msg a: (x: Nope); }", "unknown type 'Nope' [sema.unknownType]"},
+        {"", "requires T { msg a: (x: array); }", "write the type out in full, such as 'array of: int32' or '{ int32 -> bool }' [sema.invalidRequirement]"},
+    };
+    for (const Case& c : declarations) {
+        // Two classes, and a use: still one error.
+        auto e = analyzeMain("b: Box of: int32; return 0;", "", std::string("generic [T: type] { ") + c.items + " class Box { } class Other { } }");
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.items << "\n" << e->text();
+    }
+}
+
+// A block's code is checked once with its blanks open, used or not, and may do with a `T` only what every type that fits allows.
+TEST(Semantic, GenericBlocksAreCheckedOnTheirOwn)
+{
+    struct Case {
+        const char* code;
+        const char* expected;
+    };
+    const Case errors[] = {
+        {"msg a: (v: T) { x := v + v; }", "'T' can be any type, and not every type has '+'; if this class needs it, list it in 'requires T { … }' [sema.notRequired]"},
+        {"msg a: (v: T) { x := v = v; }", "'T' can be any type, and not every type has '='"},
+        {"msg a: (v: T) { x := v printString; }", "'T' can be any type, and not every type has 'printString'"},
+        {"msg a: (v: T) { x := v class; }", "'T' can be any type, and not every type has 'class'"},
+        {"msg a: (v: T) { x := T meta; }", "'T' can be any type, so it takes no messages itself"},
+        {"msg a: (v: T) { x := v name: 3; }", "'T' can be any type, and not every type has 'name:'"},
+        {"msg a: (v: T) { x: int32 := v; }", "can't initialize a value of type 'T' as 'int32' [sema.typeMismatch]"},
+        {"msg a: (v: T) { x: T; }", "'x' needs a value: 'T' can be any type, and not every type has a default; use 'T?' to start with nil [sema.missingInitializer]"},
+        {"msg a: (v: T) { x: array of: T by: [0 to: 3]; }", "'x' needs a value: 'T' can be any type"},
+        {"private { held: T; }", "private field 'held' needs an initializer, since only public fields can be passed when constructing: 'T' can be any type"},
+        {"private { held: hashtable keys: T values: int32; }", "'T' can be any type, and not every type can be a key"},
+        {"msg a: (v: T) { t := Tasks run: { [g: Tasks] g start: { w := v; return 1; }; return 1; }; }", "a started block can't use 'v' (a 'T'): 'T' can be any type"},
+        {"msg a -> Nope { return 1; }", "unknown type 'Nope' [sema.unknownType]"},
+        {"msg a { x: array; }", "the element type of 'x' can't be inferred"},
+        {"msg a { x := self b; }", "'Box of: T' doesn't understand 'b' [sema.unknownMessage]"},
+    };
+    for (const Case& c : errors) {
+        const std::string block = std::string("generic [T: type] { requires T { msg name -> string; } class Box { ") + c.code + " } }\n";
+        for (const char* body : {"return 0;", "b: Box of: Named; c: Box of: Other; return 0;"}) {
+            auto e = analyzeMain(body, "", block + "class Named { public { name: string; } }\nclass Other { msg name -> string { return \"\"; } }");
+            EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.code << "\n" << e->text();
+            EXPECT_NE(e->text().find(std::string("error: ") + c.expected), std::string::npos) << c.code << "\n" << e->text();
+        }
+    }
+
+    // What a block may do, and nothing of the check left in the model.
+    auto a = analyzeMain("return 0;", "",
+                         "generic [T: type, U: type] { requires T { msg name -> string; msg name := (v: string); msg joined: (o: T) with: (n: int32) -> U; }\n"
+                         "class Box { public { first: T; } private { rest: array of: T; last: T?; named: dictionary of: T; pair: [T, U]?; }\n"
+                         "msg a: (v: T) also: (u: U) -> U { v name := v name + \"a\"; rest add: v; last := v; first := v; named at: \"x\" put: v; pair := [v, u];\n"
+                         "kept := last; if kept <> nil { rest add: kept; } copy := Box first: v; other: Box? := copy; return v joined: first with: 3; }\n"
+                         "msg each: (body: { T -> U }) -> array of: U { r: array of: U; for x in rest { r add: (body run: x); } return r; } } }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_TRUE(a->model.genericCopies.empty());
+    EXPECT_TRUE(a->model.classes.empty());
+
+    // The unit's own errors are said once, whatever the blocks use of it.
+    auto unit = analyzeMain("return self bad: 1;", "msg bad: (x: int32) -> int32 { y: string := x; return x; }",
+                            "generic [T: type] { class Box { msg a: (v: Thing) -> int32 { return v go; } } }\nclass Thing { msg go -> int32 { return \"\"; } }");
+    EXPECT_EQ(unit->diagnostics.errorCount(), 2u) << unit->text();
 }
 
 // A thousand classes in a unit are the most, nested or not; the one after it is reported, once.

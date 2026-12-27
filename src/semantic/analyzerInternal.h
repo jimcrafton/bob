@@ -476,15 +476,37 @@ private:
     const Type* fillInGeneric(const TypeMessage* use);
     bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Type*>& types);
     // The one class of these types, made on first need; null when there are too many.
-    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types);
+    enum class CopyFor { use, block, firstOfBlock };
+    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<const Type*>& types, CopyFor purpose = CopyFor::use);
     std::vector<std::string> identities(const std::vector<const Type*>& types) const;
     const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<const Type*>& types) const;
     // Inside a copy, the bare name of a class of the same block: it has the same blanks.
     const GenericClass* sameBlock(const std::string& name) const;
     // Whether `node` is just the name of one of the copy's blanks.
-    bool isBlank(const Node* node) const;
+    bool namesBlank(const Node* node) const;
     static std::vector<const Type*> blankTypes(const GenericCopy* copy);
     void reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name);
+    // `requires`, and checking each block once on its own (analyzerRequirements.cpp).
+    struct RequiredMessage {
+        const MessageDecl* decl = nullptr;
+        std::vector<const Type*> params;
+        const Type* result = nullptr;
+    };
+    bool checkRequires(const GenericDecl* block);
+    void checkBlocks();
+    void muteOutsideBlocks();
+    bool isChecked(const Origin& origin) const;
+    void copyBlocks(const std::vector<UnitItem>& items);
+    void copyRequirements(GenericCopy* copy);
+    const Type* filledIn(const GenericCopy* copy, const std::string& param);
+    RequiredMessage readRequirement(const MessageDecl* decl);
+    void readRequirements();
+    void finishBlockCheck();
+    const Type* blankWithoutDefault(const Type* type) const;
+    const Type* checkBlankSend(const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
+    void checkFits();
+    std::string whyUnfit(const GenericCopy* copy);
+    std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
     // `Vector` without `of:`.
     void reportBareGeneric(const Node* name, const std::string& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
@@ -534,12 +556,14 @@ private:
             analyzer.lookupCopy_ = origin.copy;
             analyzer.lookupModule_ = origin.module;
             analyzer.space_ = origin.space;
+            analyzer.muteOutsideBlocks();
         }
         ~LookupScope()
         {
             analyzer_.lookupCopy_ = copy_;
             analyzer_.lookupModule_ = module_;
             analyzer_.space_ = std::move(space_);
+            analyzer_.muteOutsideBlocks();
         }
         LookupScope(const LookupScope&) = delete;
         LookupScope& operator=(const LookupScope&) = delete;
@@ -934,6 +958,15 @@ private:
     std::map<std::pair<const ClassDecl*, std::vector<std::string>>, const GenericCopy*> copiesByTypes_;
     std::unordered_set<std::string> copyNames_;
     bool tooManyCopies_ = false;
+    // This analysis is the one that checks the generic blocks.
+    bool isBlockCheck_ = false;
+    std::unordered_map<const Type*, std::vector<RequiredMessage>> blankMessages_;
+    // The unit's and the blocks' own uses, and those of them whose types don't fit.
+    std::vector<std::pair<const TypeMessage*, const GenericCopy*>> usesToFit_;
+    std::vector<ast::NodeId> unfitUses_;
+    std::vector<std::unique_ptr<MessageInfo>> probes_;
+    // The first error found by the checks of the whole unit.
+    size_t firstUnitWide_ = 0;
     // While a copy's code is checked: its blanks come before other names.
     const GenericCopy* lookupCopy_ = nullptr;
     ast::NodeId nextModuleId_ = SemanticModel::kFirstModuleId;

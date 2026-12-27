@@ -61,6 +61,8 @@ std::string Analyzer::notShareable(const Type* type)
         return "it's an object, and another task could change it at the same time (unless its class is @[shareable], or every field of it is "
                "@[atomic] or @[mutex])";
     }
+    case TypeKind::blank:
+        return "'" + type->name + "' can be any type, an object too, and another task could change that at the same time";
     case TypeKind::block:
     case TypeKind::blockToInfer:
         return "a block can reach variables another task could change";

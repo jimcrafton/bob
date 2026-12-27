@@ -872,7 +872,7 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
     workspace.open("p.bob", text, 1);
     workspace.open("q.bob", built, 1);
     EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
-    EXPECT_EQ(workspace.diagnostics("p.bob").size(), 3u);
+    EXPECT_EQ(workspace.diagnostics("p.bob").size(), 2u);
     EXPECT_TRUE(workspace.diagnostics("q.bob").empty());
     for (const auto& [path, source] : {std::pair<std::string, std::string>{"p.bob", text}, {"q.bob", built}}) {
         workspace.outline(path);

@@ -200,6 +200,8 @@ private:
             }
             return text + " }";
         }
+        case TypeKind::blank:
+            return type->name + (forIdentity_ ? "#" + std::to_string(type->count) : "");
         default:
             return type->name;
         }

@@ -439,6 +439,10 @@ struct GenericCopy {
     // The copy whose code asked for this one first, and how many there are up to one the unit asked for.
     const GenericCopy* neededBy = nullptr;
     int depth = 1;
+    // Only while the blocks are checked on their own (analyzerRequirements.cpp): this one is filled in
+    // with its block's own blanks; and copies of the block's `requires`, read with this copy's blanks.
+    bool isOwn = false;
+    std::vector<const ast::RequiresDecl*> requirements;
     // `T` as an alias of the type that fills it in, one per parameter in order.
     std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
 };

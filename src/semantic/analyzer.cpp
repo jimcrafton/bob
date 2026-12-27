@@ -107,6 +107,7 @@ std::string selectorSymbol(const std::string& selector)
 void Analyzer::run(const Unit* unit)
 {
     unit_ = unit;
+    muteOutsideBlocks();
     model_.program.name = unit->unitKind == UnitKind::fragment ? "" : unit->name;
     model_.program.type = types_.addProgram(&model_.program);
     model_.freestanding = options_.freestanding;
@@ -177,9 +178,16 @@ void Analyzer::run(const Unit* unit)
         resolveDefaultable(info);
     }
     checkLongChains();
+    if (isBlockCheck_) {
+        readRequirements();
+    }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
         checkFieldInitializers(info);
+    }
+    if (isBlockCheck_) {
+        finishBlockCheck();
+        return;
     }
     for (size_t i = 0; i < model_.constants.size(); ++i) {
         const auto constant = model_.constants[i].get();
@@ -623,7 +631,8 @@ bool Analyzer::alignAttribute(const Attribute* attribute, uint64_t& align)
 
 void Analyzer::declareClass(const ClassDecl* decl)
 {
-    if (declaredHere(decl->name)) {
+    // A filled-in generic's name can't be written as a declaration's; copyClass keeps them apart.
+    if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
     }
@@ -1283,6 +1292,7 @@ void Analyzer::completeClassSide(ClassInfo* info)
 // conformance, adopts protocol default implementations, lays out the vtable.
 void Analyzer::completeClass(ClassInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     for (const MessageInfo* message : info->isProtocol ? info->methodList : std::vector<MessageInfo*>()) {
         checkOverrideMark(info, message);
     }
@@ -1419,7 +1429,7 @@ void Analyzer::completeClass(ClassInfo* info)
 void Analyzer::checkFieldInitializers(ClassInfo* info)
 {
     LookupScope scope(*this, info->origin);
-    if (info->initializer == nullptr || info->origin.module != nullptr) {
+    if (info->initializer == nullptr || info->origin.module != nullptr || !isChecked(info->origin)) {
         return;
     }
     MessageInfo* initializer = info->initializer;
@@ -2131,7 +2141,7 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
             return inner;
         }
         // `T?` where the program filled in `T` with an optional: nil inside nil can't be told apart.
-        if (isOptional(inner) && isBlank(optional->inner)) {
+        if (isOptional(inner) && namesBlank(optional->inner)) {
             return inner;
         }
         if (isOptional(inner) || !isValueType(inner) || inner->pending) {
@@ -2764,6 +2774,10 @@ void Analyzer::checkStatement(const Node* statement)
         }
         else if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
+        }
+        else if (const Type* blank = blankWithoutDefault(type)) {
+            error(decl->nameRange, "sema.missingInitializer",
+                  "'" + decl->name + "' needs a value: '" + blank->name + "' can be any type, and not every type has a default; use '" + blank->name + "?' to start with nil");
         }
         Ownership ownership = ownershipOf(statement, type, false);
         if (ownership == Ownership::unowned && decl->initializer == nullptr && isClass(canonical(type))) {
@@ -4253,6 +4267,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return types_.error();
     }
     const std::string& selector = send->selector;
+    if (const Type* result = checkBlankSend(receiver, selector, {}, send->selectorRange)) {
+        return result;
+    }
     if (selector == "meta") {
         return checkMeta(send, receiver);
     }
@@ -4536,6 +4553,9 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
             check(send->argument, nullptr);
             return types_.error();
         }
+        if (const Type* result = checkBlankSend(left, op, {send->argument}, send->selectorRange)) {
+            return result;
+        }
         if (canonical(left)->kind == TypeKind::classObject) {
             return checkClassObjectBinary(send);
         }
@@ -4636,6 +4656,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
             check(argument, nullptr);
         }
         return types_.error();
+    }
+    if (const Type* result = checkBlankSend(receiver, selector, send->arguments, selectorRange)) {
+        return result;
     }
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);

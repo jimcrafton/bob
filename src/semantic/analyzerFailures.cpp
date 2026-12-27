@@ -792,7 +792,7 @@ void Analyzer::checkFailingMessages()
     resolveFailureSlots();
     for (const auto& owned : model_.messages) {
         const MessageInfo* message = owned.get();
-        if (message->decl == nullptr || message->imported) {
+        if (message->decl == nullptr || message->imported || !isChecked(message->origin)) {
             continue;
         }
         // Run by the runtime with the plain calling convention.

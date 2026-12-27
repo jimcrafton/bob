@@ -269,6 +269,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
         return false;
     }
     info->defaultState = 1;
+    LookupScope scope(*this, info->origin);
     bool defaultable = !info->isProtocol;
     if (info->superclass != nullptr) {
         defaultable = resolveDefaultable(info->superclass) && defaultable;
@@ -290,6 +291,16 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
                 error(field.decl->nameRange, "sema.missingInitializer",
                       "private field '" + field.name + "' needs an initializer, since only public fields can be passed when constructing: " +
                           noDefaultReason(field.type));
+            }
+            continue;
+        }
+        if (const Type* blank = field.initializer == nullptr ? blankWithoutDefault(field.type) : nullptr) {
+            field.required = true;
+            defaultable = false;
+            if (!field.isPublic) {
+                error(field.decl->nameRange, "sema.missingInitializer",
+                      "private field '" + field.name + "' needs an initializer, since only public fields can be passed when constructing: '" + blank->name +
+                          "' can be any type, and not every type has a default; use '" + blank->name + "?' to start with nil");
             }
             continue;
         }
