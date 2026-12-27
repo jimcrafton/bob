@@ -847,3 +847,31 @@ TEST(Tooling, FrontEndHasNothingThatEndsTheProcess)
 }
 
 }
+
+// Generic blocks parse and aren't built yet: every question about one gets an answer, not a crash.
+TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
+{
+    const std::string text = "program p, 1.0.0\n"
+                             "{\n"
+                             "    generic [T: type, size: int32] {\n"
+                             "        requires T { msg < (rhs: T) -> bool; }\n"
+                             "        class Ring { private { items: array of: T; } msg first -> T? { return nil; } }\n"
+                             "        extends array of: T { msg largest -> T? { return nil; } }\n"
+                             "    }\n"
+                             "    msg main: (args: array) -> int32 { r: Ring of: [string, 64]; r first; return 0; }\n"
+                             "}\n";
+    Workspace workspace;
+    workspace.open("p.bob", text, 1);
+    EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
+    EXPECT_EQ(workspace.diagnostics("p.bob").size(), 3u);
+    workspace.outline("p.bob");
+    workspace.classes("p.bob");
+    bob::tooling::Position at{1, 1};
+    for (char c : text) {
+        workspace.hover("p.bob", at);
+        workspace.definition("p.bob", at);
+        workspace.complete("p.bob", at);
+        workspace.references("p.bob", at, true);
+        at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+    }
+}

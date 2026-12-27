@@ -20,6 +20,9 @@ enum class NodeKind : uint8_t {
     classDecl,
     recordDecl,
     extendsDecl,
+    genericDecl,
+    genericParam,
+    requiresDecl,
     enumDecl,
     enumMember,
     typeAliasDecl,
@@ -182,10 +185,33 @@ struct RecordDecl : NodeOf<NodeKind::recordDecl> {
     std::vector<Node*> fields;
 };
 
+// `target` is a TypeName, or inside a generic block also a TypeMessage (`extends array of: T`).
 struct ExtendsDecl : NodeOf<NodeKind::extendsDecl> {
     Node* target = nullptr;
     std::vector<Node*> protocols;
     std::vector<Node*> members;
+};
+
+// One blank of a generic block: `T: type`, or a value of a stated type, `size: int32`.
+struct GenericParam : NodeOf<NodeKind::genericParam> {
+    std::string name;
+    SourceRange nameRange;
+    // The value's type; null for `T: type`.
+    Node* valueType = nullptr;
+};
+
+// `generic [T: type, size: int32] { … }`: `items` are RequiresDecls, ClassDecls and ExtendsDecls
+// in source order (and a misplaced MessageDecl, which the parser has reported).
+struct GenericDecl : NodeOf<NodeKind::genericDecl> {
+    std::vector<Node*> params;
+    std::vector<Node*> items;
+};
+
+// `requires T { msg < (rhs: T) -> bool; }`: the messages a type must have to fill in `T`.
+struct RequiresDecl : NodeOf<NodeKind::requiresDecl> {
+    std::string param;
+    SourceRange paramRange;
+    std::vector<Node*> messages;
 };
 
 struct EnumMember : NodeOf<NodeKind::enumMember> {
@@ -490,6 +516,7 @@ struct OptionalType : NodeOf<NodeKind::optionalType> {
     Node* inner = nullptr;
 };
 
+// In the list after `of:`, `type` may also be a constant (`RingBuffer of: [Packet, 64]`).
 struct TupleTypeElement : NodeOf<NodeKind::tupleTypeElement> {
     std::string name;
     Node* type = nullptr;

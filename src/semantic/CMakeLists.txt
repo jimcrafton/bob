@@ -16,6 +16,7 @@ add_library(bobSemantic STATIC
     analyzerTasks.cpp
     analyzerLocks.cpp
     analyzerExtensions.cpp
+    analyzerGenerics.cpp
     analyzerPlaces.cpp
     analyzerConstruction.cpp
     analyzerEscape.cpp

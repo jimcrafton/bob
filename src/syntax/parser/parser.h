@@ -107,7 +107,11 @@ private:
     ast::Node* parseClass();
     ast::Node* parseClassMember();
     ast::Node* parseRecord();
-    ast::Node* parseExtends();
+    // In a generic block the target may be a type message (`extends array of: T`).
+    ast::Node* parseExtends(bool inGeneric = false);
+    ast::Node* parseGeneric();
+    ast::Node* parseGenericItem();
+    ast::Node* parseRequires();
     ast::Node* parseEnum();
     ast::Node* parseEnumMember();
     ast::Node* parseTypeAlias();
@@ -172,9 +176,10 @@ private:
     ast::Node* parseArrayLiteral();
     ast::Node* parseInterpolatedString(uint32_t begin);
 
-    ast::Node* parseType(bool allowTypeMessage);
-    ast::Node* parseTypeTerm();
-    ast::Node* parseBracketType();
+    // `allowConstant`: an element of the list after `of:`, which may be a constant.
+    ast::Node* parseType(bool allowTypeMessage, bool allowConstant = false);
+    ast::Node* parseTypeTerm(bool allowBool = false);
+    ast::Node* parseBracketType(bool allowConstants = false);
     void checkTypeBrackets(const ast::Node* inner, uint32_t open, bool argument);
     ast::Node* parseBlockType();
     ast::Node* parseOldResultType(const char* example);
@@ -202,6 +207,10 @@ private:
     // Inside an old `name:Type` parameter, whose fix-it handles the brackets itself.
     bool oldParameter_ = false;
     bool typeArgument_ = false;
+    // The type being read is what `of:` fills in, so a bracketed list may hold constants.
+    bool ofArgument_ = false;
+    // Reading an `extends` target, which the word `implements` ends.
+    bool extendsTarget_ = false;
     bool caseLabelMode_ = false;
     bool caseLabelEnded_ = false;
     bool conditionMode_ = false;

@@ -4075,3 +4075,51 @@ TEST(Semantic, CFunctionsRunWithRun)
     EXPECT_TRUE(old->hasCode("sema.blockValue")) << old->text();
     EXPECT_NE(old->text().find("a C function runs with"), std::string::npos) << old->text();
 }
+
+// Step 1 of docs/bob-proposal-generics.md: generic blocks parse, and what isn't built says so, once.
+TEST(Semantic, GenericsNotBuiltYet)
+{
+    struct Case {
+        const char* unit;
+        const char* expected;
+    };
+    const char* const tail = " isn't supported yet (planned for a later step of generics)";
+    const Case cases[] = {
+        {"program p, 1.0.0 { generic [T: type] { class Vector { private { items: array of: T; } } }\n"
+         "msg size: (v: Vector of: int32) -> int64 { return 0; }\n"
+         "msg main: (args: array) -> int32 { v: Vector of: int32; v add: 1; w: Vector; x := Vector new; return 0; } }",
+         "a generic block"},
+        {"program p, 1.0.0 { generic [T: type, size: int32] { class Ring { } }\n"
+         "msg main: (args: array) -> int32 { r: Ring of: [string, 64]; return 0; } }",
+         "a value parameter ('size')"},
+        {"program p, 1.0.0 { generic [T: type] { requires T { msg < (rhs: T) -> bool; } class Sorted { } }\n"
+         "msg main: (args: array) -> int32 { return 0; } }",
+         "a 'requires' block"},
+        {"program p, 1.0.0 { generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }\n"
+         "msg main: (args: array) -> int32 { return 0; } }",
+         "'extends' in a generic block"},
+        {"module m, 1.0.0 { interface { generic [T: type] { requires T { msg a; } class Box { } } } }", "a generic block in a module's interface"},
+        {"module m, 1.0.0 { implementation { generic [T: type] { class Box { } } } }", "a generic block"},
+        {"module m, 1.0.0 { generic [T: type] { } }", "a generic block"},
+    };
+    for (const Case& c : cases) {
+        Analyzed a;
+        a.source = c.unit;
+        a.parsed = bob::parser::parseSource(a.source, a.diagnostics);
+        ASSERT_EQ(a.diagnostics.errorCount(), 0u) << a.text();
+        bob::sema::analyze(a.parsed.unit, a.model, a.diagnostics, {});
+        ASSERT_EQ(a.diagnostics.errorCount(), 1u) << c.unit << "\n" << a.text();
+        EXPECT_EQ(a.diagnostics.diagnostics().front().code, "sema.unsupported") << a.text();
+        EXPECT_EQ(a.diagnostics.diagnostics().front().message, std::string(c.expected) + tail) << a.text();
+    }
+
+    auto spaced = analyzeMain("return 0;", "", "namespace n { generic [T: type] { class Box { } } }");
+    EXPECT_EQ(spaced->diagnostics.errorCount(), 1u) << spaced->text();
+    EXPECT_TRUE(spaced->hasCode("sema.invalidNamespace")) << spaced->text();
+
+    // `of:` with a list on something that isn't generic.
+    auto list = analyzeMain("a: array of: [int32, 64]; return 0;");
+    EXPECT_TRUE(list->hasCode("sema.expectedType")) << list->text();
+    auto unknown = analyzeMain("a: Nothing of: [int32, 64]; return 0;");
+    EXPECT_TRUE(unknown->hasCode("sema.expectedType")) << unknown->text();
+}

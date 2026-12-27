@@ -125,7 +125,11 @@ private:
     void error(const Node* node, const char* code, const std::string& message) { error(node->range, code, message); }
     void unsupported(const Node* node, const std::string& what, const char* when)
     {
-        error(node, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
+        unsupported(node->range, what, when);
+    }
+    void unsupported(SourceRange range, const std::string& what, const char* when)
+    {
+        error(range, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
     }
     // A known attribute where it isn't taken; an unknown name is sema.unknownAttribute instead.
     void misplacedAttribute(const Attribute* attribute, const std::string& what);
@@ -455,6 +459,11 @@ private:
     std::vector<UnitItem> unitItems(const Unit* unit);
     void flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
                       std::vector<UnitItem>& out);
+    // generics (analyzerGenerics.cpp, docs/bob-proposal-generics.md)
+    // Reports what isn't built yet: every generic block gets at least one error.
+    void declareGeneric(const GenericDecl* decl);
+    // The class of a generic block that wasn't built: its uses add no errors to the block's.
+    bool isUnbuiltGeneric(const std::string& name) const { return unbuiltGenerics_.count(name) != 0; }
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
     Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_}; }
@@ -892,6 +901,7 @@ private:
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
+    std::unordered_set<std::string> unbuiltGenerics_;
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
     // Where names are looked up from: a module (null: the compiled unit) and a namespace path.

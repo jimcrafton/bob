@@ -705,6 +705,9 @@ Node* Parser::parseUnitItem()
     else if (atWord("extends") && at(TokenKind::identifier, 1)) {
         item = parseExtends();
     }
+    else if (atWord("generic") && at(TokenKind::leftBracket, 1)) {
+        item = parseGeneric();
+    }
     else if (atUnsafeMessage() ||
              (atWord("msg") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1) || at(TokenKind::binaryOperator, 1)))) {
         if (!unitName_.empty()) {
@@ -909,16 +912,125 @@ Node* Parser::parseRecord()
     return decl;
 }
 
-Node* Parser::parseExtends()
+// `generic [T: type, size: int32] { … }` (docs/bob-proposal-generics.md §3.1). `generic` is
+// special only here, before a `[`, and `requires` only at the start of an item in the block.
+Node* Parser::parseGeneric()
+{
+    const Nesting nesting(*this);
+    if (nesting.tooDeep()) {
+        return skipNested();
+    }
+    uint32_t begin = advance().range.begin;
+    GenericDecl* decl = make<GenericDecl>(begin);
+    expect(TokenKind::leftBracket, "'['");
+    do {
+        if (!atKeywordPart()) {
+            failExpected("a parameter, as in 'generic [T: type]' or 'generic [T: type, size: int32]'");
+        }
+        uint32_t paramBegin = current().range.begin;
+        GenericParam* param = make<GenericParam>(paramBegin);
+        param->name = takeKeywordPart(&param->nameRange);
+        if (atWord("type") && !at(TokenKind::dot, 1)) {
+            advance();
+        }
+        else if (at(TokenKind::identifier)) {
+            param->valueType = parseTypeNameNode();
+        }
+        else {
+            failExpected("'type', or the type of a value such as 'int32'");
+        }
+        param->range = rangeFrom(paramBegin);
+        for (const Node* earlier : decl->params) {
+            if (static_cast<const GenericParam*>(earlier)->name == param->name) {
+                diagnostics_.error(param->nameRange, "parse.duplicateParameter", "duplicate parameter name '" + param->name + "'");
+                break;
+            }
+        }
+        decl->params.push_back(param);
+    } while (accept(TokenKind::comma));
+    expect(TokenKind::rightBracket, "']' to close the generic's parameters");
+    expect(TokenKind::leftBrace, "'{' to open the generic block");
+    parseList(decl->items, [this]() { return parseGenericItem(); });
+    expect(TokenKind::rightBrace, "'}' to close the generic block");
+    decl->range = rangeFrom(begin);
+    return decl;
+}
+
+Node* Parser::parseGenericItem()
+{
+    uint32_t begin = current().range.begin;
+    std::vector<Attribute*> attributes;
+    if (at(TokenKind::attributeOpen)) {
+        attributes = parseAttributes();
+    }
+    Node* item = nullptr;
+    if (atWord("requires") && at(TokenKind::identifier, 1)) {
+        item = parseRequires();
+    }
+    else if (atWord("class") && at(TokenKind::identifier, 1)) {
+        item = parseClass();
+    }
+    else if (atWord("extends") && at(TokenKind::identifier, 1)) {
+        item = parseExtends(true);
+    }
+    else if (atWord("msg") || atUnsafeMessage()) {
+        item = parseMessage(takeOldUnsafe(attributes));
+        diagnostics_.error(static_cast<MessageDecl*>(item)->selectorRange, "parse.messageInGeneric",
+                           "a message can't stand alone in a 'generic' block; put it in a class or an 'extends' block");
+    }
+    else {
+        failExpected("'requires', 'class' or 'extends' in the generic block");
+    }
+    item->attributes = std::move(attributes);
+    item->range.begin = begin;
+    return item;
+}
+
+// `requires T { msg …; }`
+Node* Parser::parseRequires()
+{
+    uint32_t begin = advance().range.begin;
+    RequiresDecl* decl = make<RequiresDecl>(begin);
+    const Token& name = expect(TokenKind::identifier, "a type parameter's name");
+    decl->param = std::string(name.text);
+    decl->paramRange = name.range;
+    expect(TokenKind::leftBrace, "'{' to open the list of required messages");
+    parseList(decl->messages, [this]() {
+        uint32_t messageBegin = current().range.begin;
+        std::vector<Attribute*> attributes;
+        if (at(TokenKind::attributeOpen)) {
+            attributes = parseAttributes();
+        }
+        if (!atWord("msg") && !atUnsafeMessage()) {
+            failExpected("'msg' in the 'requires' block");
+        }
+        Node* message = parseMessage(takeOldUnsafe(attributes));
+        message->attributes = std::move(attributes);
+        message->range.begin = messageBegin;
+        return message;
+    });
+    expect(TokenKind::rightBrace, "'}' to close the 'requires' block");
+    decl->range = rangeFrom(begin);
+    return decl;
+}
+
+Node* Parser::parseExtends(bool inGeneric)
 {
     uint32_t begin = advance().range.begin;
     ExtendsDecl* decl = make<ExtendsDecl>(begin);
-    decl->target = parseTypeNameNode();
+    if (inGeneric) {
+        ValueRestorer<bool> target(extendsTarget_, true);
+        decl->target = parseType(true);
+    }
+    else {
+        decl->target = parseTypeNameNode();
+    }
     if (atWord("implements")) {
         advance();
         parseTypeNameList(decl->protocols);
     }
-    bool unitWrapper = !unitName_.empty() && static_cast<TypeName*>(decl->target)->name == unitName_ && decl->protocols.empty();
+    auto targetName = nodeCast<TypeName>(decl->target);
+    bool unitWrapper = !unitName_.empty() && targetName != nullptr && targetName->name == unitName_ && decl->protocols.empty();
     uint32_t headerEnd = expect(TokenKind::leftBrace, "'{' to open the extends body").range.end;
     parseList(decl->members, [this, unitWrapper]() {
         uint32_t memberBegin = current().range.begin;
@@ -2353,35 +2465,38 @@ Node* Parser::parseInterpolatedString(uint32_t begin)
 // ---------------------------------------------------------------------------
 // types
 
-Node* Parser::parseType(bool allowTypeMessage)
+Node* Parser::parseType(bool allowTypeMessage, bool allowConstant)
 {
     uint32_t begin = current().range.begin;
     ValueRestorer<bool> notArgument(typeArgument_, false);
-    Node* term = parseTypeTerm();
+    ValueRestorer<bool> notOfArgument(ofArgument_, false);
+    Node* term = parseTypeTerm(allowConstant);
     if (allowTypeMessage && at(TokenKind::keywordSelector)) {
         TypeMessage* message = make<TypeMessage>(begin);
         message->receiver = term;
         while (at(TokenKind::keywordSelector)) {
-            message->selector += advance().text;
+            const std::string_view part = advance().text;
+            message->selector += part;
             ValueRestorer<bool> argument(typeArgument_, true);
-            message->arguments.push_back(parseTypeTerm());
+            ValueRestorer<bool> ofArgument(ofArgument_, part == "of:");
+            message->arguments.push_back(parseTypeTerm(ofArgument_));
         }
         message->range = rangeFrom(begin);
         return message;
     }
-    if (!isTypeNode(term) && term->kind != NodeKind::error) {
+    if (!allowConstant && !isTypeNode(term) && term->kind != NodeKind::error) {
         fail(term->range, "parse.expectedType",
              "expected a type; a constant is only valid as part of a type message such as '0 to: 100'");
     }
     return term;
 }
 
-Node* Parser::parseTypeTerm()
+Node* Parser::parseTypeTerm(bool allowBool)
 {
     uint32_t begin = current().range.begin;
     if (at(TokenKind::leftBracket)) {
         bool argument = typeArgument_;
-        Node* inner = parseBracketType();
+        Node* inner = parseBracketType(ofArgument_);
         checkTypeBrackets(inner, begin, argument);
         return parseOptionalSuffix(inner, begin);
     }
@@ -2400,7 +2515,8 @@ Node* Parser::parseTypeTerm()
         return parseOptionalSuffix(block, begin);
     }
     if (at(TokenKind::integerLiteral) || at(TokenKind::realLiteral) || at(TokenKind::charLiteral) ||
-        (atOperator("-") && (at(TokenKind::integerLiteral, 1) || at(TokenKind::realLiteral, 1)))) {
+        (atOperator("-") && (at(TokenKind::integerLiteral, 1) || at(TokenKind::realLiteral, 1))) ||
+        (allowBool && (at(TokenKind::kwTrue) || at(TokenKind::kwFalse)))) {
         return parsePrimary();
     }
     if (at(TokenKind::identifier)) {
@@ -2413,7 +2529,9 @@ Node* Parser::parseTypeTerm()
         }
         // `opaque inherits HGDIOBJ`: the base belongs to the type declaration (parseTypeAlias).
         bool handleBase = name == "opaque" && atWord("inherits");
-        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1) && !handleBase) {
+        // `extends array of: T implements P`: the protocols belong to the `extends`.
+        bool extendsProtocols = extendsTarget_ && atWord("implements");
+        if (at(TokenKind::identifier) && !at(TokenKind::colon, 1) && !handleBase && !extendsProtocols) {
             Identifier* identifier = make<Identifier>(begin);
             identifier->name = name;
             identifier->range = rangeFrom(begin);
@@ -2437,7 +2555,7 @@ Node* Parser::parseTypeTerm()
     failExpected("a type");
 }
 
-Node* Parser::parseBracketType()
+Node* Parser::parseBracketType(bool allowConstants)
 {
     const Nesting nesting(*this);
     if (nesting.tooDeep()) {
@@ -2456,7 +2574,7 @@ Node* Parser::parseBracketType()
             element->name = takeKeywordPart(nullptr);
             named = true;
         }
-        element->type = parseType(true);
+        element->type = parseType(true, allowConstants);
         element->range = rangeFrom(begin);
         elements.push_back(element);
     } while (accept(TokenKind::comma));

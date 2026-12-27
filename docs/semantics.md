@@ -1487,6 +1487,12 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - Their parameter and result types, and T itself, must be interface types (`sema.privateInInterface`).
   - Extensions in `implementation` are private to the module.
 
+## Generics (docs/bob-proposal-generics.md)
+Generic blocks are parsed (grammar.md § Generic blocks) and not built yet: each one is an error, so a program that has one doesn't compile.
+- `sema.unsupported` is reported once for the block, or at each part that comes later: the first value parameter, each `requires`, each `extends`. A block in a module's `interface` gets one error for the whole block.
+- Uses of a class from such a block (`v: Vector of: int32;`) add no errors of their own.
+- A generic block in a namespace is `sema.invalidNamespace`.
+
 ## Messages that change a value (`@[mutating]`, phase 23)
 ```
 extends Point { @[mutating] msg moveBy: (d: int32) { x := x + d; y := y + d; } }

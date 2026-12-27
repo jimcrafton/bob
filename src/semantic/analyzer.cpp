@@ -268,6 +268,9 @@ void Analyzer::collect(const Unit* unit)
         else if (auto typeDecl = nodeCast<TypeAliasDecl>(item)) {
             declareNamedType(typeDecl);
         }
+        else if (auto generic = nodeCast<GenericDecl>(item)) {
+            declareGeneric(generic);
+        }
     }
     for (const UnitItem& unitItem : items) {
         const Node* item = unitItem.node;
@@ -276,6 +279,7 @@ void Analyzer::collect(const Unit* unit)
         switch (item->kind) {
         case NodeKind::recordDecl:
         case NodeKind::classDecl:
+        case NodeKind::genericDecl:
         case NodeKind::error:
             break;
         case NodeKind::messageDecl: {
@@ -2110,6 +2114,9 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (name->name == "TraceKind") {
             traceStepType();
             return model_.traceKindEnum->type;
+        }
+        if (isUnbuiltGeneric(name->name)) {
+            return types_.error();
         }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
         return types_.error();
@@ -4075,6 +4082,9 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
     }
     if (resolveSpacePath(identifier->name)) {
         error(identifier, "sema.undeclared", "'" + identifier->name + "' is a namespace, not a value: name something in it, as in '" + identifier->name + ".Name'");
+        return types_.error();
+    }
+    if (isUnbuiltGeneric(identifier->name)) {
         return types_.error();
     }
     error(identifier, "sema.undeclared", "undeclared identifier '" + identifier->name + "'");
