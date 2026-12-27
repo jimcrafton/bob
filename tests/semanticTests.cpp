@@ -1008,6 +1008,26 @@ TEST(Semantic, SupportsNarrows)
     }
 }
 
+TEST(Semantic, EqualityCannotBeDeclared)
+{
+    const char* rejected[] = {
+        "class A { msg = (o: A) -> bool { return true; } }",
+        "class A { msg <> (o: A) -> bool { return true; } }",
+        "class A { @[static] msg = (o: A) -> bool { return true; } }",
+        "class A { } extends A { msg = (o: A) -> bool { return true; } }",
+        "@[protocol] class P { msg = (o: P) -> bool; }",
+        "msg = (o: int32) -> bool { return true; }",
+    };
+    for (const char* items : rejected) {
+        auto a = analyzeMain("return 0;", "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << items << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode("sema.reservedSelector")) << items << "\n" << a->text();
+        EXPECT_NE(a->text().find("sameAs:"), std::string::npos) << items << "\n" << a->text();
+    }
+    auto a = analyzeMain("return 0;", "", "class A { msg < (o: A) -> bool { return true; } msg sameAs: (o: A) -> bool { return self = o; } }");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+}
+
 TEST(Semantic, CaseOverClasses)
 {
     const std::string items = "@[protocol] class Barker { msg bark -> int32; }\n@[protocol] class Loud inherits Barker { }\n"

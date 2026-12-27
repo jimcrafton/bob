@@ -209,6 +209,7 @@ private:
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
     bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
+    bool refuseEquality(const MessageDecl* decl);
     // Gives each public field that a subclass has a message for its accessor as a message, so
     // sends through the base class reach the subclass's.
     void addOverriddenAccessors(ClassInfo* info);

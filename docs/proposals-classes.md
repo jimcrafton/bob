@@ -44,7 +44,7 @@ The roadmap's decisions D1–D16 were taken after this document was written. The
 2. **D4 (every block is a function; a block answers a value only through `return`):** `ifSupports:do:` is dropped from Part 3. `if a supports: Barker { a bark; }` narrows already, so one form is enough. In a class `case` (3.1), `return` in an arm leaves the message, as in any statement body.
 3. **D16 (a send with no declared result answers its receiver):** P23 must say what a no-result `@[mutating]` message answers. Recommended: the receiver's updated value, so `x := i incr` gives the new value. Alternatively, add `@[mutating]` to D16's exceptions next to `init` and `destroy`. Decide before P23.
 4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. Build it in P28-03.
-5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Revisit the class row in P25-03.
+5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Class row revisited in P25-03 (2026-12-26): a class for a family most callers treat alike; `case` tells its members apart.
 6. **Phase 16 built `@[noalloc]`.** Core messages (Part 4) can carry it now, and `--explain-effects` (6.4) exists.
 7. **Phase 18 built more than 1.5 proposed:** every local is released and every stack object destroyed at scope exit, and `defer { }` / `defer ifFailed { }` exist.
 
@@ -270,7 +270,7 @@ Much depends on knowing the implementations at compile time:
 
 **Why it's needed:**
 - **Errors.** Two error classes fail as their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`, semantics.md "Failures"). A handler receives `e: NetworkError` and can't ask which one it got. `tests/programs/run/errorHandling.bob` works around this with a `code` field on the base class that handlers read (`e code`), which is a hand-rolled class tag. A subclass's own data (say, `retryAfter` on `TimeoutError`) is unreachable from the handler.
-- **Equality and comparison.** `msg = (other: Shape)` must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
+- **Equality and comparison.** `msg sameAs: (other: Shape)` (not `=`, which is always identity) must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
 - **Data-shaped hierarchies.** Syntax trees, messages and commands are processed "for each kind, do this". Putting every operation on the classes scatters it across the hierarchy.
 
 Routing these through one protocol per class would only simulate a class test, with more ceremony.
@@ -291,7 +291,7 @@ Routing these through one protocol per class would only simulate a class test, w
 - **The single test is `supports:` with a class as well as a protocol:** `if other supports: Point { … }`, with flow narrowing as for protocols. It's one question, "does it support this type's messages?", whether the type named is a protocol or a class.
 - **No unchecked downcast** (C++ `static_cast`). Every class test narrows inside a branch where it's known to hold.
 - **Reflection-free.** Kind tests walk the `isa` chain, so they don't need a reflection level. This differs from today's `Class isKindOf:`, which needs `identity`.
-- **Error classes can drop their hand-made `code` tags** once this exists. Update `errorHandling.bob` to show the idiom (P25-03).
+- **Error classes can drop their hand-made `code` tags** once this exists. `errorHandling.bob` shows the idiom (P25-03).
 - **Under D4,** `return` in an arm leaves the message, as in every statement body. If `case` becomes an expression (D17), its arms need the value rule that D17 settles.
 
 ---

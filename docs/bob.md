@@ -741,12 +741,30 @@ Start with a plain enum and move down this list only when you need to:
 |---|---|---|
 | the reason | an enum | `enum ParseError { empty; badDigit; }` |
 | the reason and its details | an enum with payloads | `enum SyntaxError { unexpected: string; endOfFile; }` |
-| a family of errors that shares fields and behaviour, handled as its base class | a class | `class TimeoutError inherits NetworkError { … }` |
+| a family of errors with shared fields and behaviour, handled as one or one by one | a class | `class TimeoutError inherits NetworkError { … }` |
 
 - **Enums** are the default. `case` makes the caller cover every reason, and adding a member shows you every place that has to deal with it. A plain enum allocates nothing, so it works in `@[noalloc]` code. So does one with payloads, as long as none of them can hold a reference (a string, a container or an object).
 - **A payload is one value.** Put several details in a record: `unclosed: Place;`. An enum with a record payload can't be printed with `\(e)`, though.
-- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` tells them apart: `case e of { TimeoutError: { … } NetworkError: { … } }`.
+- **Classes** suit a family where most callers treat every member alike (`e describe`) and a few want one in particular. Each class has its own fields, and shared ones go in the base class. They cost an allocation for each failure, so `@[noalloc]` code can't use them.
 - **Avoid a bare number or string** except in small programs. The caller can't check that it handled every case, and can only compare text.
+
+Different subclasses reach the caller as their common base class. `case` tells them apart, so there's no need for a `code` or `kind` field to do it:
+```
+class NetworkError { public { host: string; } }
+class TimeoutError inherits NetworkError { public { retryAfter: int32; } }
+class RefusedError inherits NetworkError { }
+
+msg delayFor: (port: int32) -> int32 {
+    return self open: port;                       # fails with a TimeoutError or a RefusedError
+    error { [e]
+        case e of {
+            TimeoutError: { return e retryAfter; }  # its own field
+            NetworkError: { return -1; }            # any other
+        }
+    }
+}
+```
+**An enum or a class?** If callers mostly ask *which* error it was, use an enum: it's cheaper, and every `case` names every reason. If they mostly pass it on, print it or retry whatever it was, use a class. The entry for the base class then takes subclasses you add later too, so callers keep working, but the compiler doesn't show you which ones might want an entry for the new class.
 
 **Wrap errors where your module ends.** A message that uses files, a parser and a network can fail in all their ways, but its callers shouldn't have to know its parts. Give it an error type of its own, with the underlying error as the payload:
 ```
@@ -1244,7 +1262,7 @@ case shape of {
     Shape: { return 0; }                         # any other shape
 }
 ```
-When the object isn't in a variable, name it in the entry: `case (shapes at: 0) of { Circle: { [c] … } … }`. The `case` must cover every class or have an `else`, so adding a subclass shows you each place that has to deal with it (unless an entry such as `Shape:` takes it).
+When the object isn't in a variable, name it in the entry: `case (shapes at: 0) of { Circle: { [c] … } … }`. The `case` must cover every class or have an `else`. A plain `Shape` can exist too, so that means a `Shape:` entry or an `else`, and either one also takes subclasses you add later: the compiler doesn't point at such a `case` when the family grows, as it does for an enum.
 
 The compiler knows every class in the hierarchy, so a test that is always true or never true is an error. Before reaching for `supports:`, see whether the message belongs on the base class: then no test is needed.
 
@@ -1317,7 +1335,7 @@ class Money {
 total := (Money cents: 150) + (Money cents: 275);
 ```
 It keeps the operator's precedence, so `a + b * c` still multiplies first. Two exceptions:
-- **`=` and `<>` can't be redefined.** On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality.
+- **`=` and `<>` can't be redefined** (`sema.reservedSelector`). On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality (next question).
 - **Records and the other value types can't have operators**, because extensions can't declare them. A record has no `=` at all yet.
 
 ### How do equality and hashing work for my own types?
@@ -1328,6 +1346,21 @@ It keeps the operator's precedence, so `a + b * c` still multiplies first. Two e
 | objects | identity, always | no |
 | records | not yet | no |
 | optionals | only against `nil` | no |
+
+To compare objects by value, give the class a keyword message. A subclass that adds fields first asks whether the other object is its kind too, and then can use that object's fields:
+```
+class Point {
+    public { x: int32; y: int32; }
+    msg sameAs: (other: Point) -> bool { return x = other.x and y = other.y; }
+}
+class Pixel inherits Point {
+    public { colour: uint32; }
+    @[override] msg sameAs: (other: Point) -> bool {
+        return (other supports: Pixel) and colour = other.colour and (super sameAs: other);
+    }
+}
+```
+Watch the other direction: a plain `Point` compared with a `Pixel` at the same place answers `true`, while the `Pixel` answers `false`. If both must agree, have `Point` compare the classes first: `self class = other class and …`.
 
 There's no way yet to give your own type its own `=` or hash for the containers to use. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
 

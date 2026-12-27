@@ -359,7 +359,7 @@ There's no `new` (design §4.3a).
 - Any other type can be optional too (see **Optionals**).
 
 **Equality and records**
-- `=` and `<>` on references compare identity.
+- `=` and `<>` on references compare identity, always. Declaring either in a class, a protocol, an extension of a class or on the program is `sema.reservedSelector` (P25-03): it would never be sent. For equality by value, declare a keyword message such as `sameAs:`.
 - Records can't hold references (`sema.referenceInRecord`), since records are strictly data.
 
 **Protocols**
@@ -453,7 +453,7 @@ There's no `new` (design §4.3a).
 - `Class named: "unit.Button"` is a `Class?`. It searches the program-wide registry of `invoke` classes, first by qualified name, then by bare name when exactly one class has it. Ambiguous or unknown names give nil, and so do classes below `invoke`.
   - The registry is built by the linker. Each module puts a pointer to each of its `invoke` classes, including private ones, in the COFF section `.bobcls$m`. The runtime brackets the section with `.bobcls$a` and `.bobcls$z` and skips the zero padding the linker may insert.
 - `obj isOnStack` is true when escape analysis put the object in a stack frame (a test of the header's stack flag). Asking doesn't make the object escape.
-- `class`, `supports:` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
+- `class`, `supports:`, `=`, `<>` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
 
 ## Enums, subranges and named types (phase 5)
 **Enums** (`enum Color { red; green; blue; }`, `enum PciClass : uint8 { storage := 0x01; … }`)
@@ -621,7 +621,7 @@ case shape of {
 ```
 - **Entries** name classes and protocols; anything else is `sema.caseLabelNotType`. An entry takes the objects that are a kind of what it names and that no earlier entry took. It works as a statement and as an expression.
 - **Inside an entry with one label**, a subject that is a local, a parameter or `self` is narrowed as by `supports:`. `[c]` names the object, for any subject (**decided 2026-12-26**): read-only, with the class the entry names. For a protocol it has the subject's type, narrowed. With several labels nothing is narrowed, and `[c]` has the subject's own type. `else` proves nothing.
-- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist. An entry for the subject's own type takes all that's left, private subclasses of another module too.
+- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist. An entry for the subject's own type takes all that's left, private subclasses of another module too. So a complete `case` always has that entry or an `else`, and a subclass added later is no error there.
 - **A protocol as subject** needs an `else` or an entry for the protocol itself, whatever implements it now.
 - **Unreachable entries are errors:** `sema.overlappingCaseLabels` when earlier entries take everything it would, `sema.neverSupports` when no such object can exist (the rule of `supports:`).
 - **The subject** can't be optional (`sema.invalidCaseSubject`: check for nil first) or a class value.

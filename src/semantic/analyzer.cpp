@@ -918,6 +918,17 @@ bool Analyzer::checkSetterDecl(const MessageDecl* decl, bool isStatic)
     return true;
 }
 
+// `=` and `<>` on objects always compare identity, so a declaration would never be sent.
+bool Analyzer::refuseEquality(const MessageDecl* decl)
+{
+    if (decl->selector != "=" && decl->selector != "<>") {
+        return false;
+    }
+    error(decl->selectorRange, "sema.reservedSelector",
+          "'" + decl->selector + "' on objects always compares identity and can't be declared; to compare values, declare a keyword message such as 'sameAs:'");
+    return true;
+}
+
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
     bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
@@ -940,6 +951,9 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     if (decl->selector == "class" || decl->selector == "supports:" || (!isStatic && decl->selector == "isOnStack")) {
         error(decl->selectorRange, "sema.reservedSelector",
               "'" + decl->selector + "' is built in" + (decl->selector == "supports:" ? "" : " (reflection)") + " and can't be declared");
+        return nullptr;
+    }
+    if (refuseEquality(decl)) {
         return nullptr;
     }
     if (table.count(decl->selector) != 0) {
@@ -2016,6 +2030,9 @@ void Analyzer::declareMessage(const MessageDecl* decl)
 {
     bool isExtern = hasAttribute(decl, "extern");
     bool platformHook = unitProgram_ == &model_.platform;
+    if (refuseEquality(decl)) {
+        return;
+    }
     if (hasAttribute(decl, "interrupt")) {
         error(decl->selectorRange, "sema.invalidInterrupt", "an interrupt handler is a message of a class (its objects', or @[static]), not of the program");
         return;

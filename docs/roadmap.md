@@ -149,7 +149,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 |---|---|
 | P25-01 ✅ | **Done 2026-12-26** (semantics.md, "`supports:`"). `supports:` with flow narrowing, for protocols and classes; no reflection level needed. **Decided 2026-12-26:** a narrowed object keeps its own type's messages; a test whose answer is known is an error; an optional is refused until it's checked for nil; class values keep `isKindOf:` |
 | P25-02 ✅ | **Done 2026-12-26** (semantics.md, "`case` over classes"). `case` over classes: completeness over the closed hierarchy, narrowing binding, unreachable branches are errors (`checkClassCase`); also in `error` sections, for subclasses of a joined error type |
-| P25-03 | `errorHandling.bob` drops its hand-made `code` tags; docs |
+| P25-03 ✅ | **Done 2026-12-26.** `errorHandling.bob` drops its hand-made `code` tags; the guide on errors as classes and on equality by value; declaring `=` or `<>` is an error (`sema.reservedSelector`) |
 
 ### Phase 26 — threads, part 1
 | ID | Task |
