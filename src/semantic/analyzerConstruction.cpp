@@ -186,11 +186,11 @@ void Analyzer::addOverriddenAccessors(ClassInfo* info)
     }
 }
 
-// The public field whose accessor `selector` is.
+// The public field whose accessor `selector` is. A readable one has only the getter.
 const FieldInfo* Analyzer::accessorFieldOf(const ClassInfo* info, const std::string& selector) const
 {
     const FieldInfo* field = info->field(isSetterSelector(selector) ? setterField(selector) : selector);
-    const bool isUsable = field != nullptr && field->isPublic && !field->isMutex && !field->isSpinLock && !field->isHidden;
+    const bool isUsable = field != nullptr && field->isPublic && !(field->onlyReadable && isSetterSelector(selector)) && !field->isMutex && !field->isSpinLock && !field->isHidden;
     return isUsable ? field : nullptr;
 }
 

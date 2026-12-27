@@ -110,8 +110,13 @@ enum class UnitKind : uint8_t {
 
 enum class Visibility : uint8_t {
     publicScope,
+    // Read by anyone, changed only by the class.
+    readableScope,
     privateScope,
 };
+
+// As a section spells it.
+const char* visibilityName(Visibility visibility);
 
 enum class MessageKind : uint8_t {
     unary,

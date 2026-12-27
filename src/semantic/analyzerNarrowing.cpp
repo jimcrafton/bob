@@ -172,7 +172,7 @@ bool Analyzer::understands(const Type* type, const std::string& selector) const
         return true;
     }
     const FieldInfo* field = info->isProtocol ? nullptr : info->field(isSetterSelector(selector) ? setterField(selector) : selector);
-    return field != nullptr && (field->isPublic || canAccessField(field, readReceiver_));
+    return field != nullptr && (isSetterSelector(selector) ? canSetField(field, readReceiver_) : field->isPublic || canAccessField(field, readReceiver_));
 }
 
 // `supports:` is a keyword message, so an `and` or `or` beside it belongs to its receiver or its argument.

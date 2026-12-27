@@ -1098,11 +1098,27 @@ class Rect implements Shape {
     }
 }
 ```
-- Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
+- Fields go in `public { }`, `readable { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
 - Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
 - Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all. Code of the class can also use `other.w` on another instance; a subclass uses the accessor, `other w`.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance. In it, `self` is the class. Subclasses inherit it.
+
+### How do I let others read a field but not change it?
+Put it in a `readable { }` section:
+```
+class Queue {
+    readable { count: int64; items: array of: string; }
+    msg put: (item: string) { items add: item; count incr; }
+}
+
+q: Queue;
+q put: "a";
+n := q count;        # fine
+q count := 0;        # sema.readOnlyField
+q items add: "b";    # sema.notAssignable
+```
+Only the class changes it, and a subclass on its own `self`: the same rule as for private fields. Its constructor can still set it (`Queue count: 3`), so a class with only readable fields and no messages that change them is fixed once it's made. If the field holds an object, that object can still be changed; only the field is protected.
 
 ### How do I change a field from outside? What's a setter?
 `r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
@@ -2246,6 +2262,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
+| `sema.readOnlyField` | a `readable { }` field, or one of a `@[shareable]` object, changed from outside |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
 | `sema.closedClass` | a class can't inherit another module's concrete class |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |

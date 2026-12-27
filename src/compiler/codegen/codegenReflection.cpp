@@ -71,7 +71,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         fields.push_back(llvm::ConstantStruct::get(
             fieldType, {heapStringLiteral(field.name), heapStringLiteral(sema::typeName(field.type)), heapStringLiteral(typeKey(field.type)),
                         builder_.getInt64(sema::objectFieldOffset(info, field.index)), builder_.getInt64(sema::sizeOf(field.type)),
-                        builder_.getInt32(static_cast<uint32_t>(field.ownership)), builder_.getInt32(0)}));
+                        builder_.getInt32(static_cast<uint32_t>(field.ownership)), builder_.getInt32(field.onlyReadable ? 1 : 0)}));
     }
 
     bool invocable = info->reflectLevel >= sema::ReflectLevel::invoke;

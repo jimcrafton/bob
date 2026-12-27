@@ -99,7 +99,7 @@ private:
             if (group == nullptr) {
                 continue;
             }
-            const char* access = group->visibility == Visibility::privateScope ? "private" : "public";
+            const char* access = visibilityName(group->visibility);
             for (const Node* node : group->fields) {
                 if (auto message = nodeCast<MessageDecl>(node)) {
                     addMessage(item, message, info, access);

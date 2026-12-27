@@ -58,7 +58,7 @@ and for each open document that imports one being opened, changed or closed (bel
 
 **Outline items**: `{"kind", "name", "detail", "range", "nameRange", "children": [...]}`. Kinds: `unit`, `import`,
 `namespace`, `class`, `protocol`, `record`, `enum`, `member` (an enum member), `type` (an alias or handle),
-`extends`, `field`, `message`, `section` (`public { }` / `private { }` field groups and unit sections). `detail` is a
+`extends`, `field`, `message`, `section` (`public { }` / `readable { }` / `private { }` field groups and unit sections). `detail` is a
 field's type or a message's result, as written. `version` is the document version the outline describes.
 
 **Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
@@ -67,7 +67,7 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
   "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `module` is the unit's name (a program's too);
   `namespace` is the path inside it, or empty. `base` is what it `inherits` (a type use, below) or `null`; a protocol's
   is the protocol it refines. `protocols` are type uses. An enum's members are in the outline.
-- A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public` or `private` (a record's are
+- A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public`, `readable` or `private` (a record's are
   public). Inherited fields are listed only on the class that declares them.
 - A message: `{"selector", "access", "side", "abstract", "overrides", "implements", "extension", "range", "nameRange",
   "parameters": [{"keyword", "name", "range", "nameRange", "type"}...], "returnType"}`.

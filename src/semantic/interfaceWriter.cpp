@@ -575,12 +575,12 @@ private:
             if (field.owner != &info || field.isHidden) {
                 continue;
             }
-            int visibility = field.isPublic ? 1 : 0;
+            int visibility = field.onlyReadable ? 2 : field.isPublic ? 1 : 0;
             if (visibility != group) {
                 if (group != -1) {
                     out_ << " }\n";
                 }
-                out_ << "        " << (field.isPublic ? "public" : "private") << " {";
+                out_ << "        " << (field.onlyReadable ? "readable" : field.isPublic ? "public" : "private") << " {";
                 group = visibility;
             }
             const char* ownership = field.ownership == Ownership::weak ? "@[weak] " : field.ownership == Ownership::unowned ? "@[unowned] " : "";

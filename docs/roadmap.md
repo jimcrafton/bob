@@ -164,7 +164,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | ID | Task |
 |---|---|
 | P27-01 ✅ | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
-| P27-02 | Read-only public fields (D12) |
+| P27-02 ✅ | Read-only public fields (D12) |
 | P27-03 | `@[final]` built or removed (D12); abstract messages in a concrete class |
 
 ### Phase 28 — subclassing across modules (`@[open]`)

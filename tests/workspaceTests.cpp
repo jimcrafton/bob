@@ -616,6 +616,11 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     EXPECT_FALSE(messageNamed(square, "area")->isExtension);
     ASSERT_EQ(where.messages.size(), 1u);
     EXPECT_TRUE(where.messages[0].isExtension);
+    workspace.open("box.bob", "program box, 1.0.0\n{\n    class Box { public { a: int32; } readable { b: int32; } private { c: int32; } }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> boxes = workspace.classes("box.bob");
+    const bob::tooling::TypeItem& box = *namedItem(boxes, "Box");
+    ASSERT_EQ(box.fields.size(), 3u);
+    EXPECT_EQ(box.fields[0].access + " " + box.fields[1].access + " " + box.fields[2].access, "public readable private");
 }
 
 TEST(ServeWorkspace, ClassesKeepTheShapeOfATypeThatDoesNotResolve)

@@ -232,6 +232,10 @@ const Type* Analyzer::checkSetField(const KeywordSend* send)
                       "]; writing a field by reflection needs 'invoke'");
             field = nullptr;
         }
+        else if (field->onlyReadable) {
+            error(send->arguments[0], "sema.readOnlyField", "'" + field->name + "' is in the 'readable { }' section of '" + field->owner->name + "', so reflection only reads it");
+            field = nullptr;
+        }
         else if (field->ownership != Ownership::strong) {
             error(send->arguments[0], "sema.typeMismatch", "'" + name->value + "' is weak or unowned; reflection writes only strong fields");
             field = nullptr;

@@ -368,7 +368,9 @@ private:
             const sema::FieldInfo* field = info->field(fieldOf(message->selector));
             if (field != nullptr && field->isPublic) {
                 link(symbolOf(message), symbolOf(field->decl));
-                relate(message->decl, ReferenceKind::override);
+                if (!setter || !field->onlyReadable) {
+                    relate(message->decl, ReferenceKind::override);
+                }
             }
         }
     }

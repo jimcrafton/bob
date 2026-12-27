@@ -275,6 +275,11 @@ private:
     const FieldInfo* selfField(const std::string& name);
     // `receiver` is the object the field is reached on.
     bool canAccessField(const FieldInfo* field, const Node* receiver) const;
+    // Whether code here may change `field`, reached on `holder` (null: by its bare name).
+    bool canSetField(const FieldInfo* field, const Node* holder) const;
+    // Reports a change to a readable field by code that may only read it.
+    bool refuseReadOnlyField(const Node* at, const FieldInfo* field, const Node* holder);
+    std::string onlyReadableText(const FieldInfo* field) const;
     std::string privateReach(const ClassInfo* declaring) const;
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
     // Records what it answers in `model_.typeNodes`.
@@ -662,7 +667,9 @@ private:
     void finalizePendingContainers();
     // A mutating send (`add:`, `at:put:`) needs its receiver to be a variable or field.
     void requireMutable(const Node* receiver, const std::string& selector);
-    // In a plain contract, reports a change to anything but a local. A null place is never a local.
+    // Reports a change to a readable field from outside and, in a plain contract, to anything but a local.
+    void checkChange(const Node* at, const Node* place, const std::string& selector);
+    // A null place is never a local.
     void refuseContractChange(const Node* at, const Node* place, const std::string& selector);
     // The element type of a literal's elements: one type they all convert to, or a shared class or protocol.
     const Type* mergeElementTypes(const std::vector<const Type*>& types, const Node* site);

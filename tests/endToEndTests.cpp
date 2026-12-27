@@ -2518,6 +2518,52 @@ TEST_F(Modules, ShareableClassesAcrossModules)
     EXPECT_NE(output.find("sema.privateMessage"), std::string::npos) << output;
 }
 
+TEST_F(Modules, ReadableFieldsAcrossModules)
+{
+    std::string output;
+    write("stock.bob", "module stock, 1.0.0\n{\n    interface {\n"
+                       "        record Spot { x: int32; }\n"
+                       "        class Shelf {\n"
+                       "            private { secret: int32; }\n"
+                       "            readable { count: int32 := 1; items: array of: int32; spot: Spot; @[atomic] hits: int32; }\n"
+                       "            public { label: string; }\n"
+                       "            msg put: (n: int32) { items add: n; count incr; hits add: 1; }\n"
+                       "        }\n    }\n"
+                       "    implementation {\n"
+                       "        class Odd inherits Shelf { @[override] msg count -> int32 { return super count + 100; } }\n"
+                       "    }\n"
+                       "    interface { msg odd -> Shelf { return Odd label: \"odd\"; } }\n"
+                       "}\n");
+    ASSERT_EQ(build("stock.bob", output), 0) << output;
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("stock.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    const std::string bobi = std::string((*written)->getBuffer());
+    EXPECT_NE(bobi.find("readable { @[initialized] count: int32;"), std::string::npos) << bobi;
+
+    write("shop.bob", "program shop, 1.0.0\nimport stock;\n{\n"
+                      "    extends stock.Shelf { msg total -> int32 { return count + hits + self count; } msg rename { label := \"new\"; } }\n"
+                      "    msg main: (args: array) -> int32 {\n"
+                      "        s := stock.Shelf count: 5 label: \"a\";\n"
+                      "        s put: 7;\n"
+                      "        s rename;\n"
+                      "        o := stock odd;\n"
+                      "        ok := s count = 6 and (s items at: 0) = 7 and s total = 13 and s label = \"new\" and o count = 101;\n"
+                      "        return if ok { 0 } else { 1 };\n"
+                      "    }\n}\n");
+    ASSERT_EQ(build("shop.bob", output), 0) << output;
+    RunResult run = runExe(workPath("shop.exe"));
+    EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+
+    // An extension of an imported class reaches its public fields by name, but isn't the class's code.
+    for (const char* change : {"count := 0;", "count incr;", "items add: 1;", "items removeLast;", "spot.x := 1;", "hits add: 1;", "hits incr;", "self count := 0;",
+                               "self items add: 1;", "self hits incr;"}) {
+        write("bad.bob", std::string("program bad, 1.0.0\nimport stock;\n{\n    extends stock.Shelf { msg spoil { ") + change +
+                             " } }\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+        EXPECT_NE(build("bad.bob", output), 0) << change;
+        EXPECT_NE(output.find("'readable { }' section of 'Shelf'"), std::string::npos) << change << "\n" << output;
+    }
+}
+
 // @[atomic] / @[mutex] fields across modules (design §10.4 decision 7): the interface
 // keeps them, so the importer sees a shareable class with the same layout.
 TEST_F(Modules, LockFieldsAcrossModules)

@@ -32,6 +32,9 @@ stats = unit.class_named("Stats")
 check(stats is not None and stats.is_synchronized and not stats.is_shareable, "Stats is shareable by its fields")
 locks = {f.name: f.lock for f in stats.fields}
 check(locks["hits"] == "atomic" and locks["queue"] == "mutex", "field locks")
+box = bob.analyze(programs + "/run/readableFields.bob").class_named("Queue")
+check([(f.is_public, f.is_read_only) for f in box.fields] == [(True, True)] * 4, "readable fields")
+check(not any(f.is_read_only for f in stats.fields), "fields in other sections")
 check(all(f.owner == stats for f in stats.fields), "field owners")
 
 take = stats.message("take")

@@ -243,7 +243,10 @@ std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
         }
     }
     const FieldInfo* field = target == nullptr && info != nullptr && !info->isProtocol ? info->field(accessor->selector) : nullptr;
-    if (field != nullptr && !field->isPublic && !canAccessField(field, holder)) {
+    if (field != nullptr && !canSetField(field, holder)) {
+        if (field->onlyReadable) {
+            return onlyReadableText(field);
+        }
         field = nullptr;
     }
     if (target == nullptr && field == nullptr) {
@@ -319,7 +322,7 @@ void Analyzer::checkChangedContainer(const Node* receiver, const std::string& se
             error(receiver, "sema.notAssignable", "'" + selector + "' changes the " + what + ", so its receiver must be a variable or field");
             return;
         }
-        refuseContractChange(receiver, receiver, selector);
+        checkChange(receiver, receiver, selector);
         return;
     }
     std::string problem = prepareWriteBack(accessor);
@@ -343,7 +346,16 @@ void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const s
         error(receiver, "sema.notAssignable", "'" + selector + "' changes what it's sent to, but " + problem);
         return;
     }
-    refuseContractChange(send, model_.changedPlace(receiver), selector);
+    checkChange(send, model_.changedPlace(receiver), selector);
+}
+
+void Analyzer::checkChange(const Node* at, const Node* place, const std::string& selector)
+{
+    // `.` has its own rule, so only a bare name can reach a field this code may just read.
+    auto field = model_.selfFieldRefs.find(rootNode(place)->id);
+    if (field == model_.selfFieldRefs.end() || !refuseReadOnlyField(at, field->second, nullptr)) {
+        refuseContractChange(at, place, selector);
+    }
 }
 
 void Analyzer::refuseContractChange(const Node* at, const Node* place, const std::string& selector)
@@ -389,7 +401,10 @@ const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const st
         if (context_.compileTime) {
             error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
         }
-        refuseContractChange(send, nullptr, selector);
+        auto accessor = nodeCast<UnarySend>(unwrapAttributes(place));
+        if (!refuseReadOnlyField(send, field, accessor != nullptr ? accessor->receiver : nullptr)) {
+            refuseContractChange(send, nullptr, selector);
+        }
         addSend(send, SendKind::lockOperation, up ? "atomic add:" : "atomic subtract:", field->type, field->type);
         model_.sends[send->id].field = field;
         return field->type;

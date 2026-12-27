@@ -236,6 +236,7 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("type", [](const Field& f) { return Type{f.session, f.info->type}; })
         .def_property_readonly("owner", [](const Field& f) { return classOf(f.session, f.info->owner); }, "The class that declares it")
         .def_property_readonly("is_public", [](const Field& f) { return f.info->isPublic; })
+        .def_property_readonly("is_read_only", [](const Field& f) { return f.info->onlyReadable; }, "In 'readable { }': public, but only its class changes it")
         .def_property_readonly("lock", [](const Field& f) -> std::optional<std::string> {
             const char* lock = lockOf(f.info);
             return lock != nullptr ? std::optional<std::string>(lock) : std::nullopt;

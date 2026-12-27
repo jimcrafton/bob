@@ -169,7 +169,7 @@ struct TypeUse {
 
 struct FieldItem {
     std::string name;
-    std::string access;                // public, private
+    std::string access;                // public, readable (a field only), private
     Range range;
     Range nameRange;
     TypeUse type;

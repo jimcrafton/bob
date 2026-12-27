@@ -27,7 +27,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
 | 2.3 | Private messages follow the same rule | **Built in P27-01**; on a `@[shareable]` object only `self` |
-| 2.4 | Read-only public fields | Open: D12. **P27-02** |
+| 2.4 | Read-only public fields | **Decided (user, D12):** `readable { }`. **Built in P27-02** |
 | 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
 | 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
 | 2.7 | `+=` family | **Decided (user):** none |
@@ -208,7 +208,7 @@ This is the uniform access principle (Eiffel, Smalltalk, Ruby; Swift and C# prop
 ## 2.3 Private messages: the same rule (built in P27-01)
 A private message can be sent to any instance of the declaring class from that class's code, and from subclasses only to `self`. Then "private" means one thing for fields and messages, and comparison code (`other privateKey`) works.
 
-## 2.4 Read-only public fields (open)
+## 2.4 Read-only public fields (built in P27-02 as `readable { }`)
 Today "public" includes a public setter. Options: a `readable { }` section that generates only the getter, or `@[readonly]` in `public { }`.
 
 ## 2.5 An accessor shadowed by a message (fixed)

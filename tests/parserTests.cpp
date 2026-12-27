@@ -1061,6 +1061,8 @@ TEST(Parser, PrivateSectionTakesMessages)
     EXPECT_EQ(group->fields[2]->kind, bob::ast::NodeKind::messageDecl);
 
     auto inPublic = parse("{ class C { public { msg go { } } } }");
+    auto inReadable = parse("{ class C { readable { x: int32; msg m { } } } }");
+    EXPECT_NE(inReadable->diagnosticsText().find("outside 'readable { }'"), std::string::npos) << inReadable->diagnosticsText();
     EXPECT_NE(inPublic->diagnosticsText().find("parse.messageInPublic"), std::string::npos) << inPublic->diagnosticsText();
 }
 

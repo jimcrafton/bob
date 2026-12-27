@@ -1212,6 +1212,59 @@ TEST(Semantic, PrivateMeansTheDeclaringClass)
     }
 }
 
+TEST(Semantic, ReadableFields)
+{
+    const std::string pets = "@[protocol] class Aged { msg age -> int32; }\n@[protocol] class Aging { msg age -> int32; msg age := (n: int32); }\n"
+                             "record Spot { x: int32; }\n"
+                             "class Animal implements Aged { readable { age: int32 := 1; tags: array of: string; spot: Spot; @[atomic] meals: int32; }\n"
+                             "    public { name: string; }\n"
+                             "    msg grow: (o: Animal) { age := 2; age incr; self age := 3; spot.x := 4; tags add: \"a\"; meals add: 1; meals incr;\n"
+                             "        o.age := 2; o age := 3; o age incr; o tags add: \"b\"; o meals add: 1; } }\n";
+    const char* allowed[] = {
+        "msg f: (a: Animal) -> int32 { return a age + (a spot).x + a meals; }",
+        "msg f { a := Animal age: 3 name: \"x\"; a grow: a; }",
+        "class Dog inherits Animal { msg f { age := 3; self age := 4; super age := 5; tags add: \"d\"; self tags add: \"e\"; meals incr; } }",
+        "class Dog inherits Animal { @[override] msg age -> int32 { return 7; } }",
+        // Its setter isn't Animal's to override: this is a message of Dog.
+        "class Dog inherits Animal { msg age := (n: int32) { age := n; } } msg f: (d: Dog) { d age := 3; d age incr; }",
+        "class Form { readable { check: { int32 -> bool }; } } msg f { b := Form check: { [n] return n > 0; }; }",
+        "class Odd { readable { readable: int32; } msg readable: (readable: int32) { } }",
+    };
+    for (const char* item : allowed) {
+        auto a = analyzeMain("return 0;", "", pets + item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << item << "\n" << a->text();
+    }
+    struct Case {
+        const char* item;
+        const char* code;
+        const char* expected;
+    };
+    const Case refused[] = {
+        {"msg f: (a: Animal) { a age := 3; }", "sema.readOnlyField", "only the code of 'Animal' can change it"},
+        {"msg f: (a: Animal) { a age incr; }", "sema.notAssignable", "'readable { }' section of 'Animal'"},
+        {"msg f: (a: Animal) { a tags add: \"x\"; }", "sema.notAssignable", "'readable { }' section of 'Animal'"},
+        {"msg f: (a: Animal) { a tags at: 0 put: \"x\"; }", "sema.notAssignable", "'readable { }' section of 'Animal'"},
+        {"msg f: (a: Animal) { a meals add: 1; }", "sema.readOnlyField", "'meals'"},
+        {"msg f: (a: Animal) { a meals incr; }", "sema.readOnlyField", "'meals'"},
+        {"msg f: (a: Animal) { a.age := 3; }", "sema.privateField", "use the accessor instead: 'a age'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) { o age := 3; } }", "sema.readOnlyField", "'Dog' has it only on 'self'"},
+        {"class Dog inherits Animal { msg f: (o: Dog) { o tags add: \"x\"; } }", "sema.notAssignable", "'Dog' has it only on 'self'"},
+        {"class Dog inherits Animal { msg age -> int32 { return 7; } }", "sema.missingOverride", ""},
+        {"class Dog inherits Animal { @[override] msg age := (n: int32) { } }", "sema.nothingToOverride", ""},
+        {"class Dog implements Aging { readable { age: int32; } }", "sema.missingRequiredMessage", "'age:='"},
+        {"class Lock { readable { @[mutex] n: int32; } }", "sema.invalidAttribute", "also lets the block change it"},
+        {"@[shareable] class Log { readable { n: Animal; } }", "sema.notShareable", ""},
+    };
+    for (const Case& c : refused) {
+        auto a = analyzeMain("return 0;", "", pets + c.item);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.item << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.item << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.item << "\n" << a->text();
+    }
+    auto set = analyzeMain("return 0;", "", "@[reflect: invoke] class Rect { readable { w: int32; } } msg f: (r: Rect) { Rect class set: \"w\" of: r to: 3; }");
+    EXPECT_TRUE(set->hasCode("sema.readOnlyField")) << set->text();
+}
+
 TEST(Semantic, ContractsChangeOnlyLocals)
 {
     const std::string shared = "record Spot { v: int32; }\n"

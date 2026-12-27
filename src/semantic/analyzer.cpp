@@ -805,7 +805,8 @@ void Analyzer::resolveClass(ClassInfo* info)
             fieldInfo.index = static_cast<uint32_t>(info->fields.size());
             fieldInfo.decl = field;
             fieldInfo.owner = info;
-            fieldInfo.isPublic = group->visibility == Visibility::publicScope;
+            fieldInfo.isPublic = group->visibility != Visibility::privateScope;
+            fieldInfo.onlyReadable = group->visibility == Visibility::readableScope;
             fieldInfo.initializer = initializer;
             applyFieldLock(field, info, fieldInfo);
             info->fields.push_back(fieldInfo);
@@ -1491,6 +1492,26 @@ bool Analyzer::isReceivingClass(const Node* node) const
            message->owner != nullptr && message->self != nullptr;
 }
 
+bool Analyzer::canSetField(const FieldInfo* field, const Node* holder) const
+{
+    return (field->isPublic && !field->onlyReadable) || canUsePrivate(currentClass(), field->owner, holder == nullptr || isSelfOrSuper(holder));
+}
+
+bool Analyzer::refuseReadOnlyField(const Node* at, const FieldInfo* field, const Node* holder)
+{
+    if (field == nullptr || !field->onlyReadable || canSetField(field, holder)) {
+        return false;
+    }
+    error(at, "sema.readOnlyField", onlyReadableText(field));
+    return true;
+}
+
+std::string Analyzer::onlyReadableText(const FieldInfo* field) const
+{
+    return "'" + field->name + "' is in the 'readable { }' section of '" + field->owner->name + "', so only the code of '" + field->owner->name +
+           "' can change it" + privateReach(field->owner);
+}
+
 // The rest of the rule, where it's what stopped the code: a subclass, on another object.
 std::string Analyzer::privateReach(const ClassInfo* declaring) const
 {
@@ -1729,7 +1750,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
             std::string name = selector.substr(0, selector.size() - 1);
             const FieldInfo* named = info->isProtocol ? nullptr : info->field(name);
-            if (info->lookup(name + ":=") != nullptr || (named != nullptr && (named->isPublic || canAccessField(named, receiverNode)))) {
+            if (info->lookup(name + ":=") != nullptr || (named != nullptr && canSetField(named, receiverNode))) {
                 reportSetterSyntax(selectorRange, name);
                 return checkInstanceSend(send, receiverNode, receiver, name + ":=", arguments, selectorRange);
             }
@@ -1745,6 +1766,10 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             checkMutexUse(send, field);
             if (setter) {
                 checkArgument(arguments[0], field->type);
+                if (field->onlyReadable && !canSetField(field, receiverNode)) {
+                    error(selectorRange, "sema.readOnlyField", onlyReadableText(field));
+                    return types_.error();
+                }
                 checkAtomicUpdate(arguments[0], field);
                 if (outside) {
                     error(selectorRange, "sema.readOnlyField",
@@ -3081,6 +3106,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
                       "the receiver, or answer a new value");
             }
             checkMutexUse(identifier, field);
+            refuseReadOnlyField(identifier, field, nullptr);
             const Type* valueType = check(assignment->value, field->type);
             requireAssignable(assignment->value, valueType, field->type, "assign");
             checkAtomicUpdate(assignment->value, field);
@@ -3139,7 +3165,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     unionWriteTarget_ = assignment->target;
     const Type* targetType = check(assignment->target, nullptr);
     unionWriteTarget_ = savedWriteTarget;
-    refuseContractChange(assignment->target, assignment->target, ":=");
+    checkChange(assignment->target, assignment->target, ":=");
     if (namesThreadLocal(assignment->target)) {
         assignThreadLocal(assignment, targetType);
         return;

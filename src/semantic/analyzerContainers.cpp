@@ -160,7 +160,7 @@ void Analyzer::requireMutable(const Node* receiver, const std::string& selector)
         error(receiver, "sema.notAssignable", "'" + selector + "' changes the container, so its receiver must be a variable or field");
         return;
     }
-    refuseContractChange(receiver, receiver, selector);
+    checkChange(receiver, receiver, selector);
 }
 
 const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementTypes, const Node* site)

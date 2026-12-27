@@ -555,6 +555,9 @@ uint64_t bobClassFieldOffset(const BobClass* cls, const void* object, const BobS
             if (field.ownership != 0) {
                 fieldMismatch(cls, name, "is weak or unowned and can't be read or written by reflection");
             }
+            if (write != 0 && field.readOnly != 0) {
+                fieldMismatch(cls, name, "is in a 'readable { }' section, so reflection only reads it");
+            }
             if (write != 0 && current->meta->level < invokeLevel) {
                 fieldMismatch(cls, name, "can't be written by reflection; declare its class @[reflect: invoke]");
             }

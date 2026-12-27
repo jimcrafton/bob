@@ -1,0 +1,56 @@
+# expect-exit: 0
+# Fields in 'readable { }': read by anyone, changed by the class and, on 'self', its subclasses.
+program readableFields, 0.1.0
+{
+    @[protocol] class Counted { msg count -> int64; }
+
+    @[reflect: invoke] class Queue implements Counted {
+        readable {
+            count: int64;
+            items: array of: string;
+            @[atomic] uses: int64;
+            limit: int64 := 3;
+        }
+        msg put: (item: string) {
+            items add: item;
+            count incr;
+            uses add: 1;
+        }
+        msg moveTo: (other: Queue) {
+            for item in items { other put: item; }
+            other.count := other.count * 10;
+            items := [];
+            self count := 0;
+        }
+    }
+
+    class Loud inherits Queue {
+        @[override] msg count -> int64 { return super count + 100; }
+        msg clear { items := []; self items add: "cleared"; limit := 1; }
+    }
+
+    msg counted: (c: Counted) -> int64 { return c count; }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        q := Queue limit: 5;
+        q put: "a";
+        q put: "b";
+        if q count <> 2 or q items count <> 2 or q uses <> 2 or q limit <> 5 { return 1; }
+        # What's read is a value: changing it leaves the queue alone.
+        copy := q items;
+        copy add: "c";
+        if q items count <> 2 { return 2; }
+        other := Queue limit: 9;
+        q moveTo: other;
+        if q count <> 0 or q items count <> 0 or other count <> 20 { return 3; }
+        loud: Queue := Loud limit: 2;
+        loud put: "x";
+        if loud count <> 101 or (self counted: loud) <> 101 or (self counted: other) <> 20 { return 4; }
+        l: Loud;
+        l clear;
+        if l items count <> 1 or l limit <> 1 { return 5; }
+        read: int64 := Queue class get: "count" of: other;
+        if read <> 20 { return 6; }
+        return 0;
+    }
+}

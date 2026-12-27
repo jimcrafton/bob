@@ -202,7 +202,7 @@ A send whose message declares no result answers the instance the message operate
 
 ## Classes, protocols and ARC (phase 4)
 **Declaring**
-- `class Name [inherits Base] [implements P, Q] { public { … } private { … } msg … }`.
+- `class Name [inherits Base] [implements P, Q] { public { … } readable { … } private { … } msg … }`.
 - Messages without `@[static]` are instance messages, where `self` is the receiver. `@[static]` messages are class-side (`Point origin`), where `self` is the class they're sent to; see "Class-side messages".
 - `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit, exactly as if declared in the class. For other types, see Extensions.
 - A concrete class can be subclassed only in its own module (design §5.4).
@@ -343,6 +343,18 @@ There's no `new` (design §4.3a).
   - **Inside a message,** the bare name and `other.name` are the field; `self name` and `other name` are messages. Changes through an accessor (`a legs incr`) use the overriding getter or setter.
   - **Private fields** have no accessor to override: a subclass may use the name for an unrelated message.
   - **Protocol defaults:** a public field's accessor, own or inherited, comes before a default of the same selector. If it can't stand in for it (another type, a contract), that's `sema.overrideMismatch`, and the class must define the message.
+
+**Readable fields** (P27-02, D12): `readable { count: int64; }` declares fields anyone can read and only the class can change.
+- **Reading** is as for a public field: the accessor `c count`, which a subclass can override and which can meet a protocol's requirement, `get:of:`, and the constructor message, which can pass it (`Counter count: 3`).
+- **Changing** one follows the rule for private fields (`canSetField`): code of the class on any instance, a subclass on `self`. That goes for assigning it, `incr`, `add:` and the like on a container, a part of a record (`spot.x := 1`), and `@[atomic]` updates.
+  - Anything else is `sema.readOnlyField`, or `sema.notAssignable` where the change goes through the accessor (`c items add: 3`, `c count incr`).
+  - An extension of an imported class reaches the field by its bare name, but only to read it.
+- **An object in a readable field** can still be sent messages that change it. Only the field is fixed, not what it refers to.
+- **There's no generated setter**, so none to override and none for a protocol that requires one. The class or a subclass can declare its own, `msg count := (n: int64)`, which is then an ordinary public message.
+- **Reflection:** `set:of:to:` is `sema.readOnlyField` when the class and name are known, otherwise a `reflection mismatch` trap (`BobFieldEntry::readOnly`).
+- **`@[mutex]` and `@[spinLock]`** fields can't be readable (`sema.invalidAttribute`): reading one means `use:`, which lets the block change it.
+- **`@[shareable]` classes:** as for a public field, the type must be shareable, and reading takes a turn.
+- **Model:** `FieldInfo::isPublic` is true and `onlyReadable` too. Interfaces write the section.
 
 **Setters** (phase 15)
 - `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.

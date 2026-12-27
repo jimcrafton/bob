@@ -58,7 +58,7 @@ struct BobConformance {
 // Introspection metadata (reflection level `introspect` and above). Each class
 // lists only what it declares itself; readers walk the superclass chain.
 // `typeKey` identifies the field's type for `get:of:` (class types are
-// qualified by their unit); `ownership` is 0 strong, 1 weak, 2 unowned.
+// qualified by their unit); `ownership` is 0 strong, 1 weak, 2 unowned; `readOnly` is 1 in `readable { }`.
 struct BobFieldEntry {
     const struct BobString* name;
     const struct BobString* typeName;
@@ -66,7 +66,7 @@ struct BobFieldEntry {
     uint64_t offset;
     uint64_t size;
     uint32_t ownership;
-    uint32_t reserved;
+    uint32_t readOnly;
 };
 
 // `signatureKey` is the argument type keys and the result's, "int64,string>bool"

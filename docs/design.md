@@ -443,6 +443,8 @@ r := q copy;                     # a shallow copy (then `init`); always on the h
 - Class instances are references, on the heap by default. When the compiler proves an object doesn't outlive the message that creates it (escape analysis), it puts the object on the stack with no reference counting and frees it at the end of its scope. Parameters are borrowed and the hierarchy is closed, so each message has a summary of which parameters it stores, returns or captures.
 - `@[stack]` on a declaration *requires* stack placement. If the object escapes, that's a compile error naming where. `@[heap]` keeps an object off the stack (for example, to keep a large object out of a kernel stack). It applies to declarations that create an object (`x: C;`, `x := C f: …`); `copy` and other message results are built inside the message, so they live on the heap.
 
+**Readable fields [decided and built 2026-12-27, P27-02].** `readable { }` is a third section, for fields anyone reads and only the class changes. A section rather than an attribute, because sections already set visibility. Details in `semantics.md`, "Readable fields".
+
 ### 4.4 Protocols: `@[protocol] class` **[Decided]**
 There's no separate `protocol` keyword. A protocol is a class marked `@[protocol]`:
 ```

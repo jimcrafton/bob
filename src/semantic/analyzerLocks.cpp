@@ -50,6 +50,12 @@ void Analyzer::applyFieldLock(const FieldDecl* decl, const ClassInfo* info, Fiel
     if (field.type == types_.error()) {
         return;
     }
+    if (field.onlyReadable && atomic == nullptr) {
+        error(lock, "sema.invalidAttribute",
+              "'" + field.name + "' is read by taking its lock ('" + field.name + " use: { [v] … }'), which also lets the block change it, so it can't be "
+              "in 'readable { }'; make it private, with a message that answers the value");
+        return;
+    }
     const Type* type = canonical(field.type);
     if (atomic != nullptr) {
         if (!isInteger(type) && type->kind != TypeKind::boolType && !isEnum(type) && !isPointer(type)) {
@@ -200,7 +206,11 @@ const Type* Analyzer::checkAtomicSend(const KeywordSend* send, const FieldInfo* 
     if (context_.compileTime) {
         error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
     }
-    refuseContractChange(send, nullptr, selector);
+    auto access = nodeCast<FieldAccess>(send->receiver);
+    auto accessor = nodeCast<UnarySend>(send->receiver);
+    if (!refuseReadOnlyField(send, field, access != nullptr ? access->receiver : accessor != nullptr ? accessor->receiver : nullptr)) {
+        refuseContractChange(send, nullptr, selector);
+    }
     const Type* result = selector == "compare:swap:" ? types_.boolType() : type;
     addSend(send, SendKind::lockOperation, "atomic " + selector, type, result);
     model_.sends[send->id].field = field;

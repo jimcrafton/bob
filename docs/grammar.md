@@ -21,7 +21,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` Â
 
 **Reserved words** (never identifiers): `return fail defer self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
-**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
+**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public readable private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
@@ -47,8 +47,8 @@ item        = [attributes] ( namespace | class | record | enum | typeAlias | ext
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName] ['implements' typeName {',' typeName}]
               '{' {classMember} '}'
-classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
-              # a message in 'public { }' is parse.messageInPublic: messages are public already
+classMember = [attributes] ( ('public' | 'readable') '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
+              # a message in 'public { }' or 'readable { }' is parse.messageInPublic: messages are public already
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {enumMember} '}'

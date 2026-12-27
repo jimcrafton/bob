@@ -803,9 +803,9 @@ Node* Parser::parseClassMember()
         attributes = parseAttributes();
     }
     Node* member = nullptr;
-    if ((atWord("public") || atWord("private")) && at(TokenKind::leftBrace, 1)) {
+    if ((atWord("public") || atWord("readable") || atWord("private")) && at(TokenKind::leftBrace, 1)) {
         FieldGroup* group = make<FieldGroup>(begin);
-        group->visibility = atWord("public") ? Visibility::publicScope : Visibility::privateScope;
+        group->visibility = atWord("public") ? Visibility::publicScope : atWord("readable") ? Visibility::readableScope : Visibility::privateScope;
         advance();
         advance();
         parseList(group->fields, [this, group]() { return parseGroupMember(group->visibility); });
@@ -817,14 +817,14 @@ Node* Parser::parseClassMember()
         member = parseMessage(takeOldUnsafe(attributes));
     }
     else {
-        failExpected("'public {', 'private {' or 'msg' in the class body");
+        failExpected("'public {', 'readable {', 'private {' or 'msg' in the class body");
     }
     member->attributes = std::move(attributes);
     member->range.begin = begin;
     return member;
 }
 
-// A `private { }` group holds fields and private messages; a `public { }` one only fields.
+// A `private { }` group holds fields and private messages; the others only fields.
 Node* Parser::parseGroupMember(Visibility visibility)
 {
     if (!atWord("msg") && !atUnsafeMessage() && !(at(TokenKind::attributeOpen) && attributedMessageAhead())) {
@@ -835,9 +835,9 @@ Node* Parser::parseGroupMember(Visibility visibility)
     if (at(TokenKind::attributeOpen)) {
         attributes = parseAttributes();
     }
-    if (visibility == Visibility::publicScope) {
+    if (visibility != Visibility::privateScope) {
         diagnostics_.error(current().range, "parse.messageInPublic",
-                           "messages are public already; write 'msg' outside 'public { }', or in 'private { }' to make it private");
+                           std::string("messages are public already; write 'msg' outside '") + visibilityName(visibility) + " { }', or in 'private { }' to make it private");
     }
     Node* member = parseMessage(takeOldUnsafe(attributes));
     member->attributes = std::move(attributes);

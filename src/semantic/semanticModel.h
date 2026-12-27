@@ -64,6 +64,8 @@ struct FieldInfo {
     // Class fields only: declaring class, visibility, initializer run by `new`.
     const ClassInfo* owner = nullptr;
     bool isPublic = true;
+    // In `readable { }`: public to read, but only what may use a private field changes it.
+    bool onlyReadable = false;
     const ast::Node* initializer = nullptr;
     // A non-optional class field with no initializer: default-constructed when its
     // class allows it, otherwise `required` (a constructor message must pass it).

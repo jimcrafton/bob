@@ -1,0 +1,15 @@
+# expect-exit: 101
+# expect-stderr: is in a 'readable { }' section, so reflection only reads it
+program trapReflectReadable, 0.1.0
+{
+    @[reflect: invoke] class Rect {
+        readable { w: int64 := 2; }
+    }
+
+    msg main: (args: array) reflector: (reflector: Reflector) -> int32 {
+        r: Rect;
+        k: Class := r class;
+        k set: "w" of: r to: 5i64;
+        return 0;
+    }
+}

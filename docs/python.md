@@ -48,7 +48,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **`Class`:** `name`, `namespace` (its namespace path, `""` at unit level), `line`, `column`, `is_protocol`, `is_shareable`, `is_synchronized` (shareable because every field is `@[atomic]`/`@[mutex]`/`@[spinLock]`), `superclass`, `protocols`, `subclasses`, `fields` (inherited ones first), `messages` (its own instance messages), `class_messages` (its own `@[static]` ones), `init` and `destroy` (its own, or `None`; not in `messages`, since nothing sends them), `message(selector)` (inherited too, either side).
 - Classes and messages compare equal when they're the same declaration and can be dictionary keys.
 
-**`Field`:** `name`, `type`, `owner`, `is_public`, `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
+**`Field`:** `name`, `type`, `owner`, `is_public`, `is_read_only` (in `readable { }`; `is_public` is true too), `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
 **`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_mutating`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `line`, `column`.
 

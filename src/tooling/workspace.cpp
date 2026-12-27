@@ -604,7 +604,7 @@ void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFi
     }
     case NodeKind::fieldGroup: {
         auto n = static_cast<const FieldGroup*>(node);
-        OutlineItem group = item(file, node, "section", n->visibility == Visibility::privateScope ? "private" : "public", "");
+        OutlineItem group = item(file, node, "section", visibilityName(n->visibility), "");
         outlineChildren(group, n->fields, file);
         out.push_back(std::move(group));
         break;

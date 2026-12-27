@@ -590,7 +590,7 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
     }
     EXPECT_GT(renamed, kAll ? 4000 : 300);
     if (kAll) {
-        EXPECT_EQ(refused["in a string"], 20);
+        EXPECT_EQ(refused["in a string"], 23);
         EXPECT_EQ(refused["rename.implicitUse"], 5);
     }
     refused.erase("in a string");
