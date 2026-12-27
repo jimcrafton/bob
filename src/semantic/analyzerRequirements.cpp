@@ -1,0 +1,421 @@
+// What a generic block requires of its blanks (docs/bob-proposal-generics.md §3.3). Each block is
+// checked once on its own: an analysis of the whole unit with a model of its own, in which every
+// generic class is filled in with its own blanks, types that understand only what `requires` lists.
+// The same analysis finds the uses whose types don't fit. Its model is then thrown away, so a
+// `TypeKind::blank` reaches neither the real model nor anything after the analyzer.
+
+#include "analyzerInternal.h"
+#include "ast/astClone.h"
+
+#include <algorithm>
+
+namespace bob::sema::detail {
+
+namespace {
+
+bool isInside(SourceRange range, const Node* node)
+{
+    return range.begin >= node->range.begin && range.end <= node->range.end;
+}
+
+std::string joined(const std::string& selector, const std::vector<std::string>& types)
+{
+    const std::vector<std::string> parts = selectorParts(selector);
+    std::string text;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        text += (i == 0 ? "" : " ") + parts[i] + (i < types.size() ? " " + types[i] : "");
+    }
+    return parts.empty() || parts.size() < types.size() ? selector : text;
+}
+
+}
+
+// ---------------------------------------------------------------------------
+// The declaration
+
+bool Analyzer::checkRequires(const GenericDecl* block)
+{
+    bool ok = true;
+    auto problem = [&](SourceRange range, const char* code, const std::string& message) {
+        error(range, code, message);
+        ok = false;
+    };
+    std::unordered_set<std::string> seen;
+    for (const Node* item : block->items) {
+        auto requirement = nodeCast<RequiresDecl>(item);
+        if (requirement == nullptr) {
+            continue;
+        }
+        const std::string& name = requirement->param;
+        for (const Attribute* attribute : requirement->attributes) {
+            misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a 'requires' block");
+            ok = false;
+        }
+        const bool isParam = std::any_of(block->params.begin(), block->params.end(),
+                                         [&](const Node* node) { return static_cast<const GenericParam*>(node)->name == name; });
+        if (!isParam) {
+            problem(requirement->paramRange, "sema.unknownType", "'" + name + "' isn't one of this generic block's blanks");
+        }
+        else if (!seen.insert(name).second) {
+            problem(requirement->paramRange, "sema.redeclared", "this block already has a 'requires " + name + "'; put all it needs in one");
+        }
+        std::unordered_set<std::string> selectors;
+        for (const Node* node : requirement->messages) {
+            auto message = static_cast<const MessageDecl*>(node);
+            if (!selectors.insert(message->selector).second) {
+                problem(message->selectorRange, "sema.redeclared", "'" + message->selector + "' is already required");
+            }
+            if (message->body != nullptr) {
+                problem(message->selectorRange, "sema.invalidRequirement", "'requires' only says which messages '" + name + "' must have; end this one with ';'");
+            }
+            if (message->unsafe || !message->attributes.empty()) {
+                problem(message->selectorRange, "sema.invalidRequirement", "a required message is a plain one, with no attributes and not 'unsafe'");
+            }
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// The analysis of the blocks
+
+void Analyzer::checkBlocks()
+{
+    auto model = std::make_unique<SemanticModel>();
+    DiagnosticEngine diagnostics;
+    Analyzer blocks(*model, diagnostics, options_);
+    blocks.isBlockCheck_ = true;
+    blocks.run(unit_);
+
+    const std::vector<Diagnostic>& found = diagnostics.diagnostics();
+    for (size_t i = 0; i < found.size(); ++i) {
+        const Diagnostic& each = found[i];
+        const auto inBlock = std::find_if(generics_.begin(), generics_.end(), [&](const auto& generic) { return isInside(each.range, generic.second.block); });
+        // The last checks look at the whole unit; what they find outside a block is the real analysis's.
+        if (each.severity != Severity::error || (i >= blocks.firstUnitWide_ && inBlock == generics_.end())) {
+            continue;
+        }
+        diagnostics_.error(each.range, each.code, each.message, each.fixIts);
+        if (inBlock != generics_.end()) {
+            const GenericDecl* failed = inBlock->second.block;
+            for (auto& generic : generics_) {
+                generic.second.isBuilt = generic.second.isBuilt && generic.second.block != failed;
+            }
+        }
+    }
+    // Reported already, so nothing more is said about them.
+    for (ast::NodeId use : blocks.unfitUses_) {
+        genericUses_[use] = types_.error();
+    }
+}
+
+void Analyzer::muteOutsideBlocks()
+{
+    if (isBlockCheck_) {
+        diagnostics_.mute(lookupCopy_ == nullptr || !lookupCopy_->isOwn);
+    }
+}
+
+// In the analysis of the blocks only their own code is checked for itself; the rest just as far as that needs it.
+bool Analyzer::isChecked(const Origin& origin) const
+{
+    return !isBlockCheck_ || (origin.copy != nullptr && origin.copy->isOwn);
+}
+
+void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
+{
+    uint64_t blanks = 0;
+    for (const UnitItem& item : items) {
+        auto block = nodeCast<GenericDecl>(item.node);
+        if (block == nullptr) {
+            continue;
+        }
+        std::vector<const Type*> types;
+        for (const Node* param : block->params) {
+            types.push_back(types_.addBlank(static_cast<const GenericParam*>(param)->name, ++blanks));
+        }
+        bool first = true;
+        for (const Node* node : block->items) {
+            auto decl = nodeCast<ClassDecl>(node);
+            const auto generic = decl != nullptr ? generics_.find(decl->name) : generics_.end();
+            if (generic == generics_.end() || generic->second.decl != decl || !generic->second.isBuilt) {
+                continue;
+            }
+            if (copyClass(decl, generic->second, types, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
+                return;
+            }
+            first = false;
+        }
+    }
+}
+
+void Analyzer::copyRequirements(GenericCopy* copy)
+{
+    for (const Node* item : copy->block->items) {
+        if (item->kind == NodeKind::requiresDecl) {
+            copy->requirements.push_back(static_cast<const RequiresDecl*>(cloneTree(model_.copiedNodes, item)));
+        }
+    }
+}
+
+const Type* Analyzer::filledIn(const GenericCopy* copy, const std::string& param)
+{
+    for (const auto& blank : copy->blanks) {
+        if (blank->name == param) {
+            return blank->type;
+        }
+    }
+    return types_.error();
+}
+
+Analyzer::RequiredMessage Analyzer::readRequirement(const MessageDecl* decl)
+{
+    auto read = [&](const Node* node) {
+        const Type* type = resolveType(node);
+        if (type->pending || type->kind == TypeKind::blockToInfer) {
+            error(node, "sema.invalidRequirement", "write the type out in full, such as 'array of: int32' or '{ int32 -> bool }'");
+            return types_.error();
+        }
+        requireValueType(node, type);
+        return type;
+    };
+    RequiredMessage required{decl, {}, types_.voidType()};
+    for (const Node* node : decl->params) {
+        required.params.push_back(read(static_cast<const MessageParam*>(node)->type));
+    }
+    if (decl->returnType != nullptr) {
+        required.result = read(decl->returnType);
+    }
+    return required;
+}
+
+void Analyzer::readRequirements()
+{
+    for (const auto& copy : model_.genericCopies) {
+        if (!copy->isOwn) {
+            continue;
+        }
+        LookupScope scope(*this, copy->classInfo->origin);
+        for (const RequiresDecl* requirement : copy->requirements) {
+            std::vector<RequiredMessage>& messages = blankMessages_[filledIn(copy.get(), requirement->param)];
+            for (const Node* node : requirement->messages) {
+                messages.push_back(readRequirement(static_cast<const MessageDecl*>(node)));
+            }
+        }
+    }
+}
+
+void Analyzer::finishBlockCheck()
+{
+    for (size_t i = 0; i < model_.messages.size(); ++i) {
+        MessageInfo* const message = model_.messages[i].get();
+        if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr && isChecked(message->origin)) {
+            ensureChecked(message);
+        }
+    }
+    checkFits();
+    firstUnitWide_ = diagnostics_.diagnostics().size();
+    diagnostics_.mute(false);
+    finalizePendingContainers();
+    resolvePendingDefers(nullptr, false);
+    checkFailingMessages();
+    checkUnbuildable();
+}
+
+// ---------------------------------------------------------------------------
+// The blanks in a block's code
+
+// The blank that keeps `type` from having a default (`T`, `[T, int32]`, `array of: T by: …`), or null.
+const Type* Analyzer::blankWithoutDefault(const Type* type) const
+{
+    type = canonical(type);
+    if (type == nullptr || isBlank(type)) {
+        return type;
+    }
+    if (type->kind == TypeKind::fixedArray) {
+        return blankWithoutDefault(type->inner);
+    }
+    if (type->kind == TypeKind::record) {
+        for (const FieldInfo& field : type->record->fields) {
+            if (const Type* blank = blankWithoutDefault(field.type)) {
+                return blank;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// A message to a value of type `T`, or to `T` itself; null if the receiver is neither.
+const Type* Analyzer::checkBlankSend(const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange)
+{
+    const Type* type = canonical(receiver);
+    const bool toType = type->kind == TypeKind::meta && type->instance != nullptr && isBlank(canonical(type->instance));
+    if (!toType && !isBlank(type)) {
+        return nullptr;
+    }
+    if (!toType) {
+        for (const RequiredMessage& required : blankMessages_[type]) {
+            if (required.decl->selector == selector) {
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    checkArgument(arguments[i], required.params[i]);
+                }
+                return required.result;
+            }
+        }
+    }
+    for (const Node* argument : arguments) {
+        check(argument, nullptr);
+    }
+    const std::string name = toType ? canonical(type->instance)->name : type->name;
+    error(selectorRange, "sema.notRequired",
+          toType ? "'" + name + "' can be any type, so it takes no messages itself; only its values do, those in 'requires " + name + " { … }'"
+                 : "'" + name + "' can be any type, and not every type has '" + selector + "'; if this class needs it, list it in 'requires " + name + " { … }'");
+    return types_.error();
+}
+
+// ---------------------------------------------------------------------------
+// The uses
+
+void Analyzer::checkFits()
+{
+    std::unordered_map<const GenericCopy*, bool> known;
+    for (const auto& [use, copy] : usesToFit_) {
+        auto found = known.find(copy);
+        if (found == known.end()) {
+            const std::string why = whyUnfit(copy);
+            found = known.emplace(copy, why.empty()).first;
+            if (!why.empty()) {
+                diagnostics_.mute(false);
+                error(use, "sema.genericRequirement", why);
+            }
+        }
+        if (!found->second) {
+            unfitUses_.push_back(use->id);
+        }
+    }
+}
+
+std::string Analyzer::whyUnfit(const GenericCopy* copy)
+{
+    LookupScope scope(*this, Origin{nullptr, false, "", copy});
+    diagnostics_.mute(true);
+    for (const RequiresDecl* requirement : copy->requirements) {
+        const Type* type = filledIn(copy, requirement->param);
+        for (const Node* node : requirement->messages) {
+            const RequiredMessage required = readRequirement(static_cast<const MessageDecl*>(node));
+            if (required.result == types_.error() || std::count(required.params.begin(), required.params.end(), types_.error()) != 0) {
+                continue;   // reported in the block
+            }
+            const std::string why = whyNotUnderstood(type, required);
+            if (!why.empty()) {
+                return "'" + copy->pattern->name + "' needs " + why;
+            }
+        }
+    }
+    return "";
+}
+
+// Sends the message to a parameter of type `type`, as the block's code would, and sees what that gives.
+std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& required)
+{
+    ast::AstArena& arena = model_.syntheticNodes;
+    const MessageDecl* decl = required.decl;
+    const std::string& selector = decl->selector;
+    const SourceRange at = decl->selectorRange;
+    probes_.push_back(std::make_unique<MessageInfo>());
+    MessageInfo* probe = probes_.back().get();
+    probe->selector = selector;
+    probe->returnType = types_.voidType();
+    context_ = FunctionContext{probe, nullptr, &probe->locals, true, 0};
+    overflow_ = {OverflowMode::trap};
+    unsafeDepth_ = 0;
+    scopes_.clear();
+    scopeOwners_.clear();
+    pushScope();
+    auto value = [&](const std::string& name, const Type* valueType) {
+        LocalInfo* local = declareLocal(name, valueType, nullptr, {});
+        local->isParameter = true;
+        local->readOnly = true;
+        auto identifier = arena.make<Identifier>(at);
+        identifier->name = name;
+        return identifier;
+    };
+    Node* receiver = value(" receiver", type);
+    std::vector<Node*> arguments;
+    for (const Type* param : required.params) {
+        arguments.push_back(value(" argument" + std::to_string(arguments.size()), param));
+    }
+    Node* send = nullptr;
+    if (decl->messageKind == MessageKind::unary) {
+        auto unary = arena.make<UnarySend>(at);
+        unary->receiver = receiver;
+        unary->selector = selector;
+        unary->selectorRange = at;
+        send = unary;
+    }
+    else if (decl->messageKind == MessageKind::binary) {
+        auto binary = arena.make<BinarySend>(at);
+        binary->receiver = receiver;
+        binary->selector = selector;
+        binary->selectorRange = at;
+        binary->argument = arguments[0];
+        send = binary;
+    }
+    else {
+        auto keyword = arena.make<KeywordSend>(at);
+        keyword->receiver = receiver;
+        keyword->selector = selector;
+        keyword->partRanges.push_back(at);
+        keyword->arguments = arguments;
+        send = keyword;
+    }
+    receiver->parent = send;
+    for (Node* argument : arguments) {
+        argument->parent = send;
+    }
+    const size_t errors = diagnostics_.errorCount();
+    const Type* result = check(send, nullptr);
+    const bool understood = diagnostics_.errorCount() == errors && result != types_.error();
+    popScope();
+    context_ = FunctionContext{};
+
+    const bool wantsResult = required.result != types_.voidType();
+    if (understood && (!wantsResult || typeIdentity(result, model_) == typeIdentity(required.result, model_))) {
+        return "";
+    }
+    auto spelled = [&](const std::vector<const Type*>& params, const Type* answer) {
+        std::vector<std::string> names;
+        for (const Type* param : params) {
+            names.push_back(qualifiedTypeName(param, model_, false));
+        }
+        return "'" + joined(selector, names) + (answer != nullptr && answer != types_.voidType() ? " -> " + qualifiedTypeName(answer, model_, false) : "") + "'";
+    };
+    const std::string name = "'" + typeName(type) + "'";
+    const std::string wanted = spelled(required.params, required.result);
+    if (understood) {
+        return wanted + ", and " + name + " answers " + (result == types_.voidType() ? "nothing" : "'" + typeName(result) + "'");
+    }
+    if (isBlank(type)) {
+        return "'" + selector + "', and " + name + " may not have it; list it in 'requires " + type->name + " { … }' too";
+    }
+    const MessageInfo* found = isClass(type) ? type->classInfo->lookup(selector) : nullptr;
+    if (found == nullptr) {
+        found = extensionMessage(type, selector);
+    }
+    if (found == nullptr || found->isPrivate || !found->isInstance) {
+        return "'" + selector + "', and " + name + " doesn't have it";
+    }
+    if (found->failureType != nullptr) {
+        return "'" + selector + "', and the one " + name + " has can fail";
+    }
+    if (found->isAsync || found->isMutating) {
+        return "'" + selector + "', and the one " + name + " has is @[" + (found->isAsync ? "async" : "mutating") + "]";
+    }
+    std::vector<const Type*> params;
+    for (const LocalInfo* param : found->params) {
+        params.push_back(param->type);
+    }
+    return wanted + ", and " + name + " has " + spelled(params, found->returnType);
+}
+
+}

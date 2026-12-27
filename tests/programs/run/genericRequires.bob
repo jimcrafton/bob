@@ -1,0 +1,125 @@
+# expect-exit: 0
+# `requires` (docs/bob-proposal-generics.md §3.3): SortedList of a number, a string, a class, a record and
+# another generic's blank. Nothing declares that it fits.
+program genericRequires, 0.1.0
+{
+    record Point { x: int32; y: int32; }
+    extends Point { msg rank -> int32 { return x * 100 + y; } msg label -> string { return "point"; } }
+    extends int32 { msg rank -> int32 { return self; } msg label -> string { return "number"; } }
+
+    class Counter { public { alive: int64 := 0; } }
+    class Date {
+        public { counter: Counter; day: int32; }
+        msg < (rhs: Date) -> bool { return day < rhs day; }
+        msg rank -> int32 { return day; }
+        msg label -> string { return "date " + day printString; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    generic [T: type] {
+        requires T { msg < (rhs: T) -> bool; }
+
+        class SortedList {
+            private { items: array of: T; }
+            msg count -> int64 { return items count; }
+            msg at: (i: int64) -> T { return items at: i; }
+            msg first -> T? { if items count = 0 { return nil; } return items at: 0; }
+            msg add: (value: T) {
+                at := items count;
+                items add: value;
+                while at > 0 {
+                    before := items at: at - 1;
+                    if (value < before) isFalse { break; }
+                    items at: at put: before;
+                    at := at - 1;
+                }
+                items at: at put: value;
+            }
+        }
+    }
+
+    # One generic needing another: it has to require as much itself.
+    generic [E: type] {
+        requires E { msg < (rhs: E) -> bool; }
+        class Highest {
+            private { list: SortedList of: E; }
+            msg add: (value: E) { list add: value; }
+            msg last -> E? { if list count = 0 { return nil; } return list at: list count - 1; }
+        }
+    }
+
+    # Two blanks, each with its own; a message from `extends`, and a public field read as one.
+    generic [K: type, V: type] {
+        requires K { msg rank -> int32; msg label -> string; }
+        requires V { msg = (rhs: V) -> bool; }
+        class Ranked {
+            private { keys: array of: K; values: array of: V; }
+            msg key: (key: K) value: (value: V) { keys add: key; values add: value; }
+            msg highestRank -> int32 {
+                highest: int32 := 0;
+                for key in keys { if key rank > highest { highest := key rank; } }
+                return highest;
+            }
+            msg labelOf: (value: V) -> string? {
+                for i in 0 to: values count - 1 { if (values at: i) = value { return (keys at: i) label; } }
+                return nil;
+            }
+        }
+    }
+    generic [T: type] {
+        requires T { msg day -> int32; }
+        class Days {
+            public { total: int32 := 0; }
+            msg add: (value: T) { total := total + value day; }
+        }
+    }
+
+    msg date: (day: int32) counting: (counter: Counter) -> Date {
+        date := Date counter: counter day: day;
+        date register;
+        return date;
+    }
+
+    msg dates: (counter: Counter) -> int32 {
+        dates: SortedList of: Date;
+        for day in [9, 3, 7] { dates add: (self date: day counting: counter); }
+        if dates count <> 3 or (dates at: 0) day <> 3 or (dates at: 2) day <> 9 { return 1; }
+        ranked: Ranked of: [K: Date, V: string];
+        ranked key: (dates at: 1) value: "b" + "c";
+        ranked key: (dates at: 2) value: "d";
+        text := ranked labelOf: "bc";
+        if text = nil { return 2; }
+        if text <> "date 7" or ranked highestRank <> 9 { return 3; }
+        days: Days of: Date;
+        days add: (dates at: 0); days add: (dates at: 1);
+        if days total <> 10 or counter alive <> 3 { return 4; }
+        return 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        numbers: SortedList of: int32;
+        for n in [5, 1, 4, 2, 3] { numbers add: n; }
+        for i in 0 to: 4 { if (numbers at: i) <> i asInt32 + 1 { return 1; } }
+
+        words: Highest of: string;
+        words add: "pear" + "s"; words add: "plum"; words add: "apple";
+        last := words last;
+        if last = nil { return 2; }
+        if last <> "plum" { return 3; }
+
+        points: Ranked of: [Point, int32];
+        points key: (Point x: 1 y: 2) value: 7;
+        points key: (Point x: 3 y: 4) value: 8;
+        if points highestRank <> 304 { return 4; }
+        small: Ranked of: [int32, char];
+        small key: 5 value: 'a';
+        if small highestRank <> 5 or (small labelOf: 'b') <> nil { return 5; }
+
+        counter: Counter;
+        failed := self dates: counter;
+        if failed <> 0 { return 10 + failed; }
+        if counter alive <> 0 { return 6; }
+        return 0;
+    }
+}
