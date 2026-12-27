@@ -1,0 +1,125 @@
+# expect-exit: 0
+# One class per set of types (docs/bob-proposal-generics.md, step 3): the same types written twice are
+# one class, a bare name in the block means the same blanks, and generics use each other and themselves.
+program genericShared, 0.1.0
+{
+    namespace other { record Date { day: int32; } }
+    record Date { day: int32; }
+
+    # Counts the objects alive, so a reference a class drops or keeps shows.
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    generic [T: type] {
+        @[reflect: invoke] class Vector {
+            private { items: array of: T; }
+            msg add: (v: T) { items add: v; }
+            msg at: (i: int64) -> T { return items at: i; }
+            msg count -> int64 { return items count; }
+            msg do: (body: { T -> bool }) {
+                for item in items { if (body run: item) isFalse { return; } }
+            }
+            msg addAll: (from: Vector) { for item in from { items add: item; } }
+            msg twice -> Vector {
+                result: Vector;
+                result addAll: self;
+                result addAll: self;
+                return result;
+            }
+        }
+        class Named inherits Vector { public { name: string := "none"; } }
+    }
+
+    # Two classes of one block, and one that holds itself.
+    generic [T: type] {
+        class Node { public { value: T; next: Node?; } }
+        class List {
+            private { head: Node?; size: int64 := 0; }
+            msg push: (v: T) { head := Node value: v next: head; size := size + 1; }
+            msg count -> int64 { return size; }
+            msg all -> Vector of: T {
+                result: Vector of: T;
+                at := head;
+                while at <> nil { result add: at value; at := at next; }
+                return result;
+            }
+        }
+    }
+
+    generic [T: type] { class Ping { public { pong: [Pong of: T]?; } } }
+    generic [T: type] { class Pong { public { ping: [Ping of: T]?; value: T?; } } }
+    generic [K: type, V: type] { class Pair { public { key: K; value: V; } } }
+    generic [T: type] { class Holder { public { held: T?; } } }
+
+    msg total: (v: Vector of: int32) -> int32 {
+        sum: int32 := 0;
+        for x in v { sum := sum + x; }
+        return sum;
+    }
+
+    msg fill: (counter: Counter) -> bool {
+        items: List of: Item;
+        for i in 1 to: 3 {
+            item := Item counter: counter;
+            item register;
+            items push: item;
+        }
+        return counter alive = 3 and items all twice count = 6;
+    }
+
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        ints: Vector of: int32;
+        ints add: 1;
+        ints add: 2;
+        if (self total: ints twice) <> 6 { return 1; }
+        named: Named of: int32;
+        named add: 5;
+        if (self total: named) <> 5 { return 2; }
+
+        words: List of: string;
+        words push: "a" + "b";
+        words push: "c";
+        text: Vector of: string := words all;
+        if text count <> 2 or (text at: 1) <> "ab" { return 3; }
+
+        ping: Ping of: int32;
+        pong: Pong of: int32;
+        ping pong := pong;
+        pong value := 4;
+
+        # By name or in order, and two spellings of a block and of a tuple with one.
+        a: Pair of: [string, int32] := self pair;
+        if a value <> 1 { return 4; }
+        f: Holder of: { int32 -> bool };
+        g: Holder of: { int32 -> bool } := f;
+        t: Holder of: [test: { int32 -> bool }, n: int32];
+        u: Holder of: [test: { int32 -> bool }, n: int32] := t;
+
+        # Different types of one name.
+        here: Vector of: Date;
+        there: Vector of: other.Date;
+        here add: (Date day: 1);
+        there add: (other.Date day: 2);
+        if (here at: 0).day <> 1 or (there at: 0).day <> 2 { return 5; }
+        if here class name <> "Vector of: Date" or there class name <> "Vector of: other.Date" { return 6; }
+
+        nested: Vector of: [Vector of: int32];
+        nested add: ints;
+        if (nested at: 0) count <> 2 or nested class qualifiedName <> "genericShared.Vector of: [Vector of: int32]" { return 7; }
+        for name in ["Vector of: int32", "Vector of: other.Date", "genericShared.Vector of: other.Date"] {
+            if (Class named: name) = nil { return 8; }
+        }
+
+        counter: Counter;
+        if (self fill: counter) isFalse { return 9; }
+        if counter alive <> 0 { return 10; }
+        return 0;
+    }
+
+    @[alias] type Entry := Pair of: [V: int32, K: string];
+    msg pair -> Pair of: [K: string, V: int32] { return Entry key: "k" value: 1; }
+}
