@@ -801,6 +801,7 @@ The model is Object Pascal's units (design §11.5).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
+- **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling.
 
 **Names**

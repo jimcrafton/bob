@@ -40,6 +40,9 @@ struct AnalyzeOptions {
     bool errorTraces = false;
     // The unit's source, for contract reports (the condition's text, file, line); optional.
     const SourceFile* source = nullptr;
+    // The compiler's id (driver::compilerId): an import whose code another one made is
+    // `sema.otherCompiler`. Empty, as in tools: not checked.
+    std::string compilerId;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
 };

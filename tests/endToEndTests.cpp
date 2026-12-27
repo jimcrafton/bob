@@ -687,6 +687,35 @@ TEST_F(Modules, MakeRebuildsWhatAnotherCompilerBuilt)
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
 }
 
+// Without its source, all bobc can do is say so: with --make or not, and for a module imported by another.
+TEST_F(Modules, WarnsAboutAnImportAnotherCompilerBuilt)
+{
+    writeModuleProgram();
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_EQ(output.find("sema.otherCompiler"), std::string::npos) << output;
+    const std::string id = std::string(" compiler=") + bob::driver::compilerId();
+    const std::string interface = readWork("geometry.bobi");
+    for (const char* name : {"geometry.bob", "shapes.bob"}) {
+        ASSERT_FALSE(llvm::sys::fs::remove(workPath(name)));
+    }
+    write("direct.bob", "program direct, 1.0.0\nimport shapes;\n{\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    for (const std::string& other : {std::string(" compiler=0123456789abcdef"), std::string()}) {
+        std::string changed = interface;
+        changed.replace(changed.find(id), id.size(), other);
+        write("geometry.bobi", changed);
+        for (const char* program : {"app.bob", "direct.bob"}) {
+            for (bool making : {false, true}) {
+                ASSERT_EQ(making ? make(program, output) : build(program, output), 0) << output;
+                const size_t first = output.find("[sema.otherCompiler]");
+                EXPECT_NE(output.find("warning: 'geometry' ("), std::string::npos) << output;
+                ASSERT_NE(first, std::string::npos) << output;
+                EXPECT_EQ(output.find("[sema.otherCompiler]", first + 1), std::string::npos) << output;
+            }
+        }
+    }
+}
+
 // A module built with --dll=bob stays a DLL when --make compiles it again, for the same reasons as any other.
 TEST_F(Modules, MakeKeepsBobDlls)
 {

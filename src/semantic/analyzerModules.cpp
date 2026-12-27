@@ -272,6 +272,14 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         }
     }
 
+    const std::string built = stringAttribute(unit, "built");
+    const size_t by = built.find("compiler=");
+    if (!options_.compilerId.empty() && (by == std::string::npos || built.substr(by + 9) != options_.compilerId)) {
+        diagnostics_.warning(import->nameRange, "sema.otherCompiler",
+                             "'" + raw->name + "' (" + raw->interfacePath + ") was built by another bobc, so its code may not work with this one's; " +
+                                 "recompile it, or get a copy built by this version");
+    }
+
     ModuleInfo* savedModule = unitModule_;
     ProgramInfo* savedProgram = unitProgram_;
     bool savedExporting = exporting_;
