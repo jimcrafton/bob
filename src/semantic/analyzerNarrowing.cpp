@@ -272,6 +272,30 @@ void Analyzer::beginBranch()
     }
 }
 
+// What a `defer` body may rely on: the facts where it's written, except about locals that a
+// later statement of its scope (another `defer` included) assigns.
+NarrowSet Analyzer::factsAtScopeEnd(const DeferStmt* statement) const
+{
+    NarrowSet facts = context_.narrowed;
+    if (facts.empty()) {
+        return facts;
+    }
+    const std::vector<Node*>* statements = context_.statements;
+    if (statements == nullptr) {
+        return {};
+    }
+    auto later = std::find(statements->begin(), statements->end(), statement);
+    if (later == statements->end()) {
+        return {};
+    }
+    std::unordered_set<std::string> names;
+    for (++later; later != statements->end(); ++later) {
+        collectAssignedNames(*later, names);
+    }
+    eraseNames(facts, names);
+    return facts;
+}
+
 void Analyzer::noteAssignment(const LocalInfo* local, const Type* valueType, const Node* value)
 {
     std::vector<const Type*> supports;
@@ -583,7 +607,8 @@ const Type* Analyzer::checkLogical(const BinarySend* send, const std::string& op
 
 // A block that runs as its own function may run at any later time, so it only sees
 // narrowed parameters (they're read-only), and a local it assigns is never narrowed
-// again in this message: any send from here on could run the block.
+// again in this message: any send from here on could run the block. The same goes for what a
+// `defer` body assigns, which happens when its scope ends.
 void Analyzer::closeClosure(const BlockLiteral* block)
 {
     std::unordered_set<std::string> names;

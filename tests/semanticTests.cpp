@@ -951,6 +951,57 @@ TEST(Semantic, NarrowingStopsWhereTheValueCouldChange)
     EXPECT_TRUE(field->hasCode("sema.optionalReceiver")) << field->text();
 }
 
+// A `defer` body runs when its scope ends, not where it's written.
+TEST(Semantic, NarrowingInDefer)
+{
+    const std::string items = "class Link { public { value: int32; } msg use { } }\n"
+                              "class Animal { public { name: string; } }\n"
+                              "class Dog inherits Animal { public { age: int32; } msg use { } }\nclass Cat inherits Animal { }";
+    const std::string risky = "msg risky { fail 1; }\n";
+    const auto analyzed = [&](const std::string& message) { return analyzeMain("return 0;", risky + message, items); };
+    const char* accepted[] = {
+        "msg f: (a: Link?) { if a = nil { return; } defer { a use; } a use; }",
+        "msg f: (a: Link?) { b := a; if b = nil { return; } b use; defer { b use; } b use; }",
+        "msg f: (a: Link?) { b := a; b := Link value: 1; defer { b use; } }",
+        "msg f: (a: Link?) { b := a; if b = nil { return; } { defer { b use; } }\nb := nil; }",
+        "msg f: (a: Link?) { b := a; if b <> nil { defer { b use; } } else { b := Link value: 1; } }",
+        "msg f: (a: Link?) { b := a; defer { if b <> nil { b use; b := nil; } } }",
+        "msg f: (a: Animal) { case a of { Dog: { defer { a use; } a use; } } else { } }",
+        "msg f: (a: Animal) { case a of { Dog: { [d] defer { d use; a use; } a use; } } else { } }",
+        "msg f: (a: Animal) { 3 timesRepeat: { if a supports: Dog { defer { a use; } a use; } }; }",
+        "msg f: (a: Animal) { if a supports: Dog { defer ifFailed { [e] a use; } self risky; } error { } }",
+        "msg f: (a: Animal) { case a of { Dog: { defer ifFailed { a use; } self risky; } } else { } error { } }",
+        "msg f: (a: Animal) { if a supports: Dog { defer { defer { a use; } 2 timesRepeat: { a use; }; } } }",
+    };
+    for (const char* message : accepted) {
+        auto a = analyzed(message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << message << "\n" << a->text();
+    }
+    const std::pair<const char*, const char*> rejected[] = {
+        // assigned before the scope ends
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer { b use; } b := nil; }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer { b use; } if 1 = 2 { b := nil; return; } }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer { b use; } g := { b := nil; }; g run; }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer { b use; } defer { b := nil; } }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer { 2 timesRepeat: { b use; }; } b := nil; }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer ifFailed { b use; } b := nil; self risky; error { } }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } defer ifFailed { [e] b use; } b := nil; self risky; error { } }", "sema.optionalReceiver"},
+        {"msg f: (a: Animal) { b := a; if b supports: Dog { defer { b use; } b := Cat name: \"c\"; } }", "sema.unknownMessage"},
+        {"msg f: (a: Animal) { b := a; case b of { Dog: { defer { b use; } b := Cat name: \"c\"; } } else { } }", "sema.unknownMessage"},
+        // what the body does or proves hasn't happened yet
+        {"msg f: (a: Link?) { b := a; defer { b := Link value: 1; } b use; }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; defer { if b = nil { b := Link value: 1; } } b use; }", "sema.optionalReceiver"},
+        // the body assigns it, after a check further on
+        {"msg f: (a: Link?) { b := a; if b = nil { return; } { defer { b := nil; } }\nb use; }", "sema.optionalReceiver"},
+        {"msg f: (a: Link?) { b := a; { defer { b := nil; } if b = nil { return; } }\nb use; }", "sema.optionalReceiver"},
+    };
+    for (const auto& [message, code] : rejected) {
+        auto a = analyzed(message);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << message << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(code)) << message << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, SupportsNarrows)
 {
     const std::string items = "@[protocol] class Barker { msg bark -> int32; @[fails: int32] msg risky -> int32; }\n"

@@ -481,14 +481,19 @@ void Analyzer::checkDefer(const DeferStmt* statement)
     }
     else if (statement->onFailure && !literal->params.empty()) {
         pendingDefers_.push_back({statement, scopes_, scopeOwners_, context_, overflow_, unsafeDepth_});
-        return;
     }
-    checkDeferBody(statement, types_.error());
+    else {
+        checkDeferBody(statement, types_.error());
+    }
+    closeClosure(literal);
 }
 
 void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
 {
     auto literal = static_cast<const BlockLiteral*>(statement->block);
+    // The body runs at the end of the scope: it knows what holds there, and proves nothing here.
+    NarrowSet before = context_.narrowed;
+    context_.branchStarts.push_back(factsAtScopeEnd(statement));
     BlockInfo* info = newBlockInfo(literal, true);
     int savedLoops = context_.loopDepth;
     context_.loopDepth = 0;
@@ -512,6 +517,8 @@ void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
     popScope();
     --context_.inDefer;
     context_.loopDepth = savedLoops;
+    context_.branchStarts.pop_back();
+    context_.narrowed = std::move(before);
     remember(literal, types_.voidType());
 }
 

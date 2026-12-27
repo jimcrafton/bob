@@ -97,6 +97,7 @@ struct FunctionContext {
     NarrowSet narrowed;
     std::unordered_set<std::string> neverNarrow;
     std::vector<NarrowSet> branchStarts;
+    const std::vector<Node*>* statements = nullptr;   // the list being checked, for `defer`
     // The inlined blocks around the statement being checked, innermost last.
     std::vector<InlinedBlock> inlinedBlocks;
 };
@@ -407,6 +408,7 @@ private:
     void killAssignedIn(const Node* node);
     void beginNarrowingMessage(const Node* body);
     void beginBranch();
+    NarrowSet factsAtScopeEnd(const DeferStmt* statement) const;
     void noteAssignment(const LocalInfo* local, const Type* valueType, const Node* value = nullptr);
     // The type a local is read with here: as narrowed, and for its use (`expected`, or the message in `readSelector_`).
     const Type* readLocal(const Node* read, const LocalInfo* local, const Type* expected);

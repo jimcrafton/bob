@@ -2761,9 +2761,11 @@ void Analyzer::finalizeInferredBlocks(MessageInfo* message)
 
 void Analyzer::checkStatements(const std::vector<Node*>& statements)
 {
+    const std::vector<Node*>* saved = std::exchange(context_.statements, &statements);
     for (const Node* statement : statements) {
         checkStatement(statement);
     }
+    context_.statements = saved;
 }
 
 void Analyzer::checkGroup(const Node* node)
@@ -5027,12 +5029,16 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
     if (statements.empty()) {
         return types_.voidType();
     }
+    auto last = nodeCast<ExpressionStmt>(statements.back());
+    const std::vector<Node*>* saved = std::exchange(context_.statements, &statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         checkStatement(statements[i]);
     }
-    auto last = nodeCast<ExpressionStmt>(statements.back());
     if (last == nullptr) {
         checkStatement(statements.back());
+    }
+    context_.statements = saved;
+    if (last == nullptr) {
         if (hasExpectation && expected != nullptr && expected != types_.voidType() && !alwaysReturns(statements)) {
             error(statements.back(), "sema.missingBlockValue",
                   "this block must produce a '" + typeName(expected) + "'; end it with an expression or a 'return'");

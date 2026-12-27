@@ -1526,6 +1526,8 @@ defer { file close; }                        # always
 …
 return base;                                 # success: the pages are handed over
 ```
+The body sees variables as they are when the block is left. So if you checked `x <> nil` before the `defer` and assign `x` after it, the body has to check again.
+
 `defer ifFailed` runs only when the block is left by a failure; `[e]` is the error. Use `defer` for what has no owning class: raw pages, borrowed handles, C memory, and actions that aren't resources at all (restoring a setting, re-enabling interrupts). A defer's body can't leave its block itself.
 
 Variables are released, and stack objects destroyed, when the block that declares them ends, after its defers: `{ f := Socket …; … }` closes the socket at the `}`.

@@ -150,6 +150,7 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P25-01 ✅ | **Done 2026-12-26** (semantics.md, "`supports:`"). `supports:` with flow narrowing, for protocols and classes; no reflection level needed. **Decided 2026-12-26:** a narrowed object keeps its own type's messages; a test whose answer is known is an error; an optional is refused until it's checked for nil; class values keep `isKindOf:` |
 | P25-02 ✅ | **Done 2026-12-26** (semantics.md, "`case` over classes"). `case` over classes: completeness over the closed hierarchy, narrowing binding, unreachable branches are errors (`checkClassCase`); also in `error` sections, for subclasses of a joined error type |
 | P25-03 ✅ | **Done 2026-12-26.** `errorHandling.bob` drops its hand-made `code` tags; the guide on errors as classes and on equality by value; declaring `=` or `<>` is an error (`sema.reservedSelector`) |
+| P25-04 ✅ | **Done 2026-12-27** (semantics.md, "Flow narrowing"). Narrowing in `defer` bodies follows when they run: a local assigned later in the scope isn't narrowed in them, and what they assign counts at the end of the scope (a hole in nil safety since phase 18, found by the 2026-12-26 review) |
 
 ### Phase 26 — threads, part 1
 | ID | Task |
