@@ -1,0 +1,104 @@
+# expect-exit: 0
+# A class that inherits a filled-in generic one, and `T?` where `T` is already optional: `T?` is then `T`.
+program genericInherits, 0.1.0
+{
+    @[protocol] class Named { msg label -> string; }
+
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    # Before the class it inherits.
+    class Scores inherits Vector of: int32 implements Named {
+        msg label -> string { return "scores"; }
+        @[override] msg add: (v: int32) { super add: v * 2; }
+        msg sum -> int32 {
+            total: int32 := 0;
+            for n in self { total := total + n; }
+            return total;
+        }
+    }
+
+    generic [T: type] {
+        class Vector {
+            private { items: array of: T; }
+            msg add: (v: T) { items add: v; }
+            msg at: (i: int64) -> T { return items at: i; }
+            msg count -> int64 { return items count; }
+            msg first -> T? { if items count = 0 { return nil; } return items at: 0; }
+            msg do: (body: { T -> bool }) {
+                for item in items { if (body run: item) isFalse { return; } }
+            }
+        }
+    }
+
+    # In another block, with blanks of its own.
+    generic [E: type] {
+        class Stack inherits Vector of: E {
+            msg top -> E? { if self count = 0 { return nil; } return self at: self count - 1; }
+        }
+        class Ring {
+            private { slots: array of: E? by: [0 to: 3]; used: int64 := 0; }
+            msg push: (v: E) { slots at: used put: v; used := used + 1; }
+            msg pop -> E? {
+                if used = 0 { return nil; }
+                used := used - 1;
+                value := slots at: used;
+                slots at: used put: nil;
+                return value;
+            }
+        }
+    }
+
+    class Items inherits Stack of: Item { }
+
+    msg addTo: (v: Vector of: int32) { v add: 5; }
+
+    msg stacks: (counter: Counter) -> int32 {
+        items: Items;
+        if items top <> nil { return 1; }
+        for i in 1 to: 3 {
+            item := Item counter: counter;
+            item register;
+            items add: item;
+        }
+        if counter alive <> 3 or items count <> 3 or items top = nil { return 2; }
+        return 0;
+    }
+
+    msg optionals -> int32 {
+        numbers: Vector of: int32?;
+        numbers add: nil;
+        numbers add: 7;
+        second: int32? := numbers at: 1;
+        first: int32? := numbers first;
+        if first <> nil or second = nil { return 1; }
+        ring: Ring of: string?;
+        ring push: "a" + "b"; ring push: nil; ring push: "c";
+        text: string := "";
+        for i in 1 to: 4 {
+            value := ring pop;
+            if value = nil { text := text + "-"; } else { text := text + value; }
+        }
+        if text <> "c-ab-" { return 2; }
+        return 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        scores: Scores;
+        scores add: 4;
+        self addTo: scores;
+        named: Named := scores;
+        if scores sum <> 18 or named label <> "scores" { return 1; }
+        counter: Counter;
+        failed := self stacks: counter;
+        if failed <> 0 { return 10 + failed; }
+        if counter alive <> 0 { return 2; }
+        failed := self optionals;
+        if failed <> 0 { return 20 + failed; }
+        return 0;
+    }
+}
