@@ -230,6 +230,9 @@ const Type* Analyzer::mergeElementTypes(const std::vector<const Type*>& elementT
                   "); every element must convert to one type, or be objects sharing a class or protocol" + tupleHint);
         return types_.error();
     }
+    for (const Type* type : types) {
+        noteExecutorLoss(site, type, common);
+    }
     if (sawNil) {
         if (isOptional(common)) {
             error(site, "sema.invalidElementType", "nil can't be mixed into '" + typeName(common) + "'");

@@ -352,15 +352,19 @@ TEST_F(Import, Win32WindowProgram)
     std::string output;
     ASSERT_EQ(build("win32.bob", output), 0) << output;
 
-    std::ifstream helloFile(examples + "/hello.bob", std::ios::binary);
-    write("hello.bob", std::string((std::istreambuf_iterator<char>(helloFile)), std::istreambuf_iterator<char>()));
-    bob::driver::DriverOptions options;
-    options.inputPath = path("hello.bob");
-    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
-    options.windowsSubsystem = true;
-    llvm::raw_string_ostream out(output);
-    bob::driver::Driver driver(out, out);
-    ASSERT_EQ(driver.run(options), 0) << output;
+    const auto buildExample = [&](const std::string& name) {
+        std::ifstream file(examples + "/" + name, std::ios::binary);
+        write(name, std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+        bob::driver::DriverOptions options;
+        options.inputPath = path(name);
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.windowsSubsystem = true;
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    ASSERT_EQ(buildExample("hello.bob"), 0) << output;
+    ASSERT_EQ(buildExample("worker.bob"), 0) << output;
 
     // The PE optional header's Subsystem field: 2 is IMAGE_SUBSYSTEM_WINDOWS_GUI.
     std::string exe = path("hello.exe");
@@ -377,6 +381,10 @@ TEST_F(Import, Win32WindowProgram)
     llvm::StringRef runArgs[] = {exe};
     std::string error;
     EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, runArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
+    // Its window is updated by another thread (`@[runsOn: ui]`).
+    exe = path("worker.exe");
+    llvm::StringRef workerArgs[] = {exe};
+    EXPECT_EQ(llvm::sys::ExecuteAndWait(exe, workerArgs, std::nullopt, {}, 60, 0, &error), 0) << error;
 }
 
 namespace {

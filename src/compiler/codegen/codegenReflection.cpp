@@ -64,8 +64,9 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
     std::vector<llvm::Constant*> fields;
     for (const sema::FieldInfo& field : info->fields) {
         // A @[shareable] object's fields are read in its turn, which reflection can't take;
-        // a synchronized one's only through atomic operations and its locks.
-        if (field.owner != info || !field.isPublic || info->isShareable || info->isSynchronized) {
+        // a synchronized one's only through atomic operations and its locks. A `@[runsOn:]`
+        // one's only on its thread.
+        if (field.owner != info || !field.isPublic || info->isShareable || info->executor != nullptr || info->isSynchronized) {
             continue;
         }
         fields.push_back(llvm::ConstantStruct::get(
@@ -100,7 +101,7 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         protocols.push_back(heapStringLiteral(protocol->name));
     }
 
-    llvm::Constant* create = invocable && info->defaultable && !info->isAbstract() ? static_cast<llvm::Constant*>(newFunctions_.at(info))
+    llvm::Constant* create = invocable && info->defaultable && !info->isAbstract() ? static_cast<llvm::Constant*>(info->executor != nullptr ? executorThunk(newFunctions_.at(info), info->executor, info->name) : newFunctions_.at(info))
                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     llvm::StructType* metaType = llvm::StructType::get(context_, {ptr, i64, ptr, i64, ptr, i64, ptr, ptr, i32, i32});
     llvm::Constant* meta = llvm::ConstantStruct::get(

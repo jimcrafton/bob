@@ -1,0 +1,17 @@
+# expect-exit: 101
+# expect-stderr: 'assume:' needs the executor 'ui', which another thread runs
+# `assume:` on a thread that isn't the executor's.
+program trapExecutorAssume
+{
+    @[executor] ui;
+
+    msg main -> int32
+    {
+        ui run: {
+            task := { return ui assume: { return 1; }; } start;
+            ui runPending;
+            return task wait;
+        };
+        return 0;
+    }
+}

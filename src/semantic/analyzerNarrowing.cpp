@@ -537,6 +537,9 @@ const Type* Analyzer::armsType(const Node* at, const std::vector<std::pair<const
             fit = fit && canWiden(arm.second, expected) && (!isSelf || isSelfType(arm.second) || arm.second->kind == TypeKind::nilType);
         }
         if (fit) {
+            for (const auto& arm : giving) {
+                noteExecutorLoss(arm.first, arm.second, expected);
+            }
             return isSelf ? expected : canonical(expected);
         }
     }
@@ -561,6 +564,9 @@ const Type* Analyzer::armsType(const Node* at, const std::vector<std::pair<const
     if (result->kind == TypeKind::nilType) {
         error(at, "sema.cannotInfer", std::string("every arm of this '") + what + "' is 'nil', which alone has no type; give it a typed value");
         return types_.error();
+    }
+    for (const auto& arm : giving) {
+        noteExecutorLoss(arm.first, arm.second, result);
     }
     return result;
 }

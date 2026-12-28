@@ -17,6 +17,8 @@ enum State : uint32_t {
     neverRun = 0,
     running = 1,
     ended = 2,
+    // No `run:`, but its last user's thread is destroying an object of its.
+    destroying = 3,
 };
 
 void writeError(const char* text)
@@ -73,7 +75,7 @@ struct Wake {
     writeError("' needs the executor '");
     writeError(executor->name);
     writeError(state == ended     ? "', whose 'run:' has ended\n"
-               : state == running ? "', which another thread runs\n"
+               : state != neverRun ? "', which another thread runs\n"
                                   : "', which no thread runs yet; start it with 'run: { … }'\n");
     bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::executorNotRunning));
     for (;;) {
@@ -94,6 +96,38 @@ BobTask* take(BobExecutor* executor)
     return task;
 }
 
+// Called with the guard held and the executor running; `wake` is run after the guard is let go.
+void push(BobExecutor* executor, BobTask* task, Wake& wake)
+{
+    if (executor->first == nullptr) {
+        executor->first = task;
+        wake.hold(executor);
+    }
+    else {
+        static_cast<BobTask*>(executor->last)->nextQueued = task;
+    }
+    executor->last = task;
+    ++executor->count;
+    platformSemaphoreRelease(executor->semaphore);
+}
+
+void destroyLater(void* task)
+{
+    auto* work = static_cast<BobTask*>(task);
+    void* object = work->environment;
+    work->environment = nullptr;
+    reinterpret_cast<void (*)(void*)>(work->function)(object);
+    bobWeakRelease(object);
+}
+
+// For what does the work of a `run:`.
+void requireRun(BobExecutor* executor, const char* what)
+{
+    if (executor->state != running || !executorRunsHere(executor)) {
+        trapNotRunning(executor, what, executor->state);
+    }
+}
+
 BobTask* takeUnlessStopped(BobExecutor* executor)
 {
     Guard guard(executor);
@@ -106,7 +140,8 @@ namespace bob::runtime {
 
 bool executorRunsHere(const BobExecutor* executor)
 {
-    return executor->state == running && executor->owner == platformCurrentThread();
+    const uint32_t state = executor->state;
+    return (state == running || state == destroying) && executor->owner == platformCurrentThread();
 }
 
 }
@@ -123,9 +158,12 @@ void bobExecutorRequire(BobExecutor* executor, const char* what)
 
 void bobExecutorEnter(BobExecutor* executor, void (*wake)(void* environment), void* environment)
 {
-    {
+    for (;;) {
         Guard guard(executor);
-        if (executor->state != running) {
+        if (executor->state == destroying && executor->owner != platformCurrentThread()) {
+            continue;   // soon over
+        }
+        if (executor->state == neverRun || executor->state == ended) {
             executor->state = running;
             executor->owner = platformCurrentThread();
             executor->semaphore = platformSemaphoreCreate();
@@ -135,6 +173,7 @@ void bobExecutorEnter(BobExecutor* executor, void (*wake)(void* environment), vo
             bobRetain(environment);
             return;
         }
+        break;
     }
     writeError("bob: '");
     writeError(executor->name);
@@ -170,7 +209,7 @@ void bobExecutorLeave(BobExecutor* executor)
 
 void bobExecutorRunUntilStopped(BobExecutor* executor)
 {
-    bobExecutorRequire(executor, "runUntilStopped");
+    requireRun(executor, "runUntilStopped");
     for (;;) {
         if (BobTask* task = takeUnlessStopped(executor)) {
             runQueuedTask(task);
@@ -189,7 +228,7 @@ void bobExecutorRunUntilStopped(BobExecutor* executor)
 
 bool bobExecutorRunPending(BobExecutor* executor)
 {
-    bobExecutorRequire(executor, "runPending");
+    requireRun(executor, "runPending");
     uint64_t left = 0;
     {
         Guard guard(executor);
@@ -245,23 +284,68 @@ void* bobTaskStartOnExecutor(BobExecutor* executor, const char* what, void (*run
         Guard guard(executor);
         state = executor->state;
         if (state == running) {
-            if (executor->first == nullptr) {
-                executor->first = task;
-                wake.hold(executor);
-            }
-            else {
-                static_cast<BobTask*>(executor->last)->nextQueued = task;
-            }
-            executor->last = task;
-            ++executor->count;
-            platformSemaphoreRelease(executor->semaphore);
+            push(executor, task, wake);
         }
     }
     if (state != running) {
-        trapNotRunning(executor, what, state);
+        trapNotRunning(executor, what, state == destroying ? ended : state);
     }
     wake.run();
     return task;
+}
+
+// The last reference to an object of a `@[runsOn:]` class is gone. Its `destroy` runs on the executor's thread;
+// when none is, here, with a `run:` kept waiting meanwhile. The caller holds the memory until this returns.
+void bobExecutorDestroy(BobExecutor* executor, void* object, void (*destroy)(void* object))
+{
+    if (executorRunsHere(executor)) {
+        destroy(object);
+        return;
+    }
+    BobTask* task = nullptr;
+    for (;;) {
+        uint32_t state = running;
+        Wake wake;
+        {
+            Guard guard(executor);
+            state = executor->state;
+            if (state == running && task != nullptr) {
+                push(executor, task, wake);
+            }
+            else if (state == neverRun || state == ended) {
+                executor->state = destroying;
+                executor->owner = platformCurrentThread();
+            }
+        }
+        if (state == running && task == nullptr) {
+            // Made outside the guard: making one may take other locks.
+            bobWeakRetain(object);
+            task = newTask(destroyLater, reinterpret_cast<void*>(destroy), object, 0, nullptr);
+            task->executor = executor;
+            task->what = "destroy";
+            continue;
+        }
+        if (state == running) {
+            wake.run();
+            bobRelease(task);
+            return;
+        }
+        if (state == destroying) {
+            atomic::spinPause();
+            continue;
+        }
+        if (task != nullptr) {
+            runQueuedTask(task);
+            bobRelease(task);
+        }
+        else {
+            destroy(object);
+        }
+        Guard guard(executor);
+        executor->state = state;
+        executor->owner = 0;
+        return;
+    }
 }
 
 }

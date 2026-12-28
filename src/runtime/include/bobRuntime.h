@@ -163,6 +163,7 @@ void bobExecutorLeave(struct BobExecutor* executor);
 void bobExecutorRunUntilStopped(struct BobExecutor* executor);
 bool bobExecutorRunPending(struct BobExecutor* executor);
 void bobExecutorStop(struct BobExecutor* executor);
+void bobExecutorDestroy(struct BobExecutor* executor, void* object, void (*destroy)(void* object));
 void* bobTaskStartOnExecutor(struct BobExecutor* executor, const char* what, void (*run)(void* task), void* function, void* environment,
                              uint64_t resultSize, const struct BobElementType* resultType);
 

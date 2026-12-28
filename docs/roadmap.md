@@ -193,7 +193,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 ### Phase 30 — threads, part 2
 | ID | Task |
 |---|---|
-| P30-01 | Executors and `@[runsOn:]`, enforced like `@[shareable]`. **First half done 2026-12-27** (semantics.md, "Executors"): `@[executor] ui;`, `ui run: { … }` with `wakeWith:` for a loop of the program's own instead of an `Executor` protocol, and `@[runsOn: ui]` on messages. **Open:** `@[runsOn: ui]` classes, `ui assume: { … }` for C callbacks, a Win32 example |
+| P30-01 | Executors and `@[runsOn:]`, enforced like `@[shareable]`. ✅ **Done 2026-12-27** (semantics.md, "Executors" and "`@[runsOn: ui]` classes"): `@[executor] ui;`, `ui run: { … }` with `wakeWith:` for a loop of the program's own instead of an `Executor` protocol, `@[runsOn: ui]` on messages and classes, `ui assume: { … }` for C callbacks, `examples/win32/worker.bob` |
 | P30-02 ✅ | **Done 2026-12-27**, before P30-01, as it was a crash (semantics.md, "Threads that C started"). Attaching foreign threads: automatic in every function C calls, until the thread ends |
 | P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data). Postponed (user, with the phase 30 plan) |
 

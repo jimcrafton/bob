@@ -21,7 +21,7 @@ std::string Analyzer::notShareable(const Type* type)
     switch (type->kind) {
     case TypeKind::classType: {
         const ClassInfo* info = type->classInfo;
-        if (info != nullptr && (info->isShareable || info->isSynchronized || info == model_.nativeThreadClass)) {
+        if (info != nullptr && (info->isShareable || info->isSynchronized || info->executor != nullptr || info == model_.nativeThreadClass)) {
             return "";
         }
         const FieldInfo* plain = nullptr;
@@ -378,10 +378,11 @@ void Analyzer::applyAsync(MessageInfo* message, const MessageDecl* decl)
         error(decl->selectorRange, "sema.invalidAsync", std::string("'") + message->selector + "' can't be @[async]: " + problem);
         return;
     }
-    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable && !message->owner->isSynchronized) {
+    if (message->isInstance && message->owner != nullptr && !message->owner->isShareable && !message->owner->isSynchronized &&
+        message->owner->executor == nullptr) {
         error(decl->selectorRange, "sema.invalidAsync",
               "an @[async] instance message would let another task use 'self' (a '" + message->owner->name +
-                  "') while this one does; make the class @[shareable], or make the message @[static] and pass the values it needs");
+                  "') while this one does; make the class @[shareable] or @[runsOn: …] an executor, or make the message @[static] and pass the values it needs");
         return;
     }    bool shareable = true;
     auto require = [&](const Type* type, const std::string& what) {

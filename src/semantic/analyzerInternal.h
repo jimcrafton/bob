@@ -800,6 +800,9 @@ private:
     void applyRunsOn(MessageInfo* message, const MessageDecl* decl);
     const Type* checkExecutorSend(const Node* send, const std::string& selector, const std::vector<Node*>& arguments, const Type* expected);
     void checkExecutors();
+    void noteExecutorLoss(const Node* node, const Type* from, const Type* to);
+    // Values of a `@[runsOn:]` class taken as a base class or protocol that doesn't say so, with that type.
+    std::unordered_map<ast::NodeId, std::pair<const ClassInfo*, const Type*>> executorLosses_;
     // What a send of `target` answers: its result, or a Task of it when async.
     // `receiver` is what `Self` stands for in the target's result.
     const Type* sentType(const Node* site, const MessageInfo* target, const Type* receiver = nullptr);
@@ -863,6 +866,7 @@ private:
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
     // `@[shareable]` classes (stage 4, analyzerTasks.cpp).
     void resolveShareable(ClassInfo* info);
+    void resolveExecutor(ClassInfo* info);
     // Public messages and public field types of a shareable class must be shareable.
     void checkShareableClass(ClassInfo* info);
     // The first field (inherited ones too) that a generated `copy` would share although

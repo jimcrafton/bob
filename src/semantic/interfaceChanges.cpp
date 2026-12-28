@@ -218,6 +218,10 @@ private:
         if (old.isShareable != now->isShareable || old.extensionsInside != now->extensionsInside || old.isSynchronized != now->isSynchronized) {
             report("'" + name + "' takes turns otherwise ('@[shareable]')");
         }
+        if ((old.executor != nullptr ? old.executor->symbolName : "") != (now->executor != nullptr ? now->executor->symbolName : "")) {
+            report("'" + name + (now->executor != nullptr ? "' runs on '" + now->executor->name + "' now" : "' isn't '@[runsOn:]' anymore"));
+            return;
+        }
         if (old.isOpen != now->isOpen) {
             report("'" + name + (now->isOpen ? "' is '@[open]' now, and programs were built knowing every subclass" : "' isn't '@[open]' anymore"));
         }

@@ -2,7 +2,7 @@
 
 > **Status 2026-12-27 (`89dc276`).** Phase 26 built the first half, in a slightly different shape. bob's `docs/semantics.md` is the record.
 > - **Built:** thread options (§3), as `startOnNewThread: (ThreadOptions name: … priority: …)` and `group start: { … } onNewThread: options`; `@[threadLocal]` for hosted programs (§5); `Thread current` and `ThreadId` (§6); native handles, borrowed and owned (§7).
-> - **Phase 30:** attaching foreign threads (§8) is built (P30-02), automatic rather than with `Thread attachCurrent:`. Executors (§4) are half built (P30-01): `@[executor] ui;`, `ui run: { … }` and `@[runsOn: ui]` messages, with a `wakeWith:` block instead of an `Executor` protocol; `@[runsOn:]` classes are next. `@[threadLocal]` in freestanding programs (§5) is postponed.
+> - **Phase 30:** attaching foreign threads (§8) is built (P30-02), automatic rather than with `Thread attachCurrent:`. Executors (§4) are built (P30-01): `@[executor] ui;`, `ui run: { … }`, `@[runsOn: ui]` messages and classes, and `ui assume: { … }`, with a `wakeWith:` block instead of an `Executor` protocol. `@[threadLocal]` in freestanding programs (§5) is postponed.
 > - **Not scheduled:** the `Threads` capability, kernel primitives (§9).
 
 Status: draft for discussion, 2026-12-10. This comes from a design conversation, not from reading the current tree, so names of runtime files and existing messages need checking against `main`. Everything here is **[Proposed]** unless marked **[Open]**. The syntax is a suggestion to show shape. It isn't final.

@@ -1,0 +1,87 @@
+# expect-exit: 0
+# `@[runsOn: ui]` classes: used directly on `ui`, by `async` sends from anywhere, and destroyed on `ui`.
+program executorClasses
+{
+    @[executor] ui;
+    @[threadLocal] log: array of: string;
+    @[threadLocal] current: Label?;
+
+    @[protocol] class Named { msg name -> string; }
+    class Widget {
+        public { width: int64 := 1; }
+        msg area -> int64 { return width * 2; }
+        msg grow { width := width + 1; }
+    }
+
+    @[runsOn: ui] class Label inherits Widget implements Named {
+        public { title: string; parts: array of: string; next: Label?; }
+        private { made: int64; }
+        msg init { made := made + 1; log add: "made " + title; }
+        msg destroy { log add: "destroyed " + title; }
+        msg name -> string { return title; }
+        @[override] msg grow { width := width + 10; }
+        @[async] msg rename: (t: string) -> string { old := title; title := t; parts add: t; return old; }
+        @[async] msg twin -> Label { return self copyOf: self; }
+        msg copyOf: (l: Label) -> Label { return Label title: l title + "2"; }
+        @[static] msg standard -> Label { return Label title: "standard"; }
+        @[static, async] msg make: (t: string) -> Label { return Label title: t; }
+        # C calls it from anywhere.
+        @[static, extern: "C", symbol: "labelNumber"] msg number: (n: int32) -> int32 { return n + 1; }
+    }
+    class Button inherits Label {
+        public { clicks: int64; }
+        @[async] msg click -> int64 { clicks := clicks + 1; return clicks; }
+        msg destroy { log add: "button " + title; }
+    }
+    extends Label { msg shout -> string { return title + "!"; } }
+
+    msg describe: (n: Named) -> string { return n name; }
+    msg areaOf: (w: Widget) -> int64 { w grow; return w area; }
+
+    # The last reference goes on a worker, so `destroy` is queued for `ui`.
+    msg dropOnWorker
+    {
+        { l := (async Label make: "far") wait; old := (async l rename: "farther") wait; check that: old = "far"; } start wait;
+    }
+
+    @[runsOn: ui] msg titleOf: (l: Label) -> string
+    {
+        f := { return l title; };
+        return f run;
+    }
+
+    msg main -> int32
+    {
+        ui run: {
+            label := Label title: "first";
+            button: Button := Button title: "ok";
+            current := label;
+            label next := button;
+            worker := {
+                defer { ui stop; }
+                was := (async label rename: "second") wait;
+                other := (async label twin) wait;
+                (async button click) wait;
+                clicks := (async button click) wait;
+                self dropOnWorker;
+                same := other;
+                return if was = "first" and clicks = 2 and same = other { 1 } else { 0 };
+            } start;
+            ui runUntilStopped;
+            check that: worker wait = 1;
+            check that: label title = "second" and (label parts count) = 1 and label shout = "second!" and button clicks = 2;
+            check that: (self describe: label) = "second" and (self areaOf: label) = 22 and label area = 22;
+            check that: Label standard title = "standard";
+            check that: (Label number: 1) = 2;
+            seen := ui assume: { return label title; };
+            check that: seen = "second";
+            check that: (self titleOf: label) = "second";
+        };
+        check that: (log includes: "destroyed farther") and (log includes: "destroyed second2");
+        # `ui` has ended: what's left is destroyed where it's let go.
+        check that: (log includes: "destroyed second") = false;
+        current := nil;
+        check that: (log includes: "destroyed second") and (log includes: "button ok") and (log includes: "destroyed ok");
+        return 0;
+    }
+}

@@ -474,6 +474,9 @@ private:
         if (message->returnType != nullptr) {
             text += " -> " + sema::typeName(message->returnType);
         }
+        if (message->executor != nullptr) {
+            text += "\nruns on " + message->executor->name;
+        }
         if (message->origin.module != nullptr) {
             text += "\nfrom " + message->origin.module->name;
         }
@@ -485,6 +488,9 @@ private:
         std::string text = (info->isProtocol ? "protocol " : "class ") + info->name;
         if (info->superclass != nullptr) {
             text += " : " + info->superclass->name;
+        }
+        if (info->executor != nullptr) {
+            text += "\nruns on " + info->executor->name;
         }
         if (info->origin.module != nullptr) {
             text += "\nfrom " + info->origin.module->name;

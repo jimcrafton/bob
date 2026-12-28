@@ -103,6 +103,7 @@ std::vector<BuiltinMessages> makeTable()
         {"executor", kClassSide, kGroup, [](const Type* t) { return isKind(t, TypeKind::executor); },
          {{"run:", "block", "T", false, Hosting::hosted, "run: { … }"},
           {"run:wakeWith:", "block; block", "T", false, Hosting::hosted, "run: { … } wakeWith: { … }"},
+          {"assume:", "block", "T", false, Hosting::hosted, "assume: { … }"},
           {"runUntilStopped", "", "", false, Hosting::hosted},
           {"runPending", "", "bool", false, Hosting::hosted},
           {"stop", "", "", false, Hosting::hosted}}},

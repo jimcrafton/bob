@@ -387,7 +387,7 @@ private:
         if (message.isAsync) {
             attributes.push_back("async");
         }
-        if (message.executor != nullptr) {
+        if (message.executor != nullptr && (message.owner == nullptr || message.owner->executor != message.executor)) {
             attributes.push_back("runsOn: " + qualified(message.executor->origin, message.executor->name));
         }
         if (message.isInterrupt) {
@@ -585,6 +585,7 @@ private:
 
     void writeClass(const ClassInfo& info)
     {
+        const std::string runsOn = info.executor != nullptr ? ", runsOn: " + qualified(info.executor->origin, info.executor->name) : "";
         std::string shareable = info.extensionsInside ? ", shareable, extensionsInside" : info.isShareable ? ", shareable" : "";
         std::string unbuildable;
         for (const auto& [selector, fields] : info.unbuildable) {
@@ -609,7 +610,7 @@ private:
         }
         unbuildable += refused.empty() ? "" : refused + "\"";
         out_ << "    "
-             << (info.isProtocol ? "@[protocol] " : (info.isOpen ? "@[open, reflect: " : "@[reflect: ") + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
+             << (info.isProtocol ? "@[protocol] " : (info.isOpen ? "@[open, reflect: " : "@[reflect: ") + std::string(reflectLevelName(info.reflectLevel)) + runsOn + shareable + unbuildable + "] ")
              << "class " << info.name;
         if (info.superclass != nullptr) {
             out_ << " inherits " << spell(info.superclass->type, false);

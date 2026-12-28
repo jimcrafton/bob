@@ -1986,7 +1986,21 @@ msg load -> string { return "loaded on a worker"; }
 - **A `@[runsOn: ui]` message can't run anywhere else.** A plain send needs code that is known to be on `ui`, or it's a compile error. If the message is `@[async]` too, any thread can send it with `async`, and it waits for `ui`.
 - **With a loop of your own**, such as a Win32 message loop, write `ui run: { … } wakeWith: { … }`. bob runs the second block, on the sender's thread, when there's something to do. Post your loop a message there, and send `ui runPending` when it arrives.
 - **Sending work to `ui` when nobody runs it traps**, since it would never be done.
-- `@[runsOn:]` goes on a unit's own messages, `@[static]` ones and extensions of value types. Whole classes tied to a thread are planned.
+
+Most often a whole class belongs to the thread:
+```
+@[runsOn: ui] class Label {
+    public { title: string; }
+    @[async] msg rename: (t: string) { title := t; }
+}
+```
+- **On `ui`, use it like any object.** There are no locks and no turns.
+- **Any other thread can hold a `Label` and pass it on, but not touch it.** It can only send `async label rename: "done"`. Making one, reading `label title` or sending a plain message there is a compile error.
+- **`destroy` runs on `ui` too**, even when another thread lets go of the last reference.
+- **Subclasses belong to `ui` as well.** A class can't be `@[shareable]` and `@[runsOn:]` at once.
+- **When C calls you back**, as in a window procedure, the compiler can't know which thread it is. Write `ui assume: { label paint; };`, which checks and traps if you're wrong.
+
+`examples/win32/worker.bob` is a whole program: a window that a worker thread updates.
 
 ### How can I deadlock, and how do I avoid it?
 Waiting on your own queue (`(async self later) wait` inside a shareable object, or for a task queued for the executor you're on) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
@@ -2184,7 +2198,7 @@ error { [e] return e; }             # any failing COM call lands here with its H
 `examples/direct2d/text.bob` is the whole program: a window with Direct2D drawing and DirectWrite text. **Not yet:** COM through headers, and implementing a COM interface in bob.
 
 ### How do I write a Windows GUI program or use a DLL?
-`examples/win32/hello.bob` opens a window, paints text and runs a message loop, built from a generated `win32` module and compiled with `bobc --subsystem=windows hello.bob`.
+`examples/win32/hello.bob` opens a window, paints text and runs a message loop, built from a generated `win32` module and compiled with `bobc --subsystem=windows hello.bob`. `examples/win32/worker.bob` does the same with a worker thread that keeps the window up to date.
 
 bob builds two kinds of DLL:
 - **`bobc --dll mathlib.bob`**: a DLL with C exports, plus an import library and a generated C header with the types laid out as bob lays them out. For use from C or C++.
@@ -2449,7 +2463,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `couldn't start a thread` | `startOnNewThread` when Windows can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
 | `no native thread handle` | asking for the handle of a task that has no thread of its own, such as one on a pool |
 | `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
-| `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:` |
+| `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:`; `ui assume:` on another thread |
 | `an executor was run twice at the same time` | `ui run:` while another one hasn't ended |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
@@ -2467,7 +2481,7 @@ In canonical order (the order `--lint=fix` writes them):
 | `executor` | unit-level declaration | a name for the thread that does some work | 12 |
 | `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
 | `async` | message | sending starts a task | 12 |
-| `runsOn: ui` | message | runs only on that executor's thread | 12 |
+| `runsOn: ui` | message, class | runs only on that executor's thread; only it uses the class's objects | 12 |
 | `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
 | `deferred` | message | queued from an interrupt, run later | 15 |
 | `protocol` | class | a protocol | 8 |

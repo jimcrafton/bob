@@ -183,6 +183,20 @@ TEST(ServeWorkspace, HoverSaysWhatANameIs)
     EXPECT_EQ(hover->text.rfind("type ", 0), 0u) << hover->text;
 }
 
+TEST(ServeWorkspace, HoverSaysWhereCodeRuns)
+{
+    Workspace workspace;
+    const std::string text = "program p, 1.0.0\n{\n    @[executor] ui;\n    @[runsOn: ui] class Pane { @[async] msg paint { } }\n"
+                             "    msg f: (p: Pane) { async p paint; }\n    msg main -> int32 { return 0; }\n}\n";
+    workspace.open("p.bob", text, 1);
+    std::optional<bob::tooling::Hover> hover = workspace.hover("p.bob", positionOf(text, "Pane", 1));
+    ASSERT_TRUE(hover);
+    EXPECT_EQ(hover->text, "class Pane\nruns on ui");
+    hover = workspace.hover("p.bob", positionOf(text, "paint", 1));
+    ASSERT_TRUE(hover);
+    EXPECT_NE(hover->text.find("\nruns on ui"), std::string::npos) << hover->text;
+}
+
 TEST(ServeWorkspace, OutlineFollowsTheDeclarations)
 {
     Workspace workspace;

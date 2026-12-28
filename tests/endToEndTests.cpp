@@ -1062,6 +1062,34 @@ TEST_F(Modules, ExecutorOfALibrary)
     EXPECT_NE(interface.find("@[async, runsOn: shapes.ui] msg draw:"), std::string::npos) << interface;
     EXPECT_EQ(interface.find("hidden"), std::string::npos) << interface;
 
+    // A whole class, by class value and through a subclass elsewhere too.
+    const auto canvas = [](const std::string& attributes) {
+        return "lib canvas, 1.0.0\n{\n    interface {\n        @[executor] ui;\n        " + attributes +
+               " class Canvas {\n            public { width: int64; }\n            private { log: string; }\n"
+               "            msg wide -> int64 { return width * 2; }\n"
+               "            @[open, async] msg grow: (n: int64) -> int64 { width := width + n; return self wide; }\n"
+               "            msg destroy { check that: width > 0; }\n        }\n    }\n}\n";
+    };
+    write("canvas.bob", canvas("@[open, runsOn: ui]"));
+    write("draw.bob", "program draw\nimport canvas;\n{\n"
+                      "    class Board inherits canvas.Canvas { @[override, async] msg grow: (n: int64) -> int64 { width := width + n * 10; return self wide; } }\n"
+                      "    msg main -> int32 {\n        sum := canvas.ui run: {\n            one := canvas.Canvas width: 1;\n            two: canvas.Canvas := Board width: 2;\n"
+                      "            worker := {\n                defer { canvas.ui stop; }\n                return ((async one grow: 1) wait) + ((async two grow: 1) wait);\n            } start;\n"
+                      "            canvas.ui runUntilStopped;\n            return worker wait;\n        };\n"
+                      "        check that: sum = 4 + 24;\n        return 0;\n    }\n}\n");
+    write("offCanvas.bob", "program offCanvas\nimport canvas;\n{\n    msg f: (c: canvas.Canvas) -> int64 { return c width; }\n    msg main -> int32 { return 0; }\n}\n");
+    for (const bool bobDll : {false, true}) {
+        ASSERT_EQ(buildWith("canvas.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("draw.bob", false, output), 0) << output;
+        const RunResult run = runExe(workPath("draw.exe"));
+        EXPECT_EQ(run.exitCode, 0) << bobDll << run.stdOut;
+        EXPECT_NE(buildWith("offCanvas.bob", false, output), 0);
+        EXPECT_NE(output.find("sema.wrongExecutor"), std::string::npos) << output;
+    }
+
+    write("leaky.bob", "module leaky, 1.0.0\n{\n    interface { @[runsOn: ui] class C { } }\n    implementation { @[executor] ui; }\n}\n");
+    EXPECT_NE(build("leaky.bob", output), 0);
+    EXPECT_NE(output.find("'C' runs on 'ui', which isn't in the interface section"), std::string::npos) << output;
     write("leaky.bob", "module leaky, 1.0.0\n{\n    interface { @[runsOn: ui] msg f { } }\n    implementation { @[executor] ui; }\n}\n");
     EXPECT_NE(build("leaky.bob", output), 0);
     EXPECT_NE(output.find("runs on 'ui', which isn't in the interface section"), std::string::npos) << output;
@@ -2391,6 +2419,10 @@ TEST_F(Modules, BreakingChangesOfBobDlls)
         @[open] class Button inherits View { }
         class Plain { public { n: int32 := 1; } private { l: Log?; } msg two -> int32 { return n * 2; } msg use: (g: Log) { } }
         class Child inherits Plain { }
+        @[executor] ui;
+        @[executor] files;
+        @[runsOn: ui] class Pane { msg paint { } }
+        class Note { }
         msg make: (n: int32) -> Plain { return Plain n: n; }
     }
     implementation { }
@@ -2447,6 +2479,9 @@ TEST_F(Modules, BreakingChangesOfBobDlls)
         {"class Child inherits Plain { }", "", "'Child' is gone"},
         {"msg two -> int32 { return n * 2; }", "", "'Plain two' is gone"},
         {"msg make: (n: int32)", "msg make: (n: int8)", "'kit make:' takes or answers other types"},
+        {"@[runsOn: ui] class Pane", "class Pane", "'Pane' isn't '@[runsOn:]' anymore"},
+        {"@[runsOn: ui] class Pane", "@[runsOn: files] class Pane", "'Pane' runs on 'files' now"},
+        {"class Note", "@[runsOn: ui] class Note", "'Note' runs on 'ui' now"},
         {"class View implements Shown", "class View", "'View' doesn't implement 'kit.Shown' anymore"},
     };
     for (const Change& change : changes) {

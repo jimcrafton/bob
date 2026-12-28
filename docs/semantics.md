@@ -1716,7 +1716,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Hosted only.** A freestanding program has one thread.
 - **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
 
-**Executors** (P30-01, first half, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
+**Executors** (P30-01, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
 ```
 @[executor] ui;                                          # at unit level; may be in an interface or a namespace
 @[runsOn: ui] msg redraw { … }                           # runs only on ui's thread
@@ -1732,18 +1732,45 @@ ui run: {                                                # this thread is `ui` f
 - **A loop of the program's own**, such as Win32's: `ui run: { loop } wakeWith: { wake }`.
   - The `wakeWith:` block runs on whichever thread sent work when nothing was waiting, and at a `stop`. It's checked like a started block (it copies what it captures, which must be shareable), and has no parameters and no answer. It should only wake the loop, with something like `PostMessageW`.
   - The loop then sends `ui runPending`, which does the work that was waiting when it was sent, and answers `false` once `ui` was stopped. If more came meanwhile it wakes the loop again rather than keep it.
-- **`@[runsOn: ui]`** goes on a unit's own messages, `@[static]` ones, and messages that extend a value type. `sema.invalidRunsOn` elsewhere: `main`, C functions, interrupt handlers, Platform hooks, compile-time messages, and an object's messages (classes tied to an executor are the second half of P30-01). An override runs on the same executor as what it overrides (`sema.overrideMismatch`).
+- **`@[runsOn: ui]`** goes on a unit's own messages, `@[static]` ones, and messages that extend a value type. `sema.invalidRunsOn` elsewhere: `main`, C functions, interrupt handlers, Platform hooks, compile-time messages, and one message of an object (mark its class). An override runs on the same executor as what it overrides (`sema.overrideMismatch`).
 - **A plain send of such a message needs code known to run on `ui`** (`sema.wrongExecutor`): another `@[runsOn: ui]` message, or the block of `ui run:`. So do `runUntilStopped` and `runPending`.
   - A started block, a `wakeWith:` block and a block that became a `cFunction` run elsewhere, so they know nothing. Any other block counts as the code around it, because blocks can't leave their thread.
   - Such a block may still be kept and run after `run:` has ended, so a send from a block that isn't inlined is also checked when it runs (`executorNotRunning`).
   - Code can be on two executors at once, with one `run:` inside another.
 - **An `async` send** goes from anywhere and queues the task for `ui`; one from `ui`'s own thread waits its turn too. While no thread runs `ui` it traps (`executorNotRunning`), naming the message and the executor. Values crossing are checked as for any `@[async]` message.
 - **Waiting on `ui` for a task queued for `ui`** could never end. `(async self m) wait` is `sema.waitOnOwnQueue`; the rest traps (`waitOnOwnQueue`). `isDone` and `wait: (0 seconds) ifTimedOut: { … }` are fine.
+- **`ui assume: { … }`** runs its block, inlined, as code on `ui`, and answers its value. It traps if the running thread isn't in `ui run:` (`executorNotRunning`). It's for code that C calls back on the right thread, such as a window procedure.
 - **`@[threadLocal]` values** stay with the thread from one task to the next.
 - **The name** is no value: it can't be stored or passed. `@[noalloc]` code can't use one (`sema.noalloc.unknownTarget`), nor can compile-time code (`sema.invalidThread`).
-- **Interfaces** write `@[executor] ui;` and `@[runsOn: shapes.ui]`. An exported message's executor must be exported too (`sema.privateInInterface`). Changing what a message runs on breaks programs built with the old version (`sema.breakingChange`).
+- **Interfaces** write `@[executor] ui;` and `@[runsOn: shapes.ui]`. An exported message's or class's executor must be exported too (`sema.privateInInterface`). A class's messages don't repeat it. Changing what a message or class runs on breaks programs built with the old version (`sema.breakingChange`).
 - **Hosted only** (`sema.platformHosted`).
 - **Compiler and runtime:** `ExecutorInfo`, `MessageInfo::executor`, `analyzerExecutors.cpp` (`checkExecutors` walks the unit when it has no other errors). Each executor is one global, `bob.<unit>.executor.<name>` (`BobExecutor`), which the unit that declares it defines. `core/executors.cpp` has the queue.
+
+**`@[runsOn: ui]` classes** (P30-01, 2026-12-27). Only `ui`'s thread uses the objects, so they need no turns or locks, but any thread may hold and pass them.
+```
+@[runsOn: ui] class Label {
+    public { title: string; }
+    msg destroy { … }                                    # always on ui
+    @[async] msg rename: (t: string) { title := t; }     # can be sent from anywhere
+}
+```
+- **Every message** of the class runs on `ui`: instance and class-side ones, `init`, `destroy`, and messages extending it. Not its C functions and compile-time messages. Writing `@[runsOn: ui]` on one is allowed and changes nothing; another executor is `sema.invalidRunsOn`.
+- **Subclasses** run on `ui` too, written or not. A class may add `@[runsOn:]` to a superclass without one, and override its messages.
+- **Not** on a protocol, or with `@[shareable]` (`sema.invalidRunsOn`).
+- **Elsewhere** (code not known to run on `ui`) only `async` sends reach an object. `sema.wrongExecutor` for a plain send, inherited and generated messages included, for its fields, and for making one, also as a field's first value or through a class value.
+- **The class counts as shareable**: its objects can be passed to tasks, captured by started blocks and kept in `@[threadLocal]` variables. Comparing two references with `=` is fine anywhere.
+- **Seen as a protocol, or a superclass without the executor**, an object no longer says where it runs.
+  - Only code on `ui` can turn one into such a type, in any way: an argument, an assignment, an element, a common type of two values, `supports:`.
+  - What the class implements or overrides is then checked as it runs, as are `perform:`, construction through a class value or reflection, and a `ui` object that a field of another class starts with (`executorNotRunning`, `'Label name' needs the executor 'ui'`).
+  - A message the superclass implements and the class doesn't override isn't checked, and neither are the superclass's own fields. Such a reference can't go to another task unless the superclass is itself shareable, but it can be kept until after `run:` has ended.
+  - Reflection leaves the class's fields out, as for `@[shareable]`.
+- **The last reference** may go on any thread. `destroy`, and the release of the fields, still happen on `ui`:
+  - on `ui`'s own thread, at once;
+  - elsewhere while a thread runs `ui`, as work queued behind what's there, so `weak` references are nil already but `destroy` runs a little later;
+  - while no thread does, where it is. A `ui run:` that starts meanwhile waits for it.
+- **Variables that a stack block reads** live until their message returns (see "Captured variables"), so in `main` such an object can outlast `run:`, and is destroyed after it.
+- **Runtime and codegen:** `BobClass.destroy` is a wrapper that calls `bobExecutorDestroy`. Vtable slots that come from a superclass without the executor, witness slots and method tables hold a thunk that calls `bobExecutorRequire` first.
+- `--explain-effects` ends a message's line with `runs on 'ui'`; hover says it for messages and classes.
 
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any plain integer (not a subrange or a distinct type) and trap on overflow.

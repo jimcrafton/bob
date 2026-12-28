@@ -416,7 +416,11 @@ private:
     // The BobExecutor of an `@[executor]`, and what is sent to it (codegenTasks.cpp).
     llvm::Value* executorAddress(const sema::ExecutorInfo* executor);
     llvm::Value* executorMessageName(const sema::MessageInfo& message);
-    void requireExecutor(const sema::MessageInfo& target);
+    void requireExecutor(const sema::ExecutorInfo* executor, const std::string& what);
+    // `target`, once it's known to run on the executor's thread.
+    llvm::Function* executorThunk(llvm::Function* target, const sema::ExecutorInfo* executor, const std::string& what);
+    // What BobClass::destroy is for a `@[runsOn:]` class.
+    llvm::Function* destroyOnExecutor(const sema::ClassInfo* info);
     llvm::Value* emitExecutorSend(const Node* node, const sema::SendInfo& send);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
