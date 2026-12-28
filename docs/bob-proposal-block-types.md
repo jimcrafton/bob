@@ -1,4 +1,6 @@
-# bob: proposal — `block { … }` for block types
+# bob: proposal — `block { … }` and `tuple [ … ]` for block and tuple types
+
+**Extended 2026-12-28 (user): tuple types get a word in front too, `tuple [int32, string]`. See §10. Build both together.**
 
 Written 2026-12-24 against `fae264e`. **Accepted by the user 2026-12-24: the word is required. Not built yet** (rechecked 2026-12-27 at `89dc276`: the parser refuses `block { … }`, and the repo's roadmap and design don't mention the decision). "Checked" means run through the parser and analyzer.
 
@@ -78,13 +80,56 @@ The analyzer and code generation don't change, because the syntax tree stays the
 | Form | Why not |
 |---|---|
 | Parentheses: `(T, T) -> bool` | Common elsewhere, but parentheses aren't allowed in bob types, and parameters already sit inside a pair: `(before: (T, T) -> bool)` |
-| `{ [a: T, b: T] -> bool }` | Already means a block taking one tuple |
+| `{ [a: T, b: T] -> bool }` | Already means a block taking one tuple (`block { tuple [a: T, b: T] -> bool }` after §10) |
 | `block [T, T] -> bool` | Brackets already mean tuples in types, and the end of the type is less clear before a message body |
 | A new word such as `closure` | A second name for what bob already calls a block |
+
+## 10. Tuple types: `tuple [ … ]` (user, 2026-12-28)
+
+### Problem
+Brackets in a type mean several things, and a reader can't tell which:
+```
+pairs: array of: [int32, string];                  # a tuple? or two kinds of item?
+cache: Cache of: [string, Image];                  # a list: one item for each blank
+moved: Delegate of: [sender: View, at: Point];     # a tuple: it fills the one blank
+```
+The last two look the same and mean different things, depending on how many blanks the generic has.
+
+### The rule
+**`tuple [ … ]` describes a tuple. The word is required wherever a tuple type is written.**
+```
+pairs: array of: tuple [int32, string];
+index: hashtable keys: tuple [name: string, owner: uint64] values: Prop;
+moved: Delegate of: tuple [sender: View, at: Point];
+msg minMax -> tuple [low: int32, high: int32] { … }
+msg sort: (before: block { tuple [a: T, b: T] -> bool }) { … }      # a block taking one tuple
+maybe: tuple [int32, string]?;
+```
+1. **Tuple values don't change:** `[1, "one"]`, `[id: 1, name: "one"]`. Neither do patterns (`[a, b] := t;`, `for [k, v] in …`) or a block's parameter list.
+2. **In a type, brackets without the word** are now only:
+   - a list with one item for each blank: `Cache of: [string, Image]`, `RingBuffer of: [Packet, 64]`
+   - grouping around one type: `array of: [array of: int32]`, `[array of: Dog]?`
+   - the range of a fixed array: `by: [0 to: 3]`
+3. **A generic with one blank no longer takes a bare list whole.** `Delegate of: [sender: View, at: Point]` is an error: "'Delegate' has one blank; to fill it with a tuple, write 'tuple [sender: View, at: Point]'".
+4. `tuple` is special only before `[` in a type, so it stays usable as a name. No sample code uses it as one.
+
+### Migration
+- A bare tuple type becomes `parse.tupleTypeWord`, with a fix-it that inserts `tuple `. It's still parsed, so one `--fix` run converts a file.
+- After `of:` with a list, the parser can't tell a list from a tuple, because it doesn't know how many blanks the generic has. That one case has to be reported by the analyzer (rule 3), with the same fix-it. For the built-in containers the parser does know, since they never take a list.
+- **Size:** 55 tuple types in 16 sample files on the `generics` branch, counted from the syntax tree, plus the C++ tests and docs.
+- Printed types change as for blocks: errors, `.bobi` files, hover and debugger names.
+
+### Considered and dropped
+| Form | Why not |
+|---|---|
+| Round brackets: `(int32, string)` | They surround every message parameter already: `(p: (int32, string))` |
+| Making tuples in containers name their parts | Clearer, but still looks like a list of blanks |
+| Filling several blanks by label: `Cache Key: string Value: Image` | Not needed once a tuple says what it is |
 
 ## 9. Decisions
 | ID | Question | Decided (user, 2026-12-24) |
 |---|---|---|
 | B1 | Add `block` in front of block types? | Yes |
 | B2 | Required or optional? | Required |
-| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-27 (`89dc276`) phases 21–26 and part of 27 were done without this change, and generics steps 1–5 on their branch. Suggested now: do it on `main` right after `generics` is merged, so the generics code is converted in the same pass |
+| B4 | `tuple [ … ]` for tuple types? | Yes, required everywhere (2026-12-28, §10) |
+| B3 | When? | Before phase 21. **Overtaken:** by 2026-12-27 (`89dc276`) phases 21–26 and part of 27 were done without this change, and generics steps 1–5 on their branch. Suggested now: do it on `main` right after `generics` is merged, so the generics code is converted in the same pass. **`generics` was merged 2026-12-28 (`14b74b3`), so this can start** |

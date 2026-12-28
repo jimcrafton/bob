@@ -1,8 +1,8 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **All 11 steps are built** on branch `generics`, and the user decided on 2026-12-28 to keep generics. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. One thing in here isn't built: the list of filled-in classes with their sizes (§3.5 rule 3). This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work.
+Written 2026-12-26 against `a1969e4`. **All 11 steps are built and on `main`** (`14b74b3`, 2026-12-28), except the list of filled-in classes with their sizes (§3.5 rule 3). GN9–GN13 aren't built yet. The repo's `semantics.md`, "Generics", has the exact rules as built. Reviews: `bob-generics-branch-review-2026-12-27.md` (steps 1–3) and `bob-generics-branch-review-2026-12-28.md` (steps 4–10, and the merge in §5). In §4, array bounds from constants and extending built-in containers now work on the branch. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
 
-Block types are written `block { … }` here, as decided in `bob-proposal-block-types.md`. Bob doesn't accept that spelling yet.
+Block types are written `block { … }` here and tuple types `tuple [ … ]`, as decided in `bob-proposal-block-types.md`. Bob doesn't accept either spelling yet.
 
 ## 1. In one example
 ```
@@ -40,6 +40,13 @@ dates add: today;
 | GN6 | No standalone generic messages. A message belongs to a class, a protocol or an extension | Decided |
 | GN7 | Compile time only. Nothing generic is left in the running program | Decided |
 | GN8 | Every blank must be clear at the place of use, or it's an error (§3.4) | Decided |
+| GN9 | Inside a generic block, nothing else may be declared with a blank's name, and a blank can't have the name of an existing type | Decided 2026-12-28, not built |
+| GN10 | A blank is a hash table key when `requires` asks for `=` and `hash`. Types that can be keys get a `hash` message | Decided 2026-12-28, not built |
+| GN11 | `requires M: View { … }`: `M` is a `View` or inherits from it, and has the listed messages. Never without messages | Decided 2026-12-28, not built |
+| GN12 | `@[weak]` and `@[unowned]` on a blank are accepted, and checked where it's filled in | Decided 2026-12-28, not built |
+| GN13 | A record's field meets a requirement for a message with no arguments, the same name and a fitting type. Reading only | Decided 2026-12-28, not built |
+
+GN9 is explained in `bob-generics-branch-review-2026-12-28.md` §3, and GN10–GN13 in `bob-generics-newui-trial-2026-12-28.md` §2.
 
 This replaces two parts of `design.md` §4.5: "there are no user-defined generics", with its planned type-returning messages, and per-element specialisation of `nums: array`, which was never built.
 
@@ -57,10 +64,10 @@ This replaces two parts of `design.md` §4.5: "there are no user-defined generic
 v: Vector of: int32;                              # one parameter
 r: RingBuffer of: [Packet, 64];                   # several, in order
 c: Cache of: [Key: string, Value: int32];         # or by name: all or none
-onMoved: Event of: [x: int32, y: int32];          # one parameter, filled with a tuple
+onMoved: Event of: tuple [x: int32, y: int32];    # one parameter, filled with a tuple
 ```
 1. `of:` fills in all the block's parameters.
-2. A generic with **one** parameter takes what follows whole, even a tuple. With several, the brackets are the list. This is the rule for `run:`.
+2. **Brackets after `of:` are always a list, one item for each parameter.** To fill a parameter with a tuple, write `tuple [ … ]`. (Changed by the user 2026-12-28. As built, a one-parameter generic still takes a bare list whole.)
 3. Values must be compile-time constants of the parameter's type.
 4. `type DateList := SortedList of: Date;` names one.
 5. Inside the block, the class's bare name means "with the same blanks".
@@ -97,7 +104,7 @@ names := dates map: { [d] return d printString; };      # R from the block
 ### 3.5 Compile time only
 1. Each different set of values makes one ordinary class: `Vector of: Date` and `Vector of: int32` are unrelated types.
 2. A running program can use the ones that were compiled in. It can't make new ones, through reflection or otherwise.
-3. Each one adds code. The compiler can list them with their sizes. **(Not built.)**
+3. Each one adds code. The compiler can list them with their sizes.
 
 ## 4. What bob needs first
 | Need | Today (checked) | For |
@@ -145,7 +152,7 @@ None of these blocks the first steps below.
 |---|---|
 | `Vector` | One blank, nothing required |
 | `RingBuffer` | A type and a value |
-| `Event` | A tuple as the one parameter |
+| `Event` | A `tuple [ … ]` as the one parameter, and the error for a bare list |
 | `SortedList` | `requires`, and the error when a type doesn't fit |
 | `Cache` | Two types, filled in by name |
 | `largest` | Extending a built-in container |
