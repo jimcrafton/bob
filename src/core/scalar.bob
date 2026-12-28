@@ -1,0 +1,183 @@
+# The messages of bob's scalar types (docs/semantics.md, "The core"). bobc reads this before every unit.
+#
+# `@[intrinsic: "..."]` names the compiler's own code for a message, so it has no body here. Only this file can use it.
+# Every integer type is written out in full. They declare the same operators, which the tests check.
+#
+# What the compiler does before it looks a message up:
+# - `int32 + int64` widens the smaller side first, when no value can be lost, so each type takes only itself.
+# - A subrange uses its base type's messages. So does a distinct type, where they answer the distinct type.
+# - `shl` and `shr` take an amount of any integer type.
+#
+# `+`, `-`, `*` and `shl` follow the overflow mode of the code that sends them (`@[overflow: ...]`).
+module core.scalar, 1.0.0
+{
+    interface {
+        extends int8 {
+            @[intrinsic: "int.add"] msg + (other: int8) -> int8;
+            @[intrinsic: "int.sub"] msg - (other: int8) -> int8;
+            @[intrinsic: "int.mul"] msg * (other: int8) -> int8;
+            @[intrinsic: "int.div"] msg / (other: int8) -> int8;
+            @[intrinsic: "int.rem"] msg % (other: int8) -> int8;
+
+            @[intrinsic: "int.and"] msg and (other: int8) -> int8;
+            @[intrinsic: "int.or"] msg or (other: int8) -> int8;
+            @[intrinsic: "int.xor"] msg xor (other: int8) -> int8;
+            @[intrinsic: "int.shl"] msg shl (amount: int8) -> int8;
+            @[intrinsic: "int.shr"] msg shr (amount: int8) -> int8;
+
+            @[intrinsic: "int.eq"] msg = (other: int8) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: int8) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: int8) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: int8) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: int8) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: int8) -> bool;
+        }
+
+        extends int16 {
+            @[intrinsic: "int.add"] msg + (other: int16) -> int16;
+            @[intrinsic: "int.sub"] msg - (other: int16) -> int16;
+            @[intrinsic: "int.mul"] msg * (other: int16) -> int16;
+            @[intrinsic: "int.div"] msg / (other: int16) -> int16;
+            @[intrinsic: "int.rem"] msg % (other: int16) -> int16;
+
+            @[intrinsic: "int.and"] msg and (other: int16) -> int16;
+            @[intrinsic: "int.or"] msg or (other: int16) -> int16;
+            @[intrinsic: "int.xor"] msg xor (other: int16) -> int16;
+            @[intrinsic: "int.shl"] msg shl (amount: int16) -> int16;
+            @[intrinsic: "int.shr"] msg shr (amount: int16) -> int16;
+
+            @[intrinsic: "int.eq"] msg = (other: int16) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: int16) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: int16) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: int16) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: int16) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: int16) -> bool;
+        }
+
+        extends int32 {
+            @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+            @[intrinsic: "int.sub"] msg - (other: int32) -> int32;
+            @[intrinsic: "int.mul"] msg * (other: int32) -> int32;
+            @[intrinsic: "int.div"] msg / (other: int32) -> int32;
+            @[intrinsic: "int.rem"] msg % (other: int32) -> int32;
+
+            @[intrinsic: "int.and"] msg and (other: int32) -> int32;
+            @[intrinsic: "int.or"] msg or (other: int32) -> int32;
+            @[intrinsic: "int.xor"] msg xor (other: int32) -> int32;
+            @[intrinsic: "int.shl"] msg shl (amount: int32) -> int32;
+            @[intrinsic: "int.shr"] msg shr (amount: int32) -> int32;
+
+            @[intrinsic: "int.eq"] msg = (other: int32) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: int32) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: int32) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: int32) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: int32) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: int32) -> bool;
+        }
+
+        extends int64 {
+            @[intrinsic: "int.add"] msg + (other: int64) -> int64;
+            @[intrinsic: "int.sub"] msg - (other: int64) -> int64;
+            @[intrinsic: "int.mul"] msg * (other: int64) -> int64;
+            @[intrinsic: "int.div"] msg / (other: int64) -> int64;
+            @[intrinsic: "int.rem"] msg % (other: int64) -> int64;
+
+            @[intrinsic: "int.and"] msg and (other: int64) -> int64;
+            @[intrinsic: "int.or"] msg or (other: int64) -> int64;
+            @[intrinsic: "int.xor"] msg xor (other: int64) -> int64;
+            @[intrinsic: "int.shl"] msg shl (amount: int64) -> int64;
+            @[intrinsic: "int.shr"] msg shr (amount: int64) -> int64;
+
+            @[intrinsic: "int.eq"] msg = (other: int64) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: int64) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: int64) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: int64) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: int64) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: int64) -> bool;
+        }
+
+        extends uint8 {
+            @[intrinsic: "int.add"] msg + (other: uint8) -> uint8;
+            @[intrinsic: "int.sub"] msg - (other: uint8) -> uint8;
+            @[intrinsic: "int.mul"] msg * (other: uint8) -> uint8;
+            @[intrinsic: "int.div"] msg / (other: uint8) -> uint8;
+            @[intrinsic: "int.rem"] msg % (other: uint8) -> uint8;
+
+            @[intrinsic: "int.and"] msg and (other: uint8) -> uint8;
+            @[intrinsic: "int.or"] msg or (other: uint8) -> uint8;
+            @[intrinsic: "int.xor"] msg xor (other: uint8) -> uint8;
+            @[intrinsic: "int.shl"] msg shl (amount: uint8) -> uint8;
+            @[intrinsic: "int.shr"] msg shr (amount: uint8) -> uint8;
+
+            @[intrinsic: "int.eq"] msg = (other: uint8) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: uint8) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: uint8) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: uint8) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: uint8) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: uint8) -> bool;
+        }
+
+        extends uint16 {
+            @[intrinsic: "int.add"] msg + (other: uint16) -> uint16;
+            @[intrinsic: "int.sub"] msg - (other: uint16) -> uint16;
+            @[intrinsic: "int.mul"] msg * (other: uint16) -> uint16;
+            @[intrinsic: "int.div"] msg / (other: uint16) -> uint16;
+            @[intrinsic: "int.rem"] msg % (other: uint16) -> uint16;
+
+            @[intrinsic: "int.and"] msg and (other: uint16) -> uint16;
+            @[intrinsic: "int.or"] msg or (other: uint16) -> uint16;
+            @[intrinsic: "int.xor"] msg xor (other: uint16) -> uint16;
+            @[intrinsic: "int.shl"] msg shl (amount: uint16) -> uint16;
+            @[intrinsic: "int.shr"] msg shr (amount: uint16) -> uint16;
+
+            @[intrinsic: "int.eq"] msg = (other: uint16) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: uint16) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: uint16) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: uint16) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: uint16) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: uint16) -> bool;
+        }
+
+        extends uint32 {
+            @[intrinsic: "int.add"] msg + (other: uint32) -> uint32;
+            @[intrinsic: "int.sub"] msg - (other: uint32) -> uint32;
+            @[intrinsic: "int.mul"] msg * (other: uint32) -> uint32;
+            @[intrinsic: "int.div"] msg / (other: uint32) -> uint32;
+            @[intrinsic: "int.rem"] msg % (other: uint32) -> uint32;
+
+            @[intrinsic: "int.and"] msg and (other: uint32) -> uint32;
+            @[intrinsic: "int.or"] msg or (other: uint32) -> uint32;
+            @[intrinsic: "int.xor"] msg xor (other: uint32) -> uint32;
+            @[intrinsic: "int.shl"] msg shl (amount: uint32) -> uint32;
+            @[intrinsic: "int.shr"] msg shr (amount: uint32) -> uint32;
+
+            @[intrinsic: "int.eq"] msg = (other: uint32) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: uint32) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: uint32) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: uint32) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: uint32) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: uint32) -> bool;
+        }
+
+        extends uint64 {
+            @[intrinsic: "int.add"] msg + (other: uint64) -> uint64;
+            @[intrinsic: "int.sub"] msg - (other: uint64) -> uint64;
+            @[intrinsic: "int.mul"] msg * (other: uint64) -> uint64;
+            @[intrinsic: "int.div"] msg / (other: uint64) -> uint64;
+            @[intrinsic: "int.rem"] msg % (other: uint64) -> uint64;
+
+            @[intrinsic: "int.and"] msg and (other: uint64) -> uint64;
+            @[intrinsic: "int.or"] msg or (other: uint64) -> uint64;
+            @[intrinsic: "int.xor"] msg xor (other: uint64) -> uint64;
+            @[intrinsic: "int.shl"] msg shl (amount: uint64) -> uint64;
+            @[intrinsic: "int.shr"] msg shr (amount: uint64) -> uint64;
+
+            @[intrinsic: "int.eq"] msg = (other: uint64) -> bool;
+            @[intrinsic: "int.ne"] msg <> (other: uint64) -> bool;
+            @[intrinsic: "int.lt"] msg < (other: uint64) -> bool;
+            @[intrinsic: "int.le"] msg <= (other: uint64) -> bool;
+            @[intrinsic: "int.gt"] msg > (other: uint64) -> bool;
+            @[intrinsic: "int.ge"] msg >= (other: uint64) -> bool;
+        }
+    }
+}

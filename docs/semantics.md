@@ -1019,8 +1019,24 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Accesses claim at most 8 bytes:** after generating a module, and again after optimizing it, every non-atomic load, store, `memcpy` and `memset` that claims more than 8-byte alignment is lowered to 8 (`codegen::capMemoryAlignment`). Layouts keep LLVM's offsets; only the promise each access makes changes, so the backend never picks an aligned move (`movapd`, or an SSE operand folded into `addpd`) for memory that may not be aligned. Unaligned moves cost the same as aligned ones on aligned data.
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
+## The core
+`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. So far it holds the integer operators (P29-01, P29-03): `+ - * / %`, `and`, `or`, `xor`, `shl`, `shr` and the comparisons.
+```
+extends int32 {
+    @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+    …
+}
+```
+- **`@[intrinsic: "…"]`** names the compiler's own code for a message, which then has no body (the table is in `analyzerCore.cpp`). Only the core can use it (`sema.coreOnly`).
+- **Every integer type is written out.** The test `Core.IntegerTypesDeclareTheSameOperators` keeps them alike.
+- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the operator is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type. The amount of `shl` and `shr` can be any integer type.
+- **The overflow mode** of `+`, `-`, `*` and `shl` is the one in force where the send is written.
+- **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
+- **Cost:** about 0.5 ms for each unit, on a 14 ms compile of a small program, so there's no cache.
+- `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
+
 ## Built-in messages
-What the compiler itself gives a type is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
+What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
 selector, parameter types and result, plus whether it needs `unsafe` and whether it's only for hosted or freestanding
 programs.
 - **Read by:** the "it understands …" part of `sema.unknownMessage`, `Cpu`'s checks (types and `unsafe` included), the
@@ -2066,7 +2082,7 @@ class Ring {
 `sema::SemanticModel` keeps every result keyed by AST node id:
 - `expressionTypes`: the type of every expression;
 - `localRefs`: the variable behind an identifier, declaration, implicit-declaring assignment or `for`;
-- `sends`: how each send is implemented (kind, operand type, target message or record, overflow mode);
+- `sends`: how each send is implemented (kind, operand type, target message or record, overflow mode, and in `core` the core's declaration when it's one of those);
 - `fieldRefs`, `caseRanges`, `implicitDeclarations`, `exhaustiveCases` (a `case` that covers every value);
 - `enums` and `namedTypes`. A `for` over a collection records its `collectionRange` send on the `for` statement, because the iterable may itself be a send (`s bytes`).
 

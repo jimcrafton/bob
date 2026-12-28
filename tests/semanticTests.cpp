@@ -1,4 +1,5 @@
 #include "analyzer.h"
+#include "core.h"
 #include "lint/lint.h"
 #include <algorithm>
 #include "parser/parser.h"
@@ -57,6 +58,72 @@ const bob::sema::LocalInfo* localNamed(const Analyzed& analyzed, const std::stri
     return nullptr;
 }
 
+}
+
+// src/core/scalar.bob writes each integer type out in full, so nothing else keeps them alike.
+TEST(Core, IntegerTypesDeclareTheSameOperators)
+{
+    using namespace bob::sema;
+    auto a = analyzeMain("return 0;");
+    EXPECT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    ASSERT_NE(a->model.core, nullptr);
+    const TypeTable& types = a->model.types;
+    // The type itself is "Self" here.
+    const auto declared = [&](const Type* type) {
+        std::set<std::string> out;
+        for (const auto& [selector, message] : a->model.core->messages[type]) {
+            const auto name = [&](const Type* each) { return each == type ? std::string("Self") : each->name; };
+            std::string line = selector;
+            for (const LocalInfo* parameter : message->params) {
+                line += " (" + parameter->name + ": " + name(parameter->type) + ")";
+            }
+            line += " -> " + name(message->returnType) + " ";
+            out.insert(line + (message->intrinsic != nullptr ? message->intrinsic->name : "no intrinsic"));
+        }
+        return out;
+    };
+    const std::set<std::string> expected = declared(types.int32());
+    EXPECT_EQ(expected.size(), 16u);
+    EXPECT_EQ(expected.count("+ (other: Self) -> Self int.add"), 1u);
+    EXPECT_EQ(expected.count("<= (other: Self) -> bool int.le"), 1u);
+    for (uint32_t bits : {8u, 16u, 32u, 64u}) {
+        for (bool isSigned : {true, false}) {
+            const Type* type = types.integer(bits, isSigned);
+            EXPECT_EQ(declared(type), expected) << type->name;
+        }
+    }
+}
+
+TEST(Core, OperatorsComeFromTheCore)
+{
+    using namespace bob::sema;
+    auto a = analyzeMain("a: Meters := Meters fromValue: 5; q: Percent := 40; b := a + a; c := q + q; d := a < a; e := c shl 1; return 0;", "",
+                         "type Meters := int32; type Percent := 0 to: 100;");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    std::set<std::string> seen;
+    for (const auto& [node, send] : a->model.sends) {
+        if (send.core != nullptr) {
+            EXPECT_EQ(send.target, nullptr);
+            seen.insert(send.core->selector + " " + send.core->params[0]->type->name + " -> " + send.resultType->name);
+        }
+    }
+    // A distinct type uses its base's declaration and answers its own type.
+    EXPECT_EQ(seen.count("+ int32 -> Meters"), 1u);
+    EXPECT_EQ(seen.count("< int32 -> bool"), 1u);
+    EXPECT_EQ(seen.size(), 4u);
+}
+
+TEST(Core, IsClosed)
+{
+    auto intrinsic = analyzeMain("return 0;", "", "extends int32 { @[intrinsic: \"int.add\"] msg plus: (n: int32) -> int32; }\n");
+    EXPECT_TRUE(intrinsic->hasCode("sema.coreOnly")) << intrinsic->text();
+    auto replaced = analyzeMain("return 0;", "", "extends int32 { msg + (n: int32) -> int32 { return n; } }\n");
+    EXPECT_TRUE(replaced->hasCode("sema.cannotExtend")) << replaced->text();
+    // `msg and (…)` parses, for the core, but a class can't declare it: `a and b` never reaches an object.
+    for (const char* word : {"and", "or", "xor", "shl", "shr"}) {
+        auto a = analyzeMain("return 0;", "", std::string("class C { msg ") + word + " (o: int32) -> int32 { return o; } }\n");
+        EXPECT_TRUE(a->hasCode("sema.reservedSelector")) << word << "\n" << a->text();
+    }
 }
 
 // Two protocols supplying a default for one selector (proposals-classes.md 1.6): unrelated

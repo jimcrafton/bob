@@ -6,7 +6,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/frontEndId.cmake")
 
 # The runtime too: compile-time code runs on it, and its results end up in the module.
 function(bobCompilerSources result root)
-    set(patterns "")
+    set(patterns "${root}/core/*.bob")
     foreach(folder shared syntax semantic compiler runtime)
         list(APPEND patterns "${root}/${folder}/*.h" "${root}/${folder}/*.cpp" "${root}/${folder}/*.inc" "${root}/${folder}/*.asm")
     endforeach()

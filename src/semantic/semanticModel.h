@@ -174,6 +174,8 @@ struct MessageInfo {
     std::string symbolName;
     OverflowMode overflow = OverflowMode::trap;
     bool isMain = false;
+    // The core's `@[intrinsic: "int.add"]`: the compiler makes the code of each send itself.
+    const struct Intrinsic* intrinsic = nullptr;
     // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
     // answers `Task of: returnType`. Only for class-side messages and value receivers.
     bool isAsync = false;
@@ -811,6 +813,8 @@ struct SendInfo {
     const Type* resultType = nullptr;
     OverflowMode overflow = OverflowMode::trap;
     const MessageInfo* target = nullptr;
+    // The core's declaration of a message the compiler makes the code of; `target` is null then.
+    const MessageInfo* core = nullptr;
     const RecordInfo* record = nullptr;
     const ClassInfo* classInfo = nullptr;
     const FieldInfo* field = nullptr;
@@ -916,6 +920,18 @@ struct ModuleInfo {
     std::unique_ptr<parser::ParsedUnit> parsed;
 };
 
+// The scalar types' messages, as src/core/scalar.bob declares them. Not one of the imported `modules`:
+// nothing names it, and no interface depends on it.
+struct CoreInfo {
+    ModuleInfo module;
+    std::unordered_map<const Type*, std::unordered_map<std::string, MessageInfo*>> messages;
+    std::vector<std::unique_ptr<MessageInfo>> owned;
+    std::vector<std::unique_ptr<LocalInfo>> locals;
+};
+
+// The built-in number behind a distinct type or a subrange; any other type itself.
+const Type* baseNumber(const Type* type);
+
 // A selector as part of a symbol's name.
 std::string selectorSymbol(const std::string& selector);
 
@@ -923,6 +939,7 @@ class SemanticModel {
 public:
     TypeTable types;
     ProgramInfo program;
+    std::unique_ptr<CoreInfo> core;
     // `--profile=freestanding|uefi` (design §6.4).
     bool freestanding = false;
     // The built-in `File` class (one private `handle: int64`, 0 = not open) and the
@@ -1097,6 +1114,8 @@ public:
     const NamedTypeInfo* namedType(std::string_view name) const;
     // The extension of exactly this (canonical) type, or null.
     const ExtensionInfo* extensionOf(const Type* type) const;
+    // What the core declares for a value of `type`, or null.
+    const MessageInfo* coreMessage(const Type* type, const std::string& selector) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

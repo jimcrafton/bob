@@ -134,6 +134,7 @@ void Analyzer::run(const Unit* unit)
             linksAttribute(attribute, model_.links);
         }
     }
+    loadCore(unit);
     // Imported modules' declarations first (they come from their interfaces),
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
@@ -935,8 +936,12 @@ bool Analyzer::checkSetterDecl(const MessageDecl* decl, bool isStatic)
 }
 
 // `=` and `<>` on objects always compare identity, so a declaration would never be sent.
-bool Analyzer::refuseEquality(const MessageDecl* decl)
+bool Analyzer::refuseReserved(const MessageDecl* decl)
 {
+    if (isBitwiseOperator(decl->selector) || decl->selector == "shl" || decl->selector == "shr") {
+        error(decl->selectorRange, "sema.reservedSelector", "'" + decl->selector + "' works on integers and bools only, and can't be declared");
+        return true;
+    }
     if (decl->selector != "=" && decl->selector != "<>") {
         return false;
     }
@@ -969,7 +974,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
               "'" + decl->selector + "' is built in" + (decl->selector == "supports:" ? "" : " (reflection)") + " and can't be declared");
         return nullptr;
     }
-    if (refuseEquality(decl)) {
+    if (refuseReserved(decl)) {
         return nullptr;
     }
     if (table.count(decl->selector) != 0) {
@@ -1122,6 +1127,10 @@ void Analyzer::checkAttributeNames(const Node* node, std::unordered_set<const No
         auto attribute = static_cast<const Attribute*>(node);
         if (!lint::isKnownAttribute(attribute->name)) {
             error(attribute, "sema.unknownAttribute", "'@[" + attribute->name + "]' isn't an attribute bob knows, so it would do nothing");
+        }
+        else if (attribute->name == "intrinsic") {
+            error(attribute, "sema.coreOnly",
+                  "'@[intrinsic]' names the compiler's own code for a message of a built-in type, so only bob's core can use it; write a body");
         }
     }
     for (const ChildRef& child : childrenOf(node)) {
@@ -2139,7 +2148,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
 {
     bool isExtern = hasAttribute(decl, "extern");
     bool platformHook = unitProgram_ == &model_.platform;
-    if (refuseEquality(decl)) {
+    if (refuseReserved(decl)) {
         return;
     }
     if (hasAttribute(decl, "interrupt")) {
@@ -4807,8 +4816,7 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
             error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs an integer value and an integer shift amount");
             return types_.error();
         }
-        addSend(send, SendKind::shift, op, value, value);
-        return value;
+        return checkCoreOperator(send, value);
     }
 
     if (send->receiver->kind == NodeKind::superExpr) {
@@ -4870,6 +4878,9 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
     if (common == types_.error()) {
         return types_.error();
     }
+    if (isInteger(common)) {
+        return checkCoreOperator(send, common);
+    }
     if (comparison) {
         bool ordered = op != "=" && op != "<>";
         bool orderable = isNumeric(common) || isEnum(common) || common->kind == TypeKind::character;
@@ -4886,12 +4897,8 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
         return types_.boolType();
     }
     if (isBitwiseOperator(op)) {
-        if (!isInteger(common)) {
-            error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs integer operands, not '" + typeName(common) + "'");
-            return types_.error();
-        }
-        addSend(send, SendKind::bitwise, op, common, common);
-        return common;
+        error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs integer operands, not '" + typeName(common) + "'");
+        return types_.error();
     }
     if (!isNumeric(common) && !isVector(common)) {
         error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs numeric operands, not '" + typeName(common) + "'");

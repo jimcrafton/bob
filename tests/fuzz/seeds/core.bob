@@ -1,0 +1,7 @@
+program p, 1.0.0
+{
+    type Meters := int32;
+    class C { msg and (o: int32) -> int32 { return o; } }
+    extends int32 { @[intrinsic: "int.add"] msg shl (n: int32) -> int32; msg twice -> int32 { return self + self; } }
+    msg main: (args: array) -> int32 { a := 3 shl 2; b := a + 4 * a % 3; if a <= b and a <> 3 { return b xor a; } return 0; }
+}

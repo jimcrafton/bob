@@ -168,6 +168,28 @@ MessageInfo* ClassInfo::lookupClassSide(const std::string& selector) const
 }
 
 // `count:=` -> `count:set`, `<=` -> `<:eq`: an `=` in a symbol would read as an alias in a linker /EXPORT.
+const Type* baseNumber(const Type* type)
+{
+    type = canonical(type);
+    while (type->distinctOf != nullptr || isSubrange(type)) {
+        type = canonical(type->distinctOf != nullptr ? type->distinctOf : type->inner);
+    }
+    return type;
+}
+
+const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector) const
+{
+    if (core == nullptr) {
+        return nullptr;
+    }
+    const auto declared = core->messages.find(baseNumber(type));
+    if (declared == core->messages.end()) {
+        return nullptr;
+    }
+    const auto found = declared->second.find(selector);
+    return found != declared->second.end() ? found->second : nullptr;
+}
+
 std::string selectorSymbol(const std::string& selector)
 {
     if (selector.empty() || selector.back() != '=') {

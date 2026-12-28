@@ -211,7 +211,7 @@ private:
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
     bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
-    bool refuseEquality(const MessageDecl* decl);
+    bool refuseReserved(const MessageDecl* decl);
     // Gives each public field that a subclass has a message for its accessor as a message, so
     // sends through the base class reach the subclass's.
     void addOverriddenAccessors(ClassInfo* info);
@@ -370,6 +370,10 @@ private:
     const Type* checkIdentifier(const Identifier* identifier, const Type* expected);
     const Type* checkFieldAccess(const FieldAccess* access);
     const Type* checkUnary(const UnarySend* send, const Type* expected);
+    // The core: the scalar types' messages (analyzerCore.cpp).
+    void loadCore(const Unit* user);
+    bool declareCoreMessage(const Type* type, const MessageDecl* decl);
+    const Type* checkCoreOperator(const BinarySend* send, const Type* type);
     const Type* checkBinary(const BinarySend* send, const Type* expected);
     const Type* checkKeyword(const KeywordSend* send, const Type* expected);
     const Type* checkKeywordSend(const KeywordSend* send, const Type* expected);

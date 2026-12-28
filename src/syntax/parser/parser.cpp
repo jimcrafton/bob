@@ -1086,7 +1086,8 @@ Node* Parser::parseMessage(bool unsafe)
         addParam(label, labelRange, name, nameRange, paramBegin, type);
     };
 
-    if (at(TokenKind::binaryOperator)) {
+    const bool isWord = at(TokenKind::kwAnd) || at(TokenKind::kwOr) || at(TokenKind::kwXor) || at(TokenKind::kwShl) || at(TokenKind::kwShr);
+    if (at(TokenKind::binaryOperator) || isWord) {
         const Token& op = advance();
         decl->messageKind = MessageKind::binary;
         decl->selector = std::string(op.text);

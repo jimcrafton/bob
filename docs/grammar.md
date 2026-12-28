@@ -71,6 +71,7 @@ The unit's messages used to sit in `extends <unit> { … }`, each marked `@[stat
 message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) or abstract (class) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator '(' keywordPart type ')'             # binary:  msg + (other: Point)
+            | wordOperator '(' keywordPart type ')'               # `and` `or` `xor` `shl` `shr`: only bob's core may (sema.reservedSelector)
             | keywordPart binding { keywordPart binding }         # keyword: msg at: (i: int64) put: (value: int32)
             | identifier ':=' '(' keywordPart type ')'            # setter:  msg count := (n: int64)
 binding     = '(' [keywordPart] type ')'                          # (name: Type), or (Type) when the name is the label
