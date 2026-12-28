@@ -19,7 +19,9 @@ namespace {
 
 class InterfaceWriter {
 public:
-    InterfaceWriter(const ast::Unit* unit, const SemanticModel& model) : unit_(unit), model_(model) {}
+    InterfaceWriter(const ast::Unit* unit, const SemanticModel& model, bool forIdentity = false) : unit_(unit), model_(model), forIdentity_(forIdentity) {}
+
+    std::string typeText(const Type* type, bool grouped) const { return spell(type, grouped); }
 
     std::string body()
     {
@@ -30,6 +32,14 @@ public:
                 out_ << ", " << module->version;
             }
             out_ << ";\n";
+        }
+        // What the generic blocks' code looks names up through; everything else is written out in full.
+        for (const ast::Use* use : model_.exportedGenerics.empty() ? std::vector<ast::Use*>{} : unit_->uses) {
+            out_ << "use " << (use->alias.empty() ? "" : use->alias + " := ") << use->path;
+            for (size_t i = 0; i < use->names.size(); ++i) {
+                out_ << (i == 0 ? " { " : ", ") << use->names[i];
+            }
+            out_ << (use->selective ? " };\n" : ";\n");
         }
         out_ << "{\n";
         for (const auto& record : model_.records) {
@@ -51,6 +61,12 @@ public:
             if (info->origin.exported) {
                 inSpace(info->origin, [&]() { writeClass(*info); });
             }
+        }
+        for (const ExportedGeneric& generic : model_.exportedGenerics) {
+            if (!generic.attributes.empty()) {
+                out_ << "    " << generic.attributes << "\n";
+            }
+            out_ << std::string(generic.column - 1, ' ') << generic.text << "\n";
         }
         for (const auto& constant : model_.constants) {
             if (constant->origin.exported) {
@@ -83,12 +99,22 @@ public:
     }
 
 private:
-    std::string moduleOf(const Origin& origin) const { return origin.module != nullptr ? origin.module->name : unit_->name; }
+    std::string moduleOf(const Origin& origin) const { return homeOf(origin) != nullptr ? homeOf(origin)->name : unit_->name; }
 
     // `geometry.Point`, `io.net.Socket` (design §11.5a).
     std::string qualified(const Origin& origin, const std::string& name) const
     {
-        return moduleOf(origin) + (origin.space.empty() ? "" : "." + origin.space) + "." + name;
+        const ModuleInfo* home = homeOf(origin);
+        if (forIdentity_) {
+            return (home != nullptr ? home->name : std::string()) + "/" + origin.space + "/" + name;
+        }
+        const std::string inSpace = origin.space.empty() ? name : origin.space + "." + name;
+        if (home == nullptr && unit_ == nullptr) {
+            // What the unit exports has the name other modules know it by, so a class filled in with it does too.
+            const bool isExported = origin.exported || (origin.copy != nullptr && origin.copy->isExported);
+            return isExported ? model_.program.name + "." + inSpace : inSpace;
+        }
+        return moduleOf(origin) + "." + inSpace;
     }
 
     // A declaration of a namespace goes in a block of its own: blocks may repeat.
@@ -204,6 +230,8 @@ private:
             }
             return text + " }";
         }
+        case TypeKind::blank:
+            return type->name + (forIdentity_ ? "#" + std::to_string(type->count) : "");
         default:
             return type->name;
         }
@@ -709,9 +737,20 @@ private:
 
     const ast::Unit* unit_;
     const SemanticModel& model_;
+    bool forIdentity_ = false;
     std::ostringstream out_;
 };
 
+}
+
+std::string qualifiedTypeName(const Type* type, const SemanticModel& model, bool grouped)
+{
+    return InterfaceWriter(nullptr, model).typeText(type, grouped);
+}
+
+std::string typeIdentity(const Type* type, const SemanticModel& model)
+{
+    return InterfaceWriter(nullptr, model, true).typeText(type, true);
 }
 
 std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath)
@@ -730,6 +769,10 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     escaped += "\"";
     std::string header = "# The interface of " + std::string(unit->unitKind == ast::UnitKind::library ? "lib" : "module") + " '" + unit->name +
                          "', written by bobc. Don't edit it: recompile " + unit->name + " instead.\n";
+    std::string lines;
+    for (const ExportedGeneric& generic : model.exportedGenerics) {
+        lines += (lines.empty() ? "" : " ") + std::to_string(generic.line);
+    }
     std::string links;
     for (const std::string& name : model.links) {
         links += (links.empty() ? "" : " ") + name;
@@ -743,6 +786,7 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
               (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (sourcePath.empty() ? "" : ", source: " + escaped) +
+              (lines.empty() ? "" : ", lines: \"" + lines + "\"") +
               (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
               (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") +
               (layouts.empty() ? "" : ", layouts: \"" + layouts + "\"") + "] " +

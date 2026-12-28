@@ -6,6 +6,8 @@ program executors
     @[runsOn: ui] msg total -> int64 { return 3; }
     class Box { @[static, runsOn: deep.files, async] msg save { } }
     @[protocol] class Named { msg name -> string; }
+    generic [T: type] { @[runsOn: ui] class Row { public { cells: array of: T; } msg push: (v: T) { cells add: v; } @[async] msg size -> int64 { return cells count; } } }
+    msg rows: (r: Row of: Pane) -> int64 { return (async r size) wait; }
     @[runsOn: ui] class Pane implements Named
     {
         public { title: string; peer: Pane?; }

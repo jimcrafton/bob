@@ -9,6 +9,7 @@ add_library(bobSyntax STATIC
     lexer/literals.cpp
     lexer/lexer.cpp
     ast/ast.cpp
+    ast/astClone.cpp
     ast/astDump.cpp
     parser/parser.cpp
     lint/lint.cpp

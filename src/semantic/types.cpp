@@ -99,6 +99,13 @@ Type* TypeTable::addClass(ClassInfo* info)
     return type;
 }
 
+const Type* TypeTable::addBlank(const std::string& name, uint64_t number)
+{
+    Type* type = own({TypeKind::blank, name});
+    type->count = number;
+    return type;
+}
+
 const Type* TypeTable::classOf(const Type* classType) const
 {
     return canonical(classType)->classInfo->classValue;
@@ -605,6 +612,11 @@ bool isClass(const Type* type)
     return type != nullptr && type->kind == TypeKind::classType;
 }
 
+bool isBlank(const Type* type)
+{
+    return type != nullptr && type->kind == TypeKind::blank;
+}
+
 bool isOptional(const Type* type)
 {
     return type != nullptr && type->kind == TypeKind::optional;
@@ -801,6 +813,7 @@ bool hasZeroValue(const Type* type)
     case TypeKind::pointer:
     case TypeKind::cFunction:
     case TypeKind::opaque:
+    case TypeKind::blank:
         return false;
     case TypeKind::fixedArray:
         return hasZeroValue(type->inner);
@@ -1018,6 +1031,7 @@ bool isValueType(const Type* type)
     case TypeKind::semaphore:
     case TypeKind::vector:
     case TypeKind::payloadEnum:
+    case TypeKind::blank:
         return true;
     default:
         return false;

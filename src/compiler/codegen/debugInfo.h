@@ -1,5 +1,6 @@
 #pragma once
 
+#include "semanticModel.h"
 #include "source/sourceFile.h"
 
 #include <llvm/ADT/DenseMap.h>
@@ -15,14 +16,14 @@ namespace bob::codegen::detail {
 // `bobc -g`: the module's debug metadata, which LLVM writes as CodeView (docs/debugging.md).
 class DebugInfo {
 public:
-    DebugInfo(llvm::Module& module, const SourceFile& source, bool optimized);
+    DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized);
 
-    // Describes `function` as compiled from the source at `offset`, under the name a debugger shows.
+    // Describes `function` as compiled from the source at `at`, under the name a debugger shows.
     // `artificial`: bobc made it, but it has source lines worth showing. `signature`: null for none.
-    void describe(llvm::Function* function, const std::string& name, uint32_t offset, bool artificial, llvm::DISubroutineType* signature);
+    void describe(llvm::Function* function, const std::string& name, SourceRange at, bool artificial, llvm::DISubroutineType* signature);
 
-    // The location of `offset` in `function`, or in `scope` inside it; none when the function isn't described.
-    llvm::DebugLoc at(const llvm::Function* function, uint32_t offset, llvm::DIScope* scope = nullptr) const;
+    // The location of the start of `at` in `function`, or in `scope` inside it; none when the function isn't described.
+    llvm::DebugLoc at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope = nullptr) const;
 
     // A variable of `scope`; `argument` is its position from 1 for a parameter, else 0.
     llvm::DILocalVariable* variable(llvm::DIScope* scope, const std::string& name, uint32_t line, llvm::DIType* type, unsigned argument, bool artificial);
@@ -33,7 +34,9 @@ public:
 
     llvm::DIBuilder& builder() { return builder_; }
     llvm::DIFile* file() const { return file_; }
-    uint32_t line(uint32_t offset) const { return source_.lineColumn(offset).line; }
+    // The file `at` is in: another module's for the code of its generic classes.
+    llvm::DIFile* file(SourceRange at);
+    uint32_t line(SourceRange at) const { return sema::placeOf(model_, &source_, at).at.line; }
     bool optimized() const { return optimized_; }
 
     // Once every function is emitted: a function that isn't described (glue) keeps no locations,
@@ -44,9 +47,11 @@ private:
     void orderBlocks(llvm::Function& function);
 
     llvm::Module& module_;
+    const sema::SemanticModel& model_;
     const SourceFile& source_;
     llvm::DIBuilder builder_;
     llvm::DIFile* file_ = nullptr;
+    llvm::DenseMap<const SourceFile*, llvm::DIFile*> otherFiles_;
     bool optimized_ = false;
     llvm::DenseMap<const llvm::BasicBlock*, size_t> blockOrder_;
 };

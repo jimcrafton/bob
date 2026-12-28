@@ -576,6 +576,36 @@ TEST_F(Debugger, TellsNamespacesApart)
     EXPECT_EQ(session.command("dx tcpSocket").find("port "), std::string::npos) << session.command("dx tcpSocket");
 }
 
+// Classes made from generic ones, named as C++ would name them, with the fields of what each object is.
+TEST_F(Debugger, ShowsGenericClasses)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugGenerics"));
+    ASSERT_TRUE(session.breakAt("debugGenerics.bob", marked("add")));
+    ASSERT_TRUE(session.breakAt("debugGenerics.bob", marked("look")));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    EXPECT_EQ(session.stack()[0], "Vector of: int32>>add:");
+    EXPECT_EQ(session.value("v"), "0n5");
+    while (session.line() != marked("look")) {
+        ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    }
+    auto has = [&](const std::string& command, const char* text) {
+        std::string printed = session.command(command);
+        EXPECT_NE(printed.find(text), std::string::npos) << command << "\n" << printed;
+    };
+    has("dx ints", "[Type: Vector<int32> *]");
+    has("dx ints", "count            : 1");
+    has("dx dates", "[Type: Vector<other.Date> *]");
+    has("dx dates", "(day = 3)");
+    has("dx nested", "[Type: Vector<Vector<int32>> *]");
+    has("dx pair", "[Type: Pair<string, int32> *]");
+    has("dx pair", "key              : \"k\"");
+    // By what the object is: a subclass, and through a protocol a generic class and an ordinary one.
+    has("dx above", "name             : \"none\"");
+    has("dx sized", "count            : 1");
+    has("dx plain", "width            : 9");
+}
+
 // The call that reports a trap never returns, and its frame still shows the line that failed.
 TEST_F(Debugger, StopsWhereAProgramTraps)
 {

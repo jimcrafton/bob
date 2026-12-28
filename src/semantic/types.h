@@ -95,6 +95,9 @@ enum class TypeKind : uint8_t {
     // An enum with at least one payload member (`enum Token { number: int64; open; }`):
     // a tag (`bits` wide) and the largest payload, not an ordinal type. `enumInfo` as for enums.
     payloadEnum,
+    // `T` while a generic block is checked on its own (analyzerRequirements.cpp): a type that
+    // understands only what the block requires. `count` tells blanks apart. Never leaves that check.
+    blank,
 };
 
 // `meta` is the class side of something named in an expression: the program
@@ -191,6 +194,7 @@ public:
     // The same elements without labels.
     const Type* unlabelled(const Type* tuple);
     const Type* metaOf(const Type* instance);
+    const Type* addBlank(const std::string& name, uint64_t number);
     Type* addProgram(ProgramInfo* program);
 
     Type* addClass(ClassInfo* info);
@@ -307,6 +311,7 @@ bool isBlock(const Type* type);
 bool isClass(const Type* type);
 // `Self` or `Self?`.
 bool isSelfType(const Type* type);
+bool isBlank(const Type* type);
 bool isOptional(const Type* type);
 bool isEnum(const Type* type);
 bool isPayloadEnum(const Type* type);

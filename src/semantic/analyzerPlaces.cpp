@@ -104,7 +104,11 @@ private:
 
 void Analyzer::findHeldReads()
 {
-    HeldReads(model_).visit(unit_);
+    HeldReads reads(model_);
+    reads.visit(unit_);
+    for (const auto& copy : model_.genericCopies) {
+        reads.visit(copy->tree);
+    }
 }
 
 const LocalInfo* Analyzer::valueSelf(const Node* node) const
@@ -235,6 +239,7 @@ std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
     }
     const SendInfo getter = *found;
     ClassInfo* info = isClass(type) ? type->classInfo : nullptr;
+    fillInExtensions(type, setter, accessor);
     const MessageInfo* target = extensionMessage(type, setter);
     if (target == nullptr && info != nullptr) {
         target = info->lookup(setter);

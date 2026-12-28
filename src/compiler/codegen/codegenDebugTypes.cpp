@@ -49,6 +49,23 @@ std::string Generator::debugQualified(const sema::Origin& origin, const ast::Nod
     return debugTypeId(origin, name);
 }
 
+// `Vector of: int32`, a class made from a generic one, is `Vector<int32>`.
+std::string Generator::debugClassName(const sema::ClassInfo* info) const
+{
+    std::string name = info->name;
+    if (const sema::GenericCopy* copy = info->origin.copy) {
+        name = copy->pattern->name;
+        for (const sema::GenericArgument& argument : copy->arguments) {
+            name += (&argument == &copy->arguments.front() ? "<" : ", ") + (argument.isValue ? argument.text : debugTypeName(argument.type));
+        }
+        name += ">";
+    }
+    if (const sema::ModuleInfo* home = sema::homeOf(info->origin)) {
+        return debugQualified(sema::Origin{home, false, info->origin.space}, info->decl, name);
+    }
+    return debugQualified(info->origin, info->decl, name);
+}
+
 // A type's name in the debugger. Natvis, and debuggers' expressions, read C++: `array of: int32` is `array<int32>`.
 std::string Generator::debugTypeName(const Type* type) const
 {
@@ -65,7 +82,7 @@ std::string Generator::debugTypeName(const Type* type) const
     };
     switch (type->kind) {
     case TypeKind::classType:
-        return debugQualified(type->classInfo->origin, type->classInfo->decl, type->classInfo->name);
+        return debugClassName(type->classInfo);
     case TypeKind::payloadEnum:
         // What a message with several error types fails with: `LoadError or ParseError`.
         if (type->enumInfo->isErrorUnion) {
@@ -226,14 +243,15 @@ void Generator::setDebugFields(llvm::DICompositeType*& type, const std::vector<D
     }
     for (const DebugField& field : fields) {
         std::string name = debugFieldName(field.name);
-        uint32_t line = field.decl != nullptr ? debug_->line(field.decl->range.begin) : 0;
+        uint32_t line = field.decl != nullptr ? debug_->line(field.decl->range) : 0;
+        llvm::DIFile* file = field.decl != nullptr ? debug_->file(field.decl->range) : debug_->file();
         if (field.bits != nullptr) {
             uint64_t unit = field.offset * 8;
-            members.push_back(dib.createBitFieldMemberType(type, name, debug_->file(), line, field.bits->bitWidth, unit + field.bits->bitOffset, unit,
+            members.push_back(dib.createBitFieldMemberType(type, name, file, line, field.bits->bitWidth, unit + field.bits->bitOffset, unit,
                                                            llvm::DINode::FlagZero, field.type));
             continue;
         }
-        members.push_back(dib.createMemberType(type, name, debug_->file(), line, field.size * 8, 0, field.offset * 8, llvm::DINode::FlagZero, field.type));
+        members.push_back(dib.createMemberType(type, name, file, line, field.size * 8, 0, field.offset * 8, llvm::DINode::FlagZero, field.type));
     }
     dib.replaceArrays(type, dib.getOrCreateArray(members));
 }
@@ -254,7 +272,7 @@ llvm::DIType* Generator::debugEnum(const sema::EnumInfo* info, const std::string
     }
     llvm::DIType* storage = debugInteger(bits, isSigned);
     bool own = info->origin.module == nullptr && info->decl != nullptr;
-    return dib.createEnumerationType(debug_->file(), name, debug_->file(), own ? debug_->line(info->decl->range.begin) : 0, bits, 0,
+    return dib.createEnumerationType(debug_->file(), name, debug_->file(), own ? debug_->line(info->decl->range) : 0, bits, 0,
                                      dib.getOrCreateArray(members), storage, 0, debugTypeId(info->origin, name), true);
 }
 
@@ -323,8 +341,8 @@ llvm::DIType* Generator::debugCount()
 // Its name in C++ identifiers, for the class's symbol and the struct of its fields.
 std::string Generator::debugClassKey(const sema::ClassInfo* info) const
 {
-    std::string key = debugQualified(info->origin, info->decl, info->name);
-    std::replace(key.begin(), key.end(), '.', '_');
+    std::string key = debugClassName(info);
+    std::replace_if(key.begin(), key.end(), [](char c) { return llvm::StringRef(".<>()[]*, ").contains(c); }, '_');
     return key;
 }
 
@@ -402,8 +420,8 @@ void Generator::describeClasses()
         }
         debugType(info->type);
         llvm::GlobalVariable* global = classGlobals_.at(info.get());
-        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(),
-                                                               debug_->line(info->decl->range.begin), debugClassInfo(), global->hasInternalLinkage()));
+        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(info->decl->range),
+                                                               debug_->line(info->decl->range), debugClassInfo(), global->hasInternalLinkage()));
     }
 }
 

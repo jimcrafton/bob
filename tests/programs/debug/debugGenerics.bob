@@ -1,0 +1,40 @@
+# What a debugger shows of classes made from generic ones: tests/debuggerTests.cpp.
+program debugGenerics, 1.0.0
+{
+    namespace other { record Date { day: int32; } }
+
+    @[protocol] class Sized { msg size -> int64; }
+    class Plain implements Sized { public { width: int32 := 7; } msg size -> int64 { return 1; } }
+
+    generic [T: type] {
+        class Vector implements Sized {
+            public { count: int64 := 0; last: T?; inside: Vector?; }
+            msg add: (v: T) {
+                last := v;    # at: add
+                count := count + 1;
+            }
+            msg size -> int64 { return count; }
+        }
+        class Named inherits Vector { public { name: string := "none"; } }
+    }
+    generic [K: type, V: type] { class Pair { public { key: K; value: V; } } }
+
+    msg main: (args: array) -> int32 {
+        ints: Vector of: int32;
+        ints add: 5;
+        dates: Vector of: other.Date;
+        dates add: (other.Date day: 3);
+        nested: Vector of: [Vector of: int32];
+        nested add: ints;
+        pair: Pair of: [string, int32] := self pair;
+        sub: Named of: int32;
+        above: Vector of: int32 := sub;
+        sized: Sized := ints;
+        plain: Sized := Plain width: 9;
+        total := ints size + dates size + nested size + sized size + plain size + above size;    # at: look
+        return (total - 5) asInt32 + pair value - 1;
+    }
+
+    @[alias] type Entry := Pair of: [string, int32];
+    msg pair -> Entry { return Entry key: "k" value: 1; }
+}

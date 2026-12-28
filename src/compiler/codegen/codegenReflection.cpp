@@ -115,6 +115,9 @@ llvm::Constant* Generator::emitClassMeta(const sema::ClassInfo* info)
         auto entry = new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, classGlobals_.at(info), "registry." + suffix);
         entry->setSection(abi::classRegistrySection);
         entry->setAlignment(llvm::Align(8));
+        if (info->isShared) {
+            entry->setComdat(classGlobals_.at(info)->getComdat());   // one entry too: it goes when its class does
+        }
         llvm::appendToUsed(*module_, {entry});
     }
     return new llvm::GlobalVariable(*module_, metaType, true, llvm::GlobalValue::PrivateLinkage, meta, "meta." + suffix);

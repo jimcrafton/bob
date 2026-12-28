@@ -1,0 +1,28 @@
+# Uses another module's generic classes, with its own types and in its own interface.
+module scores, 1.0.0
+import containers;
+{
+    interface {
+        class Score implements Source of: int32 {
+            public { points: int32; }
+            msg next -> int32? { return points; }
+        }
+        msg scored: (from: Vector of: int32) -> Vector of: Score {
+            list: Vector of: Score;
+            for i in 0 to: from count - 1 { list push: (Score points: (from at: i)); }
+            return list;
+        }
+        msg extend: (list: Vector of: int32) { list push: 7; }
+        msg hidden -> int64 {
+            v: Vector of: Secret;
+            v push: (Secret n: 1);
+            h: Vector of: Hidden;
+            h push: (Hidden n: 2);
+            return v count + h count;
+        }
+    }
+    implementation {
+        record Secret { n: int32; }
+        class Hidden { public { n: int32; } }
+    }
+}

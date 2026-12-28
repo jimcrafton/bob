@@ -1,6 +1,6 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **Steps 1–5 and Check 1 are built** on branch `generics` (`1f52d2d`, 2026-12-27). Steps 1–3 are reviewed in `bob-generics-branch-review-2026-12-27.md`, which proposes a stricter form of §3.3 rule 2. Steps 4 and 5 haven't been reviewed; the branch's own copy of this document and its `semantics.md` say what rule was built. The branch is 14 commits behind `main` (`89dc276`), and merging now conflicts in `types.cpp` and `grammar.md` as well as the tracker and the generics documents. In `types.cpp`, keep both functions (`addBlank` and `classOf`). The missing pieces in §4 were rechecked at `4678a92` and are unchanged. This turns `bob-review-generics.md` into rules and steps; where they differ, this one is current. "Checked" means run through the parser and analyzer of `a1969e4`.
+Written 2026-12-26 against `a1969e4`. **All 11 steps are built** on branch `generics`, and the user decided on 2026-12-28 to keep generics. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. One thing in here isn't built: the list of filled-in classes with their sizes (§3.5 rule 3). This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work.
 
 Block types are written `block { … }` here, as decided in `bob-proposal-block-types.md`. Bob doesn't accept that spelling yet.
 
@@ -97,7 +97,7 @@ names := dates map: { [d] return d printString; };      # R from the block
 ### 3.5 Compile time only
 1. Each different set of values makes one ordinary class: `Vector of: Date` and `Vector of: int32` are unrelated types.
 2. A running program can use the ones that were compiled in. It can't make new ones, through reflection or otherwise.
-3. Each one adds code. The compiler can list them with their sizes.
+3. Each one adds code. The compiler can list them with their sizes. **(Not built.)**
 
 ## 4. What bob needs first
 | Need | Today (checked) | For |

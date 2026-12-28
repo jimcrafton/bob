@@ -242,9 +242,9 @@ public:
         }
     }
 
-    void run(const Node* unit)
+    void run(const Node* root)
     {
-        std::vector<std::pair<const Node*, Known>> pending{{unit, {}}};
+        std::vector<std::pair<const Node*, Known>> pending{{root, {}}};
         while (!pending.empty()) {
             const Node* node = pending.back().first;
             known_ = std::move(pending.back().second);
@@ -508,8 +508,17 @@ private:
 
 void Analyzer::checkExecutors()
 {
-    if (!model_.executors.empty()) {
-        ExecutorChecker(model_, diagnostics_, executorLosses_).run(unit_);
+    if (model_.executors.empty()) {
+        return;
+    }
+    ExecutorChecker checker(model_, diagnostics_, executorLosses_);
+    if (!isBlockCheck_) {
+        checker.run(unit_);
+    }
+    for (const auto& copy : model_.genericCopies) {
+        if (isChecked(Origin{nullptr, false, "", copy.get()})) {
+            checker.run(copy->tree);
+        }
     }
 }
 

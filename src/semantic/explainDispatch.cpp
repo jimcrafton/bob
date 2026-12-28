@@ -346,7 +346,8 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
     std::vector<Line> lines;
     for (const auto& message : model.messages) {
         const MessageDecl* decl = message->decl;
-        if (decl == nullptr || message->imported || message->compileTimeOnly || message->isRequired) {
+        const bool isElsewhere = homeOf(message->owner != nullptr ? message->owner->origin : message->origin) != nullptr;   // another module's source
+        if (decl == nullptr || isElsewhere || message->imported || message->compileTimeOnly || message->isRequired) {
             continue;
         }
         LineColumn at = file.lineColumn(decl->selectorRange.begin);

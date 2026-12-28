@@ -14,19 +14,29 @@
 
 namespace bob::codegen::detail {
 
-DebugInfo::DebugInfo(llvm::Module& module, const SourceFile& source, bool optimized)
-    : module_(module), source_(source), builder_(module), optimized_(optimized)
-{
-    module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
-    module.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
+namespace {
 
-    // Absolute, so a debugger finds the file wherever it runs; the hash tells it when the file has changed.
+// Absolute, so a debugger finds the file wherever it runs.
+std::filesystem::path absolutePath(const SourceFile& source)
+{
     std::error_code error;
     std::filesystem::path path = std::filesystem::absolute(pathFromUtf8(source.path()), error);
     if (error) {
         path = pathFromUtf8(source.path());
     }
-    path = path.lexically_normal();
+    return path.lexically_normal();
+}
+
+}
+
+DebugInfo::DebugInfo(llvm::Module& module, const sema::SemanticModel& model, const SourceFile& source, bool optimized)
+    : module_(module), model_(model), source_(source), builder_(module), optimized_(optimized)
+{
+    module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+    module.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
+
+    // The hash tells a debugger when the file has changed.
+    const std::filesystem::path path = absolutePath(source);
     llvm::MD5 hash;
     hash.update(llvm::StringRef(source.text().data(), source.text().size()));
     llvm::MD5::MD5Result digest;
@@ -40,10 +50,25 @@ DebugInfo::DebugInfo(llvm::Module& module, const SourceFile& source, bool optimi
     builder_.createCompileUnit(llvm::DISourceLanguageName(llvm::dwarf::DW_LANG_C_plus_plus), file_, "bobc", optimized, "", 0);
 }
 
-void DebugInfo::describe(llvm::Function* function, const std::string& name, uint32_t offset, bool artificial,
+// Without a hash: all this unit read of the file is what its interface carries.
+llvm::DIFile* DebugInfo::file(SourceRange at)
+{
+    const SourceFile* source = sema::placeOf(model_, &source_, at).file;
+    if (source == &source_) {
+        return file_;
+    }
+    llvm::DIFile*& file = otherFiles_[source];
+    if (file == nullptr) {
+        const std::filesystem::path path = absolutePath(*source);
+        file = builder_.createFile(utf8FromPath(path.filename()), utf8FromPath(path.parent_path()));
+    }
+    return file;
+}
+
+void DebugInfo::describe(llvm::Function* function, const std::string& name, SourceRange at, bool artificial,
                          llvm::DISubroutineType* signature)
 {
-    uint32_t line = this->line(offset);
+    uint32_t line = this->line(at);
     llvm::DISubprogram::DISPFlags flags = llvm::DISubprogram::SPFlagDefinition;
     if (function->hasLocalLinkage()) {
         flags |= llvm::DISubprogram::SPFlagLocalToUnit;
@@ -60,10 +85,10 @@ void DebugInfo::describe(llvm::Function* function, const std::string& name, uint
     }
     // Scoped to the file, blocks too: LLVM puts an enclosing function's name in front of a CodeView
     // name ("A>>b:::[]"), so a block's name says which message it's in instead.
-    function->setSubprogram(builder_.createFunction(file_, name, function->getName(), file_, line, signature, line, nodeFlags, flags));
+    function->setSubprogram(builder_.createFunction(file(at), name, function->getName(), file(at), line, signature, line, nodeFlags, flags));
 }
 
-llvm::DebugLoc DebugInfo::at(const llvm::Function* function, uint32_t offset, llvm::DIScope* scope) const
+llvm::DebugLoc DebugInfo::at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope) const
 {
     if (function == nullptr || function->getSubprogram() == nullptr) {
         return {};
@@ -71,7 +96,7 @@ llvm::DebugLoc DebugInfo::at(const llvm::Function* function, uint32_t offset, ll
     if (scope == nullptr) {
         scope = function->getSubprogram();
     }
-    LineColumn place = source_.lineColumn(offset);
+    LineColumn place = sema::placeOf(model_, &source_, at).at;
     return llvm::DILocation::get(module_.getContext(), place.line, place.column, scope);
 }
 
@@ -81,9 +106,9 @@ llvm::DILocalVariable* DebugInfo::variable(llvm::DIScope* scope, const std::stri
     llvm::DINode::DIFlags flags = artificial ? llvm::DINode::FlagArtificial : llvm::DINode::FlagZero;
     // Preserved when optimizing: the debugger lists it as optimized out rather than not at all.
     if (argument != 0) {
-        return builder_.createParameterVariable(scope, name, argument, file_, line, type, optimized_, flags);
+        return builder_.createParameterVariable(scope, name, argument, scope->getFile(), line, type, optimized_, flags);
     }
-    return builder_.createAutoVariable(scope, name, file_, line, type, optimized_, flags);
+    return builder_.createAutoVariable(scope, name, scope->getFile(), line, type, optimized_, flags);
 }
 
 void DebugInfo::noteBlock(const llvm::BasicBlock* block)

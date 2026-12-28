@@ -1,0 +1,157 @@
+# expect-exit: 0
+# Check 1 of docs/bob-proposal-generics.md: Vector, RingBuffer and Event in one program, each with a number,
+# a string, a record and a class, and no object left at the end. RingBuffer's size is a literal; in
+# genericValues.bob it's a parameter.
+program genericCheck, 0.1.0
+{
+    record Point { x: int32; y: int32; }
+
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; id: int32; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    generic [T: type] {
+        class Vector {
+            private { items: array of: T; }
+            msg add: (value: T) { items add: value; }
+            msg at: (i: int64) -> T { return items at: i; }
+            msg count -> int64 { return items count; }
+            msg do: (body: { T -> bool }) {
+                for item in items { if (body run: item) isFalse { return; } }
+            }
+        }
+    }
+
+    generic [T: type] {
+        class RingBuffer {
+            private { slots: array of: T? by: [0 to: 3]; first: int64 := 0; used: int64 := 0; }
+            msg count -> int64 { return used; }
+            msg isFull -> bool { return used = 4; }
+            # False when there's no room.
+            msg push: (value: T) -> bool {
+                if self isFull { return false; }
+                slots at: ((first + used) % 4) put: value;
+                used := used + 1;
+                return true;
+            }
+            msg pop -> T? {
+                if used = 0 { return nil; }
+                value := slots at: first;
+                slots at: first put: nil;
+                first := (first + 1) % 4;
+                used := used - 1;
+                return value;
+            }
+        }
+    }
+
+    generic [T: type] {
+        class Event {
+            private { handlers: array of: { T }; }
+            msg add: (handler: { T }) { handlers add: handler; }
+            msg send: (value: T) { for handler in handlers { handler run: value; } }
+        }
+    }
+
+    msg item: (id: int32) counting: (counter: Counter) -> Item {
+        item := Item counter: counter id: id;
+        item register;
+        return item;
+    }
+
+    msg vectors: (counter: Counter) -> int32 {
+        numbers: Vector of: int32;
+        numbers add: 3; numbers add: 4; numbers add: 5;
+        sum: int32 := 0;
+        for n in numbers { if n = 5 { break; } sum := sum + n; }
+        if sum <> 7 or numbers count <> 3 or (numbers at: 2) <> 5 { return 1; }
+
+        words: Vector of: string;
+        words add: "a" + "b"; words add: "c";
+        text: string := "";
+        words do: { [w: string] text := text + w; return true; };
+        if text <> "abc" { return 2; }
+
+        points: Vector of: Point;
+        points add: (Point x: 1 y: 2);
+        for p in points { if p.y <> 2 { return 3; } }
+
+        items: Vector of: Item;
+        for i in 1 to: 3 { items add: (self item: i asInt32 counting: counter); }
+        for item in items { if item id = 2 { break; } }
+        if (items at: 2) id <> 3 or counter alive <> 3 { return 4; }
+        return 0;
+    }
+
+    msg rings: (counter: Counter) -> int32 {
+        numbers: RingBuffer of: int32;
+        for i in 1 to: 4 { if (numbers push: i asInt32) isFalse { return 1; } }
+        if numbers push: 5 { return 2; }
+        for i in 1 to: 3 { if (numbers pop ifNil: 0) <> i asInt32 { return 3; } }
+        if (numbers push: 6) isFalse or (numbers pop ifNil: 0) <> 4 or (numbers pop ifNil: 0) <> 6 { return 4; }
+        if numbers pop <> nil { return 5; }
+
+        words: RingBuffer of: string;
+        words push: "x" + "y"; words push: "z";
+        if (words pop ifNil: "") <> "xy" { return 6; }
+
+        points: RingBuffer of: Point;
+        points push: (Point x: 1 y: 2);
+        if (points pop ifNil: (Point x: 0 y: 0)).y <> 2 { return 7; }
+
+        items: RingBuffer of: Item;
+        for i in 1 to: 3 { items push: (self item: i asInt32 counting: counter); }
+        popped := items pop;
+        if popped = nil { return 8; }
+        if popped id <> 1 or items count <> 2 or counter alive <> 3 { return 9; }
+        return 0;
+    }
+
+    msg events: (counter: Counter) -> int32 {
+        total: int32 := 0;
+        numbers: Event of: int32;
+        numbers add: { [n: int32] total := total + n; };
+        numbers add: { [n: int32] total := total + n * 10; };
+        numbers send: 2;
+        if total <> 22 { return 1; }
+
+        text: string := "";
+        words: Event of: string;
+        words add: { [w: string] text := text + w; };
+        words send: "a" + "b"; words send: "c";
+        if text <> "abc" { return 2; }
+
+        points: Event of: Point;
+        points add: { [p: Point] total := p.x + p.y; };
+        points send: (Point x: 3 y: 4);
+        if total <> 7 { return 3; }
+
+        # A tuple is the one parameter, whole.
+        moved: Event of: [x: int32, y: int32];
+        moved add: { [to: [x: int32, y: int32]] total := to.x * 10 + to.y; };
+        moved send: [x: 5, y: 6];
+        if total <> 56 { return 4; }
+
+        kept: array of: Item;
+        items: Event of: Item;
+        items add: { [i: Item] kept add: i; };
+        items send: (self item: 1 counting: counter);
+        if kept count <> 1 or counter alive <> 1 { return 5; }
+        return 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        counter: Counter;
+        failed := self vectors: counter;
+        if failed <> 0 { return 10 + failed; }
+        failed := self rings: counter;
+        if failed <> 0 { return 20 + failed; }
+        failed := self events: counter;
+        if failed <> 0 { return 30 + failed; }
+        if counter alive <> 0 { return 40; }
+        return 0;
+    }
+}

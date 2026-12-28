@@ -112,6 +112,7 @@ std::string setterField(const std::string& selector)
 void Analyzer::run(const Unit* unit)
 {
     unit_ = unit;
+    muteOutsideBlocks();
     model_.program.name = unit->unitKind == UnitKind::fragment ? "" : unit->name;
     model_.program.type = types_.addProgram(&model_.program);
     model_.freestanding = options_.freestanding;
@@ -178,14 +179,24 @@ void Analyzer::run(const Unit* unit)
     unitProgram_ = &model_.program;
     exporting_ = false;
     completeClasses();
+    finishedCopies_ = model_.genericCopies.size();
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
         resolveDefaultable(info);
     }
     checkLongChains();
+    if (isBlockCheck_) {
+        readRequirements();
+    }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
-        checkFieldInitializers(info);
+        if (lateClasses_.count(info) == 0) {
+            checkFieldInitializers(info);
+        }
+    }
+    if (isBlockCheck_) {
+        finishBlockCheck();
+        return;
     }
     for (size_t i = 0; i < model_.constants.size(); ++i) {
         const auto constant = model_.constants[i].get();
@@ -207,16 +218,19 @@ void Analyzer::run(const Unit* unit)
     for (MessageInfo* message : model_.platform.messages) {
         ensureChecked(message);
     }
-    for (const auto& extension : model_.extensions) {
-        for (MessageInfo* message : extension->messageList) {
-            if (!message->imported) {
-                ensureChecked(message);
+    // By index: a send of a generic extension's message makes one more.
+    for (size_t i = 0; i < model_.extensions.size(); ++i) {
+        const ExtensionInfo* extension = model_.extensions[i].get();
+        for (size_t j = 0; j < extension->messageList.size(); ++j) {
+            if (!extension->messageList[j]->imported) {
+                ensureChecked(extension->messageList[j]);
             }
         }
     }
     for (size_t i = 0; i < model_.messages.size(); ++i) {
         const auto message = model_.messages[i].get();
-        if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
+        const bool isLate = message->extension != nullptr && message->origin.copy != nullptr;
+        if ((message->owner != nullptr || isLate) && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
             ensureChecked(message);
         }
     }
@@ -261,9 +275,7 @@ void Analyzer::run(const Unit* unit)
 void Analyzer::collect(const Unit* unit)
 {
     std::vector<UnitItem> items = unitItems(unit);
-    if (!importing()) {
-        resolveUses(unit);
-    }
+    resolveUses(unit);
     LookupScope scope(*this, Origin{unitModule_, false, ""});
     for (const UnitItem& unitItem : items) {
         const Node* item = unitItem.node;
@@ -281,10 +293,16 @@ void Analyzer::collect(const Unit* unit)
         else if (auto typeDecl = nodeCast<TypeAliasDecl>(item)) {
             declareNamedType(typeDecl);
         }
+        else if (auto generic = nodeCast<GenericDecl>(item)) {
+            declareGeneric(generic);
+        }
         else if (auto statement = nodeCast<ExpressionStmt>(item); statement != nullptr && hasAttribute(statement, "executor")) {
             declareExecutor(statement);
         }
     }
+    // A message's types are read as it's declared, so that waits until the generic classes they may name are made.
+    std::vector<std::function<void()>> messages;
+    std::vector<UnitItem> messageItems;
     for (const UnitItem& unitItem : items) {
         const Node* item = unitItem.node;
         exporting_ = unitItem.inInterface;
@@ -292,18 +310,20 @@ void Analyzer::collect(const Unit* unit)
         switch (item->kind) {
         case NodeKind::recordDecl:
         case NodeKind::classDecl:
+        case NodeKind::genericDecl:
         case NodeKind::error:
             break;
-        case NodeKind::messageDecl: {
-            auto decl = static_cast<const MessageDecl*>(item);
-            if (!space_.empty()) {
-                error(decl->selectorRange, "sema.invalidNamespace",
-                      "'" + decl->selector + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
-                break;
-            }
-            declareMessage(decl);
+        case NodeKind::messageDecl:
+            messages.push_back([this, decl = static_cast<const MessageDecl*>(item)]() {
+                if (!space_.empty()) {
+                    error(decl->selectorRange, "sema.invalidNamespace",
+                          "'" + decl->selector + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
+                    return;
+                }
+                declareMessage(decl);
+            });
+            messageItems.push_back(unitItem);
             break;
-        }
         case NodeKind::extendsDecl: {
             auto decl = static_cast<const ExtendsDecl*>(item);
             auto target = nodeCast<TypeName>(decl->target);
@@ -315,11 +335,9 @@ void Analyzer::collect(const Unit* unit)
                       "'extends " + name + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
                 break;
             }
-            if (unitMessages) {
-                declareProgramMessages(decl);
-            }
-            else if (platform) {
-                declarePlatformHooks(decl);
+            if (unitMessages || platform) {
+                messages.push_back([this, decl, unitMessages]() { unitMessages ? declareProgramMessages(decl) : declarePlatformHooks(decl); });
+                messageItems.push_back(unitItem);
             }
             else {
                 // Declared once every type is resolved.
@@ -360,6 +378,13 @@ void Analyzer::collect(const Unit* unit)
             unsupported(item, "code and variables at unit level", "a later phase; put the code in a message, or declare a constant 'NAME := value;'");
             break;
         }
+    }
+    space_.clear();
+    fillInGenerics(items);
+    for (size_t i = 0; i < messages.size(); ++i) {
+        exporting_ = messageItems[i].inInterface;
+        space_ = messageItems[i].space;
+        messages[i]();
     }
 }
 
@@ -641,7 +666,8 @@ bool Analyzer::alignAttribute(const Attribute* attribute, uint64_t& align)
 
 void Analyzer::declareClass(const ClassDecl* decl)
 {
-    if (declaredHere(decl->name)) {
+    // A filled-in generic's name can't be written as a declaration's; copyClass keeps them apart.
+    if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
     }
@@ -650,8 +676,8 @@ void Analyzer::declareClass(const ClassDecl* decl)
     info->origin = currentOrigin();
     info->unitName = space_.empty() ? unitProgram_->name : unitProgram_->name + "." + space_;
     info->decl = decl;
-    info->reflectLevel = unitReflect_;
-    info->noalloc = unitNoalloc_ && !importing();
+    info->reflectLevel = settings().reflect;
+    info->noalloc = settings().noalloc && !importing();
     const Attribute* reflect = nullptr;
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "protocol" && attribute->value == nullptr) {
@@ -765,12 +791,15 @@ void Analyzer::resolveClass(ClassInfo* info)
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
             }
-            else if (parent->origin.module != info->origin.module && !parent->isOpen) {
+            else if (homeOf(parent->origin) != homeOf(info->origin) && !(parent->isOpen && parent->origin.copy == nullptr)) {
                 error(decl->superclass, "sema.closedClass",
-                      "'" + parent->name + "' is a class of module '" + (parent->origin.module != nullptr ? parent->origin.module->name : std::string("?")) +
-                          "' that isn't '@[open]', so only that module can inherit it; implement one of its protocols instead");
+                      "'" + parent->name + "' is a class of module '" + (homeOf(parent->origin) != nullptr ? homeOf(parent->origin)->name : std::string("?")) +
+                          (parent->origin.copy != nullptr ? "' made from a generic block, and other modules can't inherit those yet"
+                                                          : "' that isn't '@[open]', so only that module can inherit it") +
+                          "; implement one of its protocols instead");
             }
             else {
+                refuseInherited(info, parent);
                 info->superclass = parent;
                 parent->subclasses.push_back(info);
                 info->fields = parent->fields;
@@ -1028,7 +1057,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isRequired = info->isProtocol ? !hasBody : isAbstract;
     message->contractOnly = contractOnly;
     message->overflow =
-        overflowFrom(decl, unitOverflow_,
+        overflowFrom(decl, settings().overflow,
                      {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "runsOn", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "receiver", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
@@ -1378,6 +1407,7 @@ void Analyzer::completeClassSide(ClassInfo* info)
 // conformance, adopts protocol default implementations, lays out the vtable.
 void Analyzer::completeClass(ClassInfo* info)
 {
+    LookupScope scope(*this, info->origin);
     for (const MessageInfo* message : info->isProtocol ? info->methodList : std::vector<MessageInfo*>()) {
         checkOverrideMark(info, message);
     }
@@ -1508,7 +1538,7 @@ void Analyzer::completeClass(ClassInfo* info)
         initializer->owner = info;
         initializer->returnType = info->type;
         initializer->symbolName = "bob." + info->name + ".init";
-        initializer->overflow = unitOverflow_;
+        initializer->overflow = settings().overflow;
         info->initializer = initializer.get();
         model_.messages.push_back(std::move(initializer));
     }
@@ -1519,7 +1549,7 @@ void Analyzer::completeClass(ClassInfo* info)
 void Analyzer::checkFieldInitializers(ClassInfo* info)
 {
     LookupScope scope(*this, info->origin);
-    if (info->initializer == nullptr || info->origin.module != nullptr) {
+    if (info->initializer == nullptr || info->origin.module != nullptr || !isChecked(info->origin)) {
         return;
     }
     MessageInfo* initializer = info->initializer;
@@ -2338,6 +2368,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (declared.named != nullptr) {
             return resolveNamedType(declared.named);
         }
+        if (declared.generic != nullptr) {
+            reportBareGeneric(node, *declared.generic);
+            return types_.error();
+        }
         if (declared.constant != nullptr) {
             error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
             return types_.error();
@@ -2384,6 +2418,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
     if (auto optional = nodeCast<OptionalType>(node)) {
         const Type* inner = resolveType(optional->inner);
         if (inner == types_.error()) {
+            return inner;
+        }
+        // `T?` where the program filled in `T` with an optional: nil inside nil can't be told apart.
+        if (isOptional(inner) && namesBlank(optional->inner)) {
             return inner;
         }
         if (isOptional(inner) || !isValueType(inner) || inner->pending) {
@@ -2773,30 +2811,34 @@ void Analyzer::ensureChecked(MessageInfo* message)
     if (!depth) {
         return;
     }
-    // A block inside an operand has its own operands.
-    OperandChecks* savedOperands = operandChecks_;
-    operandChecks_ = nullptr;
     state = 1;
-    FunctionContext savedContext = context_;
-    auto savedScopes = std::move(scopes_);
-    auto savedOwners = std::move(scopeOwners_);
-    auto savedOverflow = std::move(overflow_);
-    int savedUnsafe = unsafeDepth_;
-    scopes_.clear();
-    scopeOwners_.clear();
-    overflow_.clear();
+    CheckingApart apart(*this);
     unsafeDepth_ = message->decl != nullptr && message->decl->unsafe ? 1 : 0;
 
     LookupScope scope(*this, message->origin);
     checkMessage(message);
-
-    context_ = savedContext;
-    scopes_ = std::move(savedScopes);
-    scopeOwners_ = std::move(savedOwners);
-    overflow_ = std::move(savedOverflow);
-    unsafeDepth_ = savedUnsafe;
-    operandChecks_ = savedOperands;
     state = 2;
+}
+
+Analyzer::CheckingApart::CheckingApart(Analyzer& analyzer)
+    : analyzer_(analyzer), operands_(analyzer.operandChecks_), context_(analyzer.context_), scopes_(std::move(analyzer.scopes_)),
+      owners_(std::move(analyzer.scopeOwners_)), overflow_(std::move(analyzer.overflow_)), unsafe_(analyzer.unsafeDepth_)
+{
+    analyzer.operandChecks_ = nullptr;
+    analyzer.scopes_.clear();
+    analyzer.scopeOwners_.clear();
+    analyzer.overflow_.clear();
+    analyzer.unsafeDepth_ = 0;
+}
+
+Analyzer::CheckingApart::~CheckingApart()
+{
+    analyzer_.operandChecks_ = operands_;
+    analyzer_.context_ = std::move(context_);
+    analyzer_.scopes_ = std::move(scopes_);
+    analyzer_.scopeOwners_ = std::move(owners_);
+    analyzer_.overflow_ = std::move(overflow_);
+    analyzer_.unsafeDepth_ = unsafe_;
 }
 
 void Analyzer::checkMessage(MessageInfo* message)
@@ -3035,6 +3077,10 @@ void Analyzer::checkStatement(const Node* statement)
         }
         else if (needsFirstValue(type)) {
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
+        }
+        else if (const Type* blank = blankWithoutDefault(type)) {
+            error(decl->nameRange, "sema.missingInitializer",
+                  "'" + decl->name + "' needs a value: '" + blank->name + "' can be any type, and not every type has a default; use '" + blank->name + "?' to start with nil");
         }
         Ownership ownership = ownershipOf(statement, type, false);
         if (ownership == Ownership::unowned && decl->initializer == nullptr && isClass(canonical(type))) {
@@ -3386,7 +3432,7 @@ void Analyzer::checkBlockReturn(const ReturnStmt* statement)
 // D4: a block answers only through `return`. `declared` is its result type, or null to infer
 // it from the returns; `wantsValue` says the code around uses its value even then.
 const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
-                                        const std::vector<std::pair<const Node*, const Type*>>& returns)
+                                        const std::vector<std::pair<const Node*, const Type*>>& returns, const char* wants)
 {
     const std::vector<Node*>& statements = block->statements;
     auto last = statements.empty() ? nullptr : nodeCast<ExpressionStmt>(statements.back());
@@ -3438,7 +3484,7 @@ const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* d
         if (!oldValueReported_.insert(block).second) {
             return types_.error();
         }
-        std::string wanted = result != types_.voidType() ? "must give a '" + typeName(result) + "'" : "gives the send's value";
+        std::string wanted = result != types_.voidType() ? "must give a '" + typeName(result) + "'" : wants;
         diagnostics_.error(statements.empty() ? block->range : statements.back()->range, "sema.missingBlockValue",
                            "this block " + wanted + ", and a block answers only through 'return': end it with 'return value;'", fixes);
         return types_.error();
@@ -4223,7 +4269,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
             type = checkCFunctionLiteral(static_cast<const BlockLiteral*>(node), target);
             break;
         }
-        type = checkBlockLiteral(static_cast<const BlockLiteral*>(node), isBlock(expected) && !expected->pending ? expected : nullptr);
+        type = checkBlockLiteral(static_cast<const BlockLiteral*>(node), isBlock(expected) && (!expected->pending || expected == blockShape_) ? expected : nullptr);
         break;
     }
     case NodeKind::attributedExpr: {
@@ -4342,6 +4388,7 @@ const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, Constan
 {
     checkConstant(constant);
     model_.constantRefs[identifier->id] = constant;
+    checkPrivateUse(identifier->range, Declaration{.constant = constant, .origin = &constant->origin});
     if (context_.message != nullptr) {
         context_.message->constantsUsed.push_back(constant);
     }
@@ -4398,10 +4445,10 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* 
         checkMutexUse(identifier, field);
         return field->type;
     }
-    if (!model_.program.name.empty() && identifier->name == model_.program.name) {
+    if (!model_.program.name.empty() && identifier->name == model_.program.name && lookupModule_ == nullptr) {
         return model_.program.type;
     }
-    if (const ModuleInfo* module = model_.moduleNamed(identifier->name)) {
+    if (const ModuleInfo* module = visibleModule(identifier->name)) {
         return module->type;
     }
     Declaration declared = lookupName(identifier->name, identifier->range);
@@ -4438,6 +4485,10 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* 
 const Type* Analyzer::declarationValue(const Declaration& declared, const Node* node)
 {
     noteName(node, declared);
+    if (declared.generic != nullptr) {
+        reportBareGeneric(node, *declared.generic);
+        return types_.error();
+    }
     if (ConstantInfo* constant = declared.constant) {
         checkConstant(constant);
         model_.constantRefs[node->id] = constant;
@@ -4473,9 +4524,9 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
     std::string prefix = dottedName(access->receiver);
     std::string root = prefix.substr(0, prefix.find('.'));
     if (!prefix.empty() && lookupLocal(root) == nullptr && selfField(root) == nullptr &&
-        (model_.program.name.empty() || root != model_.program.name)) {
+        (model_.program.name.empty() || root != model_.program.name || lookupModule_ != nullptr)) {
         std::string path = prefix + "." + access->field;
-        if (const ModuleInfo* module = model_.moduleNamed(path)) {
+        if (const ModuleInfo* module = visibleModule(path)) {
             return module->type;
         }
         if (std::optional<SpaceTarget> target = resolveSpacePath(prefix)) {
@@ -4596,6 +4647,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return types_.error();
     }
     const std::string& selector = send->selector;
+    if (const Type* result = checkBlankSend(send, receiver, selector, {}, send->selectorRange)) {
+        return result;
+    }
     if (selector == "meta") {
         return checkMeta(send, receiver);
     }
@@ -4857,6 +4911,9 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
             check(send->argument, nullptr);
             return types_.error();
         }
+        if (const Type* result = checkBlankSend(send, left, op, {send->argument}, send->selectorRange)) {
+            return result;
+        }
         if (canonical(left)->kind == TypeKind::classObject) {
             return checkClassObjectBinary(send);
         }
@@ -4964,6 +5021,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
             check(argument, nullptr);
         }
         return types_.error();
+    }
+    if (const Type* result = checkBlankSend(send, receiver, selector, send->arguments, selectorRange)) {
+        return result;
     }
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);
@@ -5227,6 +5287,9 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
 
 const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* expected)
 {
+    // The code around says what it takes, and asks what it gives.
+    const bool isShape = expected != nullptr && expected == blockShape_;
+    const bool infersResult = isShape && expected->result == nullptr;
     BlockInfo* info = newBlockInfo(block, false);
     info->symbolName = context_.message->symbolName + ".block" + std::to_string(++blockCounter_);
     if (auto forDo = forDoLiterals_.find(block); forDo != forDoLiterals_.end()) {
@@ -5246,7 +5309,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     std::vector<std::pair<const Node*, const Type*>> returns;
     std::vector<LocalInfo*> forDoResults;
     context_.returnsFromBlock = true;
-    context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
+    context_.blockResult = expected != nullptr && !infersResult ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
     context_.blockReturns = &returns;
     context_.blockHint = nullptr;
     context_.forDoResults = &forDoResults;
@@ -5285,7 +5348,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     }
 
     checkStatements(block->statements);
-    const Type* result = finishBlockResult(block, context_.blockResult, false, returns);
+    const Type* result = finishBlockResult(block, context_.blockResult, infersResult, returns, "must give a value");
     for (LocalInfo* local : forDoResults) {
         local->type = result == types_.error() ? types_.voidType() : result;
     }
@@ -5300,7 +5363,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
         info->type = types_.error();
         return types_.error();
     }
-    info->type = expected != nullptr ? expected : types_.block(std::move(params), result);
+    info->type = expected != nullptr && !isShape ? expected : types_.block(std::move(params), result);
     return info->type;
 }
 
@@ -5589,7 +5652,7 @@ void Analyzer::reportOldValue(const Node* send, const Type* runnable)
             // The spaces around each `value:` go with it. Without the source text, a
             // parenthesised argument's range (which stops inside its parentheses) limits
             // what can be removed.
-            std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+            std::string_view text = sourceText();
             auto spaceAfter = [&](uint32_t at, const Node* next) {
                 if (text.empty()) {
                     return next->parenthesized ? at : next->range.begin;
@@ -5677,7 +5740,7 @@ void Analyzer::reportOldIfTrue(const KeywordSend* send, bool statementForm, bool
     if (importing() || !oldValueReported_.insert(send).second) {
         return;
     }
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     bool negated = send->selector.rfind("ifFalse:", 0) == 0;
     std::string message = std::string("'") + send->selector + "' is gone; write " +
                           (statementForm ? "an 'if' statement: 'if c { … }'" : "an 'if' expression: 'if c { a } else { b }'") +
@@ -5868,7 +5931,7 @@ void Analyzer::flushPendingLeaves(const KeywordSend* send)
 // narrows, so `x` must be a local that can.
 std::vector<FixIt> Analyzer::ifNilStatementFix(const KeywordSend* send)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     if (text.empty()) {
         return {};
     }
@@ -5948,7 +6011,7 @@ std::vector<FixIt> Analyzer::ifNilStatementFix(const KeywordSend* send)
 // `n timesRepeat: { … }` → `for _ in 1 to: n { … }`.
 std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     auto literal = nodeCast<BlockLiteral>(send->arguments.back());
     if (text.empty() || literal == nullptr || literal->range.end == 0 || text[literal->range.begin] != '{') {
         return {};
@@ -5979,7 +6042,7 @@ std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
 // `return …;` around a block's last expression.
 std::vector<FixIt> Analyzer::blockReturnFix(const BlockLiteral* block, const ExpressionStmt* last)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     std::vector<FixIt> fixes;
     if (!text.empty() && block->range.end != 0) {
         SourceRange value = withParentheses(text, last->expression);
@@ -6244,6 +6307,10 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 {
     detail::Analyzer analyzer(model, diagnostics, options);
     analyzer.run(unit);
+    if (options.forTools) {
+        analyzer.describeForTools();
+    }
+    reportCopiesAtUses(model, diagnostics);
 }
 
 }

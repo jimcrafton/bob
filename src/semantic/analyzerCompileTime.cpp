@@ -327,6 +327,7 @@ void Analyzer::noteCall(const Node* site, const MessageInfo* target)
     if (target == nullptr) {
         return;
     }
+    checkPrivateUse(site->range, target);
     if (target->compileTimeOnly && !context_.compileTime) {
         error(site, "sema.compileTimeOnly",
               "'" + target->selector + "' is @[compiletime]: call it from compile-time code, such as '@[compiletime] (…)' or a constant");

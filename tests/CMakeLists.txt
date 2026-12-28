@@ -22,6 +22,7 @@ endfunction()
 # Tests of bob::tooling that need neither LLVM nor the driver: in bobTests and in bobToolingTests.
 set(bobToolingTestSources
     completionTests.cpp
+    genericToolTests.cpp
     referenceTests.cpp
     renameTests.cpp
     toolingTests.cpp

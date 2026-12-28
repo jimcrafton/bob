@@ -142,13 +142,13 @@ void Analyzer::finalizePendingContainers()
     }
     for (const auto& info : model_.classes) {
         for (const FieldInfo& field : info->fields) {
-            if (field.owner == info.get()) {
+            if (field.owner == info.get() && isChecked(info->origin)) {
                 report(field.type, field.decl, "field '" + field.name + "'");
             }
         }
     }
     for (const auto& message : model_.messages) {
-        if (message->decl != nullptr && message->decl->returnType != nullptr) {
+        if (message->decl != nullptr && message->decl->returnType != nullptr && isChecked(message->origin)) {
             report(message->returnType, message->decl->returnType, "the result of '" + message->selector + "'");
         }
     }

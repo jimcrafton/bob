@@ -10,6 +10,8 @@ namespace bob {
 struct SourceRange {
     uint32_t begin = 0;
     uint32_t end = 0;
+    // In a tree copied from a generic block (SemanticModel::genericCopies): which copy, from 1.
+    uint32_t copy = 0;
 };
 
 struct LineColumn {

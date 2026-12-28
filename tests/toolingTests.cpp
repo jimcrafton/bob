@@ -847,3 +847,95 @@ TEST(Tooling, FrontEndHasNothingThatEndsTheProcess)
 }
 
 }
+
+// Every question about a generic block gets an answer, not a crash. What the answers are is in genericToolTests.cpp.
+TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
+{
+    // A block with an error, then one without.
+    const std::string built = "program p, 1.0.0\n"
+                              "{\n"
+                              "    generic [T: type] {\n"
+                              "        class Box { public { held: T?; } msg first -> T? { return held; } msg put: (v: T) { held := v; } }\n"
+                              "    }\n"
+                              "    msg main: (args: array) -> int32 { b: Box of: string; b put: \"a\"; c: Box of: int32; x := c first; return 0; }\n"
+                              "}\n";
+    const std::string text = "program p, 1.0.0\n"
+                             "{\n"
+                             "    generic [T: type, size: int32] {\n"
+                             "        requires T { msg < (rhs: T) -> bool; }\n"
+                             "        class Ring { private { items: array of: T; } msg first -> T? { return nil; } }\n"
+                             "        extends array of: T { msg largest -> T? { return nil; } }\n"
+                             "    }\n"
+                             "    msg main: (args: array) -> int32 { r: Ring of: [string, 64]; r first; return 0; }\n"
+                             "}\n";
+    Workspace workspace;
+    workspace.open("p.bob", text, 1);
+    workspace.open("q.bob", built, 1);
+    EXPECT_FALSE(workspace.hasSyntaxError("p.bob"));
+    EXPECT_EQ(workspace.diagnostics("p.bob").size(), 1u);
+    EXPECT_TRUE(workspace.diagnostics("q.bob").empty());
+    // What goes wrong in a filled-in class is a problem where it's filled in.
+    workspace.open("r.bob",
+                   "program r, 1.0.0\n{\n    @[align: 64] record Wide { x: int32; }\n    generic [T: type] { class Vec { private { a: array of: T; } } }\n"
+                   "    msg main: (args: array) -> int32 {\n        v: Vec of: Wide;\n        return 0;\n    }\n}\n", 1);
+    const auto problems = workspace.diagnostics("r.bob");
+    ASSERT_EQ(problems.size(), 2u);
+    EXPECT_EQ(problems[0].range.start.line, 6u);
+    EXPECT_EQ(problems[1].range.start.line, 4u);
+    // A constant in a type is one of its uses.
+    const std::string sized = "program s, 1.0.0\n{\n    @[constant] SIZE := 4;\n    generic [size: int32] { class Row { private { a: array of: int32 by: [0 to: size - 1]; } msg n -> int32 { return size; } } }\n"
+                              "    msg main: (args: array) -> int32 { r: Row of: SIZE; q: Row of: SIZE * 2; b: array of: int32 by: [0 to: SIZE - 1]; return r n; }\n}\n";
+    workspace.open("s.bob", sized, 1);
+    EXPECT_TRUE(workspace.diagnostics("s.bob").empty());
+    EXPECT_EQ(workspace.references("s.bob", {3, 17}, true).references.size(), 4u);
+    for (const auto& [path, source] : {std::pair<std::string, std::string>{"p.bob", text}, {"q.bob", built}, {"s.bob", sized}}) {
+        workspace.outline(path);
+        workspace.classes(path);
+        bob::tooling::Position at{1, 1};
+        for (char c : source) {
+            workspace.hover(path, at);
+            workspace.definition(path, at);
+            workspace.complete(path, at);
+            workspace.references(path, at, true);
+            at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+        }
+    }
+}
+
+// The same for modules whose interfaces have generic blocks, open and used by one another.
+TEST(Tooling, GenericBlocksOfOtherModules)
+{
+    Workspace workspace;
+    std::map<std::string, std::string> texts;
+    for (const char* name : {"modules/containers.bob", "modules/scores.bob", "modules/genericApp.bob", "modules/sorting.bob", "modules/sortApp.bob",
+                             "run/genericExtensions.bob", "run/genericExtensionsNested.bob", "run/genericArguments.bob",
+                             "run/genericArgumentsNested.bob"}) {
+        const std::string path = std::string(BOB_TEST_PROGRAMS_DIR) + "/" + name;
+        std::ifstream in(path, std::ios::binary);
+        std::stringstream read;
+        read << in.rdbuf();
+        texts[path] = read.str();
+        ASSERT_FALSE(texts[path].empty()) << path;
+        workspace.open(path, texts[path], 1);
+    }
+    for (const auto& [path, source] : texts) {
+        for (const auto& problem : workspace.diagnostics(path)) {
+            ADD_FAILURE() << path << ":" << problem.range.start.line << ": " << problem.message;
+        }
+        workspace.outline(path);
+        workspace.classes(path);
+        // Each word's start: every place would take much longer and ask the same things.
+        bob::tooling::Position at{1, 1};
+        char before = ' ';
+        for (char c : source) {
+            if (std::isalnum(static_cast<unsigned char>(c)) != 0 && std::isalnum(static_cast<unsigned char>(before)) == 0) {
+                workspace.hover(path, at);
+                workspace.definition(path, at);
+                workspace.complete(path, at);
+                workspace.references(path, at, true);
+            }
+            before = c;
+            at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+        }
+    }
+}

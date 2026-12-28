@@ -1,0 +1,62 @@
+# expect-exit: 0
+# Blanks from arguments with closures, optionals, dictionaries, class-side messages and another block's `requires`.
+program genericArgumentsNested, 1.0.0
+{
+    generic [T: type] {
+        class Box { public { it: T; } }
+    }
+    @[alias] type Nums := array of: int32;
+    class Animal { public { n: int32; } }
+    class Dog inherits Animal { public { name: string; } }
+    class Keeper {
+        private { base: int32; }
+        msg base: (b: int32) { base := b; }
+        msg all: (nums: array of: int32) -> array of: int32 { return nums map: { [n] return n + base; }; }
+    }
+    generic [T: type, R: type] {
+        extends array of: T {
+            msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+            msg each: (act: { T }) with: (x: R) -> R { for e in self { act run: e; } return x; }
+            msg keepMap: (change: { T -> R? }) -> array of: R {
+                r: array of: R;
+                for e in self { v := change run: e; if v <> nil { r add: v; } }
+                return r;
+            }
+            @[static] msg single: (t: T) beside: (r: R) -> array of: T { a: array of: T; a add: t; return a; }
+            @[mutating] msg swapFor: (x: R) by: (change: { R -> T }) { self add: (change run: x); }
+            msg boxes: (b: Box of: R) -> R { return b it; }
+            msg later: (change: { T -> R }) -> array of: { -> R } { r: array of: { -> R }; for e in self { r add: { return change run: e; }; } return r; }
+        }
+        extends dictionary of: T { msg mapValues: (change: { T -> R }) -> dictionary of: R { r: dictionary of: R; for k in self keys { v := self at: k; if v <> nil { r at: k put: (change run: v); } } return r; } }
+    }
+    generic [T: type] {
+        requires T { msg tag: (s: string) -> int64; }
+        extends array of: T { msg tags -> int64 { n := 0 asInt64; for e in self { n := n + (e tag: "a"); } return n; } }
+    }
+    generic [T: type, R: type] { extends array of: T { msg tag: (r: R) -> int64 { return self count; } } }
+    msg half: (n: int32) -> int32? { if n % 2 = 0 { return n / 2; } return nil; }
+    msg main: (args: array) -> int32 {
+        nums := [1, 2, 3, 4];
+        k: Keeper; k base: 10;
+        if ((k all: nums) at: 3) <> 14 { return 1; }
+        if (nums keepMap: { [n] return self half: n; }) count <> 2 { return 2; }
+        sum := 0;
+        if (nums each: { [n] sum := sum + n; } with: "s") <> "s" or sum <> 10 { return 3; }
+        words := ["a"];
+        words swapFor: 5 by: { [n] return "x" + n printString; };
+        if (words at: 1) <> "x5" { return 4; }
+        fs := nums later: { [n] return "v" + n printString; };
+        if ((fs at: 2) run) <> "v3" { return 5; }
+        ages: dictionary of: int32; ages at: "ann" put: 3;
+        if ((ages mapValues: { [v] return v printString + "!"; }) at: "ann") = nil { return 6; }
+        big := nums map: { [n] return n asInt64; };
+        if (big at: 0) <> 1 { return 7; }
+        if (([nums, nums]) tags) <> 8 { return 8; }
+        b: Box of: string; b it := "in";
+        if (nums boxes: b) <> "in" { return 9; }
+        if (Nums single: 7 beside: "x") count <> 1 { return 10; }
+        dogs: array of: Dog; dogs add: (Dog n: 1 name: "rex");
+        if ((dogs map: { [d] return d name; }) at: 0) <> "rex" { return 11; }
+        return 0;
+    }
+}

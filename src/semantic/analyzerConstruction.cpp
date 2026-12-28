@@ -36,7 +36,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->isInstance = true;
     message->isInit = true;
     message->executor = info->executor;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "open", "override", "keeps", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -87,7 +87,7 @@ MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, 
     message->isInstance = true;
     message->isDestroy = true;
     message->executor = info->executor;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "open", "override", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -122,7 +122,7 @@ void Analyzer::addCopyMessage(ClassInfo* info)
     message->isInstance = true;
     message->isCopy = true;
     message->returnType = info->type;
-    message->overflow = unitOverflow_;
+    message->overflow = settings().overflow;
     message->symbolName = "bob." + info->unitName + "." + info->name + ".copy";
     message->origin = info->origin;
     message->imported = info->origin.module != nullptr;
@@ -174,6 +174,10 @@ void Analyzer::applyOpen(ClassInfo* info, const Attribute* attribute)
     }
     if (hasAttribute(info->decl, "protocol")) {
         error(attribute, "sema.invalidOpen", "'" + info->name + "' is a protocol, which any module can implement; leave '@[open]' out");
+        return;
+    }
+    if (info->origin.copy != nullptr) {
+        error(attribute, "sema.invalidOpen", "a class in a 'generic' block can't be '@[open]': modules can't inherit one another's generic classes yet; leave it out");
         return;
     }
     if (!importing() && !info->origin.exported) {
@@ -388,7 +392,7 @@ void Analyzer::addFieldAccessor(ClassInfo* info, const std::string& selector, co
     message->owner = info;
     message->isInstance = true;
     message->accessorField = field;
-    message->overflow = unitOverflow_;
+    message->overflow = settings().overflow;
     message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(selector);
     message->origin = info->origin;
     message->imported = info->origin.module != nullptr;
@@ -440,6 +444,7 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
         return false;
     }
     info->defaultState = 1;
+    LookupScope scope(*this, info->origin);
     bool defaultable = !info->isProtocol;
     if (info->superclass != nullptr) {
         defaultable = resolveDefaultable(info->superclass) && defaultable;
@@ -461,6 +466,16 @@ bool Analyzer::resolveDefaultable(ClassInfo* info)
                 error(field.decl->nameRange, "sema.missingInitializer",
                       "private field '" + field.name + "' needs an initializer, since only public fields can be passed when constructing: " +
                           noDefaultReason(field.type));
+            }
+            continue;
+        }
+        if (const Type* blank = field.initializer == nullptr ? blankWithoutDefault(field.type) : nullptr) {
+            field.required = true;
+            defaultable = false;
+            if (!field.isPublic) {
+                error(field.decl->nameRange, "sema.missingInitializer",
+                      "private field '" + field.name + "' needs an initializer, since only public fields can be passed when constructing: '" + blank->name +
+                          "' can be any type, and not every type has a default; use '" + blank->name + "?' to start with nil");
             }
             continue;
         }

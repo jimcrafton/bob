@@ -1212,3 +1212,166 @@ TEST(Parser, ErrorSectionAndFail)
         EXPECT_NE(bad->diagnosticsText().find(code), std::string::npos) << source << "\n" << bad->diagnosticsText();
     }
 }
+
+// Constants in a type may be calculated with; types themselves have neither operators nor parentheses.
+TEST(Parser, ConstantArithmeticInTypes)
+{
+    EXPECT_EQ(expectClean("x: 0 to: (SIZE + 1) * 2 - 1;"),
+              expectClean("x: 0 to: ((SIZE + 1) * 2) - 1;"));
+    const std::pair<std::string, std::string> cases[] = {
+        {"{ x: SIZE + 1; }", "parse.expectedType"},
+        {"{ x: array of: (int32); }", "expected a type, found '('"},
+        {"{ x: 0 to: SIZE +; }", "parse.expected"},
+    };
+    for (const auto& [source, expected] : cases) {
+        auto bad = parse(source);
+        EXPECT_NE(bad->diagnosticsText().find(expected), std::string::npos) << source << "\n" << bad->diagnosticsText();
+    }
+}
+
+// docs/bob-proposal-generics.md §3.1: the block, its parameters and what it holds.
+TEST(Parser, GenericBlocks)
+{
+    EXPECT_EQ(expectClean("generic [T: type, size: int32] {\n"
+                          "    requires T { msg < (rhs: T) -> bool; }\n"
+                          "    class Ring { private { items: array of: T; } }\n"
+                          "    extends array of: T implements Printable { msg largest -> T? { return nil; } }\n"
+                          "}"),
+              "Generic\n"
+              "  param: GenericParam name=T kind=type\n"
+              "  param: GenericParam name=size kind=value\n"
+              "    type: Type name=int32\n"
+              "  item: Requires name=T\n"
+              "    message: Message selector=< kind=binary required=true\n"
+              "      param: Param name=rhs\n"
+              "        type: Type name=T\n"
+              "      returns: Type name=bool\n"
+              "  item: Class name=Ring\n"
+              "    member: FieldGroup visibility=private\n"
+              "      field: Field name=items\n"
+              "        type: TypeMessage selector=of:\n"
+              "          receiver: Type name=array\n"
+              "          argument: Type name=T\n"
+              "  item: Extends\n"
+              "    target: TypeMessage selector=of:\n"
+              "      receiver: Type name=array\n"
+              "      argument: Type name=T\n"
+              "    implements: Type name=Printable\n"
+              "    member: Message selector=largest kind=unary\n"
+              "      returns: Optional\n"
+              "        inner: Type name=T\n"
+              "      body: Group\n"
+              "        statement: Return\n"
+              "          value: Nil\n");
+}
+
+TEST(Parser, OfTakesOneTypeOrAList)
+{
+    EXPECT_EQ(expectClean("v: Vector of: Date;"),
+              "VarDecl name=v\n"
+              "  type: TypeMessage selector=of:\n"
+              "    receiver: Type name=Vector\n"
+              "    argument: Type name=Date\n");
+    EXPECT_EQ(expectClean("r: RingBuffer of: [Packet, 64];"),
+              "VarDecl name=r\n"
+              "  type: TypeMessage selector=of:\n"
+              "    receiver: Type name=RingBuffer\n"
+              "    argument: Tuple\n"
+              "      element: TupleElement\n"
+              "        type: Type name=Packet\n"
+              "      element: TupleElement\n"
+              "        type: Int value=64\n");
+    EXPECT_EQ(expectClean("c: Cache of: [Key: string, Value: array of: int32, limit: -1, strict: true];"),
+              "VarDecl name=c\n"
+              "  type: TypeMessage selector=of:\n"
+              "    receiver: Type name=Cache\n"
+              "    argument: Tuple\n"
+              "      element: TupleElement name=Key\n"
+              "        type: Type name=string\n"
+              "      element: TupleElement name=Value\n"
+              "        type: TypeMessage selector=of:\n"
+              "          receiver: Type name=array\n"
+              "          argument: Type name=int32\n"
+              "      element: TupleElement name=limit\n"
+              "        type: Int value=-1\n"
+              "      element: TupleElement name=strict\n"
+              "        type: Bool value=true\n");
+    expectClean("p: Palette of: [Color red, 'a'];");
+    expectClean("f: Flag of: true;");
+    // Only the list after `of:` holds constants.
+    for (const char* source : {"x: [int32, 64];", "x: Task fails: [int32, 64];", "x: Vector of: [[int32, 64], string];", "x: true;"}) {
+        std::string diagnostics;
+        dumpFirstItem(source, &diagnostics);
+        EXPECT_NE(diagnostics.find("[parse.expected"), std::string::npos) << source << "\n" << diagnostics;
+    }
+}
+
+TEST(Parser, ClassInheritsAFilledInGeneric)
+{
+    EXPECT_EQ(expectClean("class Words inherits Stack of: string implements Named, n.Sized { }"),
+              "Class name=Words\n"
+              "  inherits: TypeMessage selector=of:\n"
+              "    receiver: Type name=Stack\n"
+              "    argument: Type name=string\n"
+              "  implements: Type name=Named\n"
+              "  implements: Type name=n.Sized\n");
+    EXPECT_EQ(expectClean("class Rows inherits Vector of: [array of: int32] { }"),
+              "Class name=Rows\n"
+              "  inherits: TypeMessage selector=of:\n"
+              "    receiver: Type name=Vector\n"
+              "    argument: TypeMessage selector=of:\n"
+              "      receiver: Type name=array\n"
+              "      argument: Type name=int32\n");
+    expectClean("class A inherits Event of: { int32 -> bool } { }");
+    expectClean("class A inherits Cache of: [Key: string, Value: int32?] { }");
+    expectClean("class A inherits Vector of: int32? implements Named { }");
+}
+
+TEST(Parser, GenericAndRequiresAreOrdinaryNames)
+{
+    const char* source = "program p, 1.0.0\n{\n"
+                         "    @[constant] generic: int32 := 1;\n"
+                         "    class requires { public { generic: int32; } msg requires: (generic: int32) -> int32 { return generic; } }\n"
+                         "    generic [requires: type] { class generic { public { requires: requires; } msg generic { } } }\n"
+                         "    msg generic -> int32 { return 1; }\n"
+                         "    msg main: (args: array) -> int32 {\n"
+                         "        generic: int32 := 1;\n"
+                         "        requires := [generic, 2];\n"
+                         "        generic := requires at: 0;\n"
+                         "        generic requires: generic;\n"
+                         "        return generic + 1;\n"
+                         "    }\n}\n";
+    auto parsed = parse(source);
+    EXPECT_EQ(parsed->diagnosticsText(), "");
+    ASSERT_EQ(parsed->unit.unit->items.size(), 5u);
+    EXPECT_EQ(parsed->unit.unit->items[0]->kind, bob::ast::NodeKind::variableDecl);
+    EXPECT_EQ(parsed->unit.unit->items[2]->kind, bob::ast::NodeKind::genericDecl);
+}
+
+TEST(Parser, GenericBlockErrors)
+{
+    struct Case {
+        const char* source;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"generic [T: type] { msg largest -> T { return x; } }",
+         "error: a message can't stand alone in a 'generic' block; put it in a class or an 'extends' block [parse.messageInGeneric]"},
+        {"generic [] { }", "error: expected a parameter, as in 'generic [T: type]' or 'generic [T: type, size: int32]', found ']' [parse.expected]"},
+        {"generic [T] { }", "error: expected a parameter, as in 'generic [T: type]' or 'generic [T: type, size: int32]', found 'T' [parse.expected]"},
+        {"generic [T: 5] { }", "error: expected 'type', or the type of a value such as 'int32', found '5' [parse.expected]"},
+        {"generic [T: type, T: int32] { }", "error: duplicate parameter name 'T' [parse.duplicateParameter]"},
+        {"generic [T: type] { record R { x: T; } }", "error: expected 'requires', 'class' or 'extends' in the generic block, found 'record' [parse.expected]"},
+        {"generic [T: type] { generic [U: type] { } }", "error: expected 'requires', 'class' or 'extends' in the generic block, found 'generic' [parse.expected]"},
+        {"generic [T: type] { requires T { x: int32; } }", "error: expected 'msg' in the 'requires' block, found 'x:' [parse.expected]"},
+    };
+    for (const Case& c : cases) {
+        auto parsed = parse(std::string("{\n") + c.source + "\nclass After { }\n}\n");
+        const std::string text = parsed->diagnosticsText();
+        EXPECT_NE(text.find(c.expected), std::string::npos) << c.source << "\n" << text;
+        EXPECT_EQ(parsed->diagnostics.errorCount(), 1u) << c.source << "\n" << text;
+        // What follows the block is still read.
+        ASSERT_FALSE(parsed->unit.unit->items.empty()) << c.source;
+        EXPECT_EQ(parsed->unit.unit->items.back()->kind, bob::ast::NodeKind::classDecl) << c.source;
+    }
+}

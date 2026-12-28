@@ -148,6 +148,9 @@ Name nameOf(const UseIndex::Symbol& symbol, const UseIndex::Use& use, std::strin
 
 bool isType(const Node* decl)
 {
+    if (auto blank = nodeCast<GenericParam>(decl)) {
+        return blank->valueType == nullptr;
+    }
     return decl != nullptr && (decl->kind == NodeKind::classDecl || decl->kind == NodeKind::recordDecl || decl->kind == NodeKind::enumDecl ||
                                decl->kind == NodeKind::typeAliasDecl);
 }
@@ -303,7 +306,7 @@ private:
                 return collision(leaf == 0 || around == ">>" ? std::string("the unit") : quoted(ownerName(around)), location);
             }
         }
-        if (isType(symbol.decl) || (symbol.name.find('#') == std::string::npos && symbol.name.find(">>") == std::string::npos)) {
+        if ((isType(symbol.decl) && symbol.decl->kind != NodeKind::genericParam) || (symbol.name.find('#') == std::string::npos && symbol.name.find(">>") == std::string::npos)) {
             return inImporters(symbol);
         }
         return std::nullopt;
@@ -350,7 +353,6 @@ private:
         if (!std::any_of(uses_.family.begin(), uses_.family.end(), [](const UseIndex::Symbol& symbol) { return isMember(symbol); })) {
             return std::nullopt;
         }
-        const sema::SemanticModel& model = each.document->session->model();
         SymbolNames names(*each.document->session);
         const auto symbolOf = [&](const Node* decl) {
             std::optional<UseIndex::Symbol> symbol = decl != nullptr ? names.of(decl) : std::nullopt;
@@ -373,14 +375,21 @@ private:
             }
             return result;
         };
-        for (const auto& info : model.classes) {
+        const sema::SemanticModel& model = each.document->session->model();
+        std::vector<const sema::ClassInfo*> classes;
+        for (const sema::SemanticModel* from : {&model, static_cast<const sema::SemanticModel*>(model.blockModel.get())}) {
+            for (size_t i = 0; from != nullptr && i < from->classes.size(); ++i) {
+                classes.push_back(from->classes[i].get());
+            }
+        }
+        for (const sema::ClassInfo* info : classes) {
             const sema::MessageInfo* classSide = info->lookupClassSide(old_.whole);
             const sema::MessageInfo* classTaken = classSide != nullptr && isOurs(declOf(classSide)) ? info->lookupClassSide(name_.whole) : nullptr;
             if (classTaken != nullptr) {
                 const std::optional<UseIndex::Symbol> symbol = symbolOf(declOf(classTaken));
                 return collision(quoted(info->name), symbol ? declarationOf(*symbol, uses_.searched) : std::nullopt);
             }
-            const sema::FieldInfo* field = fieldOf(info.get(), old_.whole);
+            const sema::FieldInfo* field = fieldOf(info, old_.whole);
             bool ours = field != nullptr && isOurs(field->decl);
             for (const std::string& selector : forms(old_)) {
                 const sema::MessageInfo* message = ours ? nullptr : info->lookup(selector);
@@ -391,7 +400,7 @@ private:
             }
             const Node* taken = nullptr;
             bool found = false;
-            if (const sema::FieldInfo* other = fieldOf(info.get(), name_.whole); other != nullptr && (field != nullptr || other->isPublic)) {
+            if (const sema::FieldInfo* other = fieldOf(info, name_.whole); other != nullptr && (field != nullptr || other->isPublic)) {
                 taken = other->decl;
                 found = true;
             }
@@ -798,6 +807,17 @@ std::optional<RenameRefusal> Workspace::Impl::refusalOf(const Uses& uses, const 
                                                               : inC                                       ? " is the function's name in C; give it a @[symbol: \"...\"] first"
                                                                                                           : " has its name from bob, which runs it"),
                                  declarationOf(symbol, uses.searched)};
+        }
+    }
+    for (const Searched& each : uses.searched) {
+        const UseIndex& index = *each.document->uses;
+        for (const UseIndex::Symbol& symbol : uses.family) {
+            const auto id = index.byKey.find(UseIndex::keyOf(symbol.module == each.identity ? std::string() : symbol.module, symbol.name));
+            const auto met = id != index.byKey.end() ? index.metByBuiltin.find(id->second) : index.metByBuiltin.end();
+            if (met != index.metByBuiltin.end()) {
+                return RenameRefusal{"rename.builtIn", "a generic block requires " + quoted(old.whole) + ", and " + quoted(met->second) + ", which fills in its blank, has it from bob itself",
+                                     declarationOf(symbol, uses.searched)};
+            }
         }
     }
     return std::nullopt;

@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -159,13 +160,25 @@ public:
     }
 
     void run(const Unit* unit);
+    // After it: what tools ask the model for besides (AnalyzeOptions::forTools).
+    void describeForTools();
 
 private:
-    void error(SourceRange range, const char* code, const std::string& message) { diagnostics_.error(range, code, message); }
+    void error(SourceRange range, const char* code, const std::string& message)
+    {
+        if (range.copy == 0 && lookupCopy_ != nullptr) {
+            range.copy = lookupCopy_->number;   // a range made from parts of the copy's
+        }
+        diagnostics_.error(range, code, message);
+    }
     void error(const Node* node, const char* code, const std::string& message) { error(node->range, code, message); }
     void unsupported(const Node* node, const std::string& what, const char* when)
     {
-        error(node, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
+        unsupported(node->range, what, when);
+    }
+    void unsupported(SourceRange range, const std::string& what, const char* when)
+    {
+        error(range, "sema.unsupported", what + " isn't supported yet (planned for " + when + ")");
     }
     // A known attribute where it isn't taken; an unknown name is sema.unknownAttribute instead.
     void misplacedAttribute(const Attribute* attribute, const std::string& what);
@@ -182,6 +195,7 @@ private:
         ModuleInfo* module = nullptr;
         bool exporting = false;
         std::string space;
+        const GenericCopy* copy = nullptr;   // of an `extends` in a generic block
     };
     void declareExtensions();
     void declareExtension(const ExtendsDecl* decl);
@@ -354,7 +368,7 @@ private:
     void checkReturn(const ReturnStmt* statement);
     void checkBlockReturn(const ReturnStmt* statement);
     const Type* finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
-                                  const std::vector<std::pair<const Node*, const Type*>>& returns);
+                                  const std::vector<std::pair<const Node*, const Type*>>& returns, const char* wants = "gives the send's value");
     bool hasNoEffect(const Node* expression) const;
     const InlinedBlock* innermostInlined() const;
     void checkFor(const ForStmt* statement);
@@ -469,8 +483,20 @@ private:
     const Type* resolveNamedType(NamedTypeInfo* info);
     const Type* resolveTypeMessage(const TypeMessage* message, const std::string& name);
     const Type* resolveSubrange(const Node* lowNode, const Node* highNode, const Node* storageNode, const std::string& name, const Node* site);
-    // A compile-time integer or enum member in a type position (`0`, `-5`, `Color red`).
-    bool typeConstant(const Node* node, const Type*& type, int64_t& value);
+    // A constant in a type (analyzerTypeConstants.cpp): `64`, `SIZE - 1`, `Color red`, `true`. The type of a
+    // whole number is int64. Null when it isn't one, which is reported.
+    struct TypeConstant {
+        const Type* type = nullptr;
+        int64_t value = 0;
+        // Whether the value is known: it isn't when a block checked on its own uses its value parameters.
+        bool isKnown = true;
+    };
+    std::optional<TypeConstant> typeConstant(const Node* node);
+    std::optional<TypeConstant> foldConstant(const Node* node, const Node*& at, std::string& why);
+    static std::string constantText(const Node* node);
+    // `SIZE`, `net.SIZE`, whichever way the parser read it; empty for anything but a name.
+    static std::string constantName(const Node* node);
+    const GenericArgument* valueOfBlank(const ConstantInfo* constant) const;
     // The value of an already-checked constant expression (integer literal or enum member).
     bool constantBits(const Node* node, uint64_t& bits) const;
     const Type* checkMetaUnary(const UnarySend* send, const Type* meta);
@@ -537,7 +563,7 @@ private:
     std::unordered_set<NodeId> changedValues_;
     // The `self` a node names or reads a field of, in an extension of a value type; else null.
     const LocalInfo* valueSelf(const Node* node) const;
-    // Fills SemanticModel::heldReads.
+    // Fills SemanticModel::heldReads, for the unit and the classes copied from its generic blocks.
     void findHeldReads();
     // The type an untyped literal adopts from what is expected (unwrapping T?).
     const Type* literalExpectation(const Type* expected, bool isRealLiteral) const;
@@ -547,6 +573,7 @@ private:
     // `@[links: "user32, gdi32"]` on the unit: the import libraries it needs linked.
     void linksAttribute(const Attribute* attribute, std::vector<std::string>& links);
     ModuleInfo* loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer);
+    void checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module);
     // The unit's items with `interface { }` / `implementation { }` sections and
     // namespaces flattened out (design §11.5a).
     struct UnitItem {
@@ -557,9 +584,140 @@ private:
     std::vector<UnitItem> unitItems(const Unit* unit);
     void flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
                       std::vector<UnitItem>& out);
+    // generics (analyzerGenerics.cpp, docs/bob-proposal-generics.md)
+    // A class or an `extends` in a generic block. `isBuilt` is false when the block has something that
+    // isn't supported yet or is wrong (reported there), so its uses add no errors.
+    struct GenericItem {
+        const GenericDecl* block = nullptr;
+        bool isBuilt = false;
+        // Where the block is, how far its lines in an interface file are from those in the source, and what its unit says about it.
+        Origin origin;
+        int64_t lineShift = 0;
+        GenericSettings settings;
+    };
+    struct GenericClass : GenericItem {
+        const ClassDecl* decl = nullptr;
+    };
+    struct GenericExtension : GenericItem {
+        const ExtendsDecl* decl = nullptr;
+        std::set<std::string> inTarget;     // the blanks the receiver fills in; arguments do the others
+        const GenericCopy* own = nullptr;   // the one for its block's own blanks, while the blocks are checked
+    };
+    std::vector<GenericItem*> genericItems() const;
+    void declareGeneric(const GenericDecl* decl);
+    // An `interface` section's block: its source, for the unit's own interface file; what one read from there says.
+    void exportGeneric(const GenericDecl* decl);
+    void readImportedGeneric(const GenericDecl* decl, GenericItem& generic);
+    // The text fix-its are made from; empty for another module's code, which this unit can't fix.
+    std::string_view sourceText() const { return options_.source != nullptr && lookupModule_ == nullptr ? options_.source->text() : std::string_view{}; }
+    GenericSettings unitSettings() const;
+    // The settings of the code being declared or checked: another module's generic class keeps its module's.
+    GenericSettings settings() const { return lookupCopy_ != nullptr ? lookupCopy_->settings : unitSettings(); }
+    // Fills in every `Vector of: T` written in the unit or interface being collected, and in the copies
+    // that makes, before classes are resolved: from there on a copy is one more class.
+    void fillInGenerics(const std::vector<UnitItem>& items);
+    void fillInUses(const Node* root);
+    // The same in the copies made since, and in those that makes.
+    void fillInCopies();
+    // Classes first needed by an `extends` that a message's code uses: takes them through what the others have been.
+    void finishLateClasses();
+    // Which copies every unit that makes them makes alike (ClassInfo::isShared).
+    void shareCopies();
+    void shareCopy(const GenericCopy* copy);
+    // `requires` is met by a message only this unit's code can see: the type and the message, or empty.
+    std::string privatelyMet(const GenericCopy* copy);
+    void findPrivateExtensions();
+    void refuseInherited(const ClassInfo* info, const ClassInfo* parent);
+    // A type an interface can mention: built in, imported, or in the interface section; containers of those.
+    bool isInterfaceType(const Type* type) const;
+    // A generic class filled in, in `type`; null when there's none.
+    const ClassInfo* filledInClass(const Type* type) const;
+    const Type* fillInGeneric(const TypeMessage* use);
+    // The types of the blocks' value parameters; a block with one that can't be is no longer built.
+    void resolveValueParams(const std::vector<UnitItem>& items);
+    // What `of:` writes for each parameter, in the parameters' order; false (reported) if that's wrong.
+    bool givenArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Node*>& given);
+    bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments);
+    bool valueArgument(const Node* node, const GenericParam* param, GenericArgument& argument);
+    void addBlank(GenericCopy* copy, const GenericParam* param, GenericArgument& argument);
+    // The one class of these types, made on first need; null when there are too many.
+    enum class CopyFor { use, block, firstOfBlock };
+    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose = CopyFor::use);
+    // A copy that has its blanks, numbered, but nothing copied yet; null when there are too many.
+    GenericCopy* newCopy(const Node* use, const GenericItem& generic, const Node* pattern, const std::vector<GenericArgument>& arguments,
+                         const std::string& name, CopyFor purpose);
+    // `extends array of: T` (analyzerGenericExtensions.cpp).
+    void declareGenericExtension(const GenericDecl* block, const ExtendsDecl* decl);
+    bool checkExtensionTarget(const GenericExtension& extension);
+    const GenericClass* genericIn(const std::string& name, const GenericItem& item);
+    void findFilledBlanks(const Node* target, const GenericItem& item, std::set<std::string>& found);
+    // Fills in `arguments` so that `target` is `type`; false if none do.
+    bool matchTarget(const Node* target, const Type* type, const GenericItem& item, std::vector<GenericArgument>& arguments);
+    bool bindBlank(const GenericParam* param, GenericArgument value, const GenericItem& item, std::vector<GenericArgument>& arguments);
+    // The type `extension` adds to when that's `type` or a class above it, with what fills in its blanks; else null.
+    const Type* extendedType(const GenericExtension& extension, const Type* type, std::vector<GenericArgument>& arguments);
+    // A send's arguments. `types` has those checked already, to fill in blanks; without `nodes` it has them all.
+    struct SendArguments {
+        const std::vector<Node*>* nodes = nullptr;
+        std::vector<const Type*> types;
+        SourceRange at;
+    };
+    // An extension whose `requires` isn't met, or is wrong, and the message arguments filled in the blanks of.
+    struct FilledExtension {
+        const GenericCopy* unfit = nullptr;
+        MessageInfo* message = nullptr;
+    };
+    // Makes the generic extensions that give `type` this message. Without arguments, only those the type is enough for.
+    FilledExtension fillInExtensions(const Type* type, const std::string& selector, const Node* use, SendArguments* given = nullptr);
+    // Fills in the blanks the receiver doesn't, checking as many arguments as that takes. False when it can't, which is reported.
+    bool inferBlanks(const GenericExtension& extension, const std::string& selector, const Node* use, SendArguments& given, std::vector<GenericArgument>& arguments);
+    bool matchArgument(const Node* pattern, const Type* type, const GenericItem& item, std::vector<GenericArgument>& arguments);
+    bool isFilledIn(const Node* pattern, const GenericItem& item, const std::vector<GenericArgument>& arguments);
+    // The type `pattern` is with these blanks filled in, before there's a copy.
+    const Type* typeWith(const Node* pattern, const GenericItem& item, const std::vector<GenericArgument>& arguments, const Node* use);
+    std::string patternText(const Node* pattern, const GenericItem& item) const;
+    // `{ … }`, or the block in `{ … } context: […]`; else null.
+    static const BlockLiteral* blockLiteralIn(const Node* node);
+    const GenericCopy* copyExtension(const Node* use, const GenericExtension& extension, const std::vector<GenericArgument>& arguments,
+                                     const Type* extended, const std::string& selector, CopyFor purpose);
+    void checkExtensionClashes();
+    std::vector<std::string> identities(const std::vector<GenericArgument>& arguments) const;
+    const GenericCopy* knownCopy(const Node* pattern, const std::vector<GenericArgument>& arguments) const;
+    // Inside a copy, the bare name of a class of the same block: it has the same blanks.
+    const GenericClass* sameBlock(const std::string& name) const;
+    // What `name` is before `of:`: the generic class, inside its own block too. Null when it's something else.
+    const GenericClass* genericNamed(const std::string& name, SourceRange range = {});
+    // Whether `node` is just the name of one of the copy's blanks.
+    bool namesBlank(const Node* node) const;
+    // `use`, or if that's in a copy, the unit's own that led to it.
+    const Node* unitUse(const Node* use) const;
+    void reportTooManyCopies(const Node* use, const Node* pattern, const std::string& name);
+    // `requires`, and checking each block once on its own (analyzerRequirements.cpp).
+    struct RequiredMessage {
+        const MessageDecl* decl = nullptr;
+        std::vector<const Type*> params;
+        const Type* result = nullptr;
+    };
+    bool checkRequires(const GenericDecl* block);
+    void checkBlocks();
+    void muteOutsideBlocks();
+    bool isChecked(const Origin& origin) const;
+    void copyBlocks(const std::vector<UnitItem>& items);
+    void copyRequirements(GenericCopy* copy);
+    const Type* filledIn(const GenericCopy* copy, const std::string& param);
+    RequiredMessage readRequirement(const MessageDecl* decl);
+    void readRequirements();
+    void finishBlockCheck();
+    const Type* blankWithoutDefault(const Type* type) const;
+    const Type* checkBlankSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
+    void checkFits();
+    std::string whyUnfit(const GenericCopy* copy);
+    std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
+    // `Vector` without `of:`.
+    void reportBareGeneric(const Node* name, const GenericClass& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
-    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_}; }
+    Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_, lookupCopy_}; }
 
     // Names (design §11.5a): what a plain or dotted name means where the code is.
     struct Declaration {
@@ -568,6 +726,7 @@ private:
         EnumInfo* enumInfo = nullptr;
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
+        const GenericClass* generic = nullptr;
         ThreadLocalInfo* threadLocal = nullptr;
         const ExecutorInfo* executor = nullptr;
         const Origin* origin = nullptr;
@@ -582,6 +741,8 @@ private:
     struct UseInfo {
         const Use* node = nullptr;
         SpaceTarget target;
+        // Whose `use` line it is; null for the unit's.
+        const ModuleInfo* module = nullptr;
     };
     // Reports an ambiguous name at `range` unless it's empty; null when nothing matches.
     Declaration lookupName(const std::string& name, SourceRange range);
@@ -589,6 +750,13 @@ private:
     std::vector<Declaration> declarationsNamed(const std::string& name) const;
     const Type* declarationValue(const Declaration& declared, const Node* node);
     static const Node* declarationNode(const Declaration& declared);
+    // An exported generic block's code is compiled in other modules, which don't see what this unit keeps to itself.
+    void checkPrivateUse(SourceRange range, const Declaration& declared);
+    void checkPrivateUse(SourceRange range, const MessageInfo* target);
+    void reportPrivateUse(SourceRange range, const std::string& name);
+    // Whether the code being looked up from can see `module`: a generic block sees those its own module does.
+    bool seesModule(const ModuleInfo* module) const;
+    const ModuleInfo* visibleModule(const std::string& name) const;
     // Records in `model_.nameDeclarations` what a name in the unit's own source means.
     void noteName(const Node* name, const Declaration& declared);
     // `a`, `a.b.c` written as an identifier or a chain of field accesses on one; else "".
@@ -602,15 +770,19 @@ private:
     class LookupScope {
     public:
         LookupScope(Analyzer& analyzer, const Origin& origin)
-            : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_))
+            : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_)), copy_(analyzer.lookupCopy_)
         {
-            analyzer.lookupModule_ = origin.module;
+            analyzer.lookupCopy_ = origin.copy;
+            analyzer.lookupModule_ = homeOf(origin);
             analyzer.space_ = origin.space;
+            analyzer.muteOutsideBlocks();
         }
         ~LookupScope()
         {
+            analyzer_.lookupCopy_ = copy_;
             analyzer_.lookupModule_ = module_;
             analyzer_.space_ = std::move(space_);
+            analyzer_.muteOutsideBlocks();
         }
         LookupScope(const LookupScope&) = delete;
         LookupScope& operator=(const LookupScope&) = delete;
@@ -619,6 +791,7 @@ private:
         Analyzer& analyzer_;
         const ModuleInfo* module_;
         std::string space_;
+        const GenericCopy* copy_;
     };
     // Interface attributes on an imported message: @[keeps:], @[default].
     void applyInterfaceAttributes(MessageInfo* message, const MessageDecl* decl);
@@ -752,6 +925,24 @@ private:
     void inheritNoalloc(ClassInfo* info);
     // Inside `unsafe` (a message, a `{ }` group or a parenthesised expression) when > 0.
     int unsafeDepth_ = 0;
+    // Puts back the state of the code being checked, for checking other code in the middle of it.
+    class CheckingApart {
+    public:
+        explicit CheckingApart(Analyzer& analyzer);
+        ~CheckingApart();
+        CheckingApart(const CheckingApart&) = delete;
+        CheckingApart& operator=(const CheckingApart&) = delete;
+
+    private:
+        Analyzer& analyzer_;
+        // A block inside an operand has its own operands.
+        OperandChecks* operands_;
+        FunctionContext context_;
+        std::vector<std::unordered_map<std::string, LocalInfo*>> scopes_;
+        std::vector<const void*> owners_;
+        std::vector<OverflowMode> overflow_;
+        int unsafe_;
+    };
     // The field access an assignment writes (and, in `u.a.b := v`, each one under it): a
     // @[union]'s field may be written there without unsafe, since nothing is read.
     const Node* unionWriteTarget_ = nullptr;
@@ -1033,6 +1224,50 @@ private:
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
+    std::vector<std::unique_ptr<GenericClass>> generics_;
+    std::vector<std::unique_ptr<GenericExtension>> genericExtensions_;
+    std::unordered_map<std::string, std::vector<const GenericExtension*>> extensionsBySelector_;
+    std::unordered_set<const GenericCopy*> reportedUnfit_;
+    // typeWith's: they have no number, and aren't in the model.
+    std::vector<std::unique_ptr<GenericCopy>> partCopies_;
+    // The block type whose result is being inferred, while its block is checked.
+    const Type* blockShape_ = nullptr;
+    // How many of each imported module's generic blocks have been read.
+    std::unordered_map<const ModuleInfo*, std::set<const GenericDecl*>> importedBlocks_;
+    // Copies before this one have been through every phase before the checking of messages.
+    size_t finishedCopies_ = 0;
+    std::unordered_set<const ClassInfo*> lateClasses_;
+    // The unit's `import` that is being read, directly or because another module needs it.
+    const Import* currentImport_ = nullptr;
+    size_t filledCopies_ = 0;
+    // The typeIdentity of each type the unit extends for itself alone, with the message.
+    std::set<std::pair<std::string, std::string>> privateExtensions_;
+    std::unordered_map<const GenericParam*, const Type*> valueParams_;
+    // The constants whose values are being folded, outermost first.
+    std::vector<const ConstantInfo*> foldedConstants_;
+    // By the `of:` type message's id: what it means, the error type included.
+    std::unordered_map<ast::NodeId, const Type*> genericUses_;
+    // By the class or `extends` in the block and the typeIdentity, or value, of what fills it in.
+    std::map<std::pair<const Node*, std::vector<std::string>>, const GenericCopy*> copiesByTypes_;
+    std::unordered_set<std::string> copyNames_;
+    bool tooManyCopies_ = false;
+    // This analysis is the one that checks the generic blocks.
+    bool isBlockCheck_ = false;
+    std::unordered_map<const Type*, std::vector<RequiredMessage>> blankMessages_;
+    // The unit's and the blocks' own uses, and those of them whose types don't fit.
+    struct UseToFit {
+        const TypeMessage* use = nullptr;
+        const GenericCopy* copy = nullptr;
+        const GenericCopy* from = nullptr;   // the copy whose code has it, null for the unit's
+    };
+    std::vector<UseToFit> usesToFit_;
+    std::vector<ast::NodeId> unfitUses_;
+    std::vector<std::unique_ptr<MessageInfo>> probes_;
+    // The first error found by the checks of the whole unit.
+    size_t firstUnitWide_ = 0;
+    // While a copy's code is checked: its blanks come before other names.
+    const GenericCopy* lookupCopy_ = nullptr;
+    ast::NodeId nextModuleId_ = SemanticModel::kFirstModuleId;
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
     // Where names are looked up from: a module (null: the compiled unit) and a namespace path.

@@ -41,14 +41,22 @@ struct AnalyzeOptions {
     bool errorTraces = false;
     // The unit's source, for contract reports (the condition's text, file, line); optional.
     const SourceFile* source = nullptr;
+    // The unit is built as a bob DLL (design §6.9): its interface can't have a filled-in generic class.
+    bool bobDll = false;
     // The compiler's id (driver::compilerId): an import whose code another one made is
     // `sema.otherCompiler`. Empty, as in tools: not checked.
     std::string compilerId;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
+    // Keeps what only tools ask for: SemanticModel::blockModel and genericOffers.
+    bool forTools = false;
 };
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);
+
+// Errors in the code of a filled-in generic class become errors where the unit fills it in, one for each class.
+// `analyze` ends with it; a later phase that reports errors does too.
+void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostics);
 
 // The interface file of an analyzed (and, for constants, evaluated) module or lib:
 // its `interface { }` declarations in bob syntax without bodies, inferred types

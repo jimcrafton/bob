@@ -1,0 +1,58 @@
+# Generic classes in a module's interface: other modules and programs fill them in, and all of them share one
+# `Vector of: int32`. Their code uses what the module exports, by the names it has here.
+@[overflow: wrap] module containers, 1.0.0
+use marks;
+{
+    interface {
+        namespace marks { record Mark { n: int32; } }
+        @[constant] FIRST := 2;
+        class Counter { public { n: int32; } msg bump { n := n + 1; } }
+        extends int32 { msg twice -> int32 { return self * 2; } }
+        msg grown: (n: int64) -> int64 { return n; }
+
+        # A growing list, with searches that take a predicate.
+        generic [T: type] {
+            class Vector {
+                public { mark: Mark; }
+                private { items: array of: T; counter: Counter; }
+                msg push: (value: T) -> int64 {
+                    pre { check that: items count < 100; }
+                    items add: value;
+                    counter bump;
+                    return containers grown: items count;
+                }
+                msg count -> int64 { return items count; }
+                msg at: (index: int64) -> T { return items at: index; }
+                msg countWhere: (matches: { T -> bool }) -> int64 {
+                    found := 0;
+                    for item in items { if matches run: item { found := found + 1; } }
+                    return found;
+                }
+                msg pushes -> int32 { return counter n + FIRST - 1 twice; }
+                # Wraps wherever it's compiled, as this module says.
+                msg wrapped -> int32 { big: int32 := 2147483647; big := big + mark.n; return big; }
+            }
+        }
+
+        generic [T: type, size: int32] {
+            requires T { msg < (other: T) -> bool; }
+            class Smallest {
+                private { slots: array of: T? by: [0 to: size - 1]; used: int32; }
+                msg capacity -> int32 { return size; }
+                msg least: (a: T) against: (b: T) -> T { if a < b { return a; } return b; }
+            }
+        }
+
+        generic [T: type] {
+            @[protocol] class Source { msg next -> T?; msg isDone -> bool { return self next = nil; } }
+        }
+
+        msg numbers -> Vector of: int32 {
+            list: Vector of: int32;
+            list push: 5;
+            list push: 6;
+            return list;
+        }
+        msg least: (s: Smallest of: [int32, 4]) -> int32 { return s least: 3 against: s capacity; }
+    }
+}

@@ -1,0 +1,16 @@
+lib panes, 1.0.0
+{
+    interface {
+        @[executor] ui;
+        class Panel { public { width: int64 := 1; } msg grow { width := width + 1; } }
+        generic [T: type] {
+            @[runsOn: ui] class Pane {
+                public { items: array of: T; }
+                msg push: (v: T) { items add: v; }
+                msg count -> int64 { return items count; }
+                @[async] msg later: (n: int64) -> int64 { return items count + n; }
+            }
+        }
+        @[runsOn: ui] msg numbers -> Pane of: int64 { p: Pane of: int64; p push: 4; return p; }
+    }
+}

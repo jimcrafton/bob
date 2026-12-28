@@ -14,11 +14,13 @@ using namespace bob::ast;
 
 class ClassLister {
 public:
-    explicit ClassLister(const query::Session& session) : session_(session), model_(session.model()), text_(session.file().text())
+    explicit ClassLister(const query::Session& session) : session_(session), model_(&session.model()), text_(session.file().text())
     {
-        for (const auto& info : model_.classes) {
-            if (info->decl != nullptr) {
-                classes_[info->decl] = info.get();
+        for (const sema::SemanticModel* model : {model_, static_cast<const sema::SemanticModel*>(model_->blockModel.get())}) {
+            for (size_t i = 0; model != nullptr && i < model->classes.size(); ++i) {
+                if (model->classes[i]->decl != nullptr) {
+                    classes_[model->classes[i]->decl] = model->classes[i].get();
+                }
             }
         }
     }
@@ -31,6 +33,14 @@ public:
         addTypes(session_.unit()->items, "");
         for (const ExtendsDecl* extends : extensions_) {
             addExtension(extends);
+        }
+        // The generic blocks' own names mean what they do there.
+        for (const Node* extends : genericExtensions_) {
+            const AnalyzedCode code = codeAt(session_, extends->range.begin);
+            if (auto copy = nodeCast<ExtendsDecl>(code.root)) {
+                model_ = code.model;
+                addExtension(copy);
+            }
         }
         return std::move(items_);
     }
@@ -49,7 +59,10 @@ private:
                 extensions_.push_back(extends);
             }
             else if (auto cls = nodeCast<ClassDecl>(node)) {
-                addClass(cls, space);
+                addClass(cls, cls->name, space);
+            }
+            else if (auto block = nodeCast<GenericDecl>(node)) {
+                addGeneric(block, space);
             }
             else if (auto record = nodeCast<RecordDecl>(node)) {
                 TypeItem& item = add(record, "record", record->name, record->nameRange, space);
@@ -79,10 +92,33 @@ private:
         return item;
     }
 
-    void addClass(const ClassDecl* decl, const std::string& space)
+    // Its classes, each as the copy that is filled in with the block's own blanks; one with errors as it's written.
+    void addGeneric(const GenericDecl* block, const std::string& space)
+    {
+        for (const Node* node : block->items) {
+            if (node->kind == NodeKind::extendsDecl) {
+                genericExtensions_.push_back(node);
+            }
+            auto cls = nodeCast<ClassDecl>(node);
+            if (cls == nullptr) {
+                continue;
+            }
+            const AnalyzedCode code = codeAt(session_, cls->range.begin);
+            auto copy = nodeCast<ClassDecl>(code.root);
+            const sema::SemanticModel* const unit = model_;
+            model_ = copy != nullptr ? code.model : unit;
+            addClass(copy != nullptr ? copy : cls, cls->name, space);
+            for (const Node* param : block->params) {
+                items_.back().blanks.push_back(textOf(text_, param));
+            }
+            model_ = unit;
+        }
+    }
+
+    void addClass(const ClassDecl* decl, const std::string& written, const std::string& space)
     {
         const bool isProtocol = hasAttribute(decl, "protocol");
-        TypeItem& item = add(decl, isProtocol ? "protocol" : "class", decl->name, decl->nameRange, space);
+        TypeItem& item = add(decl, isProtocol ? "protocol" : "class", written, decl->nameRange, space);
         if (decl->superclass != nullptr) {
             item.base = typeUse(decl->superclass);
         }
@@ -213,8 +249,8 @@ private:
     // What the analyzer resolved a written type to; null when it couldn't, or never got to it.
     const sema::Type* resolved(const Node* node) const
     {
-        auto found = node != nullptr ? model_.typeNodes.find(node->id) : model_.typeNodes.end();
-        const sema::Type* type = found != model_.typeNodes.end() ? sema::canonical(found->second) : nullptr;
+        auto found = node != nullptr ? model_->typeNodes.find(node->id) : model_->typeNodes.end();
+        const sema::Type* type = found != model_->typeNodes.end() ? sema::canonical(found->second) : nullptr;
         return type != nullptr && type->kind != sema::TypeKind::error ? type : nullptr;
     }
 
@@ -326,8 +362,9 @@ private:
         }
         result.name = result.text;
         if (type->classInfo != nullptr) {
-            name(result, type->classInfo->isProtocol ? "protocol" : "class", type->classInfo->name, type->classInfo->origin,
-                 type->classInfo->decl != nullptr);
+            const ClassDecl* written = writtenClass(type->classInfo);
+            name(result, type->classInfo->isProtocol ? "protocol" : "class", written != type->classInfo->decl ? written->name : type->classInfo->name,
+                 type->classInfo->origin, type->classInfo->decl != nullptr);
         }
         else if (type->record != nullptr) {
             name(result, type->record->isTuple ? "tuple" : "record", type->record->isTuple ? result.text : type->record->name, type->record->origin,
@@ -339,9 +376,12 @@ private:
         else if (type->kind == TypeKind::block || type->kind == TypeKind::blockToInfer || type->kind == TypeKind::cFunction) {
             result.kind = "block";
         }
+        else if (type->kind == TypeKind::blank) {
+            result.kind = "blank";
+        }
         else {
             result.kind = type->kind == TypeKind::subrange ? "range" : "builtin";
-            for (const auto& named : model_.namedTypes) {
+            for (const auto& named : model_->namedTypes) {
                 if (named->type == type && !named->isAlias) {
                     name(result, "type", named->name, named->origin, true);
                     break;
@@ -356,7 +396,7 @@ private:
         result.kind = kind;
         result.name = name;
         if (declared) {
-            result.module = origin.module != nullptr ? origin.module->name : session_.unit()->name;
+            result.module = sema::homeOf(origin) != nullptr ? sema::homeOf(origin)->name : session_.unit()->name;
             result.space = origin.space;
         }
     }
@@ -391,11 +431,12 @@ private:
     }
 
     const query::Session& session_;
-    const sema::SemanticModel& model_;
+    const sema::SemanticModel* model_;   // the unit's, or for the code of its generic blocks, theirs
     std::string_view text_;
     std::unordered_map<const Node*, const sema::ClassInfo*> classes_;
     std::unordered_map<const Node*, size_t> itemOf_;
     std::vector<const ExtendsDecl*> extensions_;
+    std::vector<const Node*> genericExtensions_;
     std::vector<TypeItem> items_;
 };
 

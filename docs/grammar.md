@@ -21,7 +21,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 
 **Reserved words** (never identifiers): `return fail defer self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
-**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public readable private msg`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
+**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public readable private msg generic requires`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
@@ -43,12 +43,13 @@ A unit without a header is a *fragment* (`{ … }`), as in scratch-lang's tests.
 
 ## Items (unit and namespace level)
 ```
-item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | message | statement )
+item        = [attributes] ( namespace | class | record | enum | typeAlias | extends | generic | message | statement )
 namespace   = 'namespace' qualifiedName '{' {item} '}'
-class       = 'class' identifier ['inherits' typeName] ['implements' typeName {',' typeName}]
+class       = 'class' identifier ['inherits' typeName [typeArguments]] ['implements' typeName [typeArguments] {',' typeName [typeArguments]}]
               '{' {classMember} '}'
 classMember = [attributes] ( ('public' | 'readable') '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
               # a message in 'public { }' or 'readable { }' is parse.messageInPublic: messages are public already
+typeArguments = keywordSelector typeTerm { keywordSelector typeTerm }   # `inherits Vector of: int32`: a TypeMessage
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {enumMember} '}'
@@ -59,6 +60,20 @@ field       = [attributes] keywordPart type [':=' expression] ';'
 keywordPart = keywordSelector | identifier ':'
 ```
 A `msg` at unit level is the unit's own message (design §3.6, D6), a `MessageDecl` in the unit's (or its section's) items. In a namespace it parses the same way and the analyzer rejects it (`sema.invalidNamespace`). In a fragment (no header) it's `parse.messageOutsideClass`.
+
+## Generic blocks (docs/bob-proposal-generics.md)
+```
+generic     = 'generic' '[' genericParam {',' genericParam} ']' '{' {genericItem} '}'
+genericParam = keywordPart ( 'type' | typeName )                # `T: type`, or a value of a stated type: `size: int32`
+genericItem = [attributes] ( requires | class | genericExtends )
+requires    = 'requires' identifier '{' {[attributes] message} '}'
+genericExtends = 'extends' type ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
+```
+- `generic` is special only before `[` at the start of an item, and `requires` only before a name at the start of an item in a generic block. Both are ordinary names everywhere else.
+- The nodes are `GenericDecl` (`params`, `items`), `GenericParam` (`valueType` is null for `T: type`) and `RequiresDecl` (`param`, `messages`). A repeated parameter name is `parse.duplicateParameter`.
+- A `msg` directly in the block is `parse.messageInGeneric`; it stays in `items`. Anything else that isn't listed above is `parse.expected`.
+- Only inside a generic block may an `extends` target be a type message: `extends array of: T { … }`.
+- What the analyzer builds of this is in semantics.md § Generics.
 
 ## Unit messages: the old spellings
 The unit's messages used to sit in `extends <unit> { … }`, each marked `@[static]`. Both are migration errors with fix-its, and the tree is built as before (an `ExtendsDecl`, the message without the attribute):
@@ -192,10 +207,12 @@ typeTerm    = '[' typeList ']' ['?']
             | qualifiedName ['?']                                   # type name
             | qualifiedName identifier {identifier}                 # constant: Day mon
             | number | char | '-' number                            # constant: 0, 'a'
-typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]
+            | constExpr                                             # constant: SIZE - 1, (SIZE + 1) * 2
+constExpr   = binaryExpr                                            # with '+', '-', '*', '/' or '%' outermost
+typeList    = [ [keywordPart] type { ',' [keywordPart] type } ]   # after `of:` an element may be a constant, 'true' or 'false'
 blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: all or none
 ```
-- One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types.
+- One unnamed element in brackets is just grouping (`[array of: int32]`). Several elements, or a named one, make a tuple (`[int32, string]`, `[count: int32, name: string]`). Parentheses aren't allowed in types, only in a calculated constant.
 - **Brackets in types (the one bracket rule, D7).** Grouping brackets are for a type message that is another type message's argument (`array of: [Task of: int32]`, `by: [0 to: 3]`) or that comes before `?` (`[array of: int32]?`), and nowhere else. Anywhere else, grouping a type name, an optional, a block type or a type message is `parse.typeBrackets`, with fix-its that remove both brackets and the spaces just inside them: `[Point]?` → `Point?`, `x: [array of: int32]` → `x: array of: int32`, `cFunction { [pointer to: uint64] }` → `cFunction { pointer to: uint64 }`. Tuples aren't grouping and are left alone. The old `{ [T] }` result form is reported as that, not as this. Inside an old-form parameter (`nums:[array of: int32]`) the brackets were needed, so only `parse.oldParameter` is reported; once it's converted, a redundant pair inside shows up on the next run.
 - A block type is written in braces: the parameter types, comma-separated, then optionally `->` and the result type: `{ int32, int32 -> bool }`, `{ int32 }`, `{ -> int32 }`, `{ }`. Each part is a full `type`, so `{ array of: int32 -> set of: Perm }` and `{ [pointer to: uint8]?, int32 -> bool }` work. It's a `BlockType` node.
 - The old bracketed result (`{ int32 [bool] }`, `{ [int32] }`) is `parse.oldResultType` with the new spelling, and parses into the same node. A lone bracketed entry without `?` (`{ [T] }`) is read as the old result, since as a parameter its brackets would be redundant.
@@ -204,7 +221,9 @@ blockParams = [keywordPart] type { ',' [keywordPart] type }         # labels: al
 - `cFunction { int32 -> int32 }` is a block type with `cFunction` in front: a `BlockType` node with the `cFunction` property set. `cFunction` is only special directly before `{` in a type position.
 - A message declared with `@[extern: "C"]` may end with `;` instead of a body (a C import). The parser accepts `;` on any message; the analyzer decides where it's allowed.
 - Type messages: `array of: Part`, `array of: uint8 by: [0 to: 511]`, `hashtable keys: K values: V`, `set of: Perm`, `pointer to: uint32`, `volatilePointer to: Regs`, `slice of: uint8`, `port of: uint8`, `Task of: int64`, `Task of: Config fails: ConfigError` and `Task fails: E`, subranges `0 to: 100` and `Day mon to: Day fri`. The parser reads them all the same way; the analyzer tells `pointer to: T` and `volatilePointer to: T` apart from a subrange by the receiver name. A nullable pointer is the optional `[pointer to: T]?`.
-- A bare constant (`x: 5;`) is `parse.expectedType`.
+- **What `of:` fills in.** One type (`Vector of: Date`), a list in order (`RingBuffer of: [Packet, 64]`) or a named list (`Cache of: [Key: string, Value: int32]`). A list is a `TupleType`, and its elements may be constants: a number, a character, `Color red`, `true` or `false`. A constant's name (`SIZE`) reads as a `TypeName`. The parser takes such a list after every `of:`; the analyzer rejects a constant where the receiver isn't generic (`sema.expectedType`). Lists inside the list, and after other keywords, hold only types.
+- **Calculated constants.** A constant in a type may be followed by `+`, `-`, `*`, `/` or `%` and more operands: `[0 to: SIZE - 1]`, `RingBuffer of: [Packet, SIZE * 2]`. It's an ordinary `BinarySend`, with the names in it as `Identifier`s; a name alone is still a `TypeName`. A `(` starts one only if such an operator is inside the parentheses, so `array of: (int32)` is still `parse.expected`. The parser takes any operand; the analyzer says which are constants (`sema.invalidTypeConstant`).
+- A bare constant (`x: 5;`, `x: SIZE + 1;`) is `parse.expectedType`.
 
 ## Attributes
 ```

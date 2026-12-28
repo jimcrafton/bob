@@ -1,6 +1,11 @@
+#include "ast/astClone.h"
 #include "syntaxTestSupport.h"
 
 #include <gtest/gtest.h>
+#include <sstream>
+#include <set>
+#include <fstream>
+#include <filesystem>
 
 using namespace bob::ast;
 using bobTest::parse;
@@ -88,4 +93,47 @@ TEST(Ast, JsonDumpHasStableShape)
     EXPECT_NE(json.find("\"role\": \"item\""), std::string::npos) << json;
     EXPECT_NE(json.find("\"codepoint\": \"U+00E9\""), std::string::npos) << json;
     EXPECT_NE(json.find("\"line\": 1, \"column\": 3"), std::string::npos) << json;
+}
+
+// A copy of every test program: the same tree, made only of new nodes with ids from its own arena.
+TEST(Ast, ClonesAreTheSameTreeWithIdsOfTheirOwn)
+{
+    constexpr bob::ast::NodeId first = 0x80000000;
+    std::set<bob::ast::NodeKind> kinds;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(BOB_TEST_PROGRAMS_DIR)) {
+        if (entry.path().extension() != ".bob") {
+            continue;
+        }
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::ostringstream text;
+        text << in.rdbuf();
+        auto parsed = bobTest::parse(text.str());
+        bob::ast::AstArena arena(first);
+        bob::ast::Node* copy = bob::ast::cloneTree(arena, parsed->unit.unit);
+        ASSERT_EQ(bob::ast::dumpAstText(copy), bob::ast::dumpAstText(parsed->unit.unit)) << entry.path().string();
+
+        std::vector<std::pair<const bob::ast::Node*, const bob::ast::Node*>> pending{{parsed->unit.unit, copy}};
+        std::set<bob::ast::NodeId> ids;
+        while (!pending.empty()) {
+            auto [original, made] = pending.back();
+            pending.pop_back();
+            kinds.insert(made->kind);
+            ASSERT_NE(original, made) << entry.path().string();
+            ASSERT_EQ(arena.byId(made->id), made) << entry.path().string();
+            ASSERT_TRUE(ids.insert(made->id).second) << entry.path().string();
+            ASSERT_EQ(original->range.begin, made->range.begin);
+            ASSERT_EQ(original->range.end, made->range.end);
+            const auto before = bob::ast::childrenOf(original);
+            const auto after = bob::ast::childrenOf(made);
+            ASSERT_EQ(before.size(), after.size());
+            for (size_t i = 0; i < after.size(); ++i) {
+                ASSERT_EQ(after[i].node->parent, made);
+                pending.push_back({before[i].node, after[i].node});
+            }
+        }
+    }
+    // Every kind of node, so one added to the language can't be left out of the copy.
+    for (int kind = 0; kind <= static_cast<int>(bob::ast::NodeKind::error); ++kind) {
+        EXPECT_EQ(kinds.count(static_cast<bob::ast::NodeKind>(kind)), 1u) << bob::ast::nodeKindName(static_cast<bob::ast::NodeKind>(kind));
+    }
 }

@@ -2,6 +2,7 @@
 
 #include "ast/ast.h"
 #include "parser/parser.h"
+#include "source/sourceFile.h"
 #include "types.h"
 
 #include <functional>
@@ -28,12 +29,20 @@ struct ModuleInfo;
 // Where a declaration comes from: `module` is null for the unit being compiled,
 // otherwise the imported module (design §11.5). `exported` marks the unit's own
 // declarations in its `interface { }` section.
+struct GenericCopy;
+
 struct Origin {
     const ModuleInfo* module = nullptr;
     bool exported = false;
     // The namespace path inside the unit ("net.http"), empty at unit level (design §11.5a).
     std::string space;
+    // Set for a class made from a generic one: what its blanks mean in its code. Its code is compiled in
+    // this unit, so `module` is null even when the generic block is another module's (homeOf).
+    const GenericCopy* copy = nullptr;
 };
+
+// The module whose source a declaration is written in; null for the unit being compiled.
+const ModuleInfo* homeOf(const Origin& origin);
 
 // How a field or variable holds a class reference (design §6.1).
 enum class Ownership : uint8_t {
@@ -348,6 +357,9 @@ struct ClassInfo {
     std::string name;
     const ast::ClassDecl* decl = nullptr;
     bool isProtocol = false;
+    // Made from a generic block in a module's interface, of types every importer can see: each unit that
+    // uses it compiles the same class, and the linker keeps one.
+    bool isShared = false;
     // `@[open]`: other modules may inherit it, so it can have subclasses nobody here sees.
     bool isOpen = false;
     // The open class at or below this one, if any.
@@ -440,6 +452,8 @@ struct ClassInfo {
 // called directly. A class of the same unit gets its extensions as its own messages.
 struct ExtensionInfo {
     const Type* type = nullptr;
+    // Made for one set of argument types (GenericCopy::isFromArguments), so extensionOf doesn't find it.
+    bool isFromArguments = false;
     std::unordered_map<std::string, MessageInfo*> methods;
     std::unordered_map<std::string, MessageInfo*> classMethods;
     std::vector<MessageInfo*> messageList;
@@ -536,6 +550,79 @@ struct ConstantInfo {
     const Type* type = nullptr;
     bool untyped = false;
     int state = 0; // 1 while checking (cycles), 2 when checked
+};
+
+// What fills in one parameter of a generic block.
+struct GenericArgument {
+    // The type, or a value's.
+    const Type* type = nullptr;
+    bool isValue = false;
+    // A whole number, a member's ordinal, or 0 and 1. Not known while the blocks are checked on their own.
+    int64_t value = 0;
+    bool isKnown = true;
+    // The value as written in the class's name, and the constant that stands for it in the copy.
+    std::string text;
+    const ConstantInfo* constant = nullptr;
+};
+
+// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`, or an `extends array of: T`
+// made for `array of: int32`. Its tree
+// is a copy with ids of its own, and an ordinary class to everything after name lookup.
+// What the unit a generic block is written in says about its code; its copies in other units keep it.
+struct GenericSettings {
+    OverflowMode overflow = OverflowMode::trap;
+    ReflectLevel reflect = ReflectLevel::introspect;
+    bool noalloc = false;
+    bool contracts = true;
+};
+
+// A generic block of the unit's `interface` section, as its interface file carries it: the source.
+struct ExportedGeneric {
+    std::string attributes;   // the GenericSettings that aren't the usual ones: `@[overflow: wrap]`
+    std::string text;
+    uint32_t column = 1;      // where `text` starts, and the line its parameters are on
+    uint32_t line = 1;
+};
+
+struct GenericCopy {
+    const ast::GenericDecl* block = nullptr;
+    // The class in the generic block, which is never analyzed itself; null for a copied `extends`, which has
+    // `extension` instead, the type it's for, and the message whose send first needed it.
+    const ast::ClassDecl* pattern = nullptr;
+    const ast::ExtendsDecl* extension = nullptr;
+    const Type* extended = nullptr;
+    std::string selector;
+    // What it added there, and whether arguments fill in some of its blanks: then a type can have it several times.
+    const struct ExtensionInfo* added = nullptr;
+    bool isFromArguments = false;
+    // Why the types don't fit an `extends` block's `requires`; empty when they do.
+    std::string unfit;
+    // The copied tree: a ClassDecl or an ExtendsDecl.
+    const ast::Node* tree = nullptr;
+    // The module the block was imported from (null: this unit's own), and how far down its source a line of
+    // the block is from the same line in the interface file.
+    const ModuleInfo* home = nullptr;
+    int64_t lineShift = 0;
+    // The block is in an `interface` section, so other modules can fill it in too.
+    bool isExported = false;
+    GenericSettings settings;
+    ClassInfo* classInfo = nullptr;   // null for an `extends`
+    // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
+    uint32_t number = 0;
+    // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.
+    const ast::Node* use = nullptr;
+    const GenericCopy* neededBy = nullptr;
+    int depth = 1;
+    // Only while the blocks are checked on their own (analyzerRequirements.cpp): this one is filled in
+    // with its block's own blanks; and copies of the block's `requires`, read with this copy's blanks.
+    bool isOwn = false;
+    std::vector<const ast::RequiresDecl*> requirements;
+    // One for each parameter, in order.
+    std::vector<GenericArgument> arguments;
+    // What the parameters mean in the copy: `T`, an alias of its type; `size`, a constant whose value is known.
+    std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
+    std::vector<std::unique_ptr<ConstantInfo>> values;
+    std::vector<std::unique_ptr<CompileTimeItem>> valueItems;
 };
 
 // `@[threadLocal] name: T;` at unit level: each thread has its own, made by `maker` on first use.
@@ -937,6 +1024,10 @@ struct ModuleInfo {
     Type* type = nullptr;
     std::string text;
     std::unique_ptr<parser::ParsedUnit> parsed;
+    // `text` under the module's source path: what a place in one of its generic blocks is found in.
+    std::unique_ptr<SourceFile> file;
+    // The line of each of its generic blocks in the source (`lines:` in its interface).
+    std::vector<uint32_t> genericLines;
 };
 
 // The scalar types' messages, as src/core/scalar.bob declares them. Not one of the imported `modules`:
@@ -988,8 +1079,26 @@ public:
     std::vector<std::unique_ptr<MessageInfo>> messages;
     std::vector<std::unique_ptr<LocalInfo>> locals;
     std::vector<std::unique_ptr<BlockInfo>> blockInfos;
-    // Nodes the analyzer makes (a for-do loop's send and block); ids above any unit's.
+    // Node ids: the unit's from 1; the imported interfaces' from 2^24, one after another
+    // (Analyzer::loadModule); the nodes the analyzer makes (a for-do loop's send and block)
+    // from 2^30; the copies of generic classes from 2^31.
+    static constexpr ast::NodeId kFirstModuleId = 0x01000000;
     ast::AstArena syntheticNodes{0x40000000};
+    ast::AstArena copiedNodes{0x80000000};
+    std::vector<std::unique_ptr<GenericCopy>> genericCopies;
+    std::vector<ExportedGeneric> exportedGenerics;
+    // For tools (AnalyzeOptions::forTools): the analysis in which each generic block of the unit is filled in with its
+    // own blanks (Analyzer::checkBlocks), which says what the names in a block mean; its copies with `isOwn` are those.
+    // Null when nothing in the unit is generic. The other two are only in there.
+    std::shared_ptr<SemanticModel> blockModel;
+    struct RequiredOfBlank {
+        const ast::MessageDecl* decl = nullptr;
+        const Type* result = nullptr;
+    };
+    std::unordered_map<const Type*, std::vector<RequiredOfBlank>> blankMessages;   // by the blank
+    std::unordered_map<ast::NodeId, const ast::MessageDecl*> requiredSends;        // sends to a value of a blank
+    // For tools too: the messages generic blocks have for a type, sent or not, by the types the unit's code has.
+    std::unordered_map<const Type*, std::vector<const ast::MessageDecl*>> genericOffers;
     std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
     std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
     std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;
@@ -1159,6 +1268,23 @@ bool blockEscapes(const SemanticModel& model, const BlockInfo* block, std::strin
 enum class CaptureHolding : uint8_t { reference, box, copy };
 CaptureHolding captureHolding(const SemanticModel& model, const BlockInfo* block, const LocalInfo* local);
 const char* captureHoldingName(CaptureHolding holding);
+// A type as bob source, `grouped` in brackets where a type message needs them: `[Vector of: n.Date]`. Types
+// of other modules and of namespaces are written with where they're from.
+std::string qualifiedTypeName(const Type* type, const SemanticModel& model, bool grouped);
+// The names of the units whose declarations fill in a generic class, in order.
+std::set<std::string> modulesIn(const Type* type, const SemanticModel& model);
+// Where `range` is in a source file: `unit`, the compiled one's (may be null), or for the code of another
+// module's generic block, that module's.
+struct SourcePlace {
+    const SourceFile* file = nullptr;
+    LineColumn at;
+    // The text at `range`; in an interface file's copy of the block, the same as in the source.
+    std::string_view text;
+};
+SourcePlace placeOf(const SemanticModel& model, const SourceFile* unit, SourceRange range);
+// The same text for two types only when they are the same type: a module and a namespace of the unit may
+// share a name, and two written tuples of blocks have a `Type` each.
+std::string typeIdentity(const Type* type, const SemanticModel& model);
 // The name a captured variable is written with: a context entry's hidden local gives the entry's name.
 std::string capturedName(const LocalInfo* local);
 

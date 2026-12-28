@@ -32,16 +32,16 @@ void Generator::describeFunction(llvm::Function* function, const std::string& na
     if (debug_ == nullptr) {
         return;
     }
-    debug_->describe(function, name, at.begin, artificial, signature);
-    builder_.SetCurrentDebugLocation(debug_->at(function, at.begin));
+    debug_->describe(function, name, at, artificial, signature);
+    builder_.SetCurrentDebugLocation(debug_->at(function, at));
 }
 
-void Generator::locateAt(uint32_t offset)
+void Generator::locateAt(SourceRange at)
 {
     if (debug_ == nullptr) {
         return;
     }
-    if (llvm::DebugLoc location = debug_->at(function_, offset, debugScope())) {
+    if (llvm::DebugLoc location = debug_->at(function_, at, debugScope())) {
         builder_.SetCurrentDebugLocation(location);
     }
 }
@@ -49,14 +49,14 @@ void Generator::locateAt(uint32_t offset)
 void Generator::locate(const Node* node)
 {
     if (node != nullptr) {
-        locateAt(node->range.begin);
+        locateAt(node->range);
     }
 }
 
 void Generator::locateEnd(const Node* node)
 {
     if (node != nullptr && node->range.end > node->range.begin) {
-        locateAt(node->range.end - 1);
+        locateAt({node->range.end - 1, node->range.end, node->range.copy});
     }
 }
 
@@ -109,7 +109,7 @@ void Generator::openDebugScope()
     }
     if (key != body) {
         llvm::DebugLoc at = builder_.getCurrentDebugLocation();
-        llvm::DIScope* scope = debug_->builder().createLexicalBlock(debugScope(), debug_->file(), at.getLine(), at.getCol());
+        llvm::DIScope* scope = debug_->builder().createLexicalBlock(debugScope(), debugScope()->getFile(), at.getLine(), at.getCol());
         scopes_.back().debug = scope;
         builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, at.getLine(), at.getCol(), scope));
     }
@@ -148,7 +148,7 @@ void Generator::describeLocal(const sema::LocalInfo* local)
             }
         }
     }
-    uint32_t line = local->decl != nullptr ? debug_->line(local->decl->range.begin) : function_->getSubprogram()->getLine();
+    uint32_t line = local->decl != nullptr ? debug_->line(local->decl->range) : function_->getSubprogram()->getLine();
     llvm::DIBuilder& dib = debug_->builder();
     auto slot = slots_.find(local);
     bool inPlace = slot != slots_.end() && llvm::isa<llvm::AllocaInst>(slot->second) && !isBoxed(local);

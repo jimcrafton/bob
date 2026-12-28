@@ -34,7 +34,9 @@ llvm::Function* Generator::contractFunction(const sema::MessageInfo* message, in
     }
     static const char* const suffixes[] = {".pre", ".post", ".drop"};
     llvm::Function* function =
-        llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, message->symbolName + suffixes[part], module_.get());
+        llvm::Function::Create(type, message->owner != nullptr && message->owner->isShared ? llvm::GlobalValue::LinkOnceODRLinkage : llvm::GlobalValue::ExternalLinkage,
+                               message->symbolName + suffixes[part], module_.get());
+    mergeCopies(function);
     contractFunctions_[key] = function;
     return function;
 }

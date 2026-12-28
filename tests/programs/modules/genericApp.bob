@@ -1,0 +1,37 @@
+# expect-exit: 0
+# Uses generic classes from one module, directly and through another module's interface (EndToEnd Modules.GenericClasses…).
+program genericApp, 1.0.0
+import scores;
+import containers;
+{
+    # The containers module's own Counter, not this one, is what its Vector counts with.
+    class Counter { public { name: string; } }
+    class Hidden { public { text: string; } }
+
+    msg main: (args: array) -> int32 {
+        numbers := containers numbers;
+        scores extend: numbers;
+        numbers push: 8;
+        if numbers count <> 4 { return 1; }
+        if numbers pushes <> 4 { return 2; }
+        list := scores scored: numbers;
+        if (list countWhere: { [s: Score] return s points > 5; }) <> 3 { return 3; }
+        list push: (Score points: 40);
+        if (list at: 4) points <> 40 { return 4; }
+        numbers mark := containers.marks.Mark n: 1;
+        if numbers wrapped >= 0 { return 5; }
+        s: Smallest of: [int32, 4];
+        if (containers least: s) <> 3 { return 6; }
+        source: Source of: int32 := Score points: 9;
+        if source isDone { return 7; }
+        # A class of the same name in another unit is another type.
+        own: Vector of: Hidden;
+        own push: (Hidden text: "a");
+        if (own at: 0) text <> "a" { return 8; }
+        # Made in either unit, it's one class.
+        mine: Vector of: int32;
+        if (mine class = numbers class) isFalse { return 9; }
+        if scores hidden <> 2 { return 10; }
+        return 0;
+    }
+}

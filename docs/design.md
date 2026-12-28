@@ -510,30 +510,25 @@ items: array of: Part;
 d: dictionary of: int32;
 h: hashtable keys: int32 values: Part;
 ```
-- **[Decided]** There are no user-defined generics: no type parameters on classes, records or messages. The syntax and semantic complexity (C++ templates, Java's erased generics) isn't worth it. The cases generics usually cover are handled by:
-  - built-in containers with inferred element types (above);
-  - `Foo?` optionals;
-  - protocols, for polymorphism over classes;
-  - error blocks, instead of a `Result<T, E>` type (§5.6).
-  Element-type specialisation (`msg sum: nums:array`) applies *only* to the built-in containers. It isn't a general mechanism.
-  - **[Decided in phase 6: keep the plan, build it as its own step after phase 6]** For user-written containers, the planned answer is **type-returning compile-time messages** (Zig-style), not generic syntax. They are needed because kernels and drivers depend on custom containers: ring buffers, intrusive lists, slab pools, fixed-capacity arrays, and `Mutex`/`Atomic` wrappers that own the data they guard. The alternatives are duplicated code, protocols (dynamic dispatch, and impossible for records), or raw pointers (giving up memory safety).
+- **[Decided 2026-12-26, built and kept 2026-12-28]** Users can write **generic classes and extensions**, in a block that names the blanks. `bob-proposal-generics.md` has the decisions (GN1–GN8) and `semantics.md` § Generics the rules.
     ```
-    @[compiletime] msg RingBuffer of: T:type -> type {
-        return class {
-            private { items: array of: T; head: uint32; tail: uint32; }
-            msg push: v:T { ... }
-            msg pop -> T? { ... }
-        };
+    generic [T: type, size: int32] {
+        requires T { msg < (other: T) -> bool; }
+        class SortedBuffer { … }
     }
-    q: RingBuffer of: Packet;     # an ordinary compile-time keyword send that yields a class
+    b: SortedBuffer of: [Packet, 64];
     ```
-  - **Kept on a tight leash.** The explicit non-goal is the C++ failure mode, where templates grew into a second, accidental programming language. Rules (the starting point when this is revisited):
-    1. A type-returning message's body is a single `return class { ... };` or `return record { ... };`. There's no compile-time logic around it: no branching or looping on `T`, and no `T meta` inspection to pick different layouts.
-    2. Parameters are types. **[Still open, to settle when they're built]** whether compile-time integer constants are also allowed (`FixedArray of: Packet capacity: 64`). Subrange-indexed arrays (§4.7) already cover plain fixed-capacity buffers, so this is only needed for user-written containers.
-    3. Requirements on `T` are expressed only through protocols (`T:type implements Comparable`) and checked where the generic is *defined*, so errors are reported there and not at each use.
-    4. No specialisation, no partial specialisation and no overloading by type pattern. A failed instantiation is always an error, never a silent fallback (no SFINAE).
-    5. Results are cached per argument set (`RingBuffer of: Packet` is one class program-wide), with a stable mangled name for linking, debugging and `meta typeName`.
-    6. General compile-time code generation (`compiler` synthesising code, §8.1) stays a separate, explicitly-invoked tool. It isn't folded into this mechanism.
+  - **Why.** Kernels, drivers and ordinary programs need their own containers: ring buffers, slab pools, vectors with predicates. The alternatives are duplicated code, protocols (dynamic dispatch, and impossible for records) or raw pointers (giving up memory safety).
+  - **What it replaces.** Until 2026-12-26 this section said there would be no generic syntax, and planned type-returning compile-time messages (Zig-style, `@[compiletime] msg RingBuffer of: T:type -> type`) for containers. It also planned a version of `msg sum: nums:array` for each element type. Neither was built.
+  - **The non-goal stands:** C++'s templates grew into a second, accidental programming language. So:
+    1. A block holds only `requires`, classes and `extends`. Nothing in it can branch on what `T` is.
+    2. Blanks are types, or constants of a stated type (whole numbers, `bool`, enums).
+    3. What `T` must have is a list of messages in `requires`, and any type that has them fits. The old plan asked for a protocol, which would have left out numbers and records. The block's code is checked where it's *defined*, so its errors are there and not at each use.
+    4. No specialisation, and no choosing between blocks by type. A type that doesn't fit is always an error, never a silent fallback (no SFINAE).
+    5. Compile time only. Each set of types is one ordinary class in the whole program, with a stable name, and a running program can't make new ones.
+    6. No standalone generic messages: a message belongs to a class or an `extends`.
+    7. General compile-time code generation (`compiler` synthesising code, §8.1) stays a separate, explicitly invoked tool.
+  - **What generics aren't needed for:** built-in containers infer their element types (above); `Foo?` is the optional; protocols give polymorphism over classes; error sections take the place of a `Result<T, E>` type (§5.6).
 
 ### 4.6 Enums
 **[Decided]** Enums are named integer constants with an optional storage type, written like a declaration:
@@ -1394,7 +1389,7 @@ There are no implicit conversions between `string` and byte arrays or raw pointe
 ### 8.1 Semantics **[Built in phase 6, except synthesis and splicing]**
 - `@[compiletime]` on a message makes it callable only at compile time. On a statement or expression, it is evaluated during compilation and the result is embedded as a constant.
 - Compile-time code is ordinary bob, type checked like everything else. It may only depend on declarations already compiled (the compiler orders declarations by dependency, and cycles are errors).
-- It can send messages to a `compiler` object exposing the semantic model: query types, fields, selectors, sizes; emit diagnostics; synthesise messages, classes and conformances. This is the hook for generics, derive-style code generation (`printOn:`, equality, serialization) and static asserts.
+- It can send messages to a `compiler` object exposing the semantic model: query types, fields, selectors, sizes; emit diagnostics; synthesise messages, classes and conformances. This is the hook for derive-style code generation (`printOn:`, equality, serialization) and static asserts.
 ```
 @[compiletime] {
     if (Point meta size = 8) not {
@@ -1842,7 +1837,7 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 ## 13. Open questions (summary)
 Decided 2026-11-29: results are written `-> T` after the selector, for messages, block types and `cFunction` types, replacing `[T]`; brackets after the arrow only group or form a tuple; `^T` rejected; old spelling is `parse.oldResultType` (§3.6, built the same day).
 
-Decided: `x := 4;` implicit declaration with inference (§3.3); block parameters are bracketed, `{ [a, b] … }`, and `|` is gone from the language (§3.5); phase 4 choices (confirm or change): object creation without `new` (§4.3a: `p: Point;`, constructor messages from public fields, required fields must be passed, automatic per-class `init`, `copy`, stack placement by escape analysis and checked `@[stack]`, records stay values), outside code reaches public fields through synthesized accessors `p x`/`p x: v`, `=`/`<>` on references compare identity, records can't hold references, every instance message gets a vtable slot, protocol messages can't return records yet (docs/semantics.md); `<>` for not equal and `shl`/`shr` word operators, no `<< >> == ~= ??` (§3.2); parameters and `for` variables are read-only, `and`/`or` short-circuit, runtime traps exit with code 101, program messages must be `@[static]` (docs/semantics.md); no `@` on keyword parts (§3.4); conventional operator precedence (§3.4); no symbol literals (§9); `@[protocol] class` replaces a `protocol` keyword (§4.4); concrete classes are closed to their module and there's no `@[open]` (§4.3, §5.4); unary binds tightest, no `->` (§3.4); no cascades (§3.4); compact message declarations with optional rename (§3.6); records allow both layout-prefix inheritance and embedding (§4.2); overflow traps by default, `@[overflow:]` at any level (§4.1); byte-wise string equality (§7.2); reflection access by capabilities, header declarations later (§9); generated import libs with SDK fallback (§11.2); inferred container element types, mixed contents only through a shared class or protocol (inferred unions removed 2026-11-27), `array of: T` annotation (§4.5); compile-time reflection via `meta` (§8.3); records can't implement protocols (§4.4); no generic syntax; type-returning compile-time messages, tightly restricted, are the planned answer for user containers, revisited in phase 6 (§4.5); enums `enum Name : type { a := 1; }`, no implicit integer conversion, Pascal ordinal features, `set of: Enum` bitsets instead of flags, enum-indexed arrays, `case x of { … } else { … }` statement with Pascal labels (§4.6); formal control statements `if/else if/else`, `while`, `for … in`, `loop`, `break`, `continue`, braces always required, `whileTrue:`/`caseOf:` removed (§3.5); Pascal subranges, `type Name := ...`, `[ ]`-only grouping in type positions; named types are distinct by default, with `@[alias]` (§4.7).
+Decided: `x := 4;` implicit declaration with inference (§3.3); block parameters are bracketed, `{ [a, b] … }`, and `|` is gone from the language (§3.5); phase 4 choices (confirm or change): object creation without `new` (§4.3a: `p: Point;`, constructor messages from public fields, required fields must be passed, automatic per-class `init`, `copy`, stack placement by escape analysis and checked `@[stack]`, records stay values), outside code reaches public fields through synthesized accessors `p x`/`p x: v`, `=`/`<>` on references compare identity, records can't hold references, every instance message gets a vtable slot, protocol messages can't return records yet (docs/semantics.md); `<>` for not equal and `shl`/`shr` word operators, no `<< >> == ~= ??` (§3.2); parameters and `for` variables are read-only, `and`/`or` short-circuit, runtime traps exit with code 101, program messages must be `@[static]` (docs/semantics.md); no `@` on keyword parts (§3.4); conventional operator precedence (§3.4); no symbol literals (§9); `@[protocol] class` replaces a `protocol` keyword (§4.4); concrete classes are closed to their module and there's no `@[open]` (§4.3, §5.4); unary binds tightest, no `->` (§3.4); no cascades (§3.4); compact message declarations with optional rename (§3.6); records allow both layout-prefix inheritance and embedding (§4.2); overflow traps by default, `@[overflow:]` at any level (§4.1); byte-wise string equality (§7.2); reflection access by capabilities, header declarations later (§9); generated import libs with SDK fallback (§11.2); inferred container element types, mixed contents only through a shared class or protocol (inferred unions removed 2026-11-27), `array of: T` annotation (§4.5); compile-time reflection via `meta` (§8.3); records can't implement protocols (§4.4); `generic` blocks for classes and extensions, compile time only (§4.5; until 2026-12-26 the plan was type-returning compile-time messages); enums `enum Name : type { a := 1; }`, no implicit integer conversion, Pascal ordinal features, `set of: Enum` bitsets instead of flags, enum-indexed arrays, `case x of { … } else { … }` statement with Pascal labels (§4.6); formal control statements `if/else if/else`, `while`, `for … in`, `loop`, `break`, `continue`, braces always required, `whileTrue:`/`caseOf:` removed (§3.5); Pascal subranges, `type Name := ...`, `[ ]`-only grouping in type positions; named types are distinct by default, with `@[alias]` (§4.7).
 
 Phase 8 choices (confirm or change): escape of blocks is inferred, no `@[escaping]`; capture is by reference everywhere (mutable captures of heap closures are boxed, read-only ones copied), and each loop pass declares a new variable; a block field with no initializer is required; a bare `block` is only inferred for parameters and initialized locals; `@[weak]`/`@[unowned]` are attributes, weak needs an optional type (inferred for `@[weak] x := …`), unowned fields are required; objects held weakly go on the heap; a destroyed object's memory lingers until its weak references are gone; `ifNotNil:` bindings are released when their block ends.
 

@@ -74,6 +74,7 @@ void Session::analyze(sema::AnalyzeOptions options)
     syntaxError_ = diagnostics_.errorCount() > 0;
     if (!syntaxError_) {
         options.source = file_.get();
+        options.forTools = true;
         sema::analyze(parsed_.unit, model_, diagnostics_, options);
     }
 }
@@ -89,7 +90,7 @@ std::vector<const sema::ClassInfo*> Session::classes() const
     for (const auto& info : model_.classes) {
         bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass ||
                        info.get() == model_.threadOptionsClass || info.get() == model_.nativeThreadClass;
-        if (info->origin.module == nullptr && info->decl != nullptr && !builtIn) {
+        if (homeOf(info->origin) == nullptr && info->decl != nullptr && !builtIn) {
             result.push_back(info.get());
         }
     }

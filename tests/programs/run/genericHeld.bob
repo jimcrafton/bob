@@ -1,0 +1,46 @@
+# expect-exit: 0
+# An argument keeps the value it had when a later one changes the variable, in a generic class as in any other
+# (SemanticModel::heldReads). The strings and arrays are too long to live inside their variable.
+program genericHeld, 0.1.0
+{
+    extends string { @[mutating] msg wrap: (with: string) -> int64 { self := with + self + with; return 1; } }
+
+    class Counter { public { alive: int64 := 0; } }
+    class Item {
+        public { counter: Counter; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+
+    generic [T: type] {
+        class Holder {
+            msg join: (a: string) with: (n: int64) -> string { return a + n printString; }
+            msg text: (v: string) -> string {
+                text := v + " a string that is long enough for the heap";
+                return self join: text with: (text wrap: "<<<< something long on both sides >>>>");
+            }
+            msg count: (values: array of: T) plus: (more: int64) -> int64 { return values count * 10 + more; }
+            msg counts: (value: T) -> int64 {
+                values: array of: T := [value];
+                return self count: values plus: (values add: value) count;
+            }
+        }
+    }
+
+    msg items: (counter: Counter) -> int64 {
+        item := Item counter: counter;
+        item register;
+        holder: Holder of: Item;
+        return holder counts: item;
+    }
+
+    msg main: (args: array) -> int32 {
+        numbers: Holder of: int32;
+        if (numbers text: "x") <> "x a string that is long enough for the heap1" { return 1; }
+        if (numbers counts: 5) <> 12 { return 2; }
+        counter: Counter;
+        if (self items: counter) <> 12 { return 3; }
+        if counter alive <> 0 { return 4; }
+        return 0;
+    }
+}

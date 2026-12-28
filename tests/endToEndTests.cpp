@@ -3198,6 +3198,208 @@ TEST_F(Modules, InterfaceRules)
     EXPECT_NE(output.find("a program's declarations are all its own"), std::string::npos) << output;
 }
 
+// A generic block in an interface goes there as source: every unit compiles the classes it uses and the linker keeps one.
+TEST_F(Modules, GenericClassesAcrossModules)
+{
+    for (const char* name : {"containers.bob", "scores.bob", "genericApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("genericApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        RunResult run = runExe(workPath("genericApp.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+
+    // Its place in the file isn't part of the interface; the code of a generic class is.
+    const std::string source = readProgramFile("containers.bob");
+    write("containers.bob", "# one line down\n" + source);
+    ASSERT_EQ(make("genericApp.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'containers' (its source changed)"), std::string::npos) << output;
+    EXPECT_NE(output.find("'scores' is up to date"), std::string::npos) << output;
+    std::string changed = source;
+    changed.replace(changed.find("return counter n + FIRST"), 24, "return counter n + 1 + FIRST");
+    write("containers.bob", changed);
+    ASSERT_EQ(make("genericApp.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'scores' (the interface of 'containers' changed)"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("genericApp.exe")).exitCode, 2);
+
+    // A failed check says where it is in the module's source.
+    write("full.bob", "program full, 1.0.0\nimport containers;\n{\n    msg main: (args: array) -> int32 {\n        v: Vector of: int32;\n"
+                      "        for i in 1 to: 101 { v push: i; }\n        return 0;\n    }\n}\n");
+    ASSERT_EQ(build("full.bob", output), 0) << output;
+    const RunResult full = runExe(workPath("full.exe"), true);
+    EXPECT_EQ(full.exitCode, 101);
+    EXPECT_NE(full.stdErr.find("items count < 100 (containers.bob:19:"), std::string::npos) << full.stdErr;
+}
+
+// Both units make `Pane of: int64`, a class that checks its thread, and the linker keeps one.
+TEST_F(Modules, GenericClassesOnAnExecutor)
+{
+    for (const char* name : {"panes.bob", "paneApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    write("paneOff.bob", "program paneOff\nimport panes;\n{\n    msg main -> int32 { pane: Pane of: string; return 0; }\n}\n");
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("paneApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("paneApp.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+    EXPECT_NE(build("paneOff.bob", output), 0);
+    EXPECT_NE(output.find("'Pane of: string' is @[runsOn: ui]"), std::string::npos) << output;
+}
+
+// Generic blocks with what `main` got while they were built.
+TEST_F(Modules, GenericsWithOpenClasses)
+{
+    for (const char* name : {"sums.bob", "sumsApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("sumsApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("sumsApp.exe"), true);
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdErr, "");
+    }
+    const std::pair<const char*, const char*> cases[] = {
+        {"generic [T: type] { @[open] class Box { } }", "a class in a 'generic' block can't be '@[open]'"},
+        {"generic [T: type] { class Box { msg a: (v: T) -> bool { return v supports: Thing; } } } class Thing { }", "list it in 'requires T"},
+        {"generic [T: type] { class Box { msg a: (v: T) { c: Class of: T := T; } } }", "'Class of:' takes a class, not a 'T'"},
+        {"@[threadLocal] hid: int32; generic [T: type] { class Box { msg a -> int32 { return hid; } } }", "which stays inside its unit"},
+    };
+    for (const auto& [code, expected] : cases) {
+        write("bad.bob", std::string("module bad, 1.0.0\n{\n    interface {\n") + code + "\n}\n}\n");
+        EXPECT_NE(build("bad.bob", output), 0) << code;
+        EXPECT_NE(output.find(expected), std::string::npos) << output;
+    }
+}
+
+TEST_F(Modules, GenericExtensionsAcrossModules)
+{
+    for (const char* name : {"sorting.bob", "sortApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("sortApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        RunResult run = runExe(workPath("sortApp.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+    for (const char* name : {"containers.bob", "extendsApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    ASSERT_EQ(make("extendsApp.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("extendsApp.exe")).exitCode, 0);
+
+    struct Case {
+        const char* module;
+        const char* interface_;
+        const char* implementation;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"m1", "generic [T: type] { extends array of: T { msg foo -> int64 { return self bar; } } }",
+         "generic [T: type] { extends array of: T { msg bar -> int64 { return 1; } } }", "'array of: T bar' isn't in the interface section, and other modules compile this extension"},
+        {"m2", "generic [T: type] { requires T { msg bar -> int64; } class B { public { v: T?; } } } msg m: (b: B of: [array of: int32]) { }",
+         "generic [T: type] { extends array of: T { msg bar -> int64 { return 1; } } }", "which needs 'array of: int32 bar' from an 'extends' that isn't in the interface section"},
+        {"m3", "generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }", "msg m: (a: array of: int32) { a largest; }",
+         "'array of: T' already has 'largest' from another generic block in module 'sorting'"},
+    };
+    for (const Case& c : cases) {
+        const std::string file = std::string(c.module) + ".bob";
+        write(file, std::string("module ") + c.module + ", 1.0.0\nimport sorting;\n{\n    interface {\n" + c.interface_ + "\n}\n    implementation {\n" + c.implementation + "\n}\n}\n");
+        EXPECT_NE(build(file, output), 0) << c.interface_;
+        EXPECT_NE(output.find(c.expected), std::string::npos) << output;
+    }
+}
+
+TEST_F(Modules, GenericInterfaceRules)
+{
+    std::string output;
+    write("containers.bob", readProgramFile("containers.bob"));
+    ASSERT_EQ(build("containers.bob", output), 0) << output;
+    const std::string box = "generic [T: type] { class Box { public { v: T?; } msg f -> int32 { return ";
+    const std::string sorted = "generic [T: type] { requires T { msg rank -> int32; } class Sorted { msg r: (t: T) -> int32 { return t rank; } } }\n";
+    const std::string rank = "extends int32 { msg rank -> int32 { return self + 41; } }";
+    struct Case {
+        const char* module;
+        std::string declarations;
+        std::string implementation;
+        const char* expected;
+    };
+    const Case cases[] = {
+        // The block's code can use only what importers have.
+        {"m1", box + "LIMIT; } } }", "@[constant] LIMIT := 3;", "'LIMIT' isn't in the interface section, and other modules compile 'Box' from this code"},
+        {"m2", box + "3 tripled; } } }", "extends int32 { msg tripled -> int32 { return self * 3; } }", "'int32 tripled' isn't in the interface section"},
+        {"m3", box + "m3 secret; } } }", "msg secret -> int32 { return 1; }", "'secret' isn't in the interface section"},
+        {"m4", "generic [T: type] { class Box { private { h: Helper?; } } }", "class Helper { }", "'Helper' isn't in the interface section"},
+        {"m5", sorted + "generic [T: type] { class Uses { msg k -> int32 { s: Sorted of: int32; return s r: 2; } } }", rank, "'int32 rank' isn't in the interface section"},
+        // A class filled in with something private, or fit only by something private, is the unit's own.
+        {"m6", "msg v: (x: Vector of: Priv) { }", "record Priv { n: int32; }", "uses 'Priv', which isn't in the interface section"},
+        {"m7", sorted + "msg s: (x: Sorted of: int32) { }", rank, "which needs 'int32 rank' from an 'extends' that isn't in the interface section"},
+        // Another module could make a subclass this one never sees.
+        {"m8", "class Base { } generic [T: type] { class D inherits Base { public { v: T?; } } }", "", "inheriting a class in a generic block of a module's interface isn't supported yet"},
+        {"m9", box + "1; } } } class Sub inherits Box of: int32 { }", "", "inheriting 'Box of: int32', whose generic block is in the module's interface, isn't supported yet"},
+    };
+    for (const Case& c : cases) {
+        const std::string file = std::string(c.module) + ".bob";
+        write(file, std::string("module ") + c.module + ", 1.0.0\nimport containers;\n{\n    interface {\n" + c.declarations + "\n}\n    implementation {\n" +
+                        c.implementation + "\n}\n}\n");
+        EXPECT_NE(build(file, output), 0) << c.declarations;
+        EXPECT_NE(output.find(c.expected), std::string::npos) << output;
+    }
+
+    // An importer may meet a requirement for itself.
+    write("ranks.bob", "module ranks, 1.0.0\n{\n    interface { " + sorted + " }\n}\n");
+    ASSERT_EQ(build("ranks.bob", output), 0) << output;
+    write("own.bob", "program own, 1.0.0\nimport ranks;\n{\n    " + rank + "\n    msg main: (args: array) -> int32 { s: Sorted of: int32; return (s r: 1) - 42; }\n}\n");
+    ASSERT_EQ(build("own.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("own.exe")).exitCode, 0);
+
+    write("other.bob", "module other, 1.0.0\n{\n    interface { generic [T: type] { class Vector { public { v: T?; } } } }\n}\n");
+    ASSERT_EQ(build("other.bob", output), 0) << output;
+    write("uses.bob", "program uses, 1.0.0\nimport containers;\nimport other;\n{\n    class Plain { }\n    class Longer inherits containers.Vector of: int32 { }\n"
+                      "    msg main: (args: array) -> int32 {\n        a: Vector of: int32;\n        b: Smallest of: [Plain, 3];\n        c: other.Vector of: int32;\n"
+                      "        d: other.Vector;\n        return 0;\n    }\n}\n");
+    EXPECT_NE(build("uses.bob", output), 0);
+    for (const char* expected : {"write 'containers.Vector' or 'other.Vector'", "'Smallest' needs '<', and 'Plain' doesn't have it",
+                                 "'Vector of: int32' is a class of module 'containers' made from a generic block, and other modules can't inherit those yet", "'Vector' is generic, so say what fills in T"}) {
+        EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+    }
+}
+
+// A DLL may export a generic block, but not a class made from one: each side would have its own.
+TEST_F(Modules, GenericClassesAndBobDlls)
+{
+    auto buildDll = [&](const std::string& name, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = true;
+        options.bobDll = true;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    const std::string pile = "class Tally { public { n: int32; } msg add { n := n + 1; } }\n"
+                             "generic [T: type] { class Pile { private { t: Tally; } msg put: (v: T) -> int32 { t add; return t n; } } }\n";
+    std::string output;
+    write("piles.bob", "module piles, 1.0.0\n{\n    interface {\n" + pile + "msg make -> Pile of: int32 { p: Pile of: int32; return p; }\n}\n}\n");
+    EXPECT_NE(buildDll("piles.bob", output), 0);
+    EXPECT_NE(output.find("can't cross a DLL"), std::string::npos) << output;
+    write("piles.bob", "module piles, 1.0.0\n{\n    interface {\n" + pile + "}\n}\n");
+    ASSERT_EQ(buildDll("piles.bob", output), 0) << output;
+    write("app.bob", "program app, 1.0.0\nimport piles;\n{\n    msg main: (args: array) -> int32 { p: Pile of: string; p put: \"a\"; return (p put: \"b\") - 2; }\n}\n");
+    ASSERT_EQ(build("app.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+}
+
 // Namespaces across modules (design §11.5a): the interface keeps the blocks and qualifies
 // every reference; importers qualify, or open them with `use`; dotted module names qualify.
 TEST_F(Modules, NamespacesAcrossModules)

@@ -620,61 +620,46 @@ const Type* Analyzer::resolveNamedType(NamedTypeInfo* info)
     return type;
 }
 
-bool Analyzer::typeConstant(const Node* node, const Type*& type, int64_t& value)
-{
-    if (auto literal = nodeCast<IntegerLiteral>(node)) {
-        if (!literal->negative && literal->value > static_cast<uint64_t>(INT64_MAX)) {
-            unsupported(literal, "subrange bounds above the int64 range", "a later phase");
-            return false;
-        }
-        value = literal->negative ? -static_cast<int64_t>(literal->value) : static_cast<int64_t>(literal->value);
-        type = types_.int64();
-        return true;
-    }
-    if (auto send = nodeCast<UnarySend>(node)) {
-        std::string receiverName = dottedName(send->receiver);
-        const Declaration declared = !receiverName.empty() ? lookupName(receiverName) : Declaration{};
-        EnumInfo* info = declared.enumInfo;
-        if (info != nullptr) {
-            noteName(send->receiver, declared);
-            resolveEnum(info);
-            if (info->hasPayloads) {
-                error(send, "sema.notOrdinal", notOrdinalReason(info, "subranges"));
-                return false;
-            }
-            const EnumMemberInfo* member = info->member(send->selector);
-            if (member == nullptr) {
-                error(send->selectorRange, "sema.unknownMember", "'" + info->name + "' has no member '" + send->selector + "'");
-                return false;
-            }
-            type = info->type;
-            value = member->ordinal;
-            return true;
-        }
-    }
-    error(node, "sema.invalidSubrange", "subrange bounds must be integer literals or enum members, such as '0 to: 100' or 'Day mon to: Day fri'");
-    return false;
-}
-
 const Type* Analyzer::resolveSubrange(const Node* lowNode, const Node* highNode, const Node* storageNode, const std::string& name,
                                       const Node* site)
 {
-    const Type* lowType = nullptr;
-    const Type* highType = nullptr;
-    int64_t low = 0;
-    int64_t high = 0;
-    if (!typeConstant(lowNode, lowType, low) || !typeConstant(highNode, highType, high)) {
+    const std::optional<TypeConstant> first = typeConstant(lowNode);
+    const std::optional<TypeConstant> last = first ? typeConstant(highNode) : std::nullopt;
+    if (!first || !last) {
         return types_.error();
     }
-    if (lowType != highType) {
+    const Type* lowType = first->type;
+    if (lowType != last->type) {
         error(site, "sema.invalidSubrange", "both bounds of a subrange must have the same type");
         return types_.error();
+    }
+    if (lowType != types_.int64() && !isEnum(lowType)) {
+        error(site, "sema.invalidSubrange", "a subrange is of whole numbers or enum members, not '" + typeName(lowType) + "'");
+        return types_.error();
+    }
+    int64_t low = first->value;
+    int64_t high = last->value;
+    std::string label = name;
+    if (!first->isKnown || !last->isKnown) {
+        // A block checked on its own: as wide as an array's index may be. Whether the real bounds do shows at the uses.
+        constexpr int64_t widest = int64_t(1) << 20;
+        if (isEnum(lowType)) {
+            low = first->isKnown ? low : 0;
+            high = last->isKnown ? high : static_cast<int64_t>(lowType->enumInfo->members.size()) - 1;
+        }
+        else if (first->isKnown) {
+            high = low > INT64_MAX - widest ? INT64_MAX : low + widest - 1;
+        }
+        else {
+            high = last->isKnown ? high : widest / 2 - 1;
+            low = high < INT64_MIN + widest ? INT64_MIN : high - widest + 1;
+        }
+        label = name.empty() ? constantText(lowNode) + " to: " + constantText(highNode) : name;
     }
     if (low > high) {
         error(site, "sema.emptySubrange", "the subrange is empty: its first value is greater than its last");
         return types_.error();
     }
-    std::string label = name;
     bool inlineForm = name.empty();
     if (isEnum(lowType)) {
         if (storageNode != nullptr) {
@@ -750,7 +735,10 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         if (!ok) {
             std::string why = "'" + typeName(type) +
                               "' can't be a key; use integers, enums, characters, bool, strings, or payload enums and tuples that '=' can compare";
-            if (isTuple(base)) {
+            if (isBlank(base)) {
+                why = "'" + base->name + "' can be any type, and not every type can be a key; 'requires' has no way to ask for one that can yet";
+            }
+            else if (isTuple(base)) {
                 const FieldInfo* element = uncomparableElement(base);
                 why = "'" + typeName(type) + "' can't be a key: its element '" + element->name + "' is a '" + typeName(element->type) + "', which has no '='";
             }
@@ -898,6 +886,9 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
             return types_.error();
         }
         return types_.setOf(type);
+    }
+    if (message->selector == "of:" && genericNamed(container) != nullptr) {
+        return fillInGeneric(message);
     }
     error(message, "sema.expectedType",
           "unknown type message '" + message->selector + "'; expected 'array of: T', 'array of: T by: I', 'dictionary of: V', "

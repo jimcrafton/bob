@@ -99,6 +99,12 @@ const char* nodeKindName(NodeKind kind)
         return "Record";
     case NodeKind::extendsDecl:
         return "Extends";
+    case NodeKind::genericDecl:
+        return "Generic";
+    case NodeKind::genericParam:
+        return "GenericParam";
+    case NodeKind::requiresDecl:
+        return "Requires";
     case NodeKind::enumDecl:
         return "Enum";
     case NodeKind::enumMember:
@@ -260,6 +266,18 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addAll(out, "member", n->members);
         break;
     }
+    case NodeKind::genericDecl: {
+        auto n = static_cast<const GenericDecl*>(node);
+        addAll(out, "param", n->params);
+        addAll(out, "item", n->items);
+        break;
+    }
+    case NodeKind::genericParam:
+        addOne(out, "type", static_cast<const GenericParam*>(node)->valueType);
+        break;
+    case NodeKind::requiresDecl:
+        addAll(out, "message", static_cast<const RequiresDecl*>(node)->messages);
+        break;
     case NodeKind::enumDecl: {
         auto n = static_cast<const EnumDecl*>(node);
         addOne(out, "storage", n->storageType);
@@ -529,6 +547,15 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::recordDecl:
         out.push_back({"name", static_cast<const RecordDecl*>(node)->name});
         break;
+    case NodeKind::genericParam: {
+        auto n = static_cast<const GenericParam*>(node);
+        out.push_back({"name", n->name});
+        out.push_back({"kind", n->valueType == nullptr ? "type" : "value"});
+        break;
+    }
+    case NodeKind::requiresDecl:
+        out.push_back({"name", static_cast<const RequiresDecl*>(node)->param});
+        break;
     case NodeKind::enumDecl:
         out.push_back({"name", static_cast<const EnumDecl*>(node)->name});
         break;
@@ -695,6 +722,7 @@ std::vector<Property> propertiesOf(const Node* node)
     case NodeKind::continueStmt:
     case NodeKind::caseStmt:
     case NodeKind::extendsDecl:
+    case NodeKind::genericDecl:
     case NodeKind::assignment:
     case NodeKind::returnStmt:
     case NodeKind::failStmt:
