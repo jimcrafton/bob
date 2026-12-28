@@ -34,6 +34,17 @@ bool isComparisonOperator(std::string_view op)
     return op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=";
 }
 
+std::string stringAttribute(const Node* node, std::string_view name)
+{
+    for (const Attribute* attribute : node->attributes) {
+        if (attribute->name == name) {
+            auto value = nodeCast<StringLiteral>(attribute->value);
+            return value != nullptr ? value->value : "";
+        }
+    }
+    return "";
+}
+
 bool hasAttribute(const Node* node, std::string_view name)
 {
     for (const Attribute* attribute : node->attributes) {
@@ -93,12 +104,6 @@ bool isSetterSelector(const std::string& selector)
 std::string setterField(const std::string& selector)
 {
     return selector.substr(0, selector.size() - 2);
-}
-
-// `count:=` -> `count:set`: an `=` in a symbol would read as an alias in a linker /EXPORT.
-std::string selectorSymbol(const std::string& selector)
-{
-    return isSetterSelector(selector) ? setterField(selector) + ":set" : selector;
 }
 
 // ---------------------------------------------------------------------------

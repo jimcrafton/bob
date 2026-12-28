@@ -182,8 +182,19 @@ private:
     void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
     bool inOtherDll(const sema::ClassInfo* info) const;
-    // Has the image's entry set the superclass, whose address in another DLL no constant can hold.
+    bool inheritsFromDll(const sema::ClassInfo* info) const;
+    // Has the image's entry set the superclass, and what's inherited from another DLL (BobClassLink).
     void linkSuperclass(const sema::ClassInfo* info);
+    // Later versions of a bob DLL (semantics.md, "bob DLLs", "New versions").
+    void dependOnLayout(const sema::ClassInfo* info, bool ofMessages);
+    void emitDllDispatch();
+    llvm::Function* dispatchFunction(const sema::ClassInfo* info, const sema::MessageInfo* message);
+    llvm::FunctionType* calledType(const sema::MessageInfo* message);
+    llvm::Value* slotOf(llvm::Value* cls, const sema::ClassInfo* info, const sema::MessageInfo* message);
+    void forwardTo(llvm::Value* target, llvm::Function* function);
+    llvm::Function* inheritedThunk(const sema::MessageInfo* message, const sema::ClassInfo* info);
+    const sema::ClassInfo* dllClassWith(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
+    bool changesInDll(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
     llvm::Constant* emitClassTable(const sema::ClassInfo* info);
     llvm::Value* classTableEntry(llvm::Value* cls, uint32_t slot, const char* name);
     llvm::Value* receivingClass(const Node* receiver, const sema::SendInfo& send);
@@ -711,6 +722,7 @@ private:
     std::unordered_map<std::string, llvm::GlobalVariable*> selectors_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> protocolGlobals_;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> reflectionThunks_;
+    std::set<std::pair<const sema::ClassInfo*, bool>> layoutsUsed_;
     std::unordered_map<std::string, llvm::GlobalVariable*> turnNames_;
     std::map<std::pair<const sema::MessageInfo*, const sema::ClassInfo*>, llvm::Function*> turnThunks_;
     llvm::Function* function_ = nullptr;

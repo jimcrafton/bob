@@ -100,6 +100,7 @@ bobc app.bob user32.def           # make user32.lib from a .def and link it
 bobc --subsystem=windows hello.bob # a GUI program: no console window (examples/win32)
 bobc --dll mathlib.bob             # a lib as mathlib.dll + mathlib.lib + mathlib.h (C exports)
 bobc --dll=bob api.bob             # a lib for bob code: api.dll + api.lib + api.bobi, sharing bobrt.dll
+bobc --dll=bob --compare-interface=released/api.bobi api.bob   # an error for each change that breaks programs built with the released one
 bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on at -O0, off otherwise)
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native

@@ -5,9 +5,9 @@
 // else it imports.
 
 #include "analyzer.h"
+#include "layout.h"
 
 #include <algorithm>
-#include <cinttypes>
 #include <cstdio>
 #include <functional>
 #include <set>
@@ -703,24 +703,13 @@ private:
     std::ostringstream out_;
 };
 
-std::string hash(const std::string& text)
-{
-    uint64_t value = 14695981039346656037ull;
-    for (unsigned char c : text) {
-        value = (value ^ c) * 1099511628211ull;
-    }
-    char hex[20];
-    std::snprintf(hex, sizeof(hex), "%016" PRIx64, value);
-    return hex;
-}
-
 }
 
 std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath)
 {
     InterfaceWriter writer(unit, model);
     std::string body = writer.body();
-    fingerprint = hash(body);
+    fingerprint = fingerprintOf(body);
     std::string depends;
     for (const auto& module : model.modules) {
         depends += (depends.empty() ? "" : ";") + module->name + "=" + module->fingerprint;
@@ -736,10 +725,18 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     for (const std::string& name : model.links) {
         links += (links.empty() ? "" : " ") + name;
     }
+    // What the DLL's layout symbols say, for the next version to compare with (breakingChanges).
+    std::string layouts;
+    for (const auto& info : model.classes) {
+        if (!model.dllName.empty() && info->origin.exported) {
+            layouts += (layouts.empty() ? "" : ";") + info->unitName + "." + info->name + "=" + fieldLayout(info.get()) + " " + messageLayout(info.get());
+        }
+    }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
               (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (sourcePath.empty() ? "" : ", source: " + escaped) +
               (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
-              (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") + "] " +
+              (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") +
+              (layouts.empty() ? "" : ", layouts: \"" + layouts + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";
     return header + body;

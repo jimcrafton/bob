@@ -671,6 +671,15 @@ struct ProtocolSearch {
     void* result;
 };
 
+void inheritSlots(void** slots, void* const* inherited, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        if (slots[i] == nullptr) {
+            slots[i] = inherited[i];
+        }
+    }
+}
+
 }
 
 void* bobLibraryLoad(const BobStr* path, int32_t* error)
@@ -680,10 +689,20 @@ void* bobLibraryLoad(const BobStr* path, int32_t* error)
 
 void bobLinkClasses(const BobClassLink* first, const BobClassLink* last)
 {
-    for (const BobClassLink* link = first; link < last; ++link) {
-        // The linker may pad between contributions with zeros.
-        if (link->cls != nullptr) {
+    bool isDone = false;
+    for (uint32_t depth = 1; !isDone; ++depth) {
+        isDone = true;
+        for (const BobClassLink* link = first; link < last; ++link) {
+            isDone = isDone && link->depth <= depth;
+            if (link->depth != depth) {
+                continue;
+            }
             link->cls->superclass = *link->superclass;
+            inheritSlots(reinterpret_cast<void**>(link->cls + 1), reinterpret_cast<void* const*>(link->cls->superclass + 1), link->vtableSlots);
+            if (link->classSlots != 0) {
+                inheritSlots(const_cast<void**>(link->cls->classTable) + bob::abi::classTableFirstMessage,
+                             link->cls->superclass->classTable + bob::abi::classTableFirstMessage, link->classSlots);
+            }
         }
     }
 }

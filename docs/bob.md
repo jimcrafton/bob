@@ -1085,7 +1085,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Under way: new versions of a bob DLL whose `@[open]` classes others inherit (phase 28). Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -2139,12 +2139,20 @@ bob builds two kinds of DLL:
   Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### What happens when I ship a new version of a bob DLL?
-Importers compile against the DLL's interface file, and they trust it. The interface says which messages have one implementation, so importers call those directly, and which classes exist and how they're laid out.
-- **Safe changes:** anything that leaves the interface alone, such as new code inside existing messages, needs no rebuild of the programs that use the DLL.
-- **Interface changes** give the interface a new fingerprint. A program or module compiled against the old one is `sema.staleModule` at its next build, naming what to recompile. But nothing checks an already-built program at run time.
-- **The trap: adding an override.** If version 2 of a DLL overrides a message that version 1 had one implementation of, programs built against version 1 still call the old implementation directly, and the new override is never reached.
+Programs built with an earlier version load the new one without being built again. Either they work with it, or they don't start.
+- **Safe changes:** new code inside messages, new classes, overrides in the DLL's own classes, and new messages in classes that aren't `@[open]`. An old program uses a new override right away, even in classes of its own that inherit from the DLL's.
+- **Changes that stop old programs from loading:** other fields in a class an old program inherits, constructs with fields, or reads fields of; and other messages in an `@[open]` class it inherits or a protocol it implements. The DLL exports a symbol named after each class's layout, and a program needs the ones it was built with. So Windows reports a missing entry point, instead of the program running on wrong offsets.
+- **Changes only you can prevent:** a record with another field, a message with another parameter type, a new failure. Nothing checks these when the program loads.
 
-So treat a DLL's interface like a C++ library's ABI: bump the DLL's version when it changes, and rebuild what uses it. A check in `bobc` that compares a new interface with the previous one is proposed (`proposals-classes.md` §1.11).
+`bobc` reports all of the breaking ones when it builds the DLL:
+```
+ui.bob:1:8: warning: programs built with 'ui' 1.2.0 may not work with this one: 'View' lays out its fields otherwise (new: 'h'); make it version 2.0.0, or build them again [sema.breakingChange]
+```
+It compares with the `.bobi` the build replaces, so it warns once. Before a release, compare with the version you shipped, where it's an error:
+```
+bobc --dll=bob --compare-interface=released/ui.bobi ui.bob
+```
+A new major version may change anything, and so may a `0.x` version unless you compare explicitly. At its next build, whatever was compiled against another interface is `sema.staleModule`, which names what to recompile.
 
 ### What is a freestanding program?
 A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
@@ -2339,6 +2347,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
+| `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |

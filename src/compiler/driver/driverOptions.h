@@ -78,6 +78,8 @@ struct DriverOptions {
     // `--module-interface=name=path`: the interface `import name` reads, ahead of any search.
     // `--make` passes these so each compile reads exactly the interfaces it built.
     std::vector<std::pair<std::string, std::string>> moduleInterfaces;
+    // `--compare-interface=`: a released version's .bobi, which this bob DLL must stay compatible with.
+    std::string compareInterface;
     // `--make` (Delphi's make mode): first build the imported modules whose source is found
     // and that are out of date (docs/building.md "Make mode"). `--build-all` rebuilds them all.
     bool make = false;

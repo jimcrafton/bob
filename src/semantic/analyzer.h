@@ -4,6 +4,7 @@
 #include "semanticModel.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,13 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 // sourcePath (absolute) is recorded as `source:` so tools can go from the interface to the module's code; it isn't
 // part of the fingerprint.
 std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath = {});
+
+// What a program built with the first of two versions of a bob DLL's interface, and not built
+// again, can't cope with in the second: a sentence each. Nothing if either can't be read.
+std::optional<std::vector<std::string>> breakingChanges(const std::string& name, const std::string& before, const std::string& after, const AnalyzeOptions& options);
+
+// `import x, 1.4;` accepts 1.4.0 and later with the same major version.
+bool versionSatisfies(const std::string& available, const std::string& requested);
 
 // The C header of a unit built as a DLL (`bobc --dll`, design §6.9): a prototype for each
 // `@[extern: "C"]` message with a body (its exports), and the C types they use (records,

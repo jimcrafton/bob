@@ -102,6 +102,13 @@ struct BobClassMeta {
 struct BobClassLink {
     struct BobClass* cls;
     struct BobClass* const* superclass;
+    // The superclass's vtable slots and class-side message slots. Those null in `cls` are
+    // inherited, and set from the superclass.
+    uint32_t vtableSlots;
+    uint32_t classSlots;
+    // How many superclasses it has: they're linked first.
+    uint32_t depth;
+    uint32_t reserved;
 };
 
 // One per class, emitted by the compiler as a mutable global. The vtable (one
@@ -300,9 +307,9 @@ inline constexpr uint32_t metaFirstFieldOffset = 16;
 // to each in the COFF section `.bobcls$m`; the runtime brackets them with
 // `.bobcls$a` and `.bobcls$z`, so the linker builds the program-wide list.
 inline constexpr const char* classRegistrySection = ".bobcls$m";
-// A class whose superclass is in another DLL starts without it: a constant can't hold an
-// imported address. Each has a { class, import slot } pair here, bracketed the same way,
-// which the image's entry gives to bobLinkClasses.
+// A class with a superclass in another DLL starts without what it inherits: a constant can't
+// hold an imported address, and another version of the DLL may override more. Each has a
+// BobClassLink here, bracketed the same way, which the image's entry gives to bobLinkClasses.
 inline constexpr const char* classLinkSection = ".bobsup$m";
 inline constexpr uint32_t stringCountOffset = 16;
 inline constexpr uint32_t stringBytesOffset = 24;

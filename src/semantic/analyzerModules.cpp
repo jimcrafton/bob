@@ -48,20 +48,6 @@ bool declaresNamespace(const std::vector<Node*>& items, const std::string& space
     return false;
 }
 
-// `import x, 1.4;` accepts 1.4.0 and later with the same major version.
-bool versionSatisfies(const std::string& available, const std::string& requested)
-{
-    if (requested.empty()) {
-        return true;
-    }
-    std::vector<int> have = versionParts(available);
-    std::vector<int> want = versionParts(requested);
-    if (have[0] != want[0]) {
-        return false;
-    }
-    return std::make_pair(have[1], have[2]) >= std::make_pair(want[1], want[2]);
-}
-
 const Attribute* attributeNamed(const Node* node, std::string_view name)
 {
     for (const Attribute* attribute : node->attributes) {
@@ -70,13 +56,6 @@ const Attribute* attributeNamed(const Node* node, std::string_view name)
         }
     }
     return nullptr;
-}
-
-std::string stringAttribute(const Node* node, std::string_view name)
-{
-    const Attribute* attribute = attributeNamed(node, name);
-    auto value = attribute != nullptr ? nodeCast<StringLiteral>(attribute->value) : nullptr;
-    return value != nullptr ? value->value : "";
 }
 
 // "user32, gdi32" or "user32 gdi32": the names, in order, without repeats.
@@ -1007,6 +986,23 @@ void Analyzer::checkExports(const Unit* unit)
             checkMessage(message, "'" + model_.program.name + " ");
         }
     }
+}
+
+}
+
+namespace bob::sema {
+
+bool versionSatisfies(const std::string& available, const std::string& requested)
+{
+    if (requested.empty()) {
+        return true;
+    }
+    std::vector<int> have = detail::versionParts(available);
+    std::vector<int> want = detail::versionParts(requested);
+    if (have[0] != want[0]) {
+        return false;
+    }
+    return std::make_pair(have[1], have[2]) >= std::make_pair(want[1], want[2]);
 }
 
 }

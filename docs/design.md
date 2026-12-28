@@ -741,7 +741,7 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 
 **Costs.**
 - You can't subclass another module's *concrete* class, for example a library base class with fields that users extend (UIKit `UIViewController` style). The workaround is a protocol plus composition or delegation, which Go and Rust force anyway. **[Phase 28]** `@[open]` opts a class out of this.
-- Adding a subclass inside a module changes that module's interface (the implementation sets), so dependents must recompile. That's fine for source modules. Libraries have to bump their version (modules and versioning, §12 phase 7).
+- Adding a subclass inside a module changes that module's interface (the implementation sets), so dependents must recompile. That's fine for source modules. Libraries have to bump their version (modules and versioning, §12 phase 7). **[Changed 2026-12-27, P28-03]** A bob DLL may add overrides without one: importers send to its classes through functions the DLL exports.
 - `extends` blocks in other modules can still *add* new messages to a closed class. Added messages are statically dispatched and can't be overridden, so they don't break the analysis.
 
 Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`sealed`) and Java 17 sealed classes all restrict subclassing. Go and Rust drop implementation inheritance entirely and extend through interfaces/traits. bob sits between them: inheritance inside a module, protocols across modules.

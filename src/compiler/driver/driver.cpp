@@ -542,6 +542,16 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     std::string dllPath = defaultOutputPath(options);
     std::string headerPath = replaceExtension(dllPath, ".h");
+    std::string interfaceText;
+    if (options.bobDll) {
+        // Its interface, for bob code that imports it (design §6.9): it names the DLL.
+        model.dllName = std::string(llvm::sys::path::filename(dllPath));
+        std::string fingerprint;
+        interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
+        if (int broken = compareInterfaces(options, analyzeOptions, *parsed.unit, file, interfaceText); broken != 0) {
+            return broken;
+        }
+    }
     {
         std::error_code ec;
         llvm::raw_fd_ostream header(headerPath, ec);
@@ -560,10 +570,6 @@ int Driver::runBobSource(const DriverOptions& options)
         return result;
     }
     if (options.bobDll) {
-        // Its interface, for bob code that imports it (design §6.9): it names the DLL.
-        model.dllName = std::string(llvm::sys::path::filename(dllPath));
-        std::string fingerprint;
-        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
         std::string interfacePath = replaceExtension(dllPath, ".bobi");
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
@@ -576,6 +582,49 @@ int Driver::runBobSource(const DriverOptions& options)
         err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
     }
     return 0;
+}
+
+// Programs built with an earlier version load this one, unless its major version is another. What
+// they can't cope with is an error against a version given with --compare-interface, and a
+// warning against the one this build replaces, which may never have left this machine.
+int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeOptions& analyzeOptions, const ast::Unit& unit, const SourceFile& file,
+                              const std::string& interfaceText)
+{
+    const bool isGiven = !options.compareInterface.empty();
+    const std::string path = isGiven ? options.compareInterface : replaceExtension(defaultOutputPath(options), ".bobi");
+    std::optional<std::string> before = readWhole(path);
+    if (isGiven && !before) {
+        return fail("cannot read '" + path + "', which --compare-interface names");
+    }
+    if (isGiven) {
+        readFiles_.push_back(path);
+    }
+    const InterfaceHeader header = before ? readInterfaceHeader(path) : InterfaceHeader();
+    if (!isGiven && header.dll.empty()) {
+        return 0;
+    }
+    const std::string now = unit.version.empty() ? "0.0.0" : unit.version;
+    if (header.found && (!sema::versionSatisfies(now, header.version) || (!isGiven && llvm::StringRef(now).split('.').first == "0"))) {
+        return 0;
+    }
+    const std::optional<std::vector<std::string>> changes = header.found ? sema::breakingChanges(unit.name, *before, interfaceText, analyzeOptions) : std::nullopt;
+    if (!changes) {
+        return isGiven ? fail("'" + path + "', which --compare-interface names, isn't an interface of '" + unit.name + "'") : 0;
+    }
+    unsigned major = 0;
+    llvm::StringRef(now).split('.').first.getAsInteger(10, major);
+    DiagnosticEngine diagnostics;
+    for (const std::string& change : *changes) {
+        const std::string message = "programs built with '" + unit.name + "' " + header.version + " may not work with this one: " + change + "; make it version " +
+                                    std::to_string(major + 1) + ".0.0" + (isGiven ? ", or undo that" : ", or build them again");
+        if (isGiven) {
+            diagnostics.error(unit.nameRange, "sema.breakingChange", message);
+        }
+        else {
+            diagnostics.warning(unit.nameRange, "sema.breakingChange", message);
+        }
+    }
+    return reportDiagnostics(diagnostics, file);
 }
 
 // An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
@@ -736,6 +785,7 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
         if (!line.starts_with("@[interface:")) {
             continue;
         }
+        header.version = line.rsplit(", ").second.str();
         // `key: "value"` pairs up to the closing `]`; the values hold no quotes.
         llvm::StringRef attributes = line.drop_front(2);
         while (true) {

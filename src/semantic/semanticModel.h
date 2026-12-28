@@ -401,6 +401,11 @@ struct ClassInfo {
     bool isKindOf(const ClassInfo* other) const;
     // Instance message visible on this class or protocol (own, inherited, protocol default).
     MessageInfo* lookup(const std::string& selector) const;
+    // The class, this one or an ancestor, a send of `message` finds it in: one that declares the
+    // selector on its side, or took over a protocol's default. Null for a protocol's.
+    const ClassInfo* classWith(const MessageInfo* message) const;
+    // A later version of a bob DLL may have another implementation for this class.
+    bool mayChangeInDll(const MessageInfo* message) const;
     int slotOf(const std::string& selector) const;
     // Class-side message (own or inherited). C functions and interrupt handlers aren't inherited.
     MessageInfo* lookupClassSide(const std::string& selector) const;
@@ -910,6 +915,9 @@ struct ModuleInfo {
     std::string text;
     std::unique_ptr<parser::ParsedUnit> parsed;
 };
+
+// A selector as part of a symbol's name.
+std::string selectorSymbol(const std::string& selector);
 
 class SemanticModel {
 public:

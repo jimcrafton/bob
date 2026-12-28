@@ -149,6 +149,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
             }
             options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
         }
+        else if (takeValue(arg, "--compare-interface=", options.compareInterface)) {
+        }
         else if (arg == "--make") {
             options.make = true;
         }
@@ -277,6 +279,9 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
         return std::string(options.compileOnly ? "--dll links a DLL, so it can't be combined with -c"
                                                : "--dll is for hosted code; a freestanding image isn't a Windows DLL");
     }
+    if (!options.compareInterface.empty() && !options.bobDll) {
+        return std::string("--compare-interface is for a bob DLL, which programs built with an earlier version load; add --dll=bob");
+    }
     if (options.profile != Profile::hosted && options.windowsSubsystem) {
         return std::string("--subsystem=windows is for hosted programs; a freestanding image has no Windows subsystem");
     }
@@ -356,6 +361,9 @@ const char* driverUsage()
            "  --depfile=<file>        write a Makefile rule naming every file the build read (for Ninja/CMake)\n"
            "  --module-interface=<module>=<file>\n"
            "                          the interface 'import <module>' reads, ahead of any search (--make passes these)\n"
+           "  --compare-interface=<file>\n"
+           "                          with --dll=bob: the .bobi of a released version; a change that breaks programs built\n"
+           "                          with it is an error, unless the major version is new\n"
            "  -O0 .. -O3              optimization level (default -O0)\n"
            "  -g                      debug info: a .pdb beside the image, for debuggers\n"
            "  --cpu=<level>           instructions the code may use: baseline (default, x86-64 with SSE2),\n"

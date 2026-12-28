@@ -27,6 +27,8 @@ bool isArithmeticOperator(std::string_view op);
 bool isBitwiseOperator(std::string_view op);
 bool isComparisonOperator(std::string_view op);
 bool hasAttribute(const Node* node, std::string_view name);
+// `@[name: "text"]`'s text, or "".
+std::string stringAttribute(const Node* node, std::string_view name);
 // The bare literal a constant with no written type is (`@[constant] WM_PAINT := 15;`), or null.
 const Node* literalConstantValue(const ConstantInfo* constant);
 // Number of arguments for `value`, `value:`, `value:value:` ...; -1 otherwise.
@@ -38,7 +40,6 @@ std::vector<std::string> selectorParts(const std::string& selector);
 // Setters (`p count := v`) have the selector `count:=`.
 bool isSetterSelector(const std::string& selector);
 std::string setterField(const std::string& selector);
-std::string selectorSymbol(const std::string& selector);
 
 // An inlined block being checked (D4: a function whose code stays in place), or the body of
 // a for-do loop, whose `return` leaves through the loop to the function around it.

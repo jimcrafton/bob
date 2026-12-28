@@ -102,6 +102,11 @@ TEST(DriverOptions, Make)
     EXPECT_EQ(parse({"--make", "app.ll"}, ir), "--make builds the modules a .bob file imports, so it needs a .bob input, not 'app.ll'");
     DriverOptions outputOnly;
     EXPECT_EQ(parse({"--unit-output-dir=units", "app.bob"}, outputOnly), "--unit-output-dir is where --make writes the modules it builds; add --make");
+    DriverOptions compared;
+    EXPECT_FALSE(parse({"--dll=bob", "--compare-interface=old/kit.bobi", "kit.bob"}, compared));
+    EXPECT_EQ(compared.compareInterface, "old/kit.bobi");
+    DriverOptions comparedStatic;
+    EXPECT_NE(parse({"--compare-interface=old/kit.bobi", "kit.bob"}, comparedStatic).value_or("").find("add --dll=bob"), std::string::npos);
 
     DriverOptions pinned;
     EXPECT_FALSE(parse({"--module-interface=geometry=out/geometry.bobi", "app.bob"}, pinned));

@@ -15,7 +15,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 
 | § | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; P28-01 and P28-02 built |
+| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; built (P28-01 to P28-03) |
 | 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
 | 1.4 | `@[final]` | **Dropped (user, D12, 2026-12-27).** It stays `sema.unknownAttribute` |
@@ -23,7 +23,7 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 1.6 | Two protocols with the same default | **Fixed in P14-08** (`sema.conflictingDefaults`) |
 | 1.7, 1.8, 1.10 | `super` to protocol defaults, overrides during `init`, covariant results | Open; not scheduled |
 | 1.9 | Abstract messages in a concrete class | **Built in P27-03**: a message without a body |
-| 1.11 | Interface diffing for built importers | Recommended: build it **in P28-03**, which allows new DLL versions to add overrides |
+| 1.11 | Interface diffing for built importers | **Built 2026-12-27, P28-03:** `sema.breakingChange` |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
 | 2.3 | Private messages follow the same rule | **Built in P27-01**; on a `@[shareable]` object only `self` |
@@ -43,7 +43,7 @@ The roadmap's decisions D1–D16 were taken after this document was written. The
 1. **D8.2 (`ifFailed { }`):** a colon means a message part, and a bare word before `{` means a language form. So the explicit dynamic send in Part 3 is `a bark ifNotSupported { … }`, not `ifNotSupported:`.
 2. **D4 (every block is a function; a block answers a value only through `return`):** `ifSupports:do:` is dropped from Part 3. `if a supports: Barker { a bark; }` narrows already, so one form is enough. In a class `case` (3.1), `return` in an arm leaves the message, as in any statement body.
 3. **D16 (a send with no declared result answers its receiver):** P23 must say what a no-result `@[mutating]` message answers. Recommended: the receiver's updated value, so `x := i incr` gives the new value. Alternatively, add `@[mutating]` to D16's exceptions next to `init` and `destroy`. Decide before P23.
-4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. Build it in P28-03.
+4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. **[Built 2026-12-27.]**
 5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Class row revisited in P25-03 (2026-12-26): a class for a family most callers treat alike; `case` tells its members apart.
 6. **Phase 16 built `@[noalloc]`.** Core messages (Part 4) can carry it now, and `--explain-effects` (6.4) exists.
 7. **Phase 18 built more than 1.5 proposed:** every local is released and every stack object destroyed at scope exit, and `defer { }` / `defer ifFailed { }` exist.
@@ -187,7 +187,7 @@ A bodiless message (or `@[abstract]`) in a class makes it non-constructible. The
 Overrides must match exactly. Low priority; a `-> Self` result type covers the common case.
 
 ## 1.11 Hierarchy changes and built importers
-Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users. **Build it in P28-03**, where new DLL versions become allowed to add overrides (interaction 4).
+Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users. **[Built 2026-12-27, P28-03]** (semantics.md, "New versions of a bob DLL"): new versions can add overrides, and `sema.breakingChange` reports what breaks programs already built.
 
 ---
 

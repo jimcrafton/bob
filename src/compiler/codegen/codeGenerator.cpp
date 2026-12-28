@@ -65,6 +65,9 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     for (const auto& info : model_.classes) {
         emitClass(info.get());
     }
+    if (evaluating_ == nullptr && shared_.exportUnit) {
+        emitDllDispatch();
+    }
     if (evaluating_ != nullptr) {
         emitThunk();
     }
@@ -96,7 +99,7 @@ void Generator::emitSharedEntry()
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Type* i32 = builder_.getInt32Ty();
     llvm::ArrayType* slot = llvm::ArrayType::get(ptr, 1);
-    llvm::ArrayType* linkSlot = llvm::ArrayType::get(ptr, 2);
+    llvm::ArrayType* linkSlot = llvm::ArrayType::get(ptr, sizeof(BobClassLink) / 8);
     auto bracket = [&](const char* name, const char* section, llvm::ArrayType* type) {
         auto global = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(type), name);
         global->setSection(section);
@@ -109,7 +112,7 @@ void Generator::emitSharedEntry()
     llvm::GlobalVariable* linkStart = bracket("bob.links.start", ".bobsup$a", linkSlot);
     llvm::GlobalVariable* linkEnd = bracket("bob.links.end", ".bobsup$z", linkSlot);
     llvm::Constant* first = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, start, builder_.getInt64(1));
-    llvm::Constant* firstLink = llvm::ConstantExpr::getInBoundsGetElementPtr(ptr, linkStart, builder_.getInt64(2));
+    llvm::Constant* firstLink = llvm::ConstantExpr::getInBoundsGetElementPtr(linkSlot, linkStart, builder_.getInt64(1));
     llvm::FunctionCallee linkClasses = module_->getOrInsertFunction("bobLinkClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr}, false));
     llvm::FunctionCallee registerClasses =
         module_->getOrInsertFunction("bobRegisterClasses", llvm::FunctionType::get(builder_.getVoidTy(), {ptr, ptr, ptr}, false));
@@ -295,6 +298,7 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
     llvm::StructType* entryType = llvm::StructType::get(context_, {ptr, ptr});
     std::vector<llvm::Constant*> entries;
     for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
+        dependOnLayout(protocol, true);
         std::vector<llvm::Constant*> slots;
         for (const std::string& selector : protocol->witnessSelectors()) {
             const sema::MessageInfo* implementation = info->lookup(selector);
@@ -306,7 +310,7 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
                 slots.push_back(turnTakingThunk(implementation, info));
             }
             else {
-                slots.push_back(function->second);
+                slots.push_back(changesInDll(info, implementation) ? inheritedThunk(implementation, info) : function->second);
             }
         }
         llvm::ArrayType* tableType = llvm::ArrayType::get(ptr, slots.size());
@@ -436,6 +440,7 @@ void Generator::declareClass(const sema::ClassInfo* info)
 
 llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
+    dependOnLayout(field->owner, false);
     unsigned first = field->owner->isShareable ? 4 : 3;
     llvm::Value* address = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
     // A @[mutex] field's value follows its lock.
@@ -563,16 +568,16 @@ void Generator::emitClass(const sema::ClassInfo* info)
     auto table = new llvm::GlobalVariable(*module_, tableType, true, llvm::GlobalValue::PrivateLinkage,
                                           llvm::ConstantArray::get(tableType, entries), "methods." + info->unitName + "." + info->name);
     std::vector<llvm::Constant*> vtable;
+    const bool linksLater = inheritsFromDll(info);
     // An @[async] message's slot holds its `.start`: every send to it is queued.
     for (const sema::MessageInfo* method : info->vtable) {
-        auto function = method != nullptr ? functions_.find(method) : functions_.end();
+        auto function = method != nullptr && !changesInDll(info, method) ? functions_.find(method) : functions_.end();
         vtable.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(callee(method))
                                                       : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
     }
     llvm::StructType* type = classInfoType(info->vtable.size());
     llvm::Constant* name = named ? heapStringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     uint64_t size = module_->getDataLayout().getTypeAllocSize(objectType(info));
-    const bool linksLater = inOtherDll(info->superclass);
     llvm::Constant* superclass = info->superclass != nullptr && !linksLater ? static_cast<llvm::Constant*>(classGlobals_.at(info->superclass))
                                                                             : llvm::ConstantPointerNull::get(builder_.getPtrTy());
     if (linksLater) {
@@ -590,18 +595,176 @@ bool Generator::inOtherDll(const sema::ClassInfo* info) const
     return info != nullptr && info->origin.module != nullptr && shared_.dllUnits.count(info->origin.module->name) != 0;
 }
 
+bool Generator::inheritsFromDll(const sema::ClassInfo* info) const
+{
+    const sema::ClassInfo* above = info->superclass;
+    while (above != nullptr && !inOtherDll(above)) {
+        above = above->superclass;
+    }
+    return above != nullptr;
+}
+
 void Generator::linkSuperclass(const sema::ClassInfo* info)
 {
     llvm::Type* ptr = builder_.getPtrTy();
-    llvm::Constant* slot = module_->getOrInsertGlobal(("__imp_" + classGlobals_.at(info->superclass)->getName()).str(), ptr);
+    llvm::Type* i32 = builder_.getInt32Ty();
+    const std::string name = info->unitName + "." + info->name;
+    uint32_t depth = 0;
+    for (const sema::ClassInfo* above = info->superclass; above != nullptr; above = above->superclass) {
+        dependOnLayout(above, false);
+        dependOnLayout(above, true);
+        ++depth;
+    }
+    llvm::GlobalVariable* superclass = classGlobals_.at(info->superclass);
+    llvm::Constant* slot = inOtherDll(info->superclass)
+                               ? module_->getOrInsertGlobal(("__imp_" + superclass->getName()).str(), ptr)
+                               : new llvm::GlobalVariable(*module_, ptr, true, llvm::GlobalValue::PrivateLinkage, superclass, "superclass." + name);
     llvm::GlobalVariable* cls = classGlobals_.at(info);
     cls->setExternallyInitialized(true);
-    llvm::ArrayType* type = llvm::ArrayType::get(ptr, 2);
-    auto link = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, {cls, slot}),
-                                         "link." + info->unitName + "." + info->name);
+    llvm::StructType* type = llvm::StructType::get(context_, {ptr, ptr, i32, i32, i32, i32});
+    llvm::Constant* value = llvm::ConstantStruct::get(
+        type, {cls, slot, builder_.getInt32(static_cast<uint32_t>(info->superclass->vtable.size())),
+               builder_.getInt32(static_cast<uint32_t>(info->superclass->classSlots.size())), builder_.getInt32(depth), builder_.getInt32(0)});
+    auto link = new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, value, "link." + name);
     link->setSection(abi::classLinkSection);
     link->setAlignment(llvm::Align(8));
     llvm::appendToUsed(*module_, {link});
+}
+
+namespace {
+
+std::string layoutSymbol(const sema::ClassInfo* info, bool ofMessages)
+{
+    return "bob." + info->unitName + "." + info->name + (ofMessages ? ".layout.messages." + sema::messageLayout(info) : ".layout.fields." + sema::fieldLayout(info));
+}
+
+std::string dispatchSymbol(const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    return "bob." + info->unitName + "." + info->name + (message->isInstance ? ".send." : ".class.send.") + sema::selectorSymbol(message->selector);
+}
+
+bool isDispatched(const sema::MessageInfo* message)
+{
+    return message->self != nullptr && message->owner != nullptr && !message->externC && !message->isInterrupt && !message->isDeferred && !message->compileTimeOnly &&
+           !message->isInit && !message->isDestroy;
+}
+
+}
+
+// The image imports the symbol the class's DLL names after the layout, so with a DLL whose
+// class is laid out otherwise it doesn't load.
+void Generator::dependOnLayout(const sema::ClassInfo* info, bool ofMessages)
+{
+    if (!inOtherDll(info) || !layoutsUsed_.insert({info, ofMessages}).second) {
+        return;
+    }
+    const std::string symbol = layoutSymbol(info, ofMessages);
+    llvm::Constant* slot = module_->getOrInsertGlobal("__imp_" + symbol, builder_.getPtrTy());
+    auto use = new llvm::GlobalVariable(*module_, builder_.getPtrTy(), true, llvm::GlobalValue::PrivateLinkage, slot, "uses." + symbol);
+    llvm::appendToUsed(*module_, {use});
+}
+
+// What a bob DLL exports so that a later version can change what a send runs: a function for
+// each message of each exported class, which looks the implementation up in the receiver's
+// class. Importers send through these. And the symbols dependOnLayout uses.
+void Generator::emitDllDispatch()
+{
+    for (const auto& info : model_.classes) {
+        if (info->origin.module != nullptr || !info->origin.exported) {
+            continue;
+        }
+        for (bool ofMessages : {false, true}) {
+            if (!info->isProtocol || ofMessages) {
+                new llvm::GlobalVariable(*module_, builder_.getInt8Ty(), true, llvm::GlobalValue::ExternalLinkage, builder_.getInt8(0), layoutSymbol(info.get(), ofMessages));
+            }
+        }
+        if (info->isProtocol) {
+            continue;
+        }
+        for (const std::vector<sema::MessageInfo*>* messages : {&info->methodList, &info->classMethodList}) {
+            for (const sema::MessageInfo* message : *messages) {
+                if (!isDispatched(message)) {
+                    continue;
+                }
+                llvm::Function* function = dispatchFunction(info.get(), message);
+                builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+                llvm::Value* cls = function->getArg(0);
+                if (message->isInstance) {
+                    cls = builder_.CreateLoad(builder_.getPtrTy(), cls, "isa");
+                }
+                forwardTo(slotOf(cls, info.get(), message), function);
+            }
+        }
+    }
+}
+
+llvm::Function* Generator::dispatchFunction(const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    const std::string name = dispatchSymbol(info, message);
+    llvm::Function* existing = module_->getFunction(name);
+    return existing != nullptr ? existing : llvm::Function::Create(calledType(message), llvm::GlobalValue::ExternalLinkage, name, module_.get());
+}
+
+// An @[async] message is entered at its `.start`, which answers the task.
+llvm::FunctionType* Generator::calledType(const sema::MessageInfo* message)
+{
+    llvm::FunctionType* type = methodType(message);
+    return message->isAsync ? llvm::FunctionType::get(builder_.getPtrTy(), type->params(), false) : type;
+}
+
+// The implementation of `message`, one of `info`'s, that the class object `cls` has.
+llvm::Value* Generator::slotOf(llvm::Value* cls, const sema::ClassInfo* info, const sema::MessageInfo* message)
+{
+    if (!message->isInstance) {
+        return classTableEntry(cls, abi::classTableFirstMessage + static_cast<uint32_t>(info->classSlotOf(message->selector)), "imp");
+    }
+    uint64_t offset = abi::classVtableOffset + static_cast<uint64_t>(info->slotOf(message->selector)) * 8;
+    return builder_.CreateLoad(builder_.getPtrTy(), builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), cls, offset), "imp");
+}
+
+// Ends `function` by calling `target` with its own arguments.
+void Generator::forwardTo(llvm::Value* target, llvm::Function* function)
+{
+    std::vector<llvm::Value*> args;
+    for (llvm::Argument& argument : function->args()) {
+        args.push_back(&argument);
+    }
+    llvm::CallInst* call = builder_.CreateCall(function->getFunctionType(), target, args);
+    call->setTailCall();
+    if (function->getReturnType()->isVoidTy()) {
+        builder_.CreateRetVoid();
+    }
+    else {
+        builder_.CreateRet(call);
+    }
+}
+
+// For a witness table: what `info` inherits from another DLL, looked up in its vtable.
+llvm::Function* Generator::inheritedThunk(const sema::MessageInfo* message, const sema::ClassInfo* info)
+{
+    const std::string name = "bob." + info->unitName + "." + info->name + ".inherited." + sema::selectorSymbol(message->selector);
+    if (llvm::Function* existing = module_->getFunction(name)) {
+        return existing;
+    }
+    llvm::Function* thunk = llvm::Function::Create(calledType(message), llvm::GlobalValue::InternalLinkage, name, module_.get());
+    llvm::IRBuilderBase::InsertPoint savedPoint = builder_.saveIP();
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
+    forwardTo(slotOf(classGlobals_.at(info), info, message), thunk);
+    builder_.restoreIP(savedPoint);
+    return thunk;
+}
+
+// The class of another DLL a send of `message` to an `info` finds it in, which then dispatches it (dispatchFunction).
+const sema::ClassInfo* Generator::dllClassWith(const sema::ClassInfo* info, const sema::MessageInfo* message) const
+{
+    const sema::ClassInfo* found = info != nullptr && isDispatched(message) ? info->classWith(message) : nullptr;
+    return inOtherDll(found) ? found : nullptr;
+}
+
+// A later version of a DLL may give `info` another implementation than the one seen here.
+bool Generator::changesInDll(const sema::ClassInfo* info, const sema::MessageInfo* message) const
+{
+    return !shared_.dllUnits.empty() && info != nullptr && message != nullptr && isDispatched(message) && info->mayChangeInDll(message);
 }
 
 // BobClass::classTable (objectModel.h).
@@ -609,9 +772,12 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
 {
     llvm::Type* ptr = builder_.getPtrTy();
     llvm::Constant* none = llvm::ConstantPointerNull::get(builder_.getPtrTy());
-    if (info->superclass == nullptr && info->subclasses.empty() && info->openBelow == nullptr) {
+    // A bob DLL looks every class-side message up here for its importers, private subclasses' too.
+    const bool isShared = shared_.exportUnit;
+    if (info->superclass == nullptr && info->subclasses.empty() && info->openBelow == nullptr && !isShared) {
         return none;
     }
+    const bool linksLater = inheritsFromDll(info);
     std::vector<llvm::Constant*> slots{initFunctions_.at(info), initsFunctions_.at(info)};
     for (const std::string& selector : info->classSlots) {
         const sema::ClassInfo* first = info;
@@ -627,11 +793,14 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
             const sema::MessageInfo* answer = each->lookupClassSide(selector);
             return answer != nullptr && answer->isOpen;
         });
-        slots.push_back((implementations > 1 || isOpen) && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
+        const bool isLinked = changesInDll(info, message);
+        slots.push_back((implementations > 1 || isOpen || isShared) && !isLinked && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
     }
     llvm::ArrayType* type = llvm::ArrayType::get(ptr, slots.size());
-    return new llvm::GlobalVariable(*module_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),
-                                    "classTable." + info->unitName + "." + info->name);
+    auto table = new llvm::GlobalVariable(*module_, type, !linksLater, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),
+                                          "classTable." + info->unitName + "." + info->name);
+    table->setExternallyInitialized(linksLater);
+    return table;
 }
 
 llvm::Value* Generator::classTableEntry(llvm::Value* cls, uint32_t slot, const char* name)
@@ -700,6 +869,7 @@ void Generator::allocateStackObjects(const sema::MessageInfo* message, const sem
             continue;
         }
         StackSlot slot;
+        dependOnLayout(object.classInfo, false);
         slot.object = entryAlloca(objectType(object.classInfo), object.local->name + ".stack");
         slot.object->setAlignment(llvm::Align(16));
         slot.built = entryAlloca(builder_.getInt1Ty(), object.local->name + ".built");
@@ -1334,6 +1504,14 @@ llvm::Function* Generator::callee(const sema::MessageInfo* message) const
 // A direct, vtable or protocol call of an instance message, `args` starting with self.
 llvm::Value* Generator::emitInstanceCall(const sema::SendInfo& send, llvm::Value* self, const std::vector<llvm::Value*>& args)
 {
+    if (send.kind == SendKind::superCall && changesInDll(send.classInfo, send.target)) {
+        return builder_.CreateCall(calledType(send.target), slotOf(classGlobals_.at(send.classInfo), send.classInfo, send.target), args);
+    }
+    if (send.kind == SendKind::directMethodCall || send.kind == SendKind::vtableCall) {
+        if (const sema::ClassInfo* elsewhere = dllClassWith(send.classInfo, send.target)) {
+            return builder_.CreateCall(dispatchFunction(elsewhere, send.target), args);
+        }
+    }
     if (send.kind == SendKind::directMethodCall || send.kind == SendKind::superCall) {
         return builder_.CreateCall(callee(send.target), args);
     }
@@ -1344,6 +1522,7 @@ llvm::Value* Generator::emitInstanceCall(const sema::SendInfo& send, llvm::Value
     }
     llvm::LoadInst* isa = builder_.CreateLoad(builder_.getPtrTy(), self, "isa");
     if (send.kind == SendKind::dynamicSend) {
+        dependOnLayout(send.classInfo, true);
         // Itable: the receiver class's witness table for the protocol, then the slot.
         // An object's class never changes and witness tables are constant, so
         // the loads are invariant and a loop can look the slot up once.
@@ -1414,7 +1593,8 @@ llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, con
         args.push_back(&argument);
     }
     enterTurn(thunk->getArg(0), info, message->selector);
-    llvm::Value* result = builder_.CreateCall(target, args);
+    llvm::Value* imp = changesInDll(info, message) ? slotOf(classGlobals_.at(info), info, message) : target;
+    llvm::Value* result = builder_.CreateCall(target->getFunctionType(), imp, args);
     leaveTurn(thunk->getArg(0));
     if (target->getReturnType()->isVoidTy()) {
         builder_.CreateRetVoid();
@@ -2690,6 +2870,14 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
             }
         }
         appendFailureSlot(send.target, args);
+        const bool isSuper = send.target->self != nullptr && sema::sendReceiver(node)->kind == NodeKind::superExpr;
+        if (isSuper && changesInDll(send.classInfo, send.target)) {
+            llvm::Value* imp = slotOf(classGlobals_.at(send.classInfo), send.classInfo, send.target);
+            return builder_.CreateCall(calledType(send.target), imp, args);
+        }
+        if (const sema::ClassInfo* elsewhere = isSuper ? nullptr : dllClassWith(send.classInfo, send.target)) {
+            return builder_.CreateCall(dispatchFunction(elsewhere, send.target), args);
+        }
         if (send.kind == SendKind::classVtableCall) {
             llvm::Value* imp = classTableEntry(args[0], abi::classTableFirstMessage + static_cast<uint32_t>(send.slot), "imp");
             return builder_.CreateCall(callee(send.target)->getFunctionType(), imp, args);

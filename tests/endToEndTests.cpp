@@ -13,6 +13,10 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -975,7 +979,7 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
     ASSERT_EQ(buildWith("api.bob", true, output), 0) << output;
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("api.bobi"));
     ASSERT_TRUE(static_cast<bool>(written));
-    EXPECT_NE(std::string((*written)->getBuffer()).find(", dll: \"api.dll\"]"), std::string::npos) << std::string((*written)->getBuffer());
+    EXPECT_NE(std::string((*written)->getBuffer()).find(", dll: \"api.dll\", layouts: \""), std::string::npos) << std::string((*written)->getBuffer());
 
     write("app.bob", "program app, 1.0.0\nimport api;\n{\n"
                      "    class Hello implements Greeter { msg greet: (name: string) -> string { return \"hello from the program to \" + name; } }\n"
@@ -2144,6 +2148,269 @@ TEST_F(Modules, StaticModuleClassesMatchAcrossImages)
     ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
     RunResult run = runExe(workPath("app.exe"));
     EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+}
+
+// A program and a bob DLL built with version 1.0.0 of another run with a later one (P28-03): they
+// use the overrides it adds, and don't load when a class they depend on is laid out otherwise.
+TEST_F(Modules, NewVersionsOfBobDlls)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, int optLevel, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        options.optLevel = optLevel;
+        options.explainDispatch = name == "app.bob";
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    const std::string first = R"bob(module base, 1.0.0
+{
+    interface {
+        record Big { a: int64; b: int64; c: int64; d: int32; }
+        class Log { public { text: string; } msg add: (s: string) { text := text + s; } }
+        @[protocol] class Shown { msg name -> string; msg loud -> string { return self name + "!"; } }
+        @[open] class View implements Shown {
+            public { log: Log; w: int32 := 3; }
+            @[open] msg name -> string { return "View"; }
+            @[open] msg draw { log add: "v"; }
+            msg show { self draw; }
+            @[open] msg big: (n: int64) -> Big { return (Big a: n b: 2 c: 3 d: 4); }
+            @[open, fails: string] msg risky: (n: int32) -> int32 { if n > 5 { fail "high"; } return n; }
+            @[open] msg + (n: int32) -> int32 { return w + n; }
+            msg <= (o: View) -> bool { return w <= o w; }
+            @[open, static] msg kind -> string { return "view"; }
+            @[static] msg kinds -> string { return self kind + "s"; }
+        }
+        @[open] class Button inherits View { }
+        @[open, shareable] class Turn implements Shown {
+            @[open] msg name -> string { return "turn"; }
+            @[open, override] msg loud -> string { return self name + "?"; }
+            @[open, async] msg later: (n: int32) -> int32 { return n; }
+        }
+        @[open] class Turning inherits Turn { }
+        class Plain { public { n: int32 := 1; } msg two -> int32 { return n * 2; } @[static] msg id -> int32 { return 1; } }
+        class Child inherits Plain { }
+        msg make -> Plain { return Child n: 4; }
+    }
+    implementation { }
+}
+)bob";
+    auto with = [](std::string text, const std::vector<std::pair<std::string, std::string>>& changes) {
+        for (const auto& [from, to] : changes) {
+            const size_t at = text.find(from);
+            EXPECT_NE(at, std::string::npos) << from;
+            text.replace(at, from.size(), to);
+        }
+        return text;
+    };
+    const std::string second = with(first, {{"base, 1.0.0", "base, 1.1.0"},
+                                            {"class Button inherits View { }", R"bob(class Button inherits View {
+            @[override] msg name -> string { return "Button"; }
+            @[override] msg loud -> string { return "BUTTON"; }
+            @[override] msg draw { log add: "b"; super draw; }
+            @[override] msg big: (n: int64) -> Big { return (Big a: n + 1 b: 2 c: 3 d: 5); }
+            @[override, fails: string] msg risky: (n: int32) -> int32 { if n > 2 { fail "over"; } return n * 10; }
+            @[override] msg + (n: int32) -> int32 { return 50 + n; }
+            @[override, static] msg kind -> string { return "button"; }
+        })bob"},
+                                            {"class Turning inherits Turn { }", "class Turning inherits Turn { @[override] msg name -> string { return \"turning\"; } @[override, async] msg later: (n: int32) -> int32 { return n * 100; } }"},
+                                            {"class Child inherits Plain { }", "class Child inherits Plain { @[override] msg two -> int32 { return n * 3; } @[override, static] msg id -> int32 { return 2; } }"},
+                                            {"msg two ->", "msg three -> int32 { return 3; } msg two ->"}});
+    write("mid.bob", R"bob(module mid, 1.0.0
+import base;
+{
+    interface { @[open] class Fancy inherits base.Button { @[open] msg extra -> string { return self name; } } }
+}
+)bob");
+    write("app.bob", R"bob(program app, 1.0.0
+import base;
+import mid;
+{
+    class Mine inherits mid.Fancy {
+        @[override] msg draw { log add: "<"; super draw; log add: ">"; }
+        @[static] msg above -> string { return super kind; }
+        msg sum -> int32 { return super + 1; }
+    }
+    class Last inherits Mine { }
+    class Round inherits base.Turning { }
+    msg shown: (s: base.Shown) { Console print: "\(s name) \(s loud) "; }
+    msg main: (args: array) -> int32 {
+        log := (base.Log text: "");
+        m := (Last log: log);
+        b: base.View := (base.Button log: log);
+        m draw; m show; b draw; b show;
+        Console print: log text + " ";
+        self shown: m; self shown: b;
+        r: Round;
+        self shown: r;
+        Console print: "\(m extra) \(Last kind) \(Last kinds) \(Last above) \(base.Button kinds) \(m sum) \(b + 1) ";
+        big := m big: 1;
+        Console print: "\(big.a) \(big.d) ";
+        Console print: "\(m risky: 2 ifFailed { [e] 0 }) \(b risky: 4 ifFailed { [e] 0 }) ";
+        t := async r later: 7;
+        p := base make;
+        Console print: "\(t wait) \(p two) \(base.Child id) \(b <= m)\n";
+        return 0;
+    }
+}
+)bob");
+    write("host.bob", R"bob(program host, 1.0.0
+{
+    msg main: (args: array) reflector: (r: Reflector) -> int32 {
+        l := Library load: "mid.dll" ifFailed { [e] return if e = IoError notFound { 1 } else { 2 }; };
+        return 0;
+    }
+}
+)bob");
+    const char* const before = "<v><v>vv View View! View View! turn turn? View view views view views 4 4 1 4 2 4 7 8 1 true\n";
+    const char* const after = "<bv><bv>bvbv Button BUTTON Button BUTTON turning turning? Button button buttons button buttons 51 51 2 5 20 0 700 12 2 true\n";
+    for (int optLevel : {0, 2}) {
+        SCOPED_TRACE("-O" + std::to_string(optLevel));
+        std::string output;
+        llvm::sys::fs::remove(workPath("base.bobi"));
+        write("base.bob", first);
+        ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
+        ASSERT_EQ(buildWith("mid.bob", true, optLevel, output), 0) << output;
+        ASSERT_EQ(buildWith("app.bob", false, optLevel, output), 0) << output;
+        for (const char* expected : {"'show' -> tier 1v, call to 'View>>show' through base.dll", "of 'Fancy' (super; a later version of a DLL may override it)"}) {
+            EXPECT_NE(output.find(expected), std::string::npos) << expected << "\n" << output;
+        }
+        ASSERT_EQ(buildWith("host.bob", false, optLevel, output), 0) << output;
+        RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0);
+        EXPECT_EQ(run.stdOut, before);
+
+        write("base.bob", second);
+        ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
+        EXPECT_EQ(output.find("sema.breakingChange"), std::string::npos) << output;
+        run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0);
+        EXPECT_EQ(run.stdOut, after);
+        EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 0);
+
+        for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{{"w: int32 := 3;", "w: int32 := 3; h: int32 := 4;"}, {"msg show {", "msg hide { } msg show {"}}) {
+            write("base.bob", with(second, {{from, to}}));
+            ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
+            EXPECT_NE(output.find("warning: programs built with 'base' 1.1.0 may not work with this one: 'View'"), std::string::npos) << output;
+            // Windows shows a message box otherwise.
+            const UINT shown = SetErrorMode(SEM_FAILCRITICALERRORS);
+            run = runExe(workPath("app.exe"));
+            SetErrorMode(shown);
+            EXPECT_EQ(static_cast<uint32_t>(run.exitCode), 0xC0000139u) << run.stdOut;   // STATUS_ENTRYPOINT_NOT_FOUND
+            EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 1);
+            write("base.bob", second);
+            ASSERT_EQ(buildWith("base.bob", true, optLevel, output), 0) << output;
+        }
+    }
+}
+
+// --compare-interface: what a new version of a bob DLL may not change (P28-03).
+TEST_F(Modules, BreakingChangesOfBobDlls)
+{
+    const std::string first = R"bob(module kit, 1.2.0
+{
+    interface {
+        record Pos { x: int32; y: int32; }
+        enum Hue : uint8 { red; green; }
+        @[constant] limit := 5;
+        class Log { public { text: string := ""; } }
+        @[protocol] class Shown { msg name -> string; }
+        @[open] class View implements Shown {
+            public { w: int32 := 3; }
+            @[open] msg name -> string { return "View"; }
+            @[open, noalloc] msg size -> int32 { return w; }
+            @[open, fails: string] msg risky -> int32 { fail "no"; }
+            @[open] msg checked: (n: int32) { pre { check that: n > 0; } }
+            @[open, static] msg made -> Self { return self w: 1; }
+        }
+        @[open] class Button inherits View { }
+        class Plain { public { n: int32 := 1; } private { l: Log?; } msg two -> int32 { return n * 2; } msg use: (g: Log) { } }
+        class Child inherits Plain { }
+        msg make: (n: int32) -> Plain { return Plain n: n; }
+    }
+    implementation { }
+}
+)bob";
+    std::string released;
+    auto compare = [&](const std::string& text, std::string& output) {
+        write("kit.bob", text);
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath("kit.bob");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = true;
+        options.bobDll = true;
+        options.compareInterface = released;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    std::string output;
+    ASSERT_EQ(compare(first, output), 0) << output;
+    released = workPath("released.bobi");
+    ASSERT_FALSE(llvm::sys::fs::copy_file(workPath("kit.bobi"), released));
+
+    struct Change {
+        const char* from;
+        const char* to;
+        const char* expected;
+    };
+    const Change changes[] = {
+        {"", "", nullptr},
+        {"class Button inherits View { }", "class Button inherits View { @[override] msg name -> string { return \"B\"; } }", nullptr},
+        {"class Child inherits Plain { }", "class Child inherits Plain { @[override] msg two -> int32 { return 9; } } class Other { }", nullptr},
+        {"msg two ->", "msg three -> int32 { return 3; } msg two ->", nullptr},
+        {"limit := 5", "limit := 6", nullptr},
+        {"y: int32; }", "y: int64; }", "'Pos' is declared otherwise"},
+        {"green;", "green; blue;", "'Hue' is declared otherwise"},
+        {"limit := 5", "limit := \"five\"", "the constant 'limit' is a 'string', not a 'int32'"},
+        {"msg name -> string; }", "msg name -> string; msg other { } }", "'Shown', which programs can implement, has other messages (new: 'other')"},
+        {"w: int32 := 3;", "w: int32 := 3; h: int32 := 4;", "'View' lays out its fields otherwise (new: 'h')"},
+        {"@[open, noalloc] msg size", "@[open] msg more { } @[open, noalloc] msg size", "'View', which programs can inherit, has other messages (new: 'more')"},
+        {"@[open, noalloc] msg size", "@[open] msg size", "'View size' isn't '@[noalloc]' anymore"},
+        {"@[open, noalloc] msg size", "@[noalloc] msg size", "'View size' isn't '@[open]' anymore"},
+        {"@[open, fails: string] msg risky -> int32 { fail \"no\"; }", "@[open] msg risky -> int32 { return 1; }", "'View risky' can't fail anymore"},
+        {"pre { check that: n > 0; }", "", "'View checked:' has another contract"},
+        {"return self w: 1;", "return self w: 1 ; } @[static] msg other { ", "has other messages (new: 'other')"},
+        {"@[open] class Button", "class Button", "'Button' isn't '@[open]' anymore"},
+        {"class Plain", "@[open] class Plain", "'Plain' is '@[open]' now"},
+        {"class Child inherits Plain { }", "class Child inherits Plain { } class Kid inherits Plain { }", "'Kid' is a new subclass of 'Plain'"},
+        {"implementation { }", "implementation { class Kid inherits Plain { } }", "'Plain' has a private subclass now"},
+        {"use: (g: Log) { }", "use: (g: Log) { l := g; }", "'Plain use:' may keep 'g' now"},
+        {"class Child inherits Plain { }", "class Child inherits Plain { @[override] msg use: (g: Log) { self.l := g; } }", "'Child use:' may keep 'g' now"},
+        {"class Child inherits Plain { }", "class Child inherits Plain { msg destroy { } }", "'Child' has a 'destroy' now"},
+        {"class Child inherits Plain { }", "", "'Child' is gone"},
+        {"msg two -> int32 { return n * 2; }", "", "'Plain two' is gone"},
+        {"msg make: (n: int32)", "msg make: (n: int8)", "'kit make:' takes or answers other types"},
+        {"class View implements Shown", "class View", "'View' doesn't implement 'kit.Shown' anymore"},
+    };
+    for (const Change& change : changes) {
+        SCOPED_TRACE(std::string(change.from) + " -> " + change.to);
+        std::string text = first;
+        const size_t at = text.find(change.from);
+        ASSERT_NE(at, std::string::npos);
+        text.replace(at, std::string(change.from).size(), change.to);
+        const int result = compare(text, output);
+        if (change.expected == nullptr) {
+            EXPECT_EQ(result, 0) << output;
+            EXPECT_EQ(output, "");
+            continue;
+        }
+        EXPECT_NE(result, 0);
+        EXPECT_NE(output.find(std::string("error: programs built with 'kit' 1.2.0 may not work with this one: ")), std::string::npos) << output;
+        EXPECT_NE(output.find(change.expected), std::string::npos) << output;
+        // A new major version may change anything.
+        text.replace(text.find("1.2.0"), 5, "2.0.0");
+        EXPECT_EQ(compare(text, output), 0) << output;
+        EXPECT_EQ(output, "");
+    }
+    released = workPath("nowhere.bobi");
+    EXPECT_NE(compare(first, output), 0);
+    EXPECT_NE(output.find("which --compare-interface names"), std::string::npos) << output;
 }
 
 // bob-to-bob DLLs (P12-08), loaded at run time: `Library load:` maps a plugin built with

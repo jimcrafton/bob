@@ -20,6 +20,7 @@ llvm::Type* Generator::fieldStorageType(const sema::FieldInfo& field)
 
 llvm::Value* Generator::mutexAddress(llvm::Value* object, const sema::FieldInfo* field)
 {
+    dependOnLayout(field->owner, false);
     unsigned first = field->owner->isShareable ? 4 : 3;
     llvm::Value* storage = builder_.CreateStructGEP(objectType(field->owner), object, field->index + first, field->name);
     return builder_.CreateStructGEP(fieldStorageType(*field), storage, 0, field->name + ".lock");

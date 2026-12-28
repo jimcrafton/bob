@@ -167,6 +167,36 @@ MessageInfo* ClassInfo::lookupClassSide(const std::string& selector) const
     return nullptr;
 }
 
+// `count:=` -> `count:set`, `<=` -> `<:eq`: an `=` in a symbol would read as an alias in a linker /EXPORT.
+std::string selectorSymbol(const std::string& selector)
+{
+    if (selector.empty() || selector.back() != '=') {
+        return selector;
+    }
+    const std::string start = selector.substr(0, selector.size() - 1);
+    return start.size() > 1 && start.back() == ':' ? start + "set" : start + ":eq";
+}
+
+const ClassInfo* ClassInfo::classWith(const MessageInfo* message) const
+{
+    const ClassInfo* info = this;
+    while (info != nullptr && info->sideOf(message).count(message->selector) == 0) {
+        info = info->superclass;
+    }
+    return info;
+}
+
+bool ClassInfo::mayChangeInDll(const MessageInfo* message) const
+{
+    const ClassInfo* found = classWith(message);
+    for (const ClassInfo* info = this; found != nullptr && info != found->superclass; info = info->superclass) {
+        if (info->origin.module != nullptr && !info->origin.module->dll.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int ClassInfo::classSlotOf(const std::string& selector) const
 {
     auto it = std::find(classSlots.begin(), classSlots.end(), selector);

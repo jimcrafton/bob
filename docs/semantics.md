@@ -334,7 +334,7 @@ A module's interface doesn't show the subclasses in its implementation section, 
   - **A class-side override has the same types** as the one it overrides (`sema.overrideMismatch`), because the module can send it to a `Class of: View`. Inside a module, one with other types replaces it.
   - **Every class-side message the subclass doesn't override must be able to build it** (`sema.missingConstructorArgument`, on the subclass). `@[static] msg titled: … -> Self { return self title: t; }` can't give a subclass's new required field, and the module may send it to that subclass. Private messages don't count. The interface says what a message does with the class it's sent to: `@[receiver: "builds title log;sends kind;value"]` (it constructs with those fields, sends `self` that message, uses `self` as a value).
   - **Contracts.** A module compiles the contracts of open messages, and of the messages they override, for other modules to run (see "Contracts", "Across modules").
-- **From a bob DLL** it's the same. A class object can't hold the address of a superclass in another DLL as a constant, so it starts without one. The image lists such classes in the section `.bobsup$m`, and its entry sets them (`bobLinkClasses`) before it registers its classes. Adding overrides in a new version of the DLL, and noticing a changed layout, are P28-03: until then, rebuild what inherits a class when its module changes.
+- **From a bob DLL** it's the same. A class object can't hold the address of a superclass in another DLL as a constant, so it starts without one. The image lists such classes in the section `.bobsup$m`, and its entry sets them (`bobLinkClasses`), and what they inherit, before it registers its classes. A later version of the DLL can add overrides; see "New versions" under "bob DLLs".
 
 **Creating**
 There's no `new` (design §4.3a).
@@ -439,9 +439,10 @@ There's no `new` (design §4.3a).
 | Receiver's static type | Selector | Compiled to |
 |---|---|---|
 | class `C` | one implementation in `C` and everything below it | **tier 1**: direct call |
+| class `C` of a bob DLL | any | **tier 1v**: call the function the DLL exports for the message, which looks it up ("New versions of a bob DLL") |
 | class `C` | overridden somewhere below `C` | **tier 1v**: load `isa`, call through vtable slot |
 | protocol `P` | any | **tier 2**: itable. Load `isa`, find the class's witness table for `P` (`bobWitness`), call through the message's slot |
-| `super` | any | direct call to the superclass's implementation |
+| `super` | any | direct call to the superclass's implementation; one inherited from another DLL is read from the superclass's slot |
 
 - Instance messages compile to `bob.<Class>.<selector>(self, args…)`. Protocol defaults compile to `bob.<Protocol>.<selector>`; their sends to `self` go through the itable.
 - The method table (`{selector, implementation}`, for `bob_msgSend` and reflection) depends on the class's reflection level (see **Reflection**). At `invoke` each entry points at a thunk, `….msgSend(self, selector, args…)`, which drops the selector and tail-calls the message. `perform:` calls the same thunks. At `identity` and `introspect` the entries have no implementation, and at `none` the table is empty.
@@ -1139,6 +1140,22 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
 - Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
 - A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module also has a copy in each image; the copies match by `BobClass::identity` (`"unit.Class#fingerprint"`, the module's interface fingerprint), so class `=`/`<>` (a pointer compare, then `bobClassSame`), `isKindOf:`, `c new`'s fit check and `Class named:` treat them as one class. A program's own classes have no identity and compare by address.
+
+**New versions of a bob DLL** (P28-03)
+A program, or another DLL, runs with a later version of a bob DLL than the one it was built with, without being built again. It uses the overrides the later version adds, or doesn't load.
+- **Sends to a DLL's class go through the DLL.** It exports a function for each message of each exported class (`bob.ui.View.send.draw`, `bob.ui.View.class.send.kind`), which looks the implementation up in the receiver's class. That holds for messages with one implementation too, open or not, private ones a subclass sends to `self`, and class-side messages sent to a class by name. `--explain-dispatch` says "through ui.dll". The DLL's own sends, and everything between static modules, are compiled as before.
+- **What a subclass elsewhere inherits is looked up when the image starts.** `bobLinkClasses` copies the superclass's vtable and class table slots into those the subclass doesn't fill itself, superclasses first. `super` sends and witness tables read those slots.
+- **Layout symbols.** The DLL exports two symbols for each exported class, named after what importers have compiled in (`sema::fieldLayout`, `sema::messageLayout`): `bob.ui.View.layout.fields.<fingerprint>` (the fields' names, types, order and offsets) and `bob.ui.View.layout.messages.<fingerprint>` (the message slots and their types). A protocol has the second one, for its witness tables. An image imports the ones it relies on:
+  - a subclass, both of every superclass in another DLL;
+  - a class that implements the DLL's protocol, or a send through that protocol, the protocol's;
+  - code that reads or sets a field directly, constructs with fields, or puts an object on the stack, the fields one.
+
+  With a DLL laid out otherwise, Windows doesn't start the program ("entry point not found", exit code `0xC0000139`), and `Library load:` fails with `IoError notFound`. Code that only sends messages imports none, so a closed class can gain fields and messages.
+- **`sema.breakingChange`.** `bobc --dll=bob` compares the new interface with the `.bobi` it's about to replace (`sema::breakingChanges`), and warns about each change that programs built with the old one can't cope with. `--compare-interface=released\ui.bobi` compares with that file instead, and each is an error: use it for a release, since the build before it may have replaced the interface already. It says nothing when the new version isn't one `import ui, <old version>;` accepts (another major version), or, without the option, for a `0.x` version or none.
+  - **Breaking:** something exported is gone or has other types; a record, enum or named type is declared otherwise; an exported class's fields; an open class's or a protocol's messages; another superclass, a protocol dropped, or one added to an open class; `@[open]` added or removed; a first private subclass, or a new exported one, of a class with no open class below it (a `case` over its subclasses may not expect it); another failure type; `@[noalloc]` dropped; a parameter that may be kept now (programs may have put it on the stack); another contract on a message programs can override; `destroy` added or removed; less reflection.
+  - **Not breaking:** overrides, new classes, new messages of closed classes, new unit messages, another value for a constant (programs keep the one they were built with).
+- **Not checked when loading:** what isn't a class's or protocol's layout, such as a record passed by value or a changed parameter type. `sema.breakingChange` is the only guard there.
+- **At build time nothing changes:** a program or module compiled against another interface of the DLL is still `sema.staleModule`.
 
 **Strings into C (design §6.9 step 2)**
 - An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.
