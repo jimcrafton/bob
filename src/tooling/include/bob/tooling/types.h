@@ -150,6 +150,35 @@ struct Hover {
     std::string text;
 };
 
+enum class SemanticKind {
+    classType,
+    protocol,
+    record,
+    enumType,
+    enumCase,
+    alias,
+    distinctType,     // `type Meters := int32;`, a range or an opaque handle too
+    message,          // an object's or value's, or the unit's own
+    classMessage,     // sent to a type
+    field,            // of a class, record or tuple, and a @[threadLocal] variable
+    local,
+    parameter,
+    blockParameter,
+    constant,
+    module,           // and a program's own name
+    nameSpace,
+};
+
+// One identifier, or one keyword of a selector (`at:`), on one line.
+struct SemanticToken {
+    Range range;
+    SemanticKind kind = SemanticKind::local;
+    bool isDeclaration = false;
+    bool isReadonly = false;    // a constant, a `readable` field, or a variable that can't be assigned
+    bool isMutating = false;    // a message that changes the value it's sent to
+    bool isAbstract = false;    // a message without a body, or a class that has one it doesn't define
+};
+
 // A type where it's used. Either a container (`container` set, its parts in `key` and `value`) or a name; `optional`
 // (`T?`) goes with both.
 struct TypeUse {

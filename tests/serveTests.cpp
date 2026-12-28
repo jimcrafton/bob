@@ -347,6 +347,31 @@ TEST(ServeServer, DriverTakesServeWithoutAnInput)
     EXPECT_NE(error->find("--serve takes no input"), std::string::npos);
 }
 
+TEST(ServeServer, SemanticTokensAnswerAsJson)
+{
+    Workspace workspace;
+    const std::string text = "program p\n{\n    @[constant] LIMIT := 3;\n    msg main -> int32 { return LIMIT; }\n}\n";
+    json::Value path = json::Value::object();
+    path.set("path", "p.bob");
+    json::Value other = json::Value::object();
+    other.set("path", "q.bob");
+    workspace.open("p.bob", text, 7);
+    const std::vector<json::Value> lines = runServer(request(1, "semanticTokens", path) + request(2, "semanticTokens", other) + request(3, "initialize", json::Value::object()), workspace);
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[0].find("result")->find("version")->asNumber(), 7);
+    const std::vector<json::Value>& tokens = lines[0].find("result")->find("tokens")->items();
+    ASSERT_EQ(tokens.size(), 4u);
+    EXPECT_EQ(tokens[1].find("kind")->asString(), "constant");
+    ASSERT_EQ(tokens[1].find("modifiers")->items().size(), 2u);
+    EXPECT_EQ(tokens[1].find("modifiers")->items()[0].asString(), "declaration");
+    EXPECT_EQ(tokens[1].find("modifiers")->items()[1].asString(), "readonly");
+    EXPECT_EQ(tokens[1].find("range")->find("line")->asNumber(), 3);
+    EXPECT_EQ(tokens[1].find("range")->find("column")->asNumber(), 17);
+    EXPECT_EQ(lines[1].find("error")->find("code")->asString(), "serve.unknownDocument");
+    const std::vector<json::Value>& methods = lines[2].find("result")->find("methods")->items();
+    EXPECT_TRUE(std::any_of(methods.begin(), methods.end(), [](const json::Value& method) { return method.asString() == "semanticTokens"; }));
+}
+
 TEST(ServeServer, ReferencesAndRenameAnswerAsJson)
 {
     Three open;

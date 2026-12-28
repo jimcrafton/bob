@@ -21,6 +21,15 @@ struct Workspace::Impl {
         std::set<std::string> loaded;
     };
 
+    // The document's last text without a syntax error, which `semanticTokens` answers from while it has one. Only its own
+    // texts decide what it is, not what was asked: the analysis is made anew when there's none.
+    struct Clean {
+        std::string text;
+        std::shared_ptr<query::Session> session;
+        std::optional<UseIndex> uses;
+        std::set<std::string> loaded;
+    };
+
     struct Document {
         std::string path;
         std::string text;
@@ -29,6 +38,7 @@ struct Workspace::Impl {
         // From parsing the text alone: the module or lib it is (empty for a program) and what it imports.
         std::string moduleName;
         std::set<std::string> imports;
+        bool parses = false;
         // From an analysis: every module it read, so also those a `.bobi` in between imports. `loaded` outlives the
         // session (a change of one of them still concerns this document); `extraImports`, the open ones the
         // imports alone didn't lead to, goes with the session.
@@ -43,6 +53,8 @@ struct Workspace::Impl {
         std::optional<std::string> interfaceText;
         // Outlives a change of the text, but not of its options or of what it imports.
         std::optional<Draft> draft;
+        // Set while the text has a syntax error, if an earlier one had none.
+        std::optional<Clean> clean;
 
         void dropAnalysis()
         {
@@ -68,8 +80,8 @@ struct Workspace::Impl {
     // Its entries in `modules_` and `importers_`; removed before its names change and added after.
     void addNames(const std::string& key, const Document& document);
     void removeNames(const std::string& key, const Document& document);
-    // Its options or its place changed.
-    void dropDraft(Document& document);
+    // Opened anew: its options, its place or what it is changed.
+    void dropEarlier(Document& document);
     // A new text: its names, and the analysis dropped.
     void setText(Document& document, std::string text, int64_t version);
     // Drops the analyses of the documents that import `names`, directly or through other modules; returns their paths.
@@ -84,6 +96,10 @@ struct Workspace::Impl {
                                                 std::set<const Document*>& reached);
     // The modules `session` read; `missed` gets the open ones not in `reached`.
     std::set<std::string> modulesOf(const query::Session& session, const std::set<const Document*>& reached, std::set<std::string>& missed);
+    // The analysis of `text`, something else than the document's own, and in `loaded` the modules it read.
+    std::shared_ptr<query::Session> analyzeCopy(Document& document, const std::string& text, std::set<std::string>& loaded);
+    // `clean` with its analysis; null when there's none.
+    const Clean* cleanAnalysis(Document& document);
     // The analysis to complete the word [wordBegin, wordEnd) from: the document's own, or a draft's. Null when neither can be had.
     std::shared_ptr<query::Session> forCompletion(Document& document, uint32_t wordBegin, uint32_t wordEnd);
     // The open modules' interfaces, made from their texts, for `document`'s imports. `reached` gets all it leads to.

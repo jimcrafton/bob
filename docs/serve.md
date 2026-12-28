@@ -2,7 +2,7 @@
 
 Status: built 2026-12-21 (documents, diagnostics, outline, definition into module sources, hover, open modules as
 importers' interfaces, complete); `classes` 2026-12-24; on top of `bobTooling` since 2026-12-25; `references` and `rename`
-2026-12-26. Asked for by the codetools++ IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
+2026-12-26; `semanticTokens` 2026-12-28. Asked for by the codetools++ IDE (cpp_codetools `docs/ide-bob-plan.md`, phase B-3); usable by any editor.
 
 `bobc --serve` reads requests on stdin and writes answers on stdout, one JSON object per line (UTF-8, `\n`; a
 `\r` before it is ignored). It parses and analyzes with `bobSyntax` and `bobSemantic` only: no code generation and no
@@ -38,6 +38,7 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 | `diagnostics` | `path` | the same object the notification carries |
 | `outline` | `path` | `{"version", "items": [item...]}` |
 | `classes` | `path` | `{"version", "types": [type...]}` |
+| `semanticTokens` | `path` | `{"version", "tokens": [{"range", "kind", "modifiers": [...]}...]}` |
 | `definition` | `path`, `line`, `column` | `{"locations": [{"path", "range", "interface"?}...]}`, empty when nothing is there |
 | `source` | `path` | `{"text"}`: the text behind a `bob:` path that `definition` answered; `serve.unknownSource` for any other |
 | `hover` | `path`, `line`, `column` | `{"range", "text"}` or `null` |
@@ -144,6 +145,13 @@ write) and passed in `AnalyzeOptions::interfaces`.
   The copy is analyzed once per word, not once per letter.
 - Not listed: `meta`, `address`, a class's `class`, `isOnStack`, `supports:` and accessors, and an enum name's `count`, `first`, `last`,
   `fromValue:` and `do:`. Nothing is listed when no copy parses, or in a string or comment of a text with a syntax error.
+
+**Semantic tokens** say what each identifier in the document is, in order and never overlapping
+([tooling.md](tooling.md#semantic-tokens) says what each kind covers and what has no token). `kind` is `class`, `protocol`,
+`record`, `enum`, `enumCase`, `alias`, `distinctType`, `message`, `classMessage`, `field`, `local`, `parameter`, `blockParameter`,
+`constant`, `module` or `namespace`. `modifiers` has any of `declaration`, `readonly`, `mutating` and `abstract`, in that order.
+With a syntax error the answer is what is known of the lines that haven't changed since the document's last text without one;
+`version` is still that of the text the ranges are in.
 
 **References** lists every use, in the open documents, of what the name under the position stands for; a message stands for
 its whole family ([tooling.md](tooling.md#references-and-the-symbols-behind-them) says what that is, and what each kind

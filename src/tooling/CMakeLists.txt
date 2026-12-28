@@ -22,6 +22,7 @@ add_library(bobTooling STATIC
     references.cpp
     rename.cpp
     repair.cpp
+    semanticTokens.cpp
     uses.cpp
     "${bobVersionSource}"
 )

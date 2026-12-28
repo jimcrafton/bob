@@ -22,6 +22,12 @@ struct UseIndex {
         std::string name;      // its path in there: `net.Socket`, `net.Socket#port`, `net.Socket>>send:to:`, a local's `@offset`
         bool shared = false;   // other modules can use it
         const ast::Node* decl = nullptr;   // null for a local; lives as long as the document's session
+        SemanticToken meaning;             // without its range
+    };
+    // A name that stands for something that isn't a symbol: a built-in message or type, a tuple's label, a module or namespace.
+    struct Name {
+        SourceRange range;
+        SemanticToken meaning;
     };
     struct Use {
         uint32_t symbol = 0;
@@ -33,6 +39,7 @@ struct UseIndex {
     std::vector<Symbol> symbols;
     std::unordered_map<std::string, uint32_t> byKey;   // keyOf(module, name)
     std::vector<Use> uses;                             // in source order
+    std::vector<Name> names;                           // in no order; one may be at a use's place, which then counts
     // Messages and fields that have to keep one name, both ways: an override and what it overrides, and so on.
     std::unordered_map<uint32_t, std::vector<uint32_t>> links;
     // Messages a generic block requires that some type has from bob itself: which type.
