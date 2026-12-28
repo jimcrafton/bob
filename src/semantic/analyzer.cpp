@@ -3128,7 +3128,7 @@ void Analyzer::checkBlockReturn(const ReturnStmt* statement)
 // D4: a block answers only through `return`. `declared` is its result type, or null to infer
 // it from the returns; `wantsValue` says the code around uses its value even then.
 const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
-                                        const std::vector<std::pair<const Node*, const Type*>>& returns)
+                                        const std::vector<std::pair<const Node*, const Type*>>& returns, const char* wants)
 {
     const std::vector<Node*>& statements = block->statements;
     auto last = statements.empty() ? nullptr : nodeCast<ExpressionStmt>(statements.back());
@@ -3177,7 +3177,7 @@ const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* d
         if (!oldValueReported_.insert(block).second) {
             return types_.error();
         }
-        std::string wanted = result != types_.voidType() ? "must give a '" + typeName(result) + "'" : "gives the send's value";
+        std::string wanted = result != types_.voidType() ? "must give a '" + typeName(result) + "'" : wants;
         diagnostics_.error(statements.empty() ? block->range : statements.back()->range, "sema.missingBlockValue",
                            "this block " + wanted + ", and a block answers only through 'return': end it with 'return value;'", fixes);
         return types_.error();
@@ -3945,7 +3945,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
             type = checkCFunctionLiteral(static_cast<const BlockLiteral*>(node), target);
             break;
         }
-        type = checkBlockLiteral(static_cast<const BlockLiteral*>(node), isBlock(expected) && !expected->pending ? expected : nullptr);
+        type = checkBlockLiteral(static_cast<const BlockLiteral*>(node), isBlock(expected) && (!expected->pending || expected == blockShape_) ? expected : nullptr);
         break;
     }
     case NodeKind::attributedExpr: {
@@ -4947,6 +4947,9 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
 
 const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* expected)
 {
+    // The code around says what it takes, and asks what it gives.
+    const bool isShape = expected != nullptr && expected == blockShape_;
+    const bool infersResult = isShape && expected->result == nullptr;
     BlockInfo* info = newBlockInfo(block, false);
     info->symbolName = context_.message->symbolName + ".block" + std::to_string(++blockCounter_);
     if (auto forDo = forDoLiterals_.find(block); forDo != forDoLiterals_.end()) {
@@ -4966,7 +4969,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     std::vector<std::pair<const Node*, const Type*>> returns;
     std::vector<LocalInfo*> forDoResults;
     context_.returnsFromBlock = true;
-    context_.blockResult = expected != nullptr ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
+    context_.blockResult = expected != nullptr && !infersResult ? (expected->result != nullptr ? expected->result : types_.voidType()) : nullptr;
     context_.blockReturns = &returns;
     context_.blockHint = nullptr;
     context_.forDoResults = &forDoResults;
@@ -5005,7 +5008,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     }
 
     checkStatements(block->statements);
-    const Type* result = finishBlockResult(block, context_.blockResult, false, returns);
+    const Type* result = finishBlockResult(block, context_.blockResult, infersResult, returns, "must give a value");
     for (LocalInfo* local : forDoResults) {
         local->type = result == types_.error() ? types_.voidType() : result;
     }
@@ -5020,7 +5023,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
         info->type = types_.error();
         return types_.error();
     }
-    info->type = expected != nullptr ? expected : types_.block(std::move(params), result);
+    info->type = expected != nullptr && !isShape ? expected : types_.block(std::move(params), result);
     return info->type;
 }
 

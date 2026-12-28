@@ -1497,13 +1497,14 @@ Completions Workspace::complete(const std::string& path, Position position)
                 add(member.name, "member", type->enumInfo->name);
             }
         }
+        std::set<std::string> several;   // made for more than one set of arguments, but one message to whoever sends it
         for (const auto& extension : model.extensions) {
             if (extension->type != type) {
                 continue;
             }
             for (const sema::MessageInfo* message : extension->messageList) {
                 const bool instance = extension->methods.count(message->selector) > 0;
-                if (instance != classSide) {
+                if (instance != classSide && (!extension->isFromArguments || several.insert(message->selector).second)) {
                     add(message->selector, "message", messageDetail(sema::typeName(type), message));
                 }
             }

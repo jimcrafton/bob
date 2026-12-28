@@ -299,7 +299,7 @@ private:
     void checkReturn(const ReturnStmt* statement);
     void checkBlockReturn(const ReturnStmt* statement);
     const Type* finishBlockResult(const BlockLiteral* block, const Type* declared, bool wantsValue,
-                                  const std::vector<std::pair<const Node*, const Type*>>& returns);
+                                  const std::vector<std::pair<const Node*, const Type*>>& returns, const char* wants = "gives the send's value");
     bool hasNoEffect(const Node* expression) const;
     const InlinedBlock* innermostInlined() const;
     void checkFor(const ForStmt* statement);
@@ -495,6 +495,7 @@ private:
     };
     struct GenericExtension : GenericItem {
         const ExtendsDecl* decl = nullptr;
+        std::set<std::string> inTarget;     // the blanks the receiver fills in; arguments do the others
         const GenericCopy* own = nullptr;   // the one for its block's own blanks, while the blocks are checked
     };
     std::vector<GenericItem*> genericItems() const;
@@ -550,8 +551,28 @@ private:
     bool bindBlank(const GenericParam* param, GenericArgument value, const GenericItem& item, std::vector<GenericArgument>& arguments);
     // The type `extension` adds to when that's `type` or a class above it, with what fills in its blanks; else null.
     const Type* extendedType(const GenericExtension& extension, const Type* type, std::vector<GenericArgument>& arguments);
-    // Makes the generic extensions that give `type` this message; answers one whose `requires` it doesn't meet.
-    const GenericCopy* fillInExtensions(const Type* type, const std::string& selector, const Node* use);
+    // A send's arguments. `types` has those checked already, to fill in blanks; without `nodes` it has them all.
+    struct SendArguments {
+        const std::vector<Node*>* nodes = nullptr;
+        std::vector<const Type*> types;
+        SourceRange at;
+    };
+    // An extension whose `requires` isn't met, or is wrong, and the message arguments filled in the blanks of.
+    struct FilledExtension {
+        const GenericCopy* unfit = nullptr;
+        MessageInfo* message = nullptr;
+    };
+    // Makes the generic extensions that give `type` this message. Without arguments, only those the type is enough for.
+    FilledExtension fillInExtensions(const Type* type, const std::string& selector, const Node* use, SendArguments* given = nullptr);
+    // Fills in the blanks the receiver doesn't, checking as many arguments as that takes. False when it can't, which is reported.
+    bool inferBlanks(const GenericExtension& extension, const std::string& selector, const Node* use, SendArguments& given, std::vector<GenericArgument>& arguments);
+    bool matchArgument(const Node* pattern, const Type* type, const GenericItem& item, std::vector<GenericArgument>& arguments);
+    bool isFilledIn(const Node* pattern, const GenericItem& item, const std::vector<GenericArgument>& arguments);
+    // The type `pattern` is with these blanks filled in, before there's a copy.
+    const Type* typeWith(const Node* pattern, const GenericItem& item, const std::vector<GenericArgument>& arguments, const Node* use);
+    std::string patternText(const Node* pattern, const GenericItem& item) const;
+    // `{ … }`, or the block in `{ … } context: […]`; else null.
+    static const BlockLiteral* blockLiteralIn(const Node* node);
     const GenericCopy* copyExtension(const Node* use, const GenericExtension& extension, const std::vector<GenericArgument>& arguments,
                                      const Type* extended, const std::string& selector, CopyFor purpose);
     void checkExtensionClashes();
@@ -1063,6 +1084,10 @@ private:
     std::vector<std::unique_ptr<GenericExtension>> genericExtensions_;
     std::unordered_map<std::string, std::vector<const GenericExtension*>> extensionsBySelector_;
     std::unordered_set<const GenericCopy*> reportedUnfit_;
+    // typeWith's: they have no number, and aren't in the model.
+    std::vector<std::unique_ptr<GenericCopy>> partCopies_;
+    // The block type whose result is being inferred, while its block is checked.
+    const Type* blockShape_ = nullptr;
     // How many of each imported module's generic blocks have been read.
     std::unordered_map<const ModuleInfo*, std::set<const GenericDecl*>> importedBlocks_;
     // Copies before this one have been through every phase before the checking of messages.

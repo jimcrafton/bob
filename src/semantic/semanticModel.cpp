@@ -279,7 +279,7 @@ const NamedTypeInfo* SemanticModel::namedType(std::string_view name) const
 const ExtensionInfo* SemanticModel::extensionOf(const Type* type) const
 {
     for (const auto& extension : extensions) {
-        if (extension->type == type) {
+        if (extension->type == type && !extension->isFromArguments) {
             return extension.get();
         }
     }

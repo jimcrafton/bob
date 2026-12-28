@@ -16,6 +16,9 @@ import sorting;
         if s depth <> 6 or (s items) doubled <> 6 { return 3; }
         if jobs hidden <> 100 { return 4; }
         if (["a"] toStack) depth <> 2 { return 5; }
+        costs := jobs map: { [j] return j.cost; };
+        if (costs pick: 1) <> 8 { return 6; }
+        if ((jobs map: { [j] return j rank printString; }) at: 1) <> "8" { return 7; }
         if args count > 0 { jobs pick: 5; }
         return 0;
     }

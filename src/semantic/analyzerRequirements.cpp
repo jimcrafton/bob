@@ -366,8 +366,10 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
     const std::string& selector = decl->selector;
     const SourceRange at = decl->selectorRange;
     // A message has to be checked where its own errors are heard.
-    fillInExtensions(type, selector, decl);
-    MessageInfo* known = isClass(type) ? type->classInfo->lookup(selector) : nullptr;
+    SendArguments given;
+    given.types = required.params;
+    MessageInfo* known = fillInExtensions(type, selector, decl, &given).message;
+    known = known == nullptr && isClass(type) ? type->classInfo->lookup(selector) : known;
     known = known != nullptr ? known : extensionMessage(type, selector);
     if (known != nullptr && !isBlockCheck_) {
         diagnostics_.mute(false);

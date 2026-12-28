@@ -175,6 +175,8 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
     exporting_ = false;
     resolveValueParams(items);
     for (const auto& extension : genericExtensions_) {
+        extension->inTarget.clear();
+        findFilledBlanks(extension->decl->target, *extension, extension->inTarget);
         extension->isBuilt = extension->isBuilt && (extension->origin.module != nullptr || checkExtensionTarget(*extension));
     }
     if (!importing() && isBlockCheck_) {
@@ -629,7 +631,13 @@ GenericCopy* Analyzer::newCopy(const Node* use, const GenericItem& generic, cons
 {
     constexpr int maxDepth = 50;
     constexpr size_t maxCopies = 1000;
-    const int depth = lookupCopy_ == nullptr ? 1 : lookupCopy_->depth + 1;
+    // A type worked out for a send (typeWith) is that send's.
+    const GenericCopy* from = lookupCopy_;
+    if (from != nullptr && from->number == 0) {
+        use = from->use;
+        from = from->neededBy;
+    }
+    const int depth = from == nullptr ? 1 : from->depth + 1;
     if (depth > maxDepth || model_.genericCopies.size() >= maxCopies) {
         reportTooManyCopies(use, pattern, name);
         return nullptr;
@@ -644,7 +652,7 @@ GenericCopy* Analyzer::newCopy(const Node* use, const GenericItem& generic, cons
     copy->lineShift = generic.lineShift;
     copy->isExported = generic.origin.module != nullptr || generic.origin.exported;
     copy->settings = generic.settings;
-    copy->neededBy = lookupCopy_;
+    copy->neededBy = from;
     copy->depth = depth;
     copy->isOwn = purpose != CopyFor::use;
     copy->arguments = arguments;
@@ -748,9 +756,17 @@ void Analyzer::reportTooManyCopies(const Node* use, const Node* pattern, const s
     }
     if (pattern->kind == NodeKind::extendsDecl) {
         const GenericCopy* first = chain.back();
+        // What arguments filled in too, since the receiver can stay the same.
+        auto named = [&](const GenericCopy* copy) {
+            std::string text = "'" + typeName(copy->extended) + "'";
+            for (size_t i = 0; copy->isFromArguments && i < copy->arguments.size(); ++i) {
+                text += std::string(i == 0 ? " with " : ", ") + static_cast<const GenericParam*>(copy->block->params[i])->name + " '" + typeName(copy->arguments[i].type) + "'";
+            }
+            return text;
+        };
         diagnostics_.error(at, "sema.genericTooDeep",
-              "'" + first->selector + "' never stops needing more types: for '" + typeName(first->extended) + "' it needs the one for '" +
-                  typeName(chain[chain.size() - 2]->extended) + "', and so on");
+              "'" + first->selector + "' never stops needing more types: for " + named(first) + " it needs the one for " +
+                  named(chain[chain.size() - 2]) + ", and so on");
         return;
     }
     const std::string& generic = static_cast<const ClassDecl*>(pattern)->name;

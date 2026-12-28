@@ -25,6 +25,11 @@ module sorting, 1.0.0
                 msg toStack -> Stack of: T { s: Stack of: T; for e in self { s push: e; } return s; }
             }
         }
+        generic [T: type, R: type] {
+            extends array of: T {
+                msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+            }
+        }
         extends int32 { msg rank -> int32 { return self; } }
         msg best: (a: array of: int32) -> int32 { b := a largest; if b = nil { return 0; } return b; }
     }

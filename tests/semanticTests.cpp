@@ -4076,30 +4076,9 @@ TEST(Semantic, CFunctionsRunWithRun)
     EXPECT_NE(old->text().find("a C function runs with"), std::string::npos) << old->text();
 }
 
-// docs/bob-proposal-generics.md: what isn't built says so, once, and uses of its classes add nothing.
-TEST(Semantic, GenericsNotBuiltYet)
+// Step 3 on: generic classes in the types of messages, fields and constants.
+TEST(Semantic, GenericClassesInDeclarations)
 {
-    struct Case {
-        const char* unit;
-        const char* expected;
-    };
-    const char* const tail = " isn't supported yet (planned for a later step of generics)";
-    const Case cases[] = {
-        {"program p, 1.0.0 { generic [T: type, R: type] { extends array of: T { msg map: (f: { T -> R }) -> R? { return nil; } } }\n"
-         "msg main: (args: array) -> int32 { return 0; } }",
-         "filling in 'R' from an argument"},
-    };
-    for (const Case& c : cases) {
-        Analyzed a;
-        a.source = c.unit;
-        a.parsed = bob::parser::parseSource(a.source, a.diagnostics);
-        ASSERT_EQ(a.diagnostics.errorCount(), 0u) << a.text();
-        bob::sema::analyze(a.parsed.unit, a.model, a.diagnostics, {});
-        ASSERT_EQ(a.diagnostics.errorCount(), 1u) << c.unit << "\n" << a.text();
-        EXPECT_EQ(a.diagnostics.diagnostics().front().code, "sema.unsupported") << a.text();
-        EXPECT_EQ(a.diagnostics.diagnostics().front().message, std::string(c.expected) + tail) << a.text();
-    }
-
     // A message's types are read once the classes they name can be made.
     auto messages = analyzeMain("r: Ring of: [int32, SIZE]; return (p cap: r) - 4;", "", "@[constant] SIZE := 4;\n"
                                 "generic [T: type, size: int32] { class Ring { private { a: array of: T? by: [0 to: size - 1]; } msg cap -> int32 { return size; } } }\n"
@@ -4135,7 +4114,7 @@ TEST(Semantic, GenericExtensions)
     const Case cases[] = {
         {"record Packet { x: int32; } generic [T: type] { requires T { msg rank -> int32; } extends array of: T { msg largest -> T? { return nil; } } }",
          "a := [Packet x: 1]; b := a largest; c := a largest;", "sema.genericRequirement", "'largest' needs 'rank', and 'Packet' doesn't have it"},
-        {"generic [T: type, R: type] { extends array of: T { msg foo { } } }", "a := [1]; a foo;", "sema.genericArguments", "nothing can fill in 'R' here"},
+        {"generic [T: type, R: type] { extends array of: T { msg foo { } } }", "a := [1]; a foo;", "sema.genericArguments", "nothing can fill in 'R' when 'foo' is sent"},
         {"generic [T: type] { extends T { msg foo { } } }", "", "sema.cannotExtend", "'T' can be any type"},
         {"generic [T: type] { extends int32 { msg foo { } } }", "", "sema.cannotExtend", "one for another type goes outside the block"},
         {"@[alias] type Nums := array of: int32; extends Nums { msg foo { } }", "", "sema.cannotExtend", "in a generic block: 'generic [T: type] { extends array of: T"},
@@ -4173,6 +4152,54 @@ TEST(Semantic, GenericExtensions)
                              "generic [T: type] { class V { public { v: T?; } } class S inherits V of: T { } extends array of: T { msg s -> S of: T { r: S of: T; return r; } } }\n"
                              "@[alias] type Name := S of: int32;");
     EXPECT_EQ(named->diagnostics.errorCount(), 0u) << named->text();
+}
+
+// Step 9: an argument fills in the blanks the receiver doesn't.
+TEST(Semantic, GenericBlanksFromArguments)
+{
+    const std::string map = "record Packet { x: int32; } generic [T: type, R: type] { extends array of: T { msg map: (change: { T -> R }) -> array of: R { r: array of: R; return r; }\n"
+                            "msg zip: (other: array of: R) -> R? { return nil; } msg both: (a: R) and2: (b: R) { } msg conv: (c: { R -> T }) -> R? { return nil; } } }\n";
+    struct Case {
+        const char* items;   // null for `map`
+        const char* body;
+        const char* code;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        {nullptr, "a := [1]; b := a map: { [x] };", "sema.missingBlockValue", "this block must give a value"},
+        {nullptr, "a := [1]; b := a map: { [x] x + 1 };", "sema.missingBlockValue", "end it with 'return value;'"},
+        {nullptr, "a := [1]; b := a map: { [x] return x foo; };", "sema.unknownMessage", "'int32' doesn't understand 'foo'"},
+        {nullptr, "a := [1]; b := a map: { [x: string] return 1; };", "sema.typeMismatch", "'string' but 'int32' is expected"},
+        {nullptr, "a := [1]; n := 0; c := { [x: int32] n := x; }; b := a map: c;", "sema.genericArguments", "the block has to give a value"},
+        {nullptr, "a := [1]; a zip: 3;", "sema.genericArguments", "what fills in 'R' of 'zip:'"},
+        {nullptr, "a := [1]; a zip: [];", "sema.genericArguments", "what fills in 'R' of 'zip:'"},
+        {nullptr, "a := [1]; a both: nil and2: 2;", "sema.typeMismatch", "'nil'"},
+        {nullptr, "a := [1]; a both: 1 and2: \"x\";", "sema.typeMismatch", "can't pass a value of type 'int32' as 'string'"},
+        {nullptr, "a := [1]; a conv: { [x] return 1; };", "sema.cannotInferBlock", "the type of block parameter 'x' can't be inferred here"},
+        {"record Packet { x: int32; } generic [T: type, K: type] { requires K { msg rank -> int32; } extends array of: T { msg by: (k: { T -> K }) { } } }",
+         "a := [1]; a by: { [x] return Packet x: x; }; a by: { [x] return Packet x: x; };", "sema.genericRequirement", "'by:' needs 'rank', and 'Packet' doesn't have it"},
+        {"generic [T: type, R: type] { extends array of: T { msg foo: (r: R) { } msg size2 -> int64 { return 1; } } }", "a := [1]; a foo: 2;", "sema.genericArguments",
+         "nothing can fill in 'R' when 'size2' is sent"},
+        {"generic [T: type, R: type] { extends array of: T { msg grow: (c: R) -> int64 { return self grow: [c]; } } }", "a := [1]; a grow: 1;", "sema.genericTooDeep",
+         "R 'int32' it needs the one for 'array of: int32' with T 'int32', R 'array of: int32'"},
+        {"generic [T: type, R: type] { extends array of: T { msg foo: (r: R) { } } } generic [T: type] { extends array of: T { msg foo: (r: int32) { } } }", "a := [1]; a foo: 2;",
+         "sema.redeclared", "'array of: T' already has 'foo:' from another generic block"},
+        {"generic [T: type, R: type] { extends array of: T { msg bad: (c: R) -> R { return self at: 0; } } }", "", "sema.typeMismatch", "'T' as 'R'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string(c.body) + " return 0;", "", c.items != nullptr ? c.items : map);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.body << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.expected << "\n" << a->text();
+    }
+
+    // One copy for each set of types; a literal adapts to what the other arguments say.
+    auto a = analyzeMain("a := [1]; texts := a map: { [x] return x printString; }; c := a map: { [x] return \"s\"; }; reals := a map: { [x] return 1.5; };\n"
+                         "big: int64 := 5; a both: 1 and2: big; back := a conv: { [s: string] return 1; }; return 0;", "", map);
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "texts")->type), "array of: string");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "reals")->type), "array of: real64");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "back")->type), "string?");
 }
 
 // Step 2: a use of a generic class is a class of its own, from a copy of the tree.

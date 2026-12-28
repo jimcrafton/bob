@@ -111,12 +111,17 @@ void Analyzer::declareExtension(const ExtendsDecl* decl)
             error(protocol, "sema.cannotExtend", "only classes implement protocols; a '" + typeName(type) + "' is a value, not an object");
         }
     }
-    ExtensionInfo* extension = const_cast<ExtensionInfo*>(model_.extensionOf(type));
+    const bool isFromArguments = lookupCopy_ != nullptr && lookupCopy_->isFromArguments;
+    ExtensionInfo* extension = isFromArguments ? nullptr : const_cast<ExtensionInfo*>(model_.extensionOf(type));
     if (extension == nullptr) {
         auto created = std::make_unique<ExtensionInfo>();
         created->type = type;
+        created->isFromArguments = isFromArguments;
         extension = created.get();
         model_.extensions.push_back(std::move(created));
+    }
+    if (lookupCopy_ != nullptr) {
+        model_.genericCopies[lookupCopy_->number - 1]->added = extension;
     }
     for (const Node* member : decl->members) {
         if (auto message = nodeCast<MessageDecl>(member)) {
@@ -211,7 +216,8 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
             c = '_';
         }
     }
-    message->symbolName = "bob." + unitProgram_->name + ".ext." + typePart + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector);
+    message->symbolName = "bob." + unitProgram_->name + ".ext." + typePart + (isStatic ? ".class." : ".") + selectorSymbol(decl->selector) +
+                          (extension->isFromArguments ? "#" + std::to_string(lookupCopy_->number) : "");
     message->origin = currentOrigin();
     if (message->isInstance) {
         auto self = std::make_unique<LocalInfo>();
@@ -352,18 +358,29 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
                                          SourceRange selectorRange)
 {
     const Type* type = canonical(receiver);
-    const GenericCopy* unfit = fillInExtensions(type, selector, send);
+    SendArguments given;
+    given.nodes = &arguments;
+    given.types.assign(arguments.size(), nullptr);
+    given.at = selectorRange;
+    const FilledExtension filled = fillInExtensions(type, selector, send, &given);
+    const GenericCopy* unfit = filled.unfit;
     if (model_.extensions.empty() && unfit == nullptr) {
         return nullptr;
     }
     MessageInfo* target = extensionMessage(type, selector);
+    if (filled.message != nullptr) {
+        if (target != nullptr) {
+            error(selectorRange, "sema.redeclared", "'" + typeName(type) + "' has '" + selector + "' from two extensions, and nothing says which is meant");
+        }
+        target = filled.message;
+    }
     if (target == nullptr && unfit != nullptr) {
         if (!unfit->unfit.empty() && (diagnostics_.isMuted() || reportedUnfit_.insert(unfit).second)) {
             error(selectorRange, "sema.genericRequirement", unfit->unfit);
         }
-        for (const Node* argument : arguments) {
-            if (argument->kind != NodeKind::blockLiteral) {   // nothing says what one takes
-                check(argument, nullptr);
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            if (given.types[i] == nullptr && blockLiteralIn(arguments[i]) == nullptr) {   // nothing says what one takes
+                check(arguments[i], nullptr);
             }
         }
         return types_.error();
@@ -379,7 +396,16 @@ const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver,
     ensureChecked(target);
     noteCall(send, target);
     for (size_t i = 0; i < arguments.size(); ++i) {
-        checkArgument(arguments[i], target->params[i]->type);
+        const Type* parameter = target->params[i]->type;
+        if (given.types[i] == nullptr) {
+            checkArgument(arguments[i], parameter);
+        }
+        else if (requireAssignable(arguments[i], given.types[i], parameter, "pass") && blockLiteralIn(arguments[i]) != nullptr && isBlock(parameter)) {
+            // Written here, so it's a block of the parameter's type, labels and all.
+            const_cast<BlockInfo*>(model_.blockOf(blockLiteralIn(arguments[i])))->type = parameter;
+            remember(blockLiteralIn(arguments[i]), parameter);
+            remember(arguments[i], parameter);
+        }
     }
     const Type* result = sentType(send, target);
     if (target->isInstance) {

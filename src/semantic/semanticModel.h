@@ -393,6 +393,8 @@ struct ClassInfo {
 // called directly. A class of the same unit gets its extensions as its own messages.
 struct ExtensionInfo {
     const Type* type = nullptr;
+    // Made for one set of argument types (GenericCopy::isFromArguments), so extensionOf doesn't find it.
+    bool isFromArguments = false;
     std::unordered_map<std::string, MessageInfo*> methods;
     std::unordered_map<std::string, MessageInfo*> classMethods;
     std::vector<MessageInfo*> messageList;
@@ -531,6 +533,9 @@ struct GenericCopy {
     const ast::ExtendsDecl* extension = nullptr;
     const Type* extended = nullptr;
     std::string selector;
+    // What it added there, and whether arguments fill in some of its blanks: then a type can have it several times.
+    const struct ExtensionInfo* added = nullptr;
+    bool isFromArguments = false;
     // Why the types don't fit an `extends` block's `requires`; empty when they do.
     std::string unfit;
     // The copied tree: a ClassDecl or an ExtendsDecl.
