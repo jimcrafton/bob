@@ -1779,6 +1779,78 @@ TEST(Semantic, ThreadLocals)
     }
 }
 
+TEST(Semantic, Executors)
+{
+    const std::string shared = "@[executor] ui;\n@[executor] files;\n"
+                               "@[runsOn: ui, async] msg note: (n: int64) -> int64 { return n; }\n"
+                               "@[runsOn: ui] msg total -> int64 { return 3; }\n";
+    struct Case {
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        // Only code known to run on `ui` sends `total`.
+        {"x := self total;", "", "sema.wrongExecutor", "inside 'ui run: { … }'"},
+        {"ui run: { { x := self total; } start; };", "", "sema.wrongExecutor", "'total' is @[runsOn: ui]"},
+        {"ui run: { } wakeWith: { x := self total; };", "", "sema.wrongExecutor", "'total' is @[runsOn: ui]"},
+        {"", "@[runsOn: files] msg f -> int64 { return self total; }", "sema.wrongExecutor", "'total' is @[runsOn: ui]"},
+        {"", "@[constant] K := self total;", "sema.wrongExecutor", "'total' is @[runsOn: ui]"},
+        {"", "@[threadLocal] a := self total;", "sema.wrongExecutor", "'total' is @[runsOn: ui]"},
+        {"", "extends int64 { @[runsOn: ui] msg twice -> int64 { return self * 2; } }\nmsg f: (n: int64) -> int64 { return n twice; }", "sema.wrongExecutor", "'twice'"},
+        {"ui runUntilStopped;", "", "sema.wrongExecutor", "does the work of 'ui'"},
+        {"x := ui runPending;", "", "sema.wrongExecutor", "does the work of 'ui'"},
+        {"ui run: { ui run: { }; };", "", "sema.wrongExecutor", "runs on 'ui' already"},
+        {"ui run: { x := (async self note: 1) wait; };", "", "sema.waitOnOwnQueue", "could never start"},
+        // What an executor is, and isn't.
+        {"ui go;", "", "sema.unknownMessage", "runUntilStopped"},
+        {"ui run: 3;", "", "sema.inlinedNeedsBlock", "'ui run: { … }'"},
+        {"f := { }; ui run: f;", "", "sema.inlinedNeedsBlock", "'ui run: { … }'"},
+        {"ui run: { } wakeWith: 3;", "", "sema.startNeedsBlock", "'wakeWith:'"},
+        {"ui run: { } wakeWith: { return 3; };", "", "sema.typeMismatch", "answers nothing"},
+        {"n := 1; ui run: { } wakeWith: { n := 2; };", "", "sema.startedBlockAssigns", "'n'"},
+        {"x := ui;", "", "sema.cannotInfer", "'executor'"},
+        {"x: ui;", "", "sema.unknownType", "'ui' is an executor, not a type"},
+        // Declarations.
+        {"", "@[executor] files;", "sema.redeclared", "'files' is already declared"},
+        {"", "@[executor: 3] x;", "sema.invalidAttribute", "takes no value"},
+        {"", "@[executor, weak] x;", "sema.invalidAttribute", "'@[weak]' doesn't go on an executor"},
+        {"", "@[executor] 3 + 4;", "sema.invalidExecutor", "by its name alone"},
+        {"", "@[runsOn: nope] msg f { }", "sema.unknownExecutor", "'nope' isn't an executor declared here"},
+        {"", "class Box { }\n@[runsOn: Box] msg f { }", "sema.unknownExecutor", "'Box' isn't an executor;"},
+        {"", "@[runsOn] msg f { }", "sema.invalidAttribute", "takes the name of an executor"},
+        {"", "@[runsOn: 3] msg f { }", "sema.invalidAttribute", "takes the name of an executor"},
+        {"", "class Box { @[runsOn: ui] msg f { } }", "sema.invalidRunsOn", "not on an object's"},
+        {"", "@[extern: \"C\", runsOn: ui] msg f: (n: int32) { }", "sema.invalidRunsOn", "C calls it"},
+        {"", "@[compiletime, runsOn: ui] msg f { }", "sema.invalidRunsOn", "inside the compiler"},
+        {"", "class A { @[static, runsOn: ui] msg f { } }\nclass B inherits A { @[static, override] msg f { } }", "sema.overrideMismatch",
+         "is '@[runsOn: ui]', so it must be too"},
+        {"", "class A { @[static] msg f { } }\nclass B inherits A { @[static, override, runsOn: ui] msg f { } }", "sema.overrideMismatch",
+         "runs on any thread"},
+        {"", "@[noalloc] msg f { ui stop; }", "sema.noalloc.unknownTarget", "sends 'stop' to the executor 'ui'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string(c.body) + "\nreturn 0;", "", shared + c.items);
+        EXPECT_TRUE(a->hasCode(c.code)) << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.body << c.items << "\n" << a->text();
+    }
+    const char* allowed[] = {
+        "ui stop;",
+        "ui run: { x := self total; };",
+        "ui run: { g := { return self total; }; x := g run; };",
+        "ui run: { for i in 1 to: 3 { if i = 2 { x := self total; } } };",
+        "ui run: { files run: { x := self total; async self note: 1; }; };",
+        "ui run: { files run: { x := self total; } wakeWith: { ui stop; }; };",
+        "x := ui run: { return self total; };",
+        "t := async self note: 4; x := t wait;",
+    };
+    for (const char* body : allowed) {
+        auto a = analyzeMain(std::string(body) + "\nreturn 0;", "", shared);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, EqualityCannotBeDeclared)
 {
     const char* rejected[] = {

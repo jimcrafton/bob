@@ -57,10 +57,16 @@ private:
     SpinLock& lock_;
 };
 
-// tasks.cpp: wait on an event (a default-pool worker that blocks is replaced while it
+// tasks.cpp: wait on an event or a semaphore (a default-pool worker that blocks is replaced while it
 // waits), and how many tasks are started and not finished.
 bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
+void waitForSemaphore(int64_t semaphore);
 uint32_t runningTasks();
+// A task that isn't queued anywhere yet, and running one that was queued on an executor, on the executor's thread.
+BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+void runQueuedTask(BobTask* task);
+// executors.cpp: whether the calling thread is in the executor's `run:`.
+bool executorRunsHere(const BobExecutor* executor);
 // objects.cpp: returns once no thread is flushing a method cache, as a program with one thread may.
 void settleMethodCaches();
 

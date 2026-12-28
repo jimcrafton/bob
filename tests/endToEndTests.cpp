@@ -1008,6 +1008,65 @@ TEST_F(Modules, BobDllLinkedAtBuildTime)
     EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 101);
 }
 
+// An executor of a library is one for the whole program (P30-01), whether it's linked in or a bob DLL.
+TEST_F(Modules, ExecutorOfALibrary)
+{
+    auto buildWith = [&](const std::string& name, bool bobDll, std::string& output) {
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath(name.c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.dll = bobDll;
+        options.bobDll = bobDll;
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        return driver.run(options);
+    };
+    write("shapes.bob", "lib shapes, 1.0.0\n{\n    interface {\n"
+                        "        @[executor] ui;\n        namespace deep { @[executor] unused; }\n"
+                        "        @[runsOn: ui, async] msg draw: (n: int64) -> int64 { return self plain: n; }\n"
+                        "        @[runsOn: ui] msg plain: (n: int64) -> int64 { return n * 2; }\n"
+                        "        class Canvas { @[static, runsOn: ui, async] msg paint: (s: string) -> string { return s + \"!\"; } }\n"
+                        "    }\n    implementation { @[executor] hidden; msg go { hidden run: { }; } }\n}\n");
+    write("app.bob", "program app\nimport shapes;\n{\n"
+                     "    @[runsOn: shapes.ui, async] msg mine: (n: int64) -> int64 { return n + (shapes plain: n); }\n"
+                     "    @[runsOn: shapes.deep.unused, async] msg other { }\n"
+                     "    @[runsOn: shapes.ui, async] msg failing: (n: int64) -> int64 { if n = 3 { fail \"three\"; } return n; }\n"
+                     "    msg oops: (n: int64) { if n = 3 { fail \"three\"; } }\n"
+                     // A failure leaves `run:` too.
+                     "    msg tryIt: (n: int64) -> int64 {\n        shapes.ui run: { self oops: n; };\n        return 1;\n        error { [e] return 2; }\n    }\n"
+                     "    msg main -> int32 {\n        sum := shapes.ui run: {\n            worker := {\n"
+                     "                defer { shapes.ui stop; }\n"
+                     "                a := (async shapes draw: 4) wait;\n                b := (async self mine: 5) wait;\n"
+                     "                c := (async shapes.Canvas paint: \"x\") wait;\n"
+                     "                d := (async self failing: 3) wait ifFailed { [e] 100 };\n"
+                     "                return a + b + c bytes count + d;\n            } start;\n"
+                     "            shapes.ui runUntilStopped;\n            return worker wait;\n        };\n"
+                     "        check that: sum = 8 + 15 + 2 + 100;\n"
+                     "        check that: (self tryIt: 3) = 2 and (self tryIt: 4) = 1;\n"
+                     "        shapes.deep.unused run: { async self other; };\n        return 0;\n    }\n}\n");
+    write("off.bob", "program off\nimport shapes;\n{\n    msg main -> int32 { return (shapes plain: 1) asInt32; }\n}\n");
+    std::string output;
+    for (const bool bobDll : {false, true}) {
+        ASSERT_EQ(buildWith("shapes.bob", bobDll, output), 0) << output;
+        ASSERT_EQ(buildWith("app.bob", false, output), 0) << output;
+        const RunResult run = runExe(workPath("app.exe"));
+        EXPECT_EQ(run.exitCode, 0) << bobDll << run.stdOut;
+        EXPECT_NE(buildWith("off.bob", false, output), 0);
+        EXPECT_NE(output.find("sema.wrongExecutor"), std::string::npos) << output;
+    }
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> written = llvm::MemoryBuffer::getFile(workPath("shapes.bobi"));
+    ASSERT_TRUE(static_cast<bool>(written));
+    const std::string interface = std::string((*written)->getBuffer());
+    EXPECT_NE(interface.find("@[executor] ui;"), std::string::npos) << interface;
+    EXPECT_NE(interface.find("@[async, runsOn: shapes.ui] msg draw:"), std::string::npos) << interface;
+    EXPECT_EQ(interface.find("hidden"), std::string::npos) << interface;
+
+    write("leaky.bob", "module leaky, 1.0.0\n{\n    interface { @[runsOn: ui] msg f { } }\n    implementation { @[executor] ui; }\n}\n");
+    EXPECT_NE(build("leaky.bob", output), 0);
+    EXPECT_NE(output.find("runs on 'ui', which isn't in the interface section"), std::string::npos) << output;
+}
+
 // A payload enum (phase 13) crosses a module boundary: the interface writes its members
 // and payload types, and the importer builds values with the same layout.
 TEST_F(Modules, PayloadEnumInInterface)

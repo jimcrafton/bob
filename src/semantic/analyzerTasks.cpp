@@ -267,6 +267,9 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     if (const Type* handle = checkNativeHandle(send, receiver)) {
         return handle;
     }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, {}, nullptr);
+    }
     if (model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type) {
         error(send->selectorRange, "sema.unknownMessage", "'NativeThread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
@@ -652,6 +655,9 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
             addSend(send, SendKind::taskOperation, selector, receiver, task);
         }
         return task;
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, send->arguments, expected);
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
         if (selector == "run:" || selector == "run:on:") {

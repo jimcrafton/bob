@@ -66,6 +66,7 @@ TypeTable::TypeTable()
     builtins_["Clock"] = clock_;
     thread_ = own({TypeKind::thread, "Thread"});
     builtins_["Thread"] = thread_;
+    executor_ = own({TypeKind::executor, "executor"});
     threadId_ = distinct(integer(64, false), "ThreadId");
     builtins_["ThreadId"] = threadId_;
     duration_ = distinct(integer(64, true), "Duration");
@@ -524,7 +525,7 @@ const Type* TypeTable::metaOf(const Type* instance)
     if (it != metas_.end()) {
         return it->second;
     }
-    Type* meta = own({TypeKind::meta, instance->name + " class"});
+    Type* meta = own({TypeKind::meta, instance == executor_ ? instance->name : instance->name + " class"});
     meta->instance = instance;
     metas_[instance] = meta;
     return meta;

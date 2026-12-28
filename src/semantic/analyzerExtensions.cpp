@@ -172,7 +172,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isInstance = !isStatic;
     message->isMutating = mutating;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, unitOverflow_, {"overflow", "static", "override", "mutating", "keeps", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -203,6 +203,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     }
     declareParams(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);

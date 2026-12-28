@@ -115,6 +115,15 @@ TEST(Completion, WithAndWithoutTheSemicolon)
     }
 }
 
+TEST(Completion, Executors)
+{
+    const std::string executors = "    @[executor] ui;\n    namespace deep { @[executor] files; }\n";
+    const Names messages{"run:", "run:wakeWith:", "runPending", "runUntilStopped", "stop"};
+    EXPECT_EQ(namesOf(completionsAt(demo("ui |", executors))), messages);
+    EXPECT_EQ(namesOf(completionsAt(demo("deep.files |;", executors))), messages);
+    EXPECT_EQ(completionsAt(demo("ui |", executors)).receiver, "executor");
+}
+
 TEST(Completion, InheritedClassSideMessages)
 {
     const std::string pets = "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg named: (n: string) -> Self { return self title: n; }\n"
@@ -424,7 +433,7 @@ const char* const kSampleLocals =
 std::string sampleText(const Sample& sample, const std::string& statement)
 {
     const std::string main = sample.freestanding ? "    @[extern: \"C\"] msg start: (n: int32) -> int32\n" : "    msg main: (args: array) reflector: (reflector: Reflector) -> int32\n";
-    return "program p\n{\n" + std::string(kSampleTypes) + "    unsafe msg check\n    {\n" + kSampleLocals + "        " + sample.setup + "\n" +
+    return "program p\n{\n" + std::string(sample.freestanding ? "" : "    @[executor] ui;\n") + kSampleTypes + "    unsafe msg check\n    {\n" + kSampleLocals + "        " + sample.setup + "\n" +
            "            " + statement + sample.after + "\n        error { [e] }\n    }\n" + main + "    {\n        return 0;\n    }\n}\n";
 }
 
@@ -447,6 +456,9 @@ std::vector<Sample> samples()
         {"r := Library load: \"a\";", "r"},
         {"", "Tasks", {{"run:", "Tasks run: { [group] };"}, {"run:on:", "Tasks run: { [group] } on: (TaskPool threads: 1);"}}},
         {"Tasks run: { [r]", "r", {}, false, " };"},
+        {"", "ui",
+         {{"run:", "ui run: { };"}, {"run:wakeWith:", "ui run: { } wakeWith: { };"}, {"runUntilStopped", "ui run: { ui runUntilStopped; };"},
+          {"runPending", "ui run: { more := ui runPending; };"}}},
         {"", "TaskPool"},
         {"r := TaskPool threads: 1;", "r"},
         {"r := { return 1; } start;", "r", {{"wait:ifTimedOut:", "r wait: (1 seconds) ifTimedOut: { return 0; };"}}},

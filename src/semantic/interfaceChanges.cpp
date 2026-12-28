@@ -395,6 +395,10 @@ private:
             report(what + (now->failureType != nullptr ? " can fail with a '" + typeName(now->failureType) + "' now" : " can't fail anymore"));
             return;
         }
+        if ((old->executor != nullptr ? old->executor->symbolName : "") != (now->executor != nullptr ? now->executor->symbolName : "")) {
+            report(what + (now->executor != nullptr ? " runs on '" + now->executor->name + "' now" : " isn't '@[runsOn:]' anymore"));
+            return;
+        }
         if (calledAs(old) != calledAs(now) || old->compileTimeOnly != now->compileTimeOnly || old->isMutating != now->isMutating || (old->self == nullptr) != (now->self == nullptr)) {
             report(what + " takes or answers other types");
             return;

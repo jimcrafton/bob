@@ -289,6 +289,20 @@ TEST(Rename, ThreadLocals)
     EXPECT_TRUE(has(prove(texts, "app", texts.at("app").find("deep.level") + 5, "depth").at("app"), "namespace deep { @[threadLocal] depth: int32; }"));
 }
 
+TEST(Rename, Executors)
+{
+    const Texts texts{{"app", "program app, 1.0.0\n{\n    @[executor] ui;\n    namespace deep { @[executor] files; }\n"
+                              "    @[runsOn: ui, async] msg a { }\n    @[runsOn: deep.files, async] msg b { }\n"
+                              "    msg main -> int32 { ui run: { async self a; }; deep.files stop; return 0; }\n}\n"}};
+    const std::string screen = prove(texts, "app", texts.at("app").find("ui;"), "screen").at("app");
+    EXPECT_TRUE(has(screen, "@[executor] screen;"));
+    EXPECT_TRUE(has(screen, "@[runsOn: screen, async]"));
+    EXPECT_TRUE(has(screen, "screen run: {"));
+    const std::string disk = prove(texts, "app", texts.at("app").find("deep.files stop") + 5, "disk").at("app");
+    EXPECT_TRUE(has(disk, "namespace deep { @[executor] disk; }"));
+    EXPECT_TRUE(has(disk, "@[runsOn: deep.disk, async]"));
+}
+
 TEST(Rename, ToTheSameNameChangesNothing)
 {
     Three open;

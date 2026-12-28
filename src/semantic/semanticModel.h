@@ -179,6 +179,8 @@ struct MessageInfo {
     // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
     // answers `Task of: returnType`. Only for class-side messages and value receivers.
     bool isAsync = false;
+    // `@[runsOn: ui]`: the body runs only on that executor's thread.
+    const struct ExecutorInfo* executor = nullptr;
     // `@[override]`: replaces a superclass's message or a protocol's default.
     bool isOverride = false;
     // Another module's subclass may override it: `@[open]`, or in an open class an abstract message or an override of an open one.
@@ -546,6 +548,16 @@ struct ThreadLocalInfo {
     FieldInfo field;
 };
 
+// `@[executor] ui;` at unit level (docs/semantics.md "Executors"). Uses are in SemanticModel::executorRefs.
+struct ExecutorInfo {
+    Origin origin;
+    std::string name;
+    // The declaration, an ExpressionStmt.
+    const ast::Node* decl = nullptr;
+    SourceRange nameRange;
+    std::string symbolName;
+};
+
 // An object created by `x: C;` or `x := C f: …` that lives in its creator's
 // frame because it provably doesn't outlive it (design §4.3a).
 struct StackObject {
@@ -725,6 +737,8 @@ enum class SendKind : uint8_t {
     // Tasks and durations (design §10.4): `op` is the selector; `operandType` the
     // receiver (an integer for `n milliseconds`, a Duration, a block, a Task).
     taskOperation,
+    // `ui run: { … }`, `ui stop` and the others of an executor.
+    executorOperation,
     // @[atomic] / @[mutex] fields and Semaphore (design §10.4 decision 7): `op` names it
     // ("atomic add:", "mutex use:", "mutex waitUntil:then:", "semaphore use:", …), `field`
     // is the field (its receiver object is the send's receiver, or self for a bare name).
@@ -819,6 +833,8 @@ struct SendInfo {
     const RecordInfo* record = nullptr;
     const ClassInfo* classInfo = nullptr;
     const FieldInfo* field = nullptr;
+    // executorOperation: the executor it's sent to.
+    const struct ExecutorInfo* executor = nullptr;
     int slot = -1;
     // constant: the value's bits. enum sends: the enum.
     uint64_t constant = 0;
@@ -1023,6 +1039,9 @@ public:
     bool scopeWithin(const void* scope, const void* outer) const;
     std::vector<std::unique_ptr<ConstantInfo>> constants;
     std::vector<std::unique_ptr<ThreadLocalInfo>> threadLocals;
+    std::vector<std::unique_ptr<ExecutorInfo>> executors;
+    // Names of executors used as receivers.
+    std::unordered_map<ast::NodeId, const ExecutorInfo*> executorRefs;
     // Stands in for the object their `field`s belong to; not among `classes`.
     std::unique_ptr<ClassInfo> threadLocalOwner;
     // Imported modules, in load order (dependencies first).

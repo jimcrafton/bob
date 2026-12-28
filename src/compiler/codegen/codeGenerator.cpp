@@ -62,6 +62,13 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         }
     }
     emitExportedContracts();
+    if (evaluating_ == nullptr) {
+        for (const auto& executor : model_.executors) {
+            if (executor->origin.module == nullptr) {
+                executorAddress(executor.get());   // importers may use it when this unit doesn't
+            }
+        }
+    }
     for (const auto& info : model_.classes) {
         emitClass(info.get());
     }
@@ -1378,6 +1385,7 @@ llvm::Type* Generator::llvmType(const Type* type)
     case TypeKind::console:
     case TypeKind::clock:
     case TypeKind::thread:
+    case TypeKind::executor:
     case TypeKind::task:
     case TypeKind::taskGroup:
     case TypeKind::taskPool:
@@ -2686,6 +2694,9 @@ llvm::Value* Generator::answerReceiver(const Node* node)
 llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
 {
     const Type* type = send.operandType;
+    if (send.target != nullptr && send.target->executor != nullptr && !send.target->isAsync) {
+        requireExecutor(*send.target);
+    }
     switch (send.kind) {
     case SendKind::arithmetic:
     case SendKind::wrapArithmetic:
@@ -3067,6 +3078,8 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         return emitHardwareSend(node, send);
     case SendKind::ioOperation:
         return emitIoSend(node, send);
+    case SendKind::executorOperation:
+        return emitExecutorSend(node, send);
     case SendKind::taskOperation:
         return emitTaskSend(node, send);
     case SendKind::lockOperation:

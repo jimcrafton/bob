@@ -273,7 +273,8 @@ std::string calledAs(const MessageInfo* message)
         text += storedAs(param->type) + ",";
     }
     // The generated `copy` answers the class it's in.
-    return text + ")" + (message->isCopy ? "Self" : storedAs(message->returnType)) + (message->slotFailureType != nullptr ? "!" : "") + (message->isAsync ? "~" : "");
+    return text + ")" + (message->isCopy ? "Self" : storedAs(message->returnType)) + (message->slotFailureType != nullptr ? "!" : "") + (message->isAsync ? "~" : "") +
+           (message->executor != nullptr ? "@" + message->executor->symbolName : "");
 }
 
 std::string fieldLayout(const ClassInfo* info)

@@ -128,6 +128,9 @@ enum class TrapReason : int32_t {
     threadNotStarted = 30, // the OS couldn't create the thread of a `startOnNewThread`, or set up COM on it
     noThreadHandle = 31,   // the native handle of a task without a thread of its own, or of an empty NativeThread
     threadLocalCycle = 32, // a @[threadLocal] variable needed to make itself, or made again without end as its thread ends
+    // phase 30
+    executorNotRunning = 33, // work for an executor that no thread runs, or whose `run:` has ended
+    executorBusy = 34,       // `run:` of an executor that a thread runs already
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

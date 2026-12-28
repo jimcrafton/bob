@@ -81,6 +81,10 @@ const char* reasonText(int32_t reason)
         return "no native thread handle";
     case bob::abi::TrapReason::threadLocalCycle:
         return "a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it";
+    case bob::abi::TrapReason::executorNotRunning:
+        return "work for an executor that isn't running";
+    case bob::abi::TrapReason::executorBusy:
+        return "an executor was run twice at the same time";
     }
     return "unknown trap";
 }

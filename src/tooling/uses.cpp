@@ -68,6 +68,11 @@ public:
         for (const auto& variable : model_.threadLocals) {
             add(symbolOf(variable->decl), ReferenceKind::declaration, {startOf(variable->nameRange, variable->name)});
         }
+        for (const auto& executor : model_.executors) {
+            if (executor->origin.module == nullptr) {
+                add(symbolOf(executor->decl), ReferenceKind::declaration, {executor->nameRange});
+            }
+        }
         for (const auto& [id, context] : model_.blockContexts) {
             for (const sema::LocalInfo* local : context.locals) {
                 addLocal(local, local->nameRange, false);
@@ -201,6 +206,11 @@ private:
         if (auto n = nodeCast<Assignment>(decl)) {
             if (auto target = nodeCast<Identifier>(n->target)) {
                 return inNamespace(decl, target->name);
+            }
+        }
+        if (auto n = nodeCast<ExpressionStmt>(decl)) {   // `@[executor] ui;`
+            if (auto name = nodeCast<Identifier>(n->expression)) {
+                return inNamespace(decl, name->name);
             }
         }
         return {};

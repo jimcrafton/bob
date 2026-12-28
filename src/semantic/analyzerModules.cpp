@@ -421,6 +421,11 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
             found.push_back({.threadLocal = variable.get(), .origin = &variable->origin});
         }
     }
+    for (const auto& executor : model_.executors) {
+        if (executor->name == name) {
+            found.push_back({.executor = executor.get(), .origin = &executor->origin});
+        }
+    }
     return found;
 }
 
@@ -461,6 +466,7 @@ const Node* Analyzer::declarationNode(const Declaration& declared)
            : declared.named != nullptr     ? static_cast<const Node*>(declared.named->decl)
            : declared.constant != nullptr  ? declared.constant->decl
            : declared.threadLocal != nullptr ? declared.threadLocal->decl
+           : declared.executor != nullptr    ? declared.executor->decl
                                            : nullptr;
 }
 
@@ -479,6 +485,7 @@ std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
                        : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
                        : declaration.named != nullptr     ? declaration.named->name
                        : declaration.constant != nullptr  ? declaration.constant->name
+                       : declaration.executor != nullptr  ? declaration.executor->name
                                                           : declaration.threadLocal->name;
     const Origin& origin = *declaration.origin;
     return joinSpace(joinSpace(origin.module != nullptr ? origin.module->name : std::string(), origin.space), name);
@@ -669,6 +676,11 @@ bool Analyzer::declaredHere(const std::string& name) const
     }
     for (const auto& variable : model_.threadLocals) {
         if (variable->name == name && here(variable->origin)) {
+            return true;
+        }
+    }
+    for (const auto& executor : model_.executors) {
+        if (executor->name == name && here(executor->origin)) {
             return true;
         }
     }
@@ -903,6 +915,10 @@ void Analyzer::checkExports(const Unit* unit)
             require(param->type, message->decl->selectorRange, owner + "'" + message->selector + "'");
         }
         require(message->returnType, message->decl->selectorRange, owner + "'" + message->selector + "'");
+        if (const ExecutorInfo* executor = message->executor; executor != nullptr && executor->origin.module == nullptr && !executor->origin.exported) {
+            error(message->decl->selectorRange, "sema.privateInInterface",
+                  owner + "'" + message->selector + "' runs on '" + executor->name + "', which isn't in the interface section; declare it there");
+        }
         // Interfaces write what a message fails with (design §5.6 item 4).
         for (const Type* failure : {message->failureType, message->slotFailureType}) {
             if (failure != nullptr) {

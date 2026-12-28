@@ -413,6 +413,11 @@ private:
     llvm::Constant* elementDescriptor(const Type* type);
     // Where the running thread's value of a @[threadLocal] variable is (codegenTasks.cpp).
     llvm::Value* threadLocalAddress(const sema::ThreadLocalInfo* variable);
+    // The BobExecutor of an `@[executor]`, and what is sent to it (codegenTasks.cpp).
+    llvm::Value* executorAddress(const sema::ExecutorInfo* executor);
+    llvm::Value* executorMessageName(const sema::MessageInfo& message);
+    void requireExecutor(const sema::MessageInfo& target);
+    llvm::Value* emitExecutorSend(const Node* node, const sema::SendInfo& send);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
     // Tuples (design §3.6): the same three, element by element.
@@ -562,7 +567,7 @@ private:
     // The `use:` blocks of @[mutex] fields and Semaphores (codegenLocks.cpp) are kept in
     // the same list, so every exit leaves groups and locks innermost first.
     struct OpenGroup {
-        enum class Kind { group, mutex, spinLock, semaphore };
+        enum class Kind { group, mutex, spinLock, semaphore, executor };
         const sema::LocalInfo* local;
         llvm::Value* group;
         // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).

@@ -1,0 +1,16 @@
+# expect-exit: 101
+# expect-stderr: 'Screen note:' needs the executor 'ui', whose 'run:' has ended
+program trapExecutorEnded
+{
+    @[executor] ui;
+    class Screen {
+        @[static, runsOn: ui, async] msg note: (n: int64) { }
+    }
+
+    msg main -> int32
+    {
+        ui run: { async Screen note: 1; };
+        async Screen note: 2;
+        return 0;
+    }
+}

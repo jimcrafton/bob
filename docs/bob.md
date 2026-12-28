@@ -1961,8 +1961,35 @@ Every thread that uses `scratch` gets its own, made on first use and released wh
 - **Other units can't see it.** Export a message instead.
 - `@[noalloc]` code can't use one.
 
+### How do I keep some work on one thread, such as a UI thread?
+Give that thread a name, an *executor*, and say what runs on it:
+```
+@[executor] ui;
+@[threadLocal] lines: array of: string;
+
+@[runsOn: ui, async] msg show: (line: string) { lines add: line; }
+
+msg main -> int32 {
+    ui run: {
+        {
+            defer { ui stop; }
+            async self show: self load;
+        } start;
+        ui runUntilStopped;
+    };
+    return 0;
+}
+msg load -> string { return "loaded on a worker"; }
+```
+`ui run: { … }` makes the running thread `ui` until the block ends. `runUntilStopped` does what other threads send, in order, until someone sends `ui stop`. The `defer` makes sure of that, however the worker leaves its block.
+
+- **A `@[runsOn: ui]` message can't run anywhere else.** A plain send needs code that is known to be on `ui`, or it's a compile error. If the message is `@[async]` too, any thread can send it with `async`, and it waits for `ui`.
+- **With a loop of your own**, such as a Win32 message loop, write `ui run: { … } wakeWith: { … }`. bob runs the second block, on the sender's thread, when there's something to do. Post your loop a message there, and send `ui runPending` when it arrives.
+- **Sending work to `ui` when nobody runs it traps**, since it would never be done.
+- `@[runsOn:]` goes on a unit's own messages, `@[static]` ones and extensions of value types. Whole classes tied to a thread are planned.
+
 ### How can I deadlock, and how do I avoid it?
-Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
+Waiting on your own queue (`(async self later) wait` inside a shareable object, or for a task queued for the executor you're on) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
 
 What can still deadlock is two objects or locks taken in opposite orders by two tasks, or tasks on a small `TaskPool` waiting for tasks queued behind them. The usual rules apply: take locks in a fixed order, keep `use:` blocks short, and don't wait on tasks queued on your own pool.
 
@@ -2422,6 +2449,8 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `couldn't start a thread` | `startOnNewThread` when Windows can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
 | `no native thread handle` | asking for the handle of a task that has no thread of its own, such as one on a pool |
 | `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
+| `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:` |
+| `an executor was run twice at the same time` | `ui run:` while another one hasn't ended |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 
@@ -2435,8 +2464,10 @@ In canonical order (the order `--lint=fix` writes them):
 | `compiletime` | message, expression, block | runs while compiling | 13 |
 | `constant` | unit-level declaration | a compile-time constant | 7 |
 | `threadLocal` | unit-level declaration | a variable each thread has its own copy of | 12 |
+| `executor` | unit-level declaration | a name for the thread that does some work | 12 |
 | `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
 | `async` | message | sending starts a task | 12 |
+| `runsOn: ui` | message | runs only on that executor's thread | 12 |
 | `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
 | `deferred` | message | queued from an interrupt, run later | 15 |
 | `protocol` | class | a protocol | 8 |

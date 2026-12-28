@@ -127,6 +127,76 @@ llvm::Value* Generator::threadLocalAddress(const sema::ThreadLocalInfo* variable
     return builder_.CreateCall(runtimeFunction("bobThreadLocalValue", ptr, {ptr}), {global}, variable->name);
 }
 
+// One program-wide, so a module's importers reach the module's own.
+llvm::Value* Generator::executorAddress(const sema::ExecutorInfo* executor)
+{
+    if (llvm::GlobalVariable* known = module_->getNamedGlobal(executor->symbolName)) {
+        return known;
+    }
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::ArrayType* rest = llvm::ArrayType::get(builder_.getInt64Ty(), abi::executorSize / 8 - 1);
+    llvm::StructType* layout = llvm::StructType::get(context_, {ptr, rest});   // BobExecutor
+    llvm::Constant* value = nullptr;
+    if (executor->origin.module == nullptr) {
+        value = llvm::ConstantStruct::get(layout, {builder_.CreateGlobalString(executor->name, "executor.name", 0, module_.get()), llvm::Constant::getNullValue(rest)});
+    }
+    return new llvm::GlobalVariable(*module_, layout, false, llvm::GlobalValue::ExternalLinkage, value, executor->symbolName);
+}
+
+// For a plain send from a block that may outlive the `run:` around it.
+void Generator::requireExecutor(const sema::MessageInfo& target)
+{
+    bool kept = false;
+    for (const sema::BlockInfo* block = block_; block != nullptr && !kept; block = block->parent) {
+        kept = !block->inlined;
+    }
+    if (kept) {
+        llvm::Type* ptr = builder_.getPtrTy();
+        builder_.CreateCall(runtimeFunction("bobExecutorRequire", builder_.getVoidTy(), {ptr, ptr}),
+                            {executorAddress(target.executor), executorMessageName(target)});
+    }
+}
+
+// What a trap calls the message: `Screen note:`.
+llvm::Value* Generator::executorMessageName(const sema::MessageInfo& message)
+{
+    return builder_.CreateGlobalString((message.owner != nullptr ? message.owner->name + " " : std::string()) + message.selector, "executor.message");
+}
+
+llvm::Value* Generator::emitExecutorSend(const Node* node, const sema::SendInfo& send)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* none = builder_.getVoidTy();
+    llvm::Value* executor = executorAddress(send.executor);
+    if (send.op == "runPending") {
+        return builder_.CreateCall(runtimeFunction("bobExecutorRunPending", builder_.getInt1Ty(), {ptr}), {executor});
+    }
+    if (send.op == "runUntilStopped" || send.op == "stop") {
+        builder_.CreateCall(runtimeFunction(send.op == "stop" ? "bobExecutorStop" : "bobExecutorRunUntilStopped", none, {ptr}), {executor});
+        return nullptr;
+    }
+    auto keyword = static_cast<const KeywordSend*>(node);
+    llvm::Value* wake = llvm::ConstantPointerNull::get(builder_.getPtrTy());
+    llvm::Value* environment = wake;
+    size_t mark = temporaries_.size();
+    if (keyword->arguments.size() == 2) {
+        llvm::Value* block = emitAs(keyword->arguments[1], model_.typeOf(keyword->arguments[1]));
+        wake = builder_.CreateExtractValue(block, {0});
+        environment = builder_.CreateExtractValue(block, {1});
+    }
+    builder_.CreateCall(runtimeFunction("bobExecutorEnter", none, {ptr, ptr, ptr}), {executor, wake, environment});
+    flushTemporaries(mark);
+    pushGroup({nullptr, executor, nullptr, loops_.size(), OpenGroup::Kind::executor});
+    mark = temporaries_.size();
+    llvm::Value* value = emitInlinedBlock(static_cast<const BlockLiteral*>(keyword->arguments[0]), sema::canonical(send.resultType));
+    flushTemporaries(mark);
+    groups_.pop_back();
+    if (!blockTerminated()) {
+        builder_.CreateCall(runtimeFunction("bobExecutorLeave", none, {ptr}), {executor});
+    }
+    return value;
+}
+
 // Starts a task for a block value (borrowed) on `pool` (a TaskPool, borrowed), or
 // the default pool when null: answers the task (+1).
 std::vector<llvm::Value*> Generator::startTaskArguments(llvm::Value* block, const Type* blockType)
@@ -262,7 +332,12 @@ void Generator::emitAsyncStart(const sema::MessageInfo* message)
         const sema::ClassInfo* extended = sema::canonical(message->self->type)->classInfo;
         shareable = extended->extensionsInside ? extended : nullptr;
     }
-    if (message->isInstance && shareable != nullptr && shareable->isShareable) {
+    if (message->executor != nullptr) {
+        llvm::Function* startOn = runtimeFunction("bobTaskStartOnExecutor", ptr, {ptr, ptr, ptr, ptr, ptr, i64, ptr});
+        started = builder_.CreateCall(startOn, {executorAddress(message->executor), executorMessageName(*message), thunk, body, created,
+                                                builder_.getInt64(size), descriptor});
+    }
+    else if (message->isInstance && shareable != nullptr && shareable->isShareable) {
         // Queued on the object: it runs in the object's turn, after what was sent before it.
         llvm::Function* startOn = runtimeFunction("bobTaskStartOn", ptr, {ptr, ptr, ptr, ptr, ptr, i64, ptr});
         started = builder_.CreateCall(startOn, {turnOf(start->getArg(0)), turnName(shareable, message->selector), thunk, body, created,
@@ -290,7 +365,10 @@ void Generator::pushGroup(OpenGroup open)
 
 void Generator::leaveGroup(const OpenGroup& open)
 {
-    if (open.kind == OpenGroup::Kind::group) {
+    if (open.kind == OpenGroup::Kind::executor) {
+        builder_.CreateCall(runtimeFunction("bobExecutorLeave", builder_.getVoidTy(), {builder_.getPtrTy()}), {open.group});
+    }
+    else if (open.kind == OpenGroup::Kind::group) {
         builder_.CreateCall(runtimeFunction("bobTaskGroupWait", builder_.getVoidTy(), {builder_.getPtrTy()}), {open.group});
     }
     else {

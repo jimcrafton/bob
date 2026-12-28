@@ -57,6 +57,11 @@ public:
                 inSpace(constant->origin, [&]() { writeConstant(*constant); });
             }
         }
+        for (const auto& executor : model_.executors) {
+            if (executor->origin.exported) {
+                inSpace(executor->origin, [&]() { out_ << "    @[executor] " << executor->name << ";\n"; });
+            }
+        }
         for (const MessageInfo* message : model_.program.messages) {
             if (message->origin.exported) {
                 out_ << "    " << signature(*message, true) << ";\n";
@@ -381,6 +386,9 @@ private:
         }
         if (message.isAsync) {
             attributes.push_back("async");
+        }
+        if (message.executor != nullptr) {
+            attributes.push_back("runsOn: " + qualified(message.executor->origin, message.executor->name));
         }
         if (message.isInterrupt) {
             attributes.push_back(message.interruptVector < 0 ? "interrupt" : "interrupt: " + std::to_string(message.interruptVector));

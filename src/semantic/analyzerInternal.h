@@ -569,8 +569,9 @@ private:
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
         ThreadLocalInfo* threadLocal = nullptr;
+        const ExecutorInfo* executor = nullptr;
         const Origin* origin = nullptr;
-        bool isType() const { return origin != nullptr && constant == nullptr && threadLocal == nullptr; }
+        bool isType() const { return origin != nullptr && constant == nullptr && threadLocal == nullptr && executor == nullptr; }
         explicit operator bool() const { return origin != nullptr; }
     };
     // A namespace a dotted prefix or a `use` path names: a module (null: the unit) and a path in it.
@@ -792,6 +793,13 @@ private:
     // `@[async]` on a declaration (stage 3): checks where it may go and that what
     // crosses to the other thread is shareable.
     void applyAsync(MessageInfo* message, const MessageDecl* decl);
+    // Executors (analyzerExecutors.cpp).
+    void declareExecutor(const ast::ExpressionStmt* declaration);
+    const Type* useExecutor(const Node* node, const ExecutorInfo* info);
+    const ExecutorInfo* executorOf(const Node* declaration);
+    void applyRunsOn(MessageInfo* message, const MessageDecl* decl);
+    const Type* checkExecutorSend(const Node* send, const std::string& selector, const std::vector<Node*>& arguments, const Type* expected);
+    void checkExecutors();
     // What a send of `target` answers: its result, or a Task of it when async.
     // `receiver` is what `Self` stands for in the target's result.
     const Type* sentType(const Node* site, const MessageInfo* target, const Type* receiver = nullptr);

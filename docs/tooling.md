@@ -99,7 +99,7 @@ declaration is named: a built-in, a keyword, a comment, the text of a string (th
 
 **A symbol** is a declaration, identified the same way in every document that uses it: its module and its path in there.
 Locals, parameters (a block's too), fields, messages, types (classes, protocols, records, enums, aliases, distinct types),
-enum members, constants and `@[threadLocal]` variables are symbols. `self`, tuple and block labels, and the names of modules and namespaces aren't.
+enum members, constants, `@[threadLocal]` variables and executors are symbols. `self`, tuple and block labels, and the names of modules and namespaces aren't.
 Each document's uses are recorded when it's analyzed (`src/tooling/uses.cpp`) and kept until it changes.
 
 **Kinds.** `declaration`, `override` and `implements` are declarations; `includeDeclaration = false` leaves out only the
@@ -329,7 +329,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `interface depends source reflector intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal mutating async interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+1. role: `interface depends source reflector intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal executor mutating async runsOn interrupt deferred protocol default private shareable extensionsInside opaque alias`;
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;

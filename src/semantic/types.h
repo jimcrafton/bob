@@ -70,6 +70,8 @@ enum class TypeKind : uint8_t {
     clock,
     // `Thread`: the receiver of `Thread current` (docs/semantics.md "Threads").
     thread,
+    // The receiver that the name of an `@[executor]` is.
+    executor,
     // `Task of: T` (design §10.4): a block running on another thread; `inner` is T
     // (void for a task with no result). Reference counted, like an object.
     task,
@@ -227,6 +229,7 @@ public:
     const Type* console() const { return console_; }
     const Type* clock() const { return clock_; }
     const Type* thread() const { return thread_; }
+    const Type* executor() const { return executor_; }
     // `ThreadId`: a distinct uint64 numbering threads.
     const Type* threadId() const { return threadId_; }
     const Type* taskGroup() const { return taskGroup_; }
@@ -274,6 +277,7 @@ private:
     const Type* console_ = nullptr;
     const Type* clock_ = nullptr;
     const Type* thread_ = nullptr;
+    const Type* executor_ = nullptr;
     const Type* threadId_ = nullptr;
     const Type* taskGroup_ = nullptr;
     const Type* taskPool_ = nullptr;

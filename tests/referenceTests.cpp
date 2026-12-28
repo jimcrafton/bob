@@ -262,6 +262,39 @@ TEST(References, ThreadLocals)
     EXPECT_NE(hover->text.find("@[threadLocal] hits: int32"), std::string::npos) << hover->text;
 }
 
+TEST(References, Executors)
+{
+    const std::string text = R"bob(program locals, 1.0.0
+{
+    @[executor] ui;
+    namespace deep { @[executor] files; }
+    @[runsOn: ui, async] msg note: (n: int64) { }
+    @[runsOn: deep.files, async] msg save: (n: int64) { }
+    msg main: (args: array) -> int32 {
+        ui run: { async self note: 1; };
+        deep.files run: { async self save: 1; } wakeWith: { ui stop; };
+        return 0;
+    }
+}
+)bob";
+    Three three({});
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    for (const auto& problem : three.workspace.diagnostics(at("locals"))) {
+        ADD_FAILURE() << problem.range.start.line << " " << problem.code << " " << problem.message;
+    }
+    EXPECT_EQ(three.references("locals", "ui"),
+              (Lines{"locals:3 declaration ui", "locals:5 read ui", "locals:8 read ui", "locals:9 read ui"}));
+    three.expectSameFromEach("locals", "ui");
+    EXPECT_EQ(three.references("locals", "files"), (Lines{"locals:4 declaration files", "locals:6 read files", "locals:9 read files"}));
+    three.expectSameFromEach("locals", "files");
+    for (int nth : {0, 1, 2}) {
+        const auto hover = three.workspace.hover(at("locals"), positionOf(text, "ui", nth));
+        ASSERT_TRUE(hover) << nth;
+        EXPECT_NE(hover->text.find("executor ui"), std::string::npos) << nth << hover->text;
+    }
+}
+
 TEST(References, FieldsOfRecordsAndPrivateOnes)
 {
     Three three;

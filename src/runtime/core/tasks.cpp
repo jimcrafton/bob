@@ -105,14 +105,16 @@ void taskMain(void* argument, int32_t apartment = bob::abi::threadOptionUnset)
     task->environment = nullptr;
     bobRelease(environment);
     ThreadState* state = currentThreadState();
-    if (state->ownThread) {
+    // One sent to an executor doesn't end the thread that runs it.
+    const bool endsThread = state->ownThread && task->executor == nullptr;
+    if (endsThread) {
         releaseThreadLocals(state);
     }
     atomic::fetchAdd(&tasksFinishing, 1);
     atomic::exchange(&task->done, 1);
     platformEventSet(task->event);
     bobRelease(task);
-    if (state->ownThread) {
+    if (endsThread) {
         releaseThreadLocals(state);   // a result's `destroy` may have made some again
     }
     // Last: what the block captured and a result nobody kept may be COM objects.
@@ -331,47 +333,40 @@ void enqueue(Pool* pool, BobTask* task)
     platformSemaphoreRelease(pool->semaphore);
 }
 
-BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
-{
-    beginThreads();
-    uint64_t room = resultSize < 8 ? 8 : resultSize;
-    auto* task = static_cast<BobTask*>(bobAllocBuffer(&bobTaskClass, bob::abi::taskResultOffset + room));
-    task->resultSize = static_cast<uint32_t>(resultSize);
-    task->run = run;
-    task->function = function;
-    task->environment = environment;
-    task->resultType = resultType;
-    task->turn = nullptr;
-    task->what = nullptr;
-    task->pool = nullptr;
-    task->threadHandle = 0;
-    bobRetain(environment);
-    task->event = platformEventCreate();
-    multithreaded = true;
-    // The runner's own reference, released when the block has run.
-    bobRetain(task);
-    atomic::fetchAdd(&tasksRunning, 1);
-    return task;
-}
-
-// Waits on an event; a default-pool worker that blocks is replaced for as long as it waits.
-bool waitBlocking(int64_t event, int64_t timeoutNanoseconds)
-{
-    Pool* pool = currentPool();
-    bool compensate = timeoutNanoseconds != 0 && pool != nullptr && pool->replacesBlocked;
-    if (compensate) {
-        LockScope scope(pool->lock);
-        ++pool->blocked;
-        if (pool->workers - pool->blocked < pool->target) {
-            addWorker(pool);
+// Around a wait: a default-pool worker that blocks is replaced for as long as it waits.
+class Blocked {
+public:
+    explicit Blocked(bool waits) : pool_(waits ? currentPool() : nullptr)
+    {
+        if (pool_ != nullptr && !pool_->replacesBlocked) {
+            pool_ = nullptr;
+        }
+        if (pool_ != nullptr) {
+            LockScope scope(pool_->lock);
+            ++pool_->blocked;
+            if (pool_->workers - pool_->blocked < pool_->target) {
+                addWorker(pool_);
+            }
         }
     }
-    bool set = platformEventWait(event, timeoutNanoseconds);
-    if (compensate) {
-        LockScope scope(pool->lock);
-        --pool->blocked;
+    ~Blocked()
+    {
+        if (pool_ != nullptr) {
+            LockScope scope(pool_->lock);
+            --pool_->blocked;
+        }
     }
-    return set;
+    Blocked(const Blocked&) = delete;
+    Blocked& operator=(const Blocked&) = delete;
+
+private:
+    Pool* pool_;
+};
+
+bool waitBlocking(int64_t event, int64_t timeoutNanoseconds)
+{
+    const Blocked blocked(timeoutNanoseconds != 0);
+    return platformEventWait(event, timeoutNanoseconds);
 }
 
 }
@@ -381,6 +376,12 @@ namespace bob::runtime {
 bool waitForEvent(int64_t event, int64_t timeoutNanoseconds)
 {
     return waitBlocking(event, timeoutNanoseconds);
+}
+
+void waitForSemaphore(int64_t semaphore)
+{
+    const Blocked blocked(true);
+    platformSemaphoreWait(semaphore);
 }
 
 ThreadState mainThreadState;
@@ -427,6 +428,36 @@ ThreadState* attachThread()
 uint32_t runningTasks()
 {
     return tasksRunning;
+}
+
+BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType)
+{
+    beginThreads();
+    uint64_t room = resultSize < 8 ? 8 : resultSize;
+    auto* task = static_cast<BobTask*>(bobAllocBuffer(&bobTaskClass, bob::abi::taskResultOffset + room));
+    task->resultSize = static_cast<uint32_t>(resultSize);
+    task->run = run;
+    task->function = function;
+    task->environment = environment;
+    task->resultType = resultType;
+    task->turn = nullptr;
+    task->what = nullptr;
+    task->pool = nullptr;
+    task->threadHandle = 0;
+    task->executor = nullptr;
+    task->nextQueued = nullptr;
+    bobRetain(environment);
+    task->event = platformEventCreate();
+    multithreaded = true;
+    // The runner's own reference, released when the block has run.
+    bobRetain(task);
+    atomic::fetchAdd(&tasksRunning, 1);
+    return task;
+}
+
+void runQueuedTask(BobTask* task)
+{
+    taskMain(task);
 }
 
 ThreadState* lookupThreadState()
@@ -732,6 +763,15 @@ bool bobTaskWait(void* object, int64_t timeoutNanoseconds)
         writeError("' is waiting for '");
         writeError(task->what);
         writeError("', which is queued behind it on the same object; answer the Task instead of waiting\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnQueue));
+    }
+    // Queued on the executor that this thread runs: it can't start until this returns.
+    if (task->executor != nullptr && timeoutNanoseconds != 0 && executorRunsHere(task->executor)) {
+        writeError("bob: the thread that runs '");
+        writeError(task->executor->name);
+        writeError("' is waiting for '");
+        writeError(task->what);
+        writeError("', which is queued for that same thread; answer the Task instead of waiting, or send a plain (not @[async]) message\n");
         bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::waitOnOwnQueue));
     }
     // The only worker of its pool, waiting for a task only that worker could run.

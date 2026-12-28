@@ -155,6 +155,17 @@ bool bobTaskIsDone(void* task);
 void* bobTaskPoolCreate(int64_t threads);
 void* bobTaskStartIn(void* taskPool, void (*run)(void* task), void* function, void* environment, uint64_t resultSize,
                      const BobElementType* resultType);
+// Executors: `ui run: { … }` is Enter, the block, and Leave, which first runs what still waits. `wake` is
+// the `wakeWith:` block (the environment is borrowed), or null. RunPending answers false once stopped.
+void bobExecutorRequire(struct BobExecutor* executor, const char* what);
+void bobExecutorEnter(struct BobExecutor* executor, void (*wake)(void* environment), void* environment);
+void bobExecutorLeave(struct BobExecutor* executor);
+void bobExecutorRunUntilStopped(struct BobExecutor* executor);
+bool bobExecutorRunPending(struct BobExecutor* executor);
+void bobExecutorStop(struct BobExecutor* executor);
+void* bobTaskStartOnExecutor(struct BobExecutor* executor, const char* what, void (*run)(void* task), void* function, void* environment,
+                             uint64_t resultSize, const struct BobElementType* resultType);
+
 // `Tasks run: { [group] … }` (`on: pool` passes the pool, borrowed, else null): a
 // group holds a reference to each task added to it; wait waits for all of them,
 // lets go of them and frees the group.

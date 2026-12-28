@@ -768,6 +768,10 @@ private:
             }
             return;
         }
+        case SendKind::executorOperation:
+            note({node, "sends '" + send.op + "' to the executor '" + send.executor->name + "', which " + (send.op == "stop" ? "runs its 'wakeWith:' block" : "may run any task"),
+                  unknownTargetCode});
+            return;
         case SendKind::taskOperation: {
             const Type* operand = canonical(send.operandType);
             if (send.op == "nativeHandle") {

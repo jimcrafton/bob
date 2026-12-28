@@ -1,0 +1,16 @@
+# expect-exit: 101
+# expect-stderr: 'runPending' needs the executor 'ui', whose 'run:' has ended
+program trapExecutorPendingLate
+{
+    @[executor] ui;
+
+    msg main -> int32
+    {
+        later: { -> bool }?;
+        ui run: { later := { return ui runPending; }; };
+        if later <> nil {
+            later run;
+        }
+        return 0;
+    }
+}

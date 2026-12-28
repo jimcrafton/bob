@@ -280,7 +280,25 @@ struct BobTask {
     void* pool;
     // The native handle of its own thread, open as long as the task; 0 without one.
     int64_t threadHandle;
+    // The executor it was sent to, and the next task waiting there.
+    struct BobExecutor* executor;
+    void* nextQueued;
     uint8_t result[8];
+};
+
+// `@[executor] ui;` (core/executors.cpp): the compiler makes one with its name, the rest 0.
+struct BobExecutor {
+    const char* name;
+    volatile uint32_t guard;
+    volatile uint32_t state;
+    uint64_t owner;     // the thread in its `run:`
+    int64_t semaphore;  // counts what arrived, for `runUntilStopped`
+    void* first;        // the tasks waiting (BobTask)
+    void* last;
+    uint64_t count;
+    void (*wakeFunction)(void* environment);   // the `wakeWith:` block
+    void* wakeEnvironment;
+    uint64_t stopped;
 };
 
 extern BobClass bobStringClass;
@@ -317,7 +335,8 @@ inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
 inline constexpr uint32_t taskFunctionOffset = 40;
 inline constexpr uint32_t taskEnvironmentOffset = 48;
-inline constexpr uint32_t taskResultOffset = 96;
+inline constexpr uint32_t taskResultOffset = 112;
+inline constexpr uint32_t executorSize = 80;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;
 // A @[mutex] field is stored as { BobMutex, value }; a @[spinLock] one as { lock word (8 bytes), value }.

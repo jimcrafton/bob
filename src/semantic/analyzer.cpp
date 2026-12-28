@@ -243,6 +243,9 @@ void Analyzer::run(const Unit* unit)
         }
     }
     if (diagnostics_.errorCount() == 0) {
+        checkExecutors();
+    }
+    if (diagnostics_.errorCount() == 0) {
         analyzeEffects(model_, diagnostics_, checkInterruptHandlers());
     }
 
@@ -277,6 +280,9 @@ void Analyzer::collect(const Unit* unit)
         }
         else if (auto typeDecl = nodeCast<TypeAliasDecl>(item)) {
             declareNamedType(typeDecl);
+        }
+        else if (auto statement = nodeCast<ExpressionStmt>(item); statement != nullptr && hasAttribute(statement, "executor")) {
+            declareExecutor(statement);
         }
     }
     for (const UnitItem& unitItem : items) {
@@ -323,6 +329,11 @@ void Analyzer::collect(const Unit* unit)
         }
         case NodeKind::enumDecl:
         case NodeKind::typeAliasDecl:
+            break;
+        case NodeKind::expressionStmt:
+            if (!hasAttribute(item, "executor")) {
+                unsupported(item, "code and variables at unit level", "a later phase; put the code in a message, or declare a constant 'NAME := value;'");
+            }
             break;
         case NodeKind::assignment:
         case NodeKind::variableDecl:
@@ -1014,7 +1025,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, unitOverflow_,
-                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
+                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "runsOn", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "receiver", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
@@ -1043,6 +1054,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     applyExtern(message.get(), decl);
     applyInterrupt(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyDeferred(message.get(), decl);
     applyNoalloc(message.get(), decl, info->noalloc);
     if (importing()) {
@@ -1183,6 +1195,11 @@ void Analyzer::checkOverride(const MessageInfo* message, const MessageInfo* inhe
         error(message->decl->selectorRange, "sema.overrideMismatch",
               overrides + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" + inherited->owner->name + "', so it must " +
                   (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
+    }
+    else if (inherited->executor != message->executor) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              overrides + "a message of '" + inherited->owner->name + "' that " +
+                  (inherited->executor != nullptr ? "is '@[runsOn: " + inherited->executor->name + "]', so it must be too" : "runs on any thread, so it can't be '@[runsOn:]'"));
     }
     else if (inherited->isPrivate != message->isPrivate) {
         error(message->decl->selectorRange, "sema.overrideMismatch",
@@ -2173,7 +2190,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "runsOn", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     refuseMutating(decl);
     refuseOverride(decl, "a unit's own messages have no superclass");
@@ -2250,6 +2267,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     }
 
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
     if (platformHook) {
         // The runtime calls hooks from inside its allocator and its traps.
@@ -2319,6 +2337,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         }
         if (declared.threadLocal != nullptr) {
             error(node, "sema.unknownType", "'" + name->name + "' is a variable, not a type");
+            return types_.error();
+        }
+        if (declared.executor != nullptr) {
+            error(node, "sema.unknownType", "'" + name->name + "' is an executor, not a type");
             return types_.error();
         }
         if (name->name == "Self") {
@@ -4415,6 +4437,9 @@ const Type* Analyzer::declarationValue(const Declaration& declared, const Node* 
     }
     if (declared.threadLocal != nullptr) {
         return useThreadLocal(node, declared.threadLocal);
+    }
+    if (declared.executor != nullptr) {
+        return useExecutor(node, declared.executor);
     }
     if (declared.record != nullptr) {
         return types_.metaOf(declared.record->type);

@@ -221,6 +221,9 @@ private:
             return namedType(lastSegment(static_cast<const TypeName*>(node)->name), node->range);
         case NodeKind::fieldAccess: {
             auto access = static_cast<const FieldAccess*>(node);
+            if (const sema::ExecutorInfo* executor = lookup(model_.executorRefs, node->id); executor != nullptr && contains(access->fieldRange, offset)) {
+                return executorTarget(executor, access->fieldRange);
+            }
             if (contains(access->fieldRange, offset)) {
                 if (const sema::FieldInfo* field = lookup(model_.fieldRefs, node->id)) {
                     return fieldTarget(field, access->fieldRange);
@@ -343,6 +346,9 @@ private:
                 text += ": " + sema::typeName(constant->type);
             }
             return Target{constant->decl, node->range, text};
+        }
+        if (const sema::ExecutorInfo* executor = lookup(model_.executorRefs, node->id)) {
+            return executorTarget(executor, node->range);
         }
         return namedType(name, node->range);
     }
@@ -490,6 +496,13 @@ private:
     {
         Target target{variable->decl, at, "@[threadLocal] " + variable->name + ": " + sema::typeName(variable->field.type)};
         target.declName = variable->nameRange;
+        return target;
+    }
+
+    Target executorTarget(const sema::ExecutorInfo* executor, SourceRange at) const
+    {
+        Target target{executor->decl, at, "executor " + executor->name + (executor->origin.module != nullptr ? "\nfrom " + executor->origin.module->name : "")};
+        target.declName = executor->nameRange;
         return target;
     }
 
