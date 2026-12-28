@@ -19,6 +19,7 @@ struct Unit;
 
 namespace bob::sema {
 class SemanticModel;
+struct AnalyzeOptions;
 }
 
 namespace bob::driver {
@@ -60,6 +61,7 @@ struct InterfaceHeader {
     std::string fingerprint;
     std::string built;
     std::string dll;
+    std::string version;
     std::vector<std::pair<std::string, std::string>> depends;
     std::vector<std::string> links;
 };
@@ -88,6 +90,9 @@ private:
                       const std::vector<std::string>& libraries = {}, const std::function<void(struct LinkJob&)>& configure = {});
     int buildModule(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
                     const std::function<std::optional<std::string>(const std::string&)>& emitObject);
+    // A bob DLL's new interface against the one it replaces, or --compare-interface's (sema.breakingChange).
+    int compareInterfaces(const DriverOptions& options, const sema::AnalyzeOptions& analyzeOptions, const ast::Unit& unit, const SourceFile& file,
+                          const std::string& interfaceText);
     // Copies bobrt.dll and the imported bob DLLs next to an image that shares the runtime.
     int copySharedDlls(const DriverOptions& options, const sema::SemanticModel& model, const std::string& outputPath);
     // The `.def` inputs and every `@[links:]` (the unit's, and for a program each imported

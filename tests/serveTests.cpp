@@ -13,8 +13,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <list>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // `bobc --serve` (src/serve, docs/serve.md).
@@ -33,15 +36,62 @@ json::Value parsed(const std::string& line)
     return value.value_or(json::Value());
 }
 
+// Says when the server's reader has taken all of it.
+class Input : public std::stringbuf {
+public:
+    explicit Input(const std::string& text) : std::stringbuf(text) {}
+    void waitUntilRead() { read_.get_future().wait(); }
+
+protected:
+    int_type underflow() override
+    {
+        const int_type next = std::stringbuf::underflow();
+        if (next == traits_type::eof() && !std::exchange(ended_, true)) {
+            read_.set_value();
+        }
+        return next;
+    }
+
+private:
+    std::promise<void> read_;
+    bool ended_ = false;
+};
+
+// Holds the first answer back until then, so what the server coalesces doesn't depend on timing.
+class Output : public std::stringbuf {
+public:
+    explicit Output(Input& input) : input_(input) {}
+
+protected:
+    int sync() override
+    {
+        if (!std::exchange(waited_, true)) {
+            input_.waitUntilRead();
+        }
+        return std::stringbuf::sync();
+    }
+
+private:
+    Input& input_;
+    bool waited_ = false;
+};
+
 std::vector<json::Value> runServer(const std::string& input, Workspace& workspace)
 {
-    // Never freed: after an `exit` the server's reader thread may still be reading it, as it would stdin.
-    auto* in = new std::istringstream(input);
-    std::ostringstream out;
+    // After `exit` the reader may still be using its stream, as `bobc` leaves it reading stdin.
+    struct Stream {
+        explicit Stream(const std::string& text) : buffer(text) {}
+        Input buffer;
+        std::istream stream{&buffer};
+    };
+    static std::list<Stream> streams;
+    Stream& in = streams.emplace_back(input);
+    Output buffer(in.buffer);
+    std::ostream out(&buffer);
     bob::serve::Server server(workspace);
-    EXPECT_EQ(server.run(*in, out), 0);
+    EXPECT_EQ(server.run(in.stream, out), 0);
     std::vector<json::Value> lines;
-    std::istringstream written(out.str());
+    std::istringstream written(buffer.str());
     std::string line;
     while (std::getline(written, line)) {
         lines.push_back(parsed(line));
@@ -155,6 +205,20 @@ TEST(ServeServer, AnswersRequestsAndPushesDiagnostics)
     EXPECT_EQ(lines[8].find("error")->find("code")->asString(), "serve.request");
     EXPECT_EQ(lines[9].find("id")->asNumber(), 8) << "nothing after exit is read";
     EXPECT_TRUE(lines[9].find("result")->isNull());
+}
+
+TEST(ServeServer, SourceGivesTheTextOfTheCore)
+{
+    Workspace workspace;
+    const auto source = [](const char* path) {
+        json::Value params = json::Value::object();
+        params.set("path", path);
+        return params;
+    };
+    const std::vector<json::Value> lines = runServer(request(1, "source", source("bob:core/scalar.bob")) + request(2, "source", source("shop.bob")), workspace);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_NE(lines[0].find("result")->find("text")->asString().find("module core.scalar"), std::string::npos);
+    EXPECT_EQ(lines[1].find("error")->find("code")->asString(), "serve.unknownSource");
 }
 
 TEST(ServeServer, QueuedChangesAnalyzeOnlyTheLatestText)

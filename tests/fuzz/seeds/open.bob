@@ -1,0 +1,21 @@
+module p, 1.0.0
+{
+    interface {
+        @[protocol] class N { msg n -> int32; }
+        class Base { msg size -> int32; }
+        @[open] class View inherits Base implements N {
+            public { x: int32; }
+            @[open, fails: string] msg load: (v: View) -> int32 { if x > 3 { fail "x"; } return x; }
+            @[open] msg n -> int32 { return 1; }
+            private { @[open] msg step { } msg gone; }
+            @[open, static] msg make: (x: int32) -> Self { return self x: x; }
+        }
+        @[open] class Tab inherits View { @[override] msg load: (v: View) -> int32 { return 2; } @[open, override, static] msg make: (x: int32) -> Self { return super make: x; } }
+        class Shut inherits Tab { @[open] msg size -> int32 { return 3; } private { msg gone { } } }
+        msg f: (v: View) k: (k: Class of: View) -> int32 {
+            w := v copy; v load: w ifFailed { [e] 0 }; k make: 3; k x: 3;
+            case v of { Tab: { return 1; } Shut: { return 2; } }
+        }
+    }
+    implementation { @[open] class In { @[open] msg init { } } }
+}

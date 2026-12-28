@@ -78,6 +78,8 @@ struct DriverOptions {
     // `--module-interface=name=path`: the interface `import name` reads, ahead of any search.
     // `--make` passes these so each compile reads exactly the interfaces it built.
     std::vector<std::pair<std::string, std::string>> moduleInterfaces;
+    // `--compare-interface=`: a released version's .bobi, which this bob DLL must stay compatible with.
+    std::string compareInterface;
     // `--make` (Delphi's make mode): first build the imported modules whose source is found
     // and that are out of date (docs/building.md "Make mode"). `--build-all` rebuilds them all.
     bool make = false;
@@ -110,9 +112,15 @@ std::string defaultOutputPath(const DriverOptions& options);
 
 bool isFreestanding(const DriverOptions& options);
 
-// The options a module's code depends on, as an interface records them (`built:`):
-// `--make` rebuilds a module built with others.
+// The options a module's code depends on.
 std::string buildStamp(const DriverOptions& options);
+
+// A hash of the sources bobc was built from (cmake/compilerId.cmake).
+const char* compilerId();
+
+// What an interface records as `built:`, the options and the compiler: `--make` rebuilds a
+// module built with others.
+std::string moduleStamp(const DriverOptions& options);
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

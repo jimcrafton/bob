@@ -30,7 +30,7 @@ bool Generator::placeAccess(const Node* place, llvm::Align& align) const
             continue;
         }
         auto access = nodeCast<FieldAccess>(root);
-        if (access == nullptr) {
+        if (access == nullptr || model_.selfFieldRefs.count(root->id) != 0) {
             break;
         }
         root = access->receiver;

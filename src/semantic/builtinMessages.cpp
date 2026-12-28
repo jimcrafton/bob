@@ -26,11 +26,6 @@ bool isDuration(const Type* type)
     return type->distinctOf != nullptr && type->name == "Duration";
 }
 
-bool isPlainInteger(const Type* type)
-{
-    return isInteger(type) && type->distinctOf == nullptr;
-}
-
 bool isIntegerSubrange(const Type* type)
 {
     return isSubrange(type) && isInteger(type->inner);
@@ -45,11 +40,6 @@ const Type* numberOf(const Type* type)
 bool isIntegerLike(const Type* type)
 {
     return isInteger(numberOf(type));
-}
-
-bool isNumberLike(const Type* type)
-{
-    return isNumeric(numberOf(type));
 }
 
 bool isRunnable(const Type* type)
@@ -108,19 +98,33 @@ std::vector<BuiltinMessages> makeTable()
         {"Library", kInstance, kGroup, [](const Type* t) { return isMadeClass(t, "Library"); },
          {{"classesImplementing:", "protocol", "array of: Class"}}},
 
-        // ---- tasks and locks
+        // ---- tasks, threads and locks
+        {"Thread", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::thread); }, {{"current", "", "ThreadId"}}},
+        {"executor", kClassSide, kGroup, [](const Type* t) { return isKind(t, TypeKind::executor); },
+         {{"run:", "block", "T", false, Hosting::hosted, "run: { … }"},
+          {"run:wakeWith:", "block; block", "T", false, Hosting::hosted, "run: { … } wakeWith: { … }"},
+          {"runUntilStopped", "", "", false, Hosting::hosted},
+          {"runPending", "", "bool", false, Hosting::hosted},
+          {"stop", "", "", false, Hosting::hosted}}},
         {"Tasks", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::taskGroup); },
          {{"run:", "block", "T", false, Hosting::any, "run: { [group] … }"},
           {"run:on:", "block; TaskPool", "T", false, Hosting::any, "run: { [group] … } on: pool"}}},
         {"task group", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::taskGroup); },
          {{"start:", "block", "Task", false, Hosting::any, "start: { … }"},
-          {"start:on:", "block; TaskPool", "Task", false, Hosting::any, "start: { … } on: pool"}}},
+          {"start:on:", "block; TaskPool", "Task", false, Hosting::any, "start: { … } on: pool"},
+          {"start:onNewThread:", "block; ThreadOptions", "Task", false, Hosting::hosted, "start: { … } onNewThread: options"}}},
         {"TaskPool", kClassSide, kNamed, [](const Type* t) { return isTaskPool(t); },
          {{"threads:", "int64", "TaskPool", false, Hosting::any, "threads: n"}}},
         {"TaskPool", kInstance, kGroup, [](const Type* t) { return isTaskPool(t); },
          {{"start:", "block", "Task", false, Hosting::any, "start: { … }"}}},
         {"Task", kInstance, kGroup, [](const Type* t) { return isTask(t); },
-         {{"wait", "", "T"}, {"wait:", "Duration", "T?"}, {"wait:ifTimedOut:", "Duration; block", "T"}, {"isDone", "", "bool"}}},
+         {{"wait", "", "T"}, {"wait:", "Duration", "T?"}, {"wait:ifTimedOut:", "Duration; block", "T"}, {"isDone", "", "bool"},
+          {"nativeHandle", "", "uint64", true, Hosting::hosted}, {"duplicateNativeHandle", "", "NativeThread", false, Hosting::hosted}}},
+        {"ThreadId", kInstance, kGroup, [](const Type* t) { return t->distinctOf != nullptr && t->name == "ThreadId"; },
+         {{"nativeHandle", "", "uint64", true, Hosting::hosted, nullptr, "current"},
+          {"duplicateNativeHandle", "", "NativeThread", false, Hosting::hosted, nullptr, "current"}}},
+        {"NativeThread", kInstance, kGroup, [](const Type* t) { return isMadeClass(t, "NativeThread"); },
+         {{"nativeHandle", "", "uint64", true, Hosting::hosted}}},
         {"Semaphore", kClassSide, kNamed, [](const Type* t) { return isSemaphore(t); },
          {{"count:", "int64", "Semaphore", false, Hosting::any, "count: n"}}},
         {"Semaphore", kInstance, kGroup, [](const Type* t) { return isSemaphore(t); },
@@ -193,9 +197,6 @@ std::vector<BuiltinMessages> makeTable()
           {"join:", "array of: string", "string"}}},
         {"string view", kInstance, kGroup, [](const Type* t) { return isStringView(t); }, {{"count", "", "int64"}, {"do:", "block", ""}}},
         {"string bytes", kInstance, kGroup, [](const Type* t) { return isStringView(t) && t->count == 0; }, {{"at:", "int64", "uint8"}}},
-        {"char", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::character); }, {{"fromValue:", "uint32", "char?"}}},
-        {"char", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::character); },
-         {{"value", "", "uint32"}, {"asString", "", "string"}}},
 
         // ---- containers
         {"container", kInstance, kGroup,
@@ -244,44 +245,11 @@ std::vector<BuiltinMessages> makeTable()
          {{"value", "", "raw"}}},
         {"Duration", kInstance, kGroup, isDuration, {{"asNanoseconds", "", "int64"}}},
 
-        // ---- numbers
-        {"number", kInstance, kGroup, isNumberLike, {{"abs", "", "Self"},
-          {"min:", "Self", "Self"},
-          {"max:", "Self", "Self"},
-          {"incr", "", ""},
-          {"decr", "", ""},
-          {"incr:", "Self", ""},
-          {"decr:", "Self", ""}}},
-        {"signed number", kInstance, kGroup, [](const Type* t) { return isNumberLike(t) && (isReal(t) || numberOf(t)->isSigned); },
-         {{"negated", "", "Self"}}},
-        {"real", kInstance, kGroup, [](const Type* t) { return isReal(t); }, {{"sqrt", "", "Self"}}},
-        {"integer", kInstance, kGroup, isIntegerLike,
-         {{"wrapAdd:", "Self", "Self"},
-          {"wrapSub:", "Self", "Self"},
-          {"wrapMul:", "Self", "Self"},
-          {"satAdd:", "Self", "Self"},
-          {"satSub:", "Self", "Self"},
-          {"satMul:", "Self", "Self"},
-          {"to:do:", "Self; block", ""},
-          {"timesRepeat:", "block", ""}}},
-        {"plain integer", kInstance, kGroup, isPlainInteger,
-         {{"nanoseconds", "", "Duration"}, {"microseconds", "", "Duration"}, {"milliseconds", "", "Duration"}, {"seconds", "", "Duration"}}},
+        // ---- integers, beyond what src/core/scalar.bob declares
+        {"integer", kInstance, kGroup, isIntegerLike, {{"to:do:", "Self; block", ""}, {"timesRepeat:", "block", ""}}},
         {"integer", kInstance, kGroup, isIntegerLike, {{"asPort", "", "port", kUnsafe}, {"asPort:", "type", "port", kUnsafe}}},
         {"address", kInstance, kGroup, [](const Type* t) { return isIntegerLike(t) && numberOf(t)->bits == 64 && !numberOf(t)->isSigned; },
          {{"asPointer", "", "pointer", kUnsafe}}},
-        {"number", kInstance, kGroup, isNumberLike,
-         {{"asInt8", "", "int8"},
-          {"asInt16", "", "int16"},
-          {"asInt32", "", "int32"},
-          {"asInt64", "", "int64"},
-          {"asUInt8", "", "uint8"},
-          {"asUInt16", "", "uint16"},
-          {"asUInt32", "", "uint32"},
-          {"asUInt64", "", "uint64"},
-          {"asReal32", "", "real32"},
-          {"asReal64", "", "real64"}}},
-        {"bool", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::boolType); },
-         {{"isFalse", "", "bool"}}},
 
         // ---- vectors
         {"real64x2", kClassSide, kNamed, [](const Type* t) { return isVectorOf(t, 64, 2); }, {{"all:", "T", "Self"}, {"x:y:", "T; T", "Self"}}},
@@ -318,7 +286,8 @@ std::vector<BuiltinMessages> makeTable()
         {"block", kInstance, kGroup,
          [](const Type* t) { return isRunnable(t) && !(isOptional(t) ? canonical(t->inner) : t)->params.empty(); }, {{"run:", "arguments", "T"}}},
         {"block", kInstance, kGroup, [](const Type* t) { return isBlock(t) && t->params.empty(); },
-         {{"start", "", "Task", false, Hosting::any, nullptr, true}, {"startOnNewThread", "", "Task", false, Hosting::any, nullptr, true}}},
+         {{"start", "", "Task", false, Hosting::any, nullptr, "}"}, {"startOnNewThread", "", "Task", false, Hosting::any, nullptr, "}"},
+          {"startOnNewThread:", "ThreadOptions", "Task", false, Hosting::hosted, nullptr, "}"}}},
         {"Class", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::classObject); }, {{"named:", "string", "Class?"}}},
         {"Class", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::classObject); },
          {{"name", "", "string"},
@@ -530,7 +499,7 @@ std::vector<std::string> builtinReceiverNames(bool freestanding)
     // The built-in enums: their members are their class side.
     std::set<std::string> names{"IoError"};
     if (!freestanding) {
-        names.insert("FileMode");
+        names.insert({"FileMode", "ThreadOptions", "ThreadPriority", "ComApartment"});
     }
     for (const BuiltinMessages& group : builtinMessageTable()) {
         const bool usable = std::any_of(group.messages.begin(), group.messages.end(),

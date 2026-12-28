@@ -1,11 +1,11 @@
 # bob: generics review — 2026-12-23
 
-Written against `fae264e`. Nothing here is built or decided. "Checked" means run through the parser and analyzer (built on Linux). Code generation claims come from reading the source.
+Written against `fae264e`. Generics are built since (2026-12-28), as `semantics.md` § Generics describes. "Checked" means run through the parser and analyzer (built on Linux). Code generation claims come from reading the source.
 
-**The current design is in `bob-proposal-generics.md` (2026-12-26). This document is the background.**
+**The user has decided to build generics. The current design and its decisions are in `bob-proposal-generics.md` (2026-12-26). This document is the background.**
 
 ## 0. Update, 2026-12-23 (later the same day)
-Discussed from first principles with the user. This section replaces §4.1 and G2 where they differ. Whether to build generics is still open.
+Discussed from first principles with the user. This section replaces §4.1 and G2 where they differ.
 
 - **Chosen shape (user):** a `generic` block. Its list names the parameters, name first, like every other bob parameter. Ordinary declarations go inside, and the class header doesn't repeat the parameters:
   ```
@@ -22,7 +22,7 @@ Discussed from first principles with the user. This section replaces §4.1 and G
       class SortedList { … }
   }
   ```
-- **Block types:** `block { T, T -> bool }` above is a block's type, not code. The user accepted this spelling on 2026-12-24 (`bob-proposal-block-types.md`). It gets built before phase 21; until then bob writes it `{ T, T -> bool }`.
+- **Block types:** `block { T, T -> bool }` above is a block's type, not code. The user accepted this spelling on 2026-12-24 (`bob-proposal-block-types.md`). It isn't built yet (2026-12-26); until then bob writes it `{ T, T -> bool }`.
 - **`requires`, not `extends`, for what `T` must have.** `extends` keeps its one meaning, adding messages. The user first sketched `extends T` and accepted the reason for a separate word.
 - **Proposed, not decided:**
   - A requirement covers everything in its block, so use `requires` only when the whole class needs it. When one message needs something, it takes a block, as `sort:` does above.

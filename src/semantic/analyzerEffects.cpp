@@ -338,6 +338,10 @@ private:
             variableRead(node);
             break;
         case NodeKind::fieldAccess: {
+            if (auto variable = model_.selfFieldRefs.find(node->id); variable != model_.selfFieldRefs.end()) {
+                fieldRead(node, variable->second);
+                break;
+            }
             auto field = model_.fieldRefs.find(node->id);
             if (field != model_.fieldRefs.end()) {
                 fieldRead(node, field->second);
@@ -451,6 +455,10 @@ private:
 
     void fieldRead(const Node* node, const FieldInfo* field)
     {
+        if (field->threadLocal != nullptr) {
+            note({node, "uses @[threadLocal] '" + field->name + "', which each thread makes on first use"});
+            return;
+        }
         if (!needsCleanup(field->type)) {
             return;
         }
@@ -478,7 +486,10 @@ private:
             auto self = model_.selfFieldRefs.find(node->target->id);
             field = self != model_.selfFieldRefs.end() ? self->second : nullptr;
         }
-        if (field != nullptr && needsCleanup(field->type)) {
+        if (field != nullptr && field->threadLocal != nullptr) {
+            fieldRead(node, field);
+        }
+        else if (field != nullptr && needsCleanup(field->type)) {
             note({node, "stores into the field '" + field->name + "' (releasing what it held may free it)"});
         }
         if (auto access = nodeCast<FieldAccess>(node->target)) {
@@ -627,6 +638,15 @@ private:
             targets.clear();
             unknownRuns = true;
         }
+        else if (mayRunUnseen(send)) {
+            if (!target->noalloc) {
+                note({node, target->isOpen ? "sends " + name + ", which is @[open] and isn't declared @[noalloc], so another module's override may allocate"
+                                           : "copies the object (a new heap object)",
+                      unknownTargetCode});
+            }
+            targets.clear();
+            unknownRuns = true;
+        }
         else if (targets.empty()) {
             note({node, "calls " + name + ", whose code isn't known here", unknownTargetCode});
             return;
@@ -748,8 +768,19 @@ private:
             }
             return;
         }
+        case SendKind::executorOperation:
+            note({node, "sends '" + send.op + "' to the executor '" + send.executor->name + "', which " + (send.op == "stop" ? "runs its 'wakeWith:' block" : "may run any task"),
+                  unknownTargetCode});
+            return;
         case SendKind::taskOperation: {
             const Type* operand = canonical(send.operandType);
+            if (send.op == "nativeHandle") {
+                return;
+            }
+            if (send.op == "duplicateNativeHandle") {
+                note({node, "makes a NativeThread"});
+                return;
+            }
             if (!isInteger(operand) && operand != canonical(model_.types.duration())) {
                 note({node, "starts, schedules or waits for a task"});
             }

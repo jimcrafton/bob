@@ -88,7 +88,8 @@ std::vector<const sema::ClassInfo*> Session::classes() const
 {
     std::vector<const sema::ClassInfo*> result;
     for (const auto& info : model_.classes) {
-        bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass;
+        bool builtIn = info.get() == model_.fileClass || info.get() == model_.fieldMetaClass || info.get() == model_.messageMetaClass ||
+                       info.get() == model_.threadOptionsClass || info.get() == model_.nativeThreadClass;
         if (homeOf(info->origin) == nullptr && info->decl != nullptr && !builtIn) {
             result.push_back(info.get());
         }
@@ -202,6 +203,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, wrapArithmetic)
         BOB_NAME(SendKind, step)
         BOB_NAME(SendKind, saturateArithmetic)
+        BOB_NAME(SendKind, coreCall)
         BOB_NAME(SendKind, staticCall)
         BOB_NAME(SendKind, recordConstructor)
         BOB_NAME(SendKind, interval)
@@ -295,6 +297,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, classRespondsTo)
         BOB_NAME(SendKind, classCompare)
         BOB_NAME(SendKind, objectIsOnStack)
+        BOB_NAME(SendKind, objectSupports)
         BOB_NAME(SendKind, classFields)
         BOB_NAME(SendKind, classMessages)
         BOB_NAME(SendKind, classProtocols)
@@ -328,6 +331,7 @@ const char* sendKindName(sema::SendKind kind)
         BOB_NAME(SendKind, interruptEntry)
         BOB_NAME(SendKind, ioOperation)
         BOB_NAME(SendKind, taskOperation)
+        BOB_NAME(SendKind, executorOperation)
         BOB_NAME(SendKind, lockOperation)
         BOB_NAME(SendKind, deferredSend)
         BOB_NAME(SendKind, extensionCall)
@@ -377,6 +381,7 @@ const char* typeKindName(sema::TypeKind kind)
         BOB_NAME(TypeKind, cpu)
         BOB_NAME(TypeKind, console)
         BOB_NAME(TypeKind, clock)
+        BOB_NAME(TypeKind, thread)
         BOB_NAME(TypeKind, task)
         BOB_NAME(TypeKind, taskGroup)
         BOB_NAME(TypeKind, taskPool)

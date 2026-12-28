@@ -28,6 +28,8 @@ bool isArithmeticOperator(std::string_view op);
 bool isBitwiseOperator(std::string_view op);
 bool isComparisonOperator(std::string_view op);
 bool hasAttribute(const Node* node, std::string_view name);
+// `@[name: "text"]`'s text, or "".
+std::string stringAttribute(const Node* node, std::string_view name);
 // The bare literal a constant with no written type is (`@[constant] WM_PAINT := 15;`), or null.
 const Node* literalConstantValue(const ConstantInfo* constant);
 // Number of arguments for `value`, `value:`, `value:value:` ...; -1 otherwise.
@@ -39,7 +41,6 @@ std::vector<std::string> selectorParts(const std::string& selector);
 // Setters (`p count := v`) have the selector `count:=`.
 bool isSetterSelector(const std::string& selector);
 std::string setterField(const std::string& selector);
-std::string selectorSymbol(const std::string& selector);
 
 // An inlined block being checked (D4: a function whose code stays in place), or the body of
 // a for-do loop, whose `return` leaves through the loop to the function around it.
@@ -52,6 +53,9 @@ struct InlinedBlock {
     bool forFix = false;
     ForDoInfo* forDo = nullptr;
 };
+
+// The locals narrowed at a point, each with the classes and protocols its object is known to support.
+using NarrowSet = std::unordered_map<const LocalInfo*, std::vector<const Type*>>;
 
 // Where the statements being checked run: the message body or a block function.
 // Inlined blocks keep the context of the code around them.
@@ -88,21 +92,57 @@ struct FunctionContext {
     bool checksEnabled = true;
     const BlockLiteral* guardBlock = nullptr;
     const LocalInfo* guardLocal = nullptr;
-    // Flow narrowing (docs/semantics.md "Optionals"): the optional locals known to hold a
-    // value here; the names never narrowed in this message (assigned by a block that runs
-    // as its own function, or whose address is taken); and, per enclosing send with block
-    // arguments, the state each of its inlined blocks starts from.
-    std::unordered_set<const LocalInfo*> narrowed;
+    // Flow narrowing (docs/semantics.md "Flow narrowing"): the locals known to hold a value here,
+    // and what `supports:` proved of their objects; the names never narrowed in this message
+    // (assigned by a block that runs as its own function, or whose address is taken); and, per
+    // enclosing send with block arguments, the state each of its inlined blocks starts from.
+    NarrowSet narrowed;
     std::unordered_set<std::string> neverNarrow;
-    std::vector<std::unordered_set<const LocalInfo*>> branchStarts;
+    std::vector<NarrowSet> branchStarts;
+    const std::vector<Node*>* statements = nullptr;   // the list being checked, for `defer`
     // The inlined blocks around the statement being checked, innermost last.
     std::vector<InlinedBlock> inlinedBlocks;
 };
 
 // What a condition proves when it's true and when it's false.
+struct NarrowFact {
+    const LocalInfo* local = nullptr;
+    // The class or protocol it supports; null when all that's known is that it holds a value.
+    const Type* supports = nullptr;
+};
+
 struct NarrowFacts {
-    std::vector<const LocalInfo*> whenTrue;
-    std::vector<const LocalInfo*> whenFalse;
+    std::vector<NarrowFact> whenTrue;
+    std::vector<NarrowFact> whenFalse;
+};
+
+// Which objects the entries of a class `case` have taken so far (analyzerClassCase.cpp). `known` is what
+// the subject's type and earlier tests say the object is.
+class ClassCoverage {
+public:
+    enum class Reach { never, taken, some };
+
+    ClassCoverage(const SemanticModel& model, const std::vector<const Type*>& known);
+    // Whether an entry for `label` would get any object.
+    Reach reach(const ClassInfo* label) const;
+    void take(const ClassInfo* label);
+    // The entry that takes every `info`, or null.
+    const ClassInfo* takenBy(const ClassInfo* info) const;
+    std::vector<const ClassInfo*> missing() const;
+    // A class this unit doesn't know about could still come.
+    bool isOpen() const;
+    // Empty when everything is covered.
+    std::string describeMissing() const;
+    std::string describeKnown() const;
+
+private:
+    bool isTaken(const ClassInfo* info) const;
+    bool isPossible(const ClassInfo* info) const;
+    bool hasUnseen(const ClassInfo* info) const;
+
+    const SemanticModel& model_;
+    std::vector<const ClassInfo*> known_;
+    std::vector<const ClassInfo*> labels_;
 };
 
 // Escape analysis and stack placement (analyzerEscape.cpp); runs on a complete model.
@@ -185,6 +225,7 @@ private:
     void addProtocols(ClassInfo* info, const std::vector<Node*>& names);
     MessageInfo* declareMethod(ClassInfo* info, const MessageDecl* decl);
     bool checkSetterDecl(const MessageDecl* decl, bool isStatic);
+    bool refuseReserved(const MessageDecl* decl);
     // Gives each public field that a subclass has a message for its accessor as a message, so
     // sends through the base class reach the subclass's.
     void addOverriddenAccessors(ClassInfo* info);
@@ -208,9 +249,24 @@ private:
     void addCopyMessage(ClassInfo* info);
     // Whether `x: C;` can build one with every field defaulted; marks required fields.
     bool resolveDefaultable(ClassInfo* info);
-    // `ofReceivingClass`: sent to `self` or `super` in a class-side message.
+    // `toSelf`: sent to `self` or `super` in a class-side message. `varies`: `info` or a class below it is constructed.
     const Type* checkConstructor(const Node* send, ClassInfo* info, const std::string& selector, const std::vector<Node*>& arguments,
-                                 SourceRange selectorRange, bool ofReceivingClass);
+                                 SourceRange selectorRange, bool toSelf, bool varies);
+    std::string missingConstructorFields(const ClassInfo* info, const std::vector<const FieldInfo*>& given) const;
+    const Type* checkClassValueSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                    SourceRange selectorRange);
+    bool checkSameBelow(const ClassInfo* receiving, const MessageInfo* target, SourceRange selectorRange);
+    bool checkBuildsBelow(const Node* send, const ClassInfo* receiving, const std::string& selector, SourceRange selectorRange);
+    void reportUnbuildableValue(SourceRange selectorRange, const ClassInfo* receiving, const std::string& selector, const HiddenSubclasses::Refusal& refusal);
+    // A constructor message has a bit for each field.
+    static constexpr size_t kMaxConstructorFields = 64;
+    const Type* classValueOf(const Type* classType) const;
+    // The type of a class's name used as a value: a plain `Class` for an abstract one, which no `Class of:` can hold.
+    const Type* namedClassValue(const Node* name, const Type* classType);
+    const Type* classNameValue(const Node* node, const Type* type);
+    // ClassInfo::hidden, for the interface; and from an imported class's `@[subclassed:]` and `@[unsendable:]`.
+    void describeHiddenSubclasses();
+    void readHiddenSubclasses(ClassInfo* info, const ClassDecl* decl);
     // Which class-side messages can't construct which of the unit's classes (ClassInfo::unbuildable),
     // and the sends that would (`classSends_`).
     void checkUnbuildable();
@@ -218,12 +274,16 @@ private:
     std::unordered_set<const MessageInfo*> clashing_;   // reported by checkReplacements
     // Of an imported class: its module's `@[unbuildable: "make: sound;named: breed, age"]`.
     void readUnbuildable(ClassInfo* info, const ClassDecl* decl);
-    std::string missingFields(const ClassInfo* info, const MessageInfo* target) const;
+    std::string missingFields(const ClassInfo* info, const MessageInfo* target, bool* needsClass = nullptr) const;
+    // "'Shape' is abstract: 'area' has no body"; only for an abstract class.
+    std::string abstractText(const ClassInfo* info) const;
+    void answerWithAccessors(ClassInfo* info);
     // `x: C;`: checks that C can be default-constructed and records it.
     void checkDefaultObject(const VariableDecl* decl, const Type* type);
     // `@[stack]` / `@[heap]` on a statement: only on declarations that create an object.
     void checkPlacementAttributes(const Node* statement);
     void checkFieldInitializers(ClassInfo* info);
+    bool sameType(const Type* a, const Type* b) const;
     bool sameSignature(const MessageInfo* a, const MessageInfo* b) const;
     const Type* checkInstanceSend(const Node* send, const Node* receiverNode, const Type* receiver, const std::string& selector,
                                   const std::vector<Node*>& arguments, SourceRange selectorRange);
@@ -234,7 +294,14 @@ private:
     const Type* checkReferenceComparison(const BinarySend* send, const Type* left);
     const Type* checkInlinedIfNil(const KeywordSend* send, const Type* receiver, const Type* expected);
     const FieldInfo* selfField(const std::string& name);
-    bool canAccessField(const FieldInfo* field) const;
+    // `receiver` is the object the field is reached on.
+    bool canAccessField(const FieldInfo* field, const Node* receiver) const;
+    // Whether code here may change `field`, reached on `holder` (null: by its bare name).
+    bool canSetField(const FieldInfo* field, const Node* holder) const;
+    // Reports a change to a readable field by code that may only read it.
+    bool refuseReadOnlyField(const Node* at, const FieldInfo* field, const Node* holder);
+    std::string onlyReadableText(const FieldInfo* field) const;
+    std::string privateReach(const ClassInfo* declaring) const;
     ClassInfo* currentClass() const { return context_.message != nullptr ? context_.message->owner : nullptr; }
     // Records what it answers in `model_.typeNodes`.
     const Type* resolveType(const Node* node);
@@ -314,9 +381,14 @@ private:
     const Type* check(const Node* expression, const Type* expected);
     const Type* checkIntegerLiteral(const IntegerLiteral* literal, const Type* expected);
     const Type* checkRealLiteral(const RealLiteral* literal, const Type* expected);
-    const Type* checkIdentifier(const Identifier* identifier);
+    const Type* checkIdentifier(const Identifier* identifier, const Type* expected);
     const Type* checkFieldAccess(const FieldAccess* access);
     const Type* checkUnary(const UnarySend* send, const Type* expected);
+    // The core: the scalar types' messages (analyzerCore.cpp).
+    void loadCore(const Unit* user);
+    bool declareCoreMessage(const Type* type, const MessageDecl* decl);
+    const Type* checkCoreSend(const Node* send, const Type* type, const std::string& selector, bool classSide = false);
+    const Type* checkCoreOperator(const BinarySend* send, const Type* type);
     const Type* checkBinary(const BinarySend* send, const Type* expected);
     const Type* checkKeyword(const KeywordSend* send, const Type* expected);
     const Type* checkKeywordSend(const KeywordSend* send, const Type* expected);
@@ -365,11 +437,18 @@ private:
     // flow narrowing of optional locals (analyzerNarrowing.cpp)
     bool narrowable(const LocalInfo* local) const;
     NarrowFacts narrowFacts(const Node* condition) const;
-    void addFacts(const std::vector<const LocalInfo*>& facts);
+    void addFacts(const std::vector<NarrowFact>& facts);
     void killAssignedIn(const Node* node);
     void beginNarrowingMessage(const Node* body);
     void beginBranch();
-    void noteAssignment(const LocalInfo* local, const Type* valueType);
+    NarrowSet factsAtScopeEnd(const DeferStmt* statement) const;
+    void noteAssignment(const LocalInfo* local, const Type* valueType, const Node* value = nullptr);
+    // The type a local is read with here: as narrowed, and for its use (`expected`, or the message in `readSelector_`).
+    const Type* readLocal(const Node* read, const LocalInfo* local, const Type* expected);
+    bool understands(const Type* type, const std::string& selector) const;
+    // `obj supports: Barker`.
+    const Type* checkSupports(const KeywordSend* send, const Type* receiver);
+    bool reportLooseSupports(const KeywordSend* send);
     void checkIfStatement(const IfStmt* statement);
     const Type* checkIfExpression(const IfExpr* expression, const Type* expected);
     const Type* checkCaseExpression(const CaseExpr* expression, const Type* expected);
@@ -394,7 +473,12 @@ private:
     // Finds records and payload enums that hold themselves by value, or hold too much.
     void checkValueTypes(bool withRecords);
     std::string notOrdinalReason(const EnumInfo* info, const std::string& what) const;
-    std::string noDefaultReason(const Type* payloadEnum) const;
+    // A payload enum, fixed array, tuple, task, pool or semaphore that zeroed bytes aren't a value of, so it has to be given one.
+    static bool needsFirstValue(const Type* type);
+    // Why: only for a type that `needsFirstValue`.
+    std::string noDefaultReason(const Type* type);
+    // `type` with every part that has no default made optional: 'array of: Car? by: [0 to: 3]'.
+    const Type* withOptionalParts(const Type* type);
     void declareNamedType(const TypeAliasDecl* decl);
     const Type* resolveNamedType(NamedTypeInfo* info);
     const Type* resolveTypeMessage(const TypeMessage* message, const std::string& name);
@@ -432,6 +516,11 @@ private:
     // `case e of { IoError: { … } }` on a caught error: each arm names a type (analyzerFailures.cpp).
     const LocalInfo* caughtErrorCase(const CaseStmt* statement);
     void checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* caught);
+    // `caught` is the error the case tells apart, null for any other object.
+    void checkClassCase(const CaseStmt* statement, const Type* subject, const LocalInfo* caught);
+    const Type* caseLabelType(const Node* label);
+    void reportTakenLabel(const Node* label, const ClassInfo* info, const ClassCoverage& coverage);
+    LocalInfo* bindCaseObject(const BlockLiteral* body, const Type* named, const std::vector<const Type*>& known);
     // Fixes `sectionErrorType` once the body has been checked.
     void settleSectionErrors(MessageInfo* message);
     static std::string errorTypeList(const Type* errorUnion);
@@ -443,6 +532,19 @@ private:
     bool checkMutatingDecl(const MessageDecl* decl, const Type* type, bool isStatic);
     void refuseMutating(const MessageDecl* decl);
     void refuseOverride(const MessageDecl* decl, const std::string& why);
+    // `@[open]` on a class or message (docs/semantics.md "Open classes").
+    void applyOpen(ClassInfo* info, const Attribute* attribute);
+    void applyOpen(MessageInfo* message, const MessageDecl* decl);
+    // Once its superclass is done: which messages are open without saying so, and what that fixes.
+    void settleOpen(ClassInfo* info);
+    // A class of another module lets only its open messages be overridden; reports one that isn't.
+    bool refusesOverride(const ClassInfo* info, const MessageInfo* message);
+    // Class-side messages of another module's class, which it may send to this one, must be able to build one.
+    void checkBuildsForSuperclass(const ClassInfo* info);
+    // What a class-side message does with the class it's sent to, from an interface's `@[receiver:]`.
+    void readReceiverUses(MessageInfo* message, const MessageDecl* decl);
+    // "declared '@[fails: T]'", or that it declares none.
+    std::string declaredFailure(const MessageInfo* message) const;
     FixIt overrideFix(const MessageDecl* decl) const;
     bool supertypesResolved(const ClassInfo* info) const;
     void checkOverrideMark(const ClassInfo* info, const MessageInfo* message);
@@ -471,6 +573,7 @@ private:
     // `@[links: "user32, gdi32"]` on the unit: the import libraries it needs linked.
     void linksAttribute(const Attribute* attribute, std::vector<std::string>& links);
     ModuleInfo* loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer);
+    void checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module);
     // The unit's items with `interface { }` / `implementation { }` sections and
     // namespaces flattened out (design §11.5a).
     struct UnitItem {
@@ -624,7 +727,10 @@ private:
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
         const GenericClass* generic = nullptr;
+        ThreadLocalInfo* threadLocal = nullptr;
+        const ExecutorInfo* executor = nullptr;
         const Origin* origin = nullptr;
+        bool isType() const { return origin != nullptr && constant == nullptr && threadLocal == nullptr && executor == nullptr; }
         explicit operator bool() const { return origin != nullptr; }
     };
     // A namespace a dotted prefix or a `use` path names: a module (null: the unit) and a path in it.
@@ -694,7 +800,7 @@ private:
 
     // reflection: `obj class`, `Button class`, `Class` messages (analyzerReflection.cpp)
     const Type* checkReflectionUnary(const UnarySend* send, const Type* receiver, const Type* expected);
-    const Type* checkClassObjectKeyword(const KeywordSend* send, const Type* expected);
+    const Type* checkClassObjectKeyword(const KeywordSend* send, const Type* receiver, const Type* expected);
     const Type* checkGetField(const KeywordSend* send, const Type* expected);
     const Type* checkSetField(const KeywordSend* send);
     const Type* checkPerform(const KeywordSend* send, const Type* expected);
@@ -709,6 +815,13 @@ private:
 
     // compile-time code, constants, `meta`, `compiler` (analyzerCompileTime.cpp)
     void declareConstant(const Node* declaration);
+    // @[threadLocal] variables (analyzerThreadLocals.cpp)
+    void declareThreadLocal(const Node* declaration);
+    void checkThreadLocal(ThreadLocalInfo* info);
+    void settleThreadLocal(MessageInfo* maker);
+    const Type* useThreadLocal(const Node* node, ThreadLocalInfo* info);
+    void assignThreadLocal(const Assignment* assignment, const Type* type);
+    bool namesThreadLocal(const Node* node) const;
     void declareUnitBlock(const StatementGroup* group);
     void checkConstant(ConstantInfo* constant);
     MessageInfo* compileTimeContext(const std::string& name);
@@ -758,6 +871,10 @@ private:
     void finalizePendingContainers();
     // A mutating send (`add:`, `at:put:`) needs its receiver to be a variable or field.
     void requireMutable(const Node* receiver, const std::string& selector);
+    // Reports a change to a readable field from outside and, in a plain contract, to anything but a local.
+    void checkChange(const Node* at, const Node* place, const std::string& selector);
+    // A null place is never a local.
+    void refuseContractChange(const Node* at, const Node* place, const std::string& selector);
     // The element type of a literal's elements: one type they all convert to, or a shared class or protocol.
     const Type* mergeElementTypes(const std::vector<const Type*>& types, const Node* site);
 
@@ -860,12 +977,20 @@ private:
     // parameters; answers its Task type (or the error type).
     const Type* checkStartedLiteral(const Node* blockNode, const Type* blockType, const char* selector, const char* example);
     // `pool start: { … }`, `group start: { … }` and `group start: { … } on: pool`, recorded as `op`.
+    void checkThreadOptions(const Node* argument, const std::string& selector);
     const Type* checkStartIn(const KeywordSend* send, const std::string& op, const char* example);
     // `Tasks run: { [group] … }` (stage 2): inlined; waits for the group's tasks on every exit.
     const Type* checkTasksRun(const KeywordSend* send, const Type* expected);
     // `@[async]` on a declaration (stage 3): checks where it may go and that what
     // crosses to the other thread is shareable.
     void applyAsync(MessageInfo* message, const MessageDecl* decl);
+    // Executors (analyzerExecutors.cpp).
+    void declareExecutor(const ast::ExpressionStmt* declaration);
+    const Type* useExecutor(const Node* node, const ExecutorInfo* info);
+    const ExecutorInfo* executorOf(const Node* declaration);
+    void applyRunsOn(MessageInfo* message, const MessageDecl* decl);
+    const Type* checkExecutorSend(const Node* send, const std::string& selector, const std::vector<Node*>& arguments, const Type* expected);
+    void checkExecutors();
     // What a send of `target` answers: its result, or a Task of it when async.
     // `receiver` is what `Self` stands for in the target's result.
     const Type* sentType(const Node* site, const MessageInfo* target, const Type* receiver = nullptr);
@@ -922,6 +1047,8 @@ private:
     // Every expression that is a send's receiver: `async` in front of one would cover
     // the send too, so its fix-it adds parentheses (`(async p checked) wait`).
     std::unordered_set<const Node*> receivers_;
+    // Names that stand for a type where they're written, such as a label of a `case` over error types.
+    std::unordered_set<const Node*> typeNames_;
     // Each group parameter and the function it belongs to: `group start:` must be sent
     // there, not from inside another block that could outlive the group.
     std::unordered_map<const LocalInfo*, const BlockInfo*> taskGroupHomes_;
@@ -1026,6 +1153,9 @@ private:
     // The operand of `x = nil` / `x <> nil` or the receiver of `x ifNil:` …: read with its
     // declared type even where it's narrowed.
     const Node* unnarrowedRead_ = nullptr;
+    // The receiver being read, and the message it's read for.
+    const Node* readReceiver_ = nullptr;
+    const std::string* readSelector_ = nullptr;
     // The subject of a `case` over error types, the only use of an error of several types.
     const Node* errorCaseSubject_ = nullptr;
     const Type* handledFailure_ = nullptr;
@@ -1038,6 +1168,7 @@ private:
         SourceRange selectorRange;
         const ClassInfo* info = nullptr;
         const MessageInfo* target = nullptr;
+        bool toValue = false;
     };
     std::vector<ClassSend> classSends_;
     // Sends already reported as unhandled: an operand can be checked twice (once for its type, once as a pair).
@@ -1045,7 +1176,14 @@ private:
     // Console, Clock and File (design §10.3, analyzerIo.cpp); null when the send isn't one.
     // ensureIoType creates File, IoError or FileMode the first time `name` is used.
     void ensureIoType(const std::string& name, const Node* where);
-    // ensureIoType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
+    // Creates ThreadOptions, its enums or NativeThread when `name` is one of them, unless the unit declares it.
+    void ensureThreadType(const std::string& name, const Node* where);
+    void makeThreadOptions();
+    void makeNativeThread();
+    // `nativeHandle` and `duplicateNativeHandle` of a task, of `Thread current` and of a NativeThread;
+    // null for any other send.
+    const Type* checkNativeHandle(const UnarySend* send, const Type* receiver);
+    // ensureIoType and ensureThreadType, plus the contract and trace types (ContractFailure, ContractPart, TraceStep, TraceKind), made on first mention.
     void ensureBuiltinType(const std::string& name, const Node* where);
     const Type* checkLibraryKeyword(const ast::KeywordSend* send, const Type* receiver);
     EnumInfo* builtinEnum(const char* name, const char* const* members, size_t count);

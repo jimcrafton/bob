@@ -54,6 +54,23 @@ enum class FileMode : int32_t {
     readWrite = 3,
 };
 inline constexpr const char* fileModeNames[] = {"read", "write", "append", "readWrite"};
+
+// The built-in enums of `ThreadOptions`, values in order. bobTaskStartThreadWith takes
+// threadOptionUnset for a field that is nil.
+inline constexpr int32_t threadOptionUnset = -1;
+enum class ThreadPriority : int32_t {
+    idle = 0,
+    low = 1,
+    normal = 2,
+    high = 3,
+    realtime = 4,
+};
+inline constexpr const char* threadPriorityNames[] = {"idle", "low", "normal", "high", "realtime"};
+enum class ComApartment : int32_t {
+    sta = 0,
+    mta = 1,
+};
+inline constexpr const char* comApartmentNames[] = {"sta", "mta"};
 inline constexpr uint64_t platformPageSize = 4096;
 
 enum class StreamId : int32_t {
@@ -107,6 +124,13 @@ enum class TrapReason : int32_t {
     loopBodyAfterStop = 28, // a `do:` behind `for x in obj` ran the body after it answered false, or after the loop ended
     // phase 21
     bufferTooSmall = 29,   // `utf16Into:` a buffer without room for the text and its NUL
+    // phase 26
+    threadNotStarted = 30, // the OS couldn't create the thread of a `startOnNewThread`, or set up COM on it
+    noThreadHandle = 31,   // the native handle of a task without a thread of its own, or of an empty NativeThread
+    threadLocalCycle = 32, // a @[threadLocal] variable needed to make itself, or made again without end as its thread ends
+    // phase 30
+    executorNotRunning = 33, // work for an executor that no thread runs, or whose `run:` has ended
+    executorBusy = 34,       // `run:` of an executor that a thread runs already
 };
 
 // The part a contract check belongs to, as bobContractFailed and `ContractPart` number it.

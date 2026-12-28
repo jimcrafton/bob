@@ -203,10 +203,15 @@ void* platformLoadLibrary(const uint8_t* path, uint64_t pathCount, int32_t* erro
     }
     MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(path), static_cast<int>(pathCount), wide, wideCount);
     wide[wideCount] = 0;
+    // The program handles the failure; Windows would show a message box first.
+    DWORD mode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode);
     HMODULE module = LoadLibraryW(wide);
+    const DWORD code = GetLastError();
+    SetThreadErrorMode(mode, nullptr);
     if (module == nullptr) {
-        DWORD code = GetLastError();
-        fail(error, code == ERROR_MOD_NOT_FOUND || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? IoError::notFound : IoError::other);
+        // PROC: it, or a DLL it needs, is another version (semantics.md, "New versions of a bob DLL").
+        fail(error, code == ERROR_MOD_NOT_FOUND || code == ERROR_PROC_NOT_FOUND || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? IoError::notFound : IoError::other);
     }
     if (wide != stackPath) {
         platformFree(wide);

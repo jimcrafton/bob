@@ -1,6 +1,9 @@
 #include "semanticModel.h"
 
+#include "core.h"
+
 #include <algorithm>
+#include <iterator>
 
 namespace bob::sema {
 
@@ -166,6 +169,96 @@ MessageInfo* ClassInfo::lookupClassSide(const std::string& selector) const
     return nullptr;
 }
 
+// `count:=` -> `count:set`, `<=` -> `<:eq`: an `=` in a symbol would read as an alias in a linker /EXPORT.
+const Type* baseNumber(const Type* type)
+{
+    type = canonical(type);
+    while (type->distinctOf != nullptr || isSubrange(type)) {
+        type = canonical(type->distinctOf != nullptr ? type->distinctOf : type->inner);
+    }
+    return type;
+}
+
+const Type* coreResult(const Type* type, const MessageInfo* message)
+{
+    type = canonical(type);
+    const Type* value = type->kind == TypeKind::meta && type->instance != nullptr ? canonical(type->instance) : type;
+    const Type* base = message->extension->type;
+    const bool isDistinct = value->distinctOf != nullptr;
+    // Seconds are counted, so neither a percentage nor a distance makes a Duration.
+    const bool plainOnly = base->kind == TypeKind::boolType || message->returnType->name == "Duration";
+    // A range of values has no bits of its own.
+    const bool onBits = message->intrinsic != nullptr && (message->intrinsic->kind == SendKind::bitwise || message->intrinsic->kind == SendKind::shift);
+    const bool takesRange = isSubrange(value) && isInteger(base) && !onBits;
+    if (value != base && (plainOnly || (!isDistinct && !takesRange))) {
+        return nullptr;
+    }
+    // Declared for the type itself, it answers a distinct type's own. A conversion answers the type it names.
+    const bool converts = message->intrinsic != nullptr && message->intrinsic->kind == SendKind::conversion;
+    return isDistinct && message->returnType == base && !converts ? value : message->returnType;
+}
+
+std::vector<const MessageInfo*> SemanticModel::coreMessagesOf(const Type* type, bool classSide) const
+{
+    std::vector<const MessageInfo*> result;
+    if (core == nullptr) {
+        return result;
+    }
+    const auto declared = core->types.find(baseNumber(type));
+    if (declared == core->types.end()) {
+        return result;
+    }
+    for (const MessageInfo* message : declared->second.messageList) {
+        if (message->isInstance != classSide && coreResult(type, message) != nullptr) {
+            result.push_back(message);
+        }
+    }
+    return result;
+}
+
+const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector, bool classSide) const
+{
+    if (core == nullptr) {
+        return nullptr;
+    }
+    const auto declared = core->types.find(baseNumber(type));
+    if (declared == core->types.end()) {
+        return nullptr;
+    }
+    const auto& table = classSide ? declared->second.classMethods : declared->second.methods;
+    const auto found = table.find(selector);
+    return found != table.end() ? found->second : nullptr;
+}
+
+std::string selectorSymbol(const std::string& selector)
+{
+    if (selector.empty() || selector.back() != '=') {
+        return selector;
+    }
+    const std::string start = selector.substr(0, selector.size() - 1);
+    return start.size() > 1 && start.back() == ':' ? start + "set" : start + ":eq";
+}
+
+const ClassInfo* ClassInfo::classWith(const MessageInfo* message) const
+{
+    const ClassInfo* info = this;
+    while (info != nullptr && info->sideOf(message).count(message->selector) == 0) {
+        info = info->superclass;
+    }
+    return info;
+}
+
+bool ClassInfo::mayChangeInDll(const MessageInfo* message) const
+{
+    const ClassInfo* found = classWith(message);
+    for (const ClassInfo* info = this; found != nullptr && info != found->superclass; info = info->superclass) {
+        if (info->origin.module != nullptr && !info->origin.module->dll.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int ClassInfo::classSlotOf(const std::string& selector) const
 {
     auto it = std::find(classSlots.begin(), classSlots.end(), selector);
@@ -182,10 +275,40 @@ std::vector<const ClassInfo*> ClassInfo::withSubclasses() const
     return classes;
 }
 
+static bool isAbstractMessage(const MessageInfo* message)
+{
+    return message != nullptr && message->isRequired && !message->owner->isProtocol;
+}
+
+std::vector<const MessageInfo*> ClassInfo::abstractMessages() const
+{
+    std::vector<const MessageInfo*> messages;
+    std::copy_if(vtable.begin(), vtable.end(), std::back_inserter(messages), isAbstractMessage);
+    return messages;
+}
+
+bool ClassInfo::isAbstract() const
+{
+    return std::any_of(vtable.begin(), vtable.end(), isAbstractMessage);
+}
+
+bool ClassInfo::isReplacedElsewhere(const MessageInfo* target) const
+{
+    return openBelow != nullptr && (target->isOpen || (target->isInstance && target->selector == "copy"));
+}
+
+bool mayRunUnseen(const SendInfo& send)
+{
+    return (send.kind == SendKind::vtableCall || send.kind == SendKind::classVtableCall) && send.target != nullptr && send.classInfo != nullptr &&
+           send.classInfo->isReplacedElsewhere(send.target);
+}
+
 bool mayRun(const SendInfo& send, const MessageInfo* message)
 {
     const MessageInfo* target = send.target;
-    if (target == nullptr || message->isRequired) {
+    // Another module's abstract message stands for the private subclasses that define it.
+    const bool hasUnseen = message->imported && message->owner != nullptr && !message->owner->isProtocol;
+    if (target == nullptr || (message->isRequired && !hasUnseen)) {
         return false;
     }
     if (message == target) {
@@ -636,6 +759,24 @@ bool changesReceiver(const SendInfo& send)
     default:
         return false;
     }
+}
+
+bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf)
+{
+    return code != nullptr && declaring != nullptr && (code == declaring || (onSelf && code->isKindOf(declaring)));
+}
+
+bool canSendPrivate(const ClassInfo* code, const MessageInfo* target, const ClassInfo* receiver, bool onSelf)
+{
+    if (code == nullptr || (!onSelf && receiver->isShareable)) {
+        return false;
+    }
+    if (canUsePrivate(code, target->owner, onSelf)) {
+        return true;
+    }
+    // A subclass's override is still the message this class declares.
+    auto declared = code->methods.find(target->selector);
+    return declared != code->methods.end() && declared->second->isPrivate && receiver->isKindOf(code);
 }
 
 std::string capturedName(const LocalInfo* local)

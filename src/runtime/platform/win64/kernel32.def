@@ -5,12 +5,22 @@ EXPORTS
     CreateFileW
     CreateSemaphoreW
     CreateThread
+    DuplicateHandle
     ExitProcess
+    FlsAlloc
+    FlsFree
+    FlsGetValue
+    FlsSetValue
     GetCommandLineW
     GetConsoleMode
+    GetCurrentProcess
+    GetCurrentThread
     GetCurrentThreadId
     GetFileSizeEx
     GetLastError
+    GetModuleHandleW
+    GetProcAddress
+    GetProcessAffinityMask
     GetProcessHeap
     GetStdHandle
     GetSystemInfo
@@ -26,9 +36,15 @@ EXPORTS
     ReadConsoleW
     ReadFile
     ReleaseSemaphore
+    ResumeThread
     SetEvent
     SetFilePointerEx
+    SetLastError
+    SetThreadErrorMode
+    SetThreadAffinityMask
+    SetThreadPriority
     TlsAlloc
+    TlsFree
     TlsGetValue
     TlsSetValue
     VirtualAlloc

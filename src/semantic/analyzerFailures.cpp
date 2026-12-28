@@ -187,8 +187,9 @@ void Analyzer::checkFail(const FailStmt* statement)
     if (message->failureFixed) {
         if (!failureConforms(type, message->failureType)) {
             error(value, message->declaresFailure() ? "sema.declaredFailure" : "sema.protocolFailure",
-                  "'" + messageName(message) + "' is declared " +
-                      (message->failureType == nullptr ? std::string("without '@[fails: T]', so it can't fail")
+                  "'" + messageName(message) + "' is " + (message->isOpen ? "@[open] and " : "") + "declared " +
+                      (message->failureType == nullptr ? "without '@[fails: T]', so it can't fail" +
+                                                             (message->isOpen ? "; declare '@[fails: " + typeName(type) + "]' on it" : std::string())
                                                        : "'@[fails: " + typeName(message->failureType) + "]', so it fails with a '" +
                                                              typeName(message->failureType) + "', not a '" + typeName(type) + "'"));
             return;
@@ -278,6 +279,11 @@ void Analyzer::applyFailsAttribute(MessageInfo* message, const MessageDecl* decl
     }
 }
 
+std::string Analyzer::declaredFailure(const MessageInfo* message) const
+{
+    return message->failureType != nullptr ? "declared '@[fails: " + typeName(message->failureType) + "]'" : std::string("@[open] and declared without '@[fails: T]'");
+}
+
 const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
 {
     std::vector<MessageInfo*> implementations{const_cast<MessageInfo*>(target)};
@@ -295,6 +301,10 @@ const Type* Analyzer::sendFailure(const Node* send, const MessageInfo* target)
         }
     }
     const Type* failure = nullptr;
+    // The family's calling convention carries what a private subclass's override fails with.
+    if (info.kind == SendKind::classVtableCall && info.classInfo->hidden.classMessages.count(target->selector) != 0) {
+        joinFailure(failure, target->slotFailureType);
+    }
     for (MessageInfo* implementation : implementations) {
         if (implementation != target) {
             ensureChecked(implementation);
@@ -478,14 +488,19 @@ void Analyzer::checkDefer(const DeferStmt* statement)
     }
     else if (statement->onFailure && !literal->params.empty()) {
         pendingDefers_.push_back({statement, scopes_, scopeOwners_, context_, overflow_, unsafeDepth_});
-        return;
     }
-    checkDeferBody(statement, types_.error());
+    else {
+        checkDeferBody(statement, types_.error());
+    }
+    closeClosure(literal);
 }
 
 void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
 {
     auto literal = static_cast<const BlockLiteral*>(statement->block);
+    // The body runs at the end of the scope: it knows what holds there, and proves nothing here.
+    NarrowSet before = context_.narrowed;
+    context_.branchStarts.push_back(factsAtScopeEnd(statement));
     BlockInfo* info = newBlockInfo(literal, true);
     int savedLoops = context_.loopDepth;
     context_.loopDepth = 0;
@@ -509,6 +524,8 @@ void Analyzer::checkDeferBody(const DeferStmt* statement, const Type* errorType)
     popScope();
     --context_.inDefer;
     context_.loopDepth = savedLoops;
+    context_.branchStarts.pop_back();
+    context_.narrowed = std::move(before);
     remember(literal, types_.voidType());
 }
 
@@ -629,7 +646,11 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     check(statement->subject, nullptr);
     errorCaseSubject_ = savedSubject;
 
-    bool several = isErrorUnion(caught->type);
+    const bool several = isErrorUnion(caught->type);
+    if (!several && isClass(caught->type)) {
+        checkClassCase(statement, caught->type, caught);
+        return;
+    }
     std::vector<const Type*> types;
     if (several) {
         for (const EnumMemberInfo& member : caught->type->enumInfo->members) {
@@ -643,38 +664,64 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     const LocalInfo* savedCaught = context_.caught;
     std::string choices = several ? errorTypeList(caught->type) : "a '" + typeName(caught->type) + "'";
     std::vector<bool> covered(types.size(), false);
+    // Of the types that are classes, the subclasses the entries took.
+    std::vector<ClassCoverage> classes;
+    for (const Type* type : types) {
+        classes.emplace_back(model_, isClass(type) ? std::vector<const Type*>{type} : std::vector<const Type*>{});
+    }
     for (const Node* node : statement->entries) {
         auto entry = nodeCast<CaseEntry>(node);
         if (entry == nullptr) {
             continue;
         }
         std::vector<CaseRange> ranges;
+        const Type* named = nullptr;
         for (const Node* label : entry->labels) {
-            std::string name = dottedName(label);
-            const Type* meta = !name.empty() && isTypeName(name) ? check(label, nullptr) : nullptr;
-            if (meta == types_.error()) {
+            const Type* labelled = caseLabelType(label);
+            if (labelled == types_.error()) {
                 continue;
             }
-            if (meta == nullptr || meta->kind != TypeKind::meta) {
+            if (labelled == nullptr) {
                 error(label, "sema.caseLabelNotType",
                       "'" + caught->name + "' can be " + choices + ", so each entry of this 'case' names a type; look at its value in a 'case' inside the entry");
                 continue;
             }
-            auto found = std::find_if(types.begin(), types.end(), [&](const Type* type) { return canonical(type) == canonical(meta->instance); });
-            if (found == types.end()) {
-                auto wider = std::find_if(types.begin(), types.end(), [&](const Type* type) { return failureConforms(meta->instance, type); });
-                error(label, "sema.neverFailsWith",
-                      "'" + caught->name + "' is never a '" + typeName(meta->instance) + "' here; it can be " + choices +
-                          (wider != types.end() ? ", and telling a subclass from '" + typeName(*wider) + "' isn't supported yet" : std::string()));
-                continue;
+            bool taken = false;
+            const ClassCoverage* takenClass = nullptr;
+            bool found = false;
+            for (size_t i = 0; i < types.size(); ++i) {
+                if (!isClass(types[i]) || !isClass(labelled)) {
+                    const bool same = canonical(types[i]) == labelled;
+                    taken = taken || (same && covered[i]);
+                    if (same && !covered[i]) {
+                        covered[i] = true;
+                        found = true;
+                        ranges.push_back({i, i});
+                    }
+                    continue;
+                }
+                const ClassInfo* info = labelled->classInfo;
+                const ClassCoverage::Reach reach = classes[i].reach(info);
+                takenClass = reach == ClassCoverage::Reach::taken ? &classes[i] : takenClass;
+                if (reach == ClassCoverage::Reach::some) {
+                    classes[i].take(info);
+                    covered[i] = classes[i].describeMissing().empty();
+                    found = true;
+                    ranges.push_back({i, i, canonical(types[i])->classInfo->isKindOf(info) ? nullptr : info});
+                }
             }
-            size_t index = static_cast<size_t>(found - types.begin());
-            if (covered[index]) {
+            if (found) {
+                named = labelled;
+            }
+            else if (takenClass != nullptr) {
+                reportTakenLabel(label, labelled->classInfo, *takenClass);
+            }
+            else if (taken) {
                 error(label, "sema.overlappingCaseLabels", "this case label overlaps an earlier one");
-                continue;
             }
-            covered[index] = true;
-            ranges.push_back({index, index});
+            else {
+                error(label, "sema.neverFailsWith", "'" + caught->name + "' is never a '" + typeName(labelled) + "' here; it can be " + choices);
+            }
         }
         model_.caseRanges[entry->id] = ranges;
         auto body = nodeCast<BlockLiteral>(entry->body);
@@ -683,19 +730,30 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
         }
         beginBranch();
         pushScope(&body->statements);
-        if (!body->params.empty()) {
-            error(body->params.front(), "sema.invalidCaseBinding",
-                  "an entry that names a type binds nothing: '" + caught->name + "' itself has that type in it");
+        if (!body->params.empty() && entry->labels.size() > 1) {
+            error(body->params.front(), "sema.invalidCaseBinding", "an entry that names several types binds nothing; give each its own entry");
         }
-        if (several && entry->labels.size() == 1) {
-            // The entry's own `e`, with the type it names, bound as a payload is.
-            const Type* type = ranges.empty() ? types_.error() : types[static_cast<size_t>(ranges.front().low)];
+        if (entry->labels.size() == 1 && (several || !body->params.empty())) {
+            // The error as what the entry names: its own `e`, and the entry's binding.
+            std::vector<const Type*> known;
+            if (ranges.size() == 1 && isClass(named)) {
+                known.push_back(types[static_cast<size_t>(ranges.front().low)]);
+            }
             BlockInfo* block = newBlockInfo(body, true);
-            LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
-            narrowed->readOnly = true;
-            narrowed->nameRange = caught->nameRange;   // written once, as the section's
-            block->params.push_back(narrowed);
-            context_.caught = context_.caught == caught ? narrowed : context_.caught;
+            if (several) {
+                const Type* type = named == nullptr ? types_.error() : isClass(named) && named->classInfo->isProtocol && !known.empty() ? known.front() : named;
+                LocalInfo* narrowed = declareLocal(caught->name, type, entry->labels.front(), entry->labels.front()->range);
+                narrowed->readOnly = true;
+                narrowed->nameRange = caught->nameRange;   // written once, as the section's
+                block->params.push_back(narrowed);
+                if (type != named && named != nullptr) {
+                    addFacts({{narrowed, named}});
+                }
+                context_.caught = context_.caught == caught ? narrowed : context_.caught;
+            }
+            if (!body->params.empty()) {
+                block->params.push_back(bindCaseObject(body, named != nullptr ? named : types_.error(), known));
+            }
         }
         checkCaseBody(statement, body->statements);
         context_.caught = savedCaught;
@@ -705,7 +763,7 @@ void Analyzer::checkErrorTypeCase(const CaseStmt* statement, const LocalInfo* ca
     std::string missing;
     for (size_t i = 0; i < types.size(); ++i) {
         if (!covered[i]) {
-            missing += (missing.empty() ? "" : ", ") + typeName(types[i]);
+            missing += (missing.empty() ? "" : ", ") + (isClass(types[i]) ? classes[i].describeMissing() : typeName(types[i]));
         }
     }
     if (missing.empty()) {
@@ -805,6 +863,12 @@ void Analyzer::checkFailingMessages()
             continue;
         }
         if (message->failureType != nullptr) {
+            if (message->threadLocal != nullptr) {
+                error(message->failureSite != nullptr ? message->failureSite->range : message->decl->selectorRange, "sema.entryCantFail",
+                      "@[threadLocal] '" + message->selector + "' gets its first value wherever a thread first uses it, so working it out can't fail; "
+                      "handle the failure here, as with 'ifFailed { … }'");
+                continue;
+            }
             if (message->isMain) {
                 entry(message, "is the program's entry point");
                 continue;
@@ -932,21 +996,22 @@ void Analyzer::resolveFailureSlots()
             }
         }
         // `@[fails: T]` on an ordinary message binds its overrides too.
+        const auto binds = [](const MessageInfo* message) { return message->declaresFailure() || (message->imported && message->isOpen); };
         std::unordered_set<const MessageInfo*> violating;
         for (const MessageInfo* member : family) {
             const MessageInfo* declaring = nullptr;
             for (const MessageInfo* each = member->overridden; each != nullptr && declaring == nullptr; each = each->overridden) {
-                declaring = each->declaresFailure() ? each : nullptr;
+                declaring = binds(each) ? each : nullptr;
             }
             for (const ClassInfo* base = member->owner->superclass; member->isInstance && base != nullptr && declaring == nullptr; base = base->superclass) {
                 auto own = base->methods.find(member->selector);
-                declaring = own != base->methods.end() && own->second->declaresFailure() ? own->second : nullptr;
+                declaring = own != base->methods.end() && binds(own->second) ? own->second : nullptr;
             }
             if (declaring != nullptr && !failureConforms(member->failureType, declaring->failureType)) {
                 violating.insert(member);
                 error(site(member), "sema.declaredFailure",
                       "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(declaring) +
-                          "', which it overrides, is declared '@[fails: " + typeName(declaring->failureType) + "]'");
+                          "', which it overrides, is " + declaredFailure(declaring));
             }
         }
         const Type* slot = nullptr;
@@ -986,6 +1051,12 @@ void Analyzer::resolveFailureSlots()
                           "'" + messageName(member) + "' fails with '" + typeName(member->failureType) + "', but '" + messageName(first) +
                               "' fails with '" + typeName(first->failureType) + "'; a message and its overrides fail with one type, or not at all");
                 }
+            }
+        }
+        // Another module's messages were compiled already, with a slot or without.
+        for (const MessageInfo* member : family) {
+            if (member->imported && member->slotFailureType != nullptr) {
+                slot = member->slotFailureType;
             }
         }
         for (MessageInfo* member : family) {

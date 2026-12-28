@@ -1,0 +1,6 @@
+program readable, 0.1.0
+{
+    class Box { readable { n: int32; items: array of: int32; @[atomic] hits: int32; } msg go: (o: Box) { n incr; o.n := 1; o items add: n; hits add: 1; } }
+    class Big inherits Box { @[override] msg n -> int32 { return super n; } msg n := (v: int32) { n := v; } }
+    msg main: (args: array) -> int32 { b := Box n: 1; b go: b; return b n + (b items at: 0); }
+}

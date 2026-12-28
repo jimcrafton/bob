@@ -57,10 +57,18 @@ private:
     SpinLock& lock_;
 };
 
-// tasks.cpp: wait on an event (a default-pool worker that blocks is replaced while it
+// tasks.cpp: wait on an event or a semaphore (a default-pool worker that blocks is replaced while it
 // waits), and how many tasks are started and not finished.
 bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
+void waitForSemaphore(int64_t semaphore);
 uint32_t runningTasks();
+// A task that isn't queued anywhere yet, and running one that was queued on an executor, on the executor's thread.
+BobTask* newTask(void (*run)(void* task), void* function, void* environment, uint64_t resultSize, const BobElementType* resultType);
+void runQueuedTask(BobTask* task);
+// executors.cpp: whether the calling thread is in the executor's `run:`.
+bool executorRunsHere(const BobExecutor* executor);
+// objects.cpp: returns once no thread is flushing a method cache, as a program with one thread may.
+void settleMethodCaches();
 
 // The error-return trace (design §5.6 item 4, traces.cpp): the steps of the current
 // thread's latest failure, oldest first. A step is a compiler-made constant laid out as
@@ -80,6 +88,8 @@ struct BobTrace {
 };
 BobTrace* currentTrace();
 
+struct ThreadLocalValue;
+
 // What the runtime keeps per thread; the platform's one thread value points to it
 // (tasks.cpp). Only its own thread changes it, so nothing in it is atomic.
 struct ThreadState {
@@ -88,6 +98,13 @@ struct ThreadState {
     int64_t liveObjects;  // for the leak report: objects and bytes this thread made minus
     int64_t liveBytes;    // those it freed (may go negative; the sum over threads counts)
     ThreadState* next;    // the registry of running threads
+    void** locals;        // @[threadLocal] values by slot, and newest first (threadLocals.cpp)
+    ThreadLocalValue* newestLocal;
+    uint32_t localCount;
+    uint32_t localsRemade;
+    bool releasingLocals;
+    bool ownThread;       // runs one task and ends with it
+    bool attached;        // started by C (tasks.cpp attachThread)
     BobTrace trace;
 };
 
@@ -101,6 +118,10 @@ inline ThreadState* currentThreadState()
 // A thread the runtime starts registers its state first and ends it last: ending
 // gives its counts to the registry and its heap back for the next thread.
 void beginThreadState(ThreadState* state);
+// threadLocals.cpp: releases the calling thread's @[threadLocal] values (`state` is its own), and
+// how many threads that bob started hold any.
+void releaseThreadLocals(ThreadState* state);
+uint32_t threadLocalHolders();
 void endThreadState(ThreadState* state);
 // Objects and bytes still allocated, over every thread (exact once tasks have quiesced).
 void sumLiveCounts(int64_t& objects, int64_t& bytes);

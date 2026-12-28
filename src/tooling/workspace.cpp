@@ -2,6 +2,7 @@
 
 #include "ast/ast.h"
 #include "builtinMessages.h"
+#include "core.h"
 #include "lexer/lexer.h"
 #include "problems.h"
 #include "repair.h"
@@ -255,6 +256,9 @@ private:
             return namedType(lastSegment(static_cast<const TypeName*>(node)->name), node->range);
         case NodeKind::fieldAccess: {
             auto access = static_cast<const FieldAccess*>(node);
+            if (const sema::ExecutorInfo* executor = lookup(model_->executorRefs, node->id); executor != nullptr && contains(access->fieldRange, offset)) {
+                return executorTarget(executor, access->fieldRange);
+            }
             if (contains(access->fieldRange, offset)) {
                 if (const sema::FieldInfo* field = lookup(model_->fieldRefs, node->id)) {
                     return fieldTarget(field, access->fieldRange);
@@ -382,7 +386,13 @@ private:
             dispatch += ", slot " + std::to_string(send.slot);
         }
         std::optional<Target> target;
-        if (send.target != nullptr) {
+        if (send.core != nullptr) {
+            target = messageTarget(send.core, at);
+            if (send.resultType != nullptr && send.resultType != send.core->returnType) {
+                target->text += "\nanswers " + sema::typeName(send.resultType) + " here";
+            }
+        }
+        else if (send.target != nullptr) {
             target = messageTarget(send.target, at);
         }
         else if (send.field != nullptr) {
@@ -435,6 +445,9 @@ private:
             }
             return Target{constant->decl, node->range, text};
         }
+        if (const sema::ExecutorInfo* executor = lookup(model_->executorRefs, node->id)) {
+            return executorTarget(executor, node->range);
+        }
         return namedType(name, node->range);
     }
 
@@ -446,6 +459,11 @@ private:
         }
         if (auto message = nodeCast<MessageDecl>(node); message != nullptr && message->parent != nullptr && message->parent->kind == NodeKind::requiresDecl) {
             return requiredTarget(message, written(message), at);
+        }
+        for (const auto& variable : model_->threadLocals) {
+            if (variable->decl == node) {
+                return threadLocalTarget(variable.get(), at);
+            }
         }
         for (const auto& message : model_->messages) {
             if (message->decl == node) {
@@ -542,7 +560,7 @@ private:
         if (message->owner != nullptr) {
             return message->owner->name;
         }
-        return "";
+        return message->extension != nullptr ? sema::typeName(message->extension->type) : "";
     }
 
     Target messageTarget(const sema::MessageInfo* message, SourceRange at) const
@@ -578,8 +596,25 @@ private:
         return Target{info->decl, at, text};
     }
 
+    Target threadLocalTarget(const sema::ThreadLocalInfo* variable, SourceRange at) const
+    {
+        Target target{variable->decl, at, "@[threadLocal] " + variable->name + ": " + sema::typeName(variable->field.type)};
+        target.declName = variable->nameRange;
+        return target;
+    }
+
+    Target executorTarget(const sema::ExecutorInfo* executor, SourceRange at) const
+    {
+        Target target{executor->decl, at, "executor " + executor->name + (executor->origin.module != nullptr ? "\nfrom " + executor->origin.module->name : "")};
+        target.declName = executor->nameRange;
+        return target;
+    }
+
     Target fieldTarget(const sema::FieldInfo* field, SourceRange at) const
     {
+        if (field->threadLocal != nullptr) {
+            return threadLocalTarget(field->threadLocal, at);
+        }
         std::string text = "field " + (field->owner != nullptr ? field->owner->name + "." : "") + field->name;
         if (field->type != nullptr) {
             text += ": " + sema::typeName(field->type);
@@ -709,7 +744,7 @@ void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFi
     }
     case NodeKind::fieldGroup: {
         auto n = static_cast<const FieldGroup*>(node);
-        OutlineItem group = item(file, node, "section", n->visibility == Visibility::privateScope ? "private" : "public", "");
+        OutlineItem group = item(file, node, "section", visibilityName(n->visibility), "");
         outlineChildren(group, n->fields, file);
         out.push_back(std::move(group));
         break;
@@ -1391,6 +1426,11 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
         result.push_back(Location{doc.path, rangeIn(session.file(), target->declName.value_or(nameRangeOf(target->decl)))});
         return result;
     }
+    if (session.model().core != nullptr && session.model().core->unit == root) {
+        const SourceFile& core = sema::coreFile();
+        result.push_back(Location{core.path(), rangeIn(core, nameRangeOf(target->decl)), {}, std::nullopt});
+        return result;
+    }
     // The code of the unit's generic blocks has read the interfaces for itself.
     std::vector<const sema::ModuleInfo*> modules;
     for (const sema::SemanticModel* model : {&session.model(), static_cast<const sema::SemanticModel*>(session.model().blockModel.get())}) {
@@ -1420,6 +1460,12 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
     return result;
 }
 
+std::optional<std::string> Workspace::builtinSource(const std::string& path)
+{
+    const SourceFile& core = sema::coreFile();
+    return keyOf(path) == keyOf(core.path()) ? std::optional<std::string>(core.text()) : std::nullopt;
+}
+
 namespace {
 
 // Where the group that ends at `end` with a `)` opens.
@@ -1442,12 +1488,14 @@ std::optional<uint32_t> openingOf(std::string_view text, uint32_t end)
 }
 
 // The receiver of a word after `end`: the static type of the expression ending there, null when none. classSide: it is a
-// type's name. locked: it is an @[atomic], @[mutex] or @[spinLock] field, whose messages are its own.
+// type's name. locked: it is an @[atomic], @[mutex] or @[spinLock] field, whose messages are its own. known: every type
+// `supports:` proved of it.
 const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool& classSide, const sema::FieldInfo*& locked,
-                               std::optional<uint32_t> group = std::nullopt)
+                               std::vector<const sema::Type*>& known, std::optional<uint32_t> group = std::nullopt)
 {
     classSide = false;
     locked = nullptr;
+    known.clear();
     if (session.unit() == nullptr || end == 0) {
         return nullptr;
     }
@@ -1472,6 +1520,10 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
         }
         if (auto typed = model.expressionTypes.find(node->id); typed != model.expressionTypes.end()) {
             type = typed->second;
+            if (model.classValues.count(node->id) != 0) {
+                type = type->inner;   // a name with nothing sent to it yet
+                classSide = true;
+            }
         }
         else if (auto local = model.localRefs.find(node->id); local != model.localRefs.end() && local->second != nullptr) {
             type = local->second->type;
@@ -1499,6 +1551,8 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
         }
         if (type != nullptr && type->kind != sema::TypeKind::error && type->kind != sema::TypeKind::voidType) {
             found = type;
+            const auto supported = model.supportedReads.find(node->id);
+            known = supported != model.supportedReads.end() ? supported->second : std::vector<const sema::Type*>{};
         }
     }
     // Parentheses aren't in the tree: the receiver is all that is in them.
@@ -1509,19 +1563,24 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
             while (inner > *open + 1 && std::isspace(static_cast<unsigned char>(text[inner - 1])) != 0) {
                 --inner;
             }
-            return typeEndingAt(session, inner, classSide, locked, open);
+            return typeEndingAt(session, inner, classSide, locked, known, open);
         }
     }
     return found;
 }
 
-std::string messageDetail(const std::string& owner, const sema::MessageInfo* message)
+std::string messageDetail(const std::string& owner, const sema::MessageInfo* message, const sema::Type* result)
 {
     std::string detail = owner.empty() ? message->selector : owner + ">>" + message->selector;
-    if (message->returnType != nullptr && message->returnType->kind != sema::TypeKind::voidType) {
-        detail += " -> " + sema::typeName(message->returnType);
+    if (result != nullptr && result->kind != sema::TypeKind::voidType) {
+        detail += " -> " + sema::typeName(result);
     }
     return detail;
+}
+
+std::string messageDetail(const std::string& owner, const sema::MessageInfo* message)
+{
+    return messageDetail(owner, message, message->returnType);
 }
 
 }
@@ -1566,6 +1625,20 @@ Completions Workspace::complete(const std::string& path, Position position)
         std::sort(result.items.begin(), result.items.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
     };
 
+    // The message (and blocks) the position is in.
+    const Node* inside = findInnermostNode(const_cast<Node*>(code.root), start > 0 ? start - 1 : 0);
+    const sema::MessageInfo* message = nullptr;
+    for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
+        if (node->kind != NodeKind::messageDecl) {
+            continue;
+        }
+        for (const auto& candidate : model.messages) {
+            if (candidate->decl == node) {
+                message = candidate.get();
+            }
+        }
+    }
+
     uint32_t before = start;
     while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) {
         --before;
@@ -1573,7 +1646,8 @@ Completions Workspace::complete(const std::string& path, Position position)
     bool named = false;
     const sema::FieldInfo* locked = nullptr;
     const bool sameStatement = before < start && before > 0 && text[before - 1] != ';';
-    const sema::Type* receiver = sameStatement ? typeEndingAt(session, before, named, locked) : nullptr;
+    std::vector<const sema::Type*> known;
+    const sema::Type* receiver = sameStatement ? typeEndingAt(session, before, named, locked, known) : nullptr;
     if (receiver != nullptr) {
         const bool classSide = named || receiver->kind == sema::TypeKind::meta;
         const sema::Type* type = receiver->kind == sema::TypeKind::meta && receiver->instance != nullptr ? receiver->instance : receiver;
@@ -1583,7 +1657,7 @@ Completions Workspace::complete(const std::string& path, Position position)
                 if (message->hosting != sema::Hosting::any && (message->hosting == sema::Hosting::freestanding) != freestanding) {
                     continue;
                 }
-                if (message->ofLiteral && text[before - 1] != '}') {
+                if (message->receiverEnds != nullptr && !std::string_view(text).substr(0, before).ends_with(message->receiverEnds)) {
                     continue;
                 }
                 const std::string answer = sema::resultType(*message, type);
@@ -1595,26 +1669,43 @@ Completions Workspace::complete(const std::string& path, Position position)
             sortItems();
             return result;
         }
-        if (type->classInfo != nullptr) {
+        const bool classValue = sema::isClassValue(type);
+        const sema::ClassInfo* info = classValue ? type->inner->classInfo : type->classInfo;
+        if (info != nullptr) {
+            const std::string_view sent = std::string_view(text).substr(0, before);
+            const auto endsWithWord = [&](std::string_view word) {
+                return sent.ends_with(word) && (sent.size() == word.size() || !isWord(sent[sent.size() - word.size() - 1]));
+            };
+            const bool onSelf = endsWithWord("self") || endsWithWord("super");
+            const sema::ClassInfo* codeClass = message != nullptr ? message->owner : nullptr;
             std::vector<const sema::ClassInfo*> classes;
-            for (const sema::ClassInfo* c = type->classInfo; c != nullptr; c = c->superclass) {
+            for (const sema::ClassInfo* c = info; c != nullptr; c = c->superclass) {
                 classes.push_back(c);
             }
-            for (const sema::ClassInfo* protocol : type->classInfo->conformedProtocols()) {
+            for (const sema::ClassInfo* protocol : info->conformedProtocols()) {
                 classes.push_back(protocol);
             }
+            for (const sema::Type* each : known) {
+                if (each->classInfo != info) {
+                    classes.push_back(each->classInfo);
+                    const std::vector<const sema::ClassInfo*> refined = each->classInfo->conformedProtocols();
+                    classes.insert(classes.end(), refined.begin(), refined.end());
+                }
+            }
             for (const sema::ClassInfo* c : classes) {
-                if (classSide) {
-                    for (const auto& [selector, message] : c->classMethods) {
-                        if (type->classInfo->lookupClassSide(selector) == message) {
-                            add(selector, "message", messageDetail(c->name, message));
+                if (classSide || classValue) {
+                    for (const auto& [selector, offered] : c->classMethods) {
+                        const bool allowed = !offered->isPrivate || sema::canUsePrivate(codeClass, offered->owner, true);
+                        // C functions belong to the class by name.
+                        if (allowed && info->lookupClassSide(selector) == offered && (classSide || offered->self != nullptr)) {
+                            add(selector, "message", messageDetail(c->name, offered));
                         }
                     }
                     continue;
                 }
-                for (const sema::MessageInfo* message : c->methodList) {
-                    if (!message->isPrivate) {
-                        add(message->selector, "message", messageDetail(c->name, message));
+                for (const sema::MessageInfo* offered : c->methodList) {
+                    if (!offered->isPrivate || sema::canSendPrivate(codeClass, offered, info, onSelf)) {
+                        add(offered->selector, "message", messageDetail(c->name, offered));
                     }
                 }
             }
@@ -1634,23 +1725,28 @@ Completions Workspace::complete(const std::string& path, Position position)
             if (extension->type != type || extension->isFromArguments) {
                 continue;   // one made for some arguments' types is offered as it's written, below
             }
-            for (const sema::MessageInfo* message : extension->messageList) {
-                const bool instance = extension->methods.count(message->selector) > 0;
+            for (const sema::MessageInfo* each : extension->messageList) {
+                const bool instance = extension->methods.count(each->selector) > 0;
                 if (instance != classSide) {
-                    add(message->selector, "message", messageDetail(sema::typeName(type), message));
+                    add(each->selector, "message", messageDetail(sema::typeName(type), each));
                 }
             }
         }
         if (const auto offers = model.genericOffers.find(type); offers != model.genericOffers.end()) {
-            for (const MessageDecl* message : offers->second) {
-                if (hasAttribute(message, "static") == classSide) {
-                    const std::string answer = textOf(unitText(session, message), message->returnType);
-                    add(message->selector, "message", sema::typeName(type) + ">>" + message->selector + (answer.empty() ? "" : " -> " + answer));
+            for (const MessageDecl* each : offers->second) {
+                if (hasAttribute(each, "static") == classSide) {
+                    const std::string answer = textOf(unitText(session, each), each->returnType);
+                    add(each->selector, "message", sema::typeName(type) + ">>" + each->selector + (answer.empty() ? "" : " -> " + answer));
                 }
             }
         }
         if (!classSide || type->enumInfo == nullptr) {   // an enum's name offers its members
             addBuiltin(sema::builtinMessagesOf(type, classSide));
+            for (const sema::MessageInfo* declared : model.coreMessagesOf(type, classSide)) {
+                if (isWord(declared->selector.front())) {   // not `+`
+                    add(declared->selector, "message", messageDetail(sema::typeName(type), declared, sema::coreResult(type, declared)));
+                }
+            }
         }
         if (!classSide && sema::isBlock(type) && !type->labels.empty()) {
             std::string selector;
@@ -1661,19 +1757,7 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
     }
     else {
-        // The message (and blocks) the position is in: its parameters and the locals declared before it.
-        const Node* inside = findInnermostNode(const_cast<Node*>(code.root), start > 0 ? start - 1 : 0);
-        const sema::MessageInfo* message = nullptr;
-        for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
-            if (node->kind != NodeKind::messageDecl) {
-                continue;
-            }
-            for (const auto& candidate : model.messages) {
-                if (candidate->decl == node) {
-                    message = candidate.get();
-                }
-            }
-        }
+        // Its parameters and the locals declared before the position.
         const auto addLocal = [&](const sema::LocalInfo* local) {
             if (local->decl == nullptr || local->decl->range.begin < start) {
                 add(local->name, local->isParameter ? "parameter" : "local", sema::typeName(local->type));
@@ -1760,6 +1844,13 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
         for (const std::string& name : sema::builtinReceiverNames(freestanding)) {
             add(name, "type", "");
+        }
+        if (model.core != nullptr) {
+            for (const auto& [type, declared] : model.core->types) {
+                if (!declared.classMethods.empty()) {
+                    add(type->name, "type", "");
+                }
+            }
         }
     }
     sortItems();

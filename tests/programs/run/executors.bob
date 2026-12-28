@@ -1,0 +1,122 @@
+# expect-exit: 0
+# `@[executor]`: work sent to it from other threads runs on the thread that runs it, in the order sent.
+program executors
+{
+    @[executor] ui;
+    @[executor] files;
+    namespace deep { @[executor] loader; }
+
+    @[threadLocal] seen: array of: int64;
+    @[threadLocal] uiThread: ThreadId?;
+
+    @[runsOn: ui, async] msg note: (n: int64) -> int64
+    {
+        seen add: n;
+        return seen count;
+    }
+    @[runsOn: ui] msg total -> int64
+    {
+        sum: int64;
+        for n in seen {
+            sum := sum + n;
+        }
+        return sum;
+    }
+    @[runsOn: ui, async] msg onUi -> bool
+    {
+        return uiThread <> nil;
+    }
+    @[runsOn: deep.loader, async] msg load: (n: int64) -> string
+    {
+        return "\(n)";
+    }
+    @[runsOn: files, async] msg twice: (n: int64) -> int64
+    {
+        return n * 2;
+    }
+
+    class Counter {
+        @[static, runsOn: ui, async] msg bump: (n: int64) -> int64 { return n + 1; }
+    }
+    extends int64 {
+        @[runsOn: ui, async] msg tripled -> int64 { return self * 3; }
+    }
+
+    # Leaves `run:` from its middle: what waits is still done.
+    msg early -> int64
+    {
+        ui run: {
+            seen := [];
+            async self note: 5;
+            async self note: 6;
+            return self total;
+        };
+        return 0;
+    }
+
+    msg main -> int32
+    {
+        uiThread := Thread current;
+        ui run: {
+            seven: int64 := 7;
+            {
+                for i in 1 to: 100 {
+                    async self note: i;
+                }
+                if (async self onUi) wait = false {
+                    ui stop;
+                    return;
+                }
+                if (async Counter bump: 4) wait <> 5 or ((async seven tripled) wait <> 21) {
+                    ui stop;
+                    return;
+                }
+                async self note: 1000;
+                ui stop;
+            } start;
+            ui runUntilStopped;
+        };
+        if seen count <> 101 {
+            return 1;
+        }
+        for i in 1 to: 100 {
+            if (seen at: (i - 1)) <> i {
+                return 2;
+            }
+        }
+        # It can run again, and answers its block's value.
+        if (ui run: { return self total + 1; }) <> 6051 {
+            return 3;
+        }
+        if self early <> 0 or seen count <> 2 {
+            return 4;
+        }
+
+        # An executor on a thread of its own, used from this one.
+        ready := Semaphore count: 0;
+        worker := {
+            deep.loader run: { ready release; deep.loader runUntilStopped; };
+        } startOnNewThread;
+        ready acquire;
+        if (async self load: 42) wait <> "42" {
+            return 5;
+        }
+        deep.loader stop;
+        worker wait;
+        deep.loader stop;
+
+        # The program's own loop: `wakeWith:` runs when work comes to an empty list.
+        wake := Semaphore count: 0;
+        answer: int64;
+        files run: {
+            other := { a := (async self twice: 20) wait; b := (async self twice: 1) wait; files stop; return a + b; } start;
+            going := true;
+            while going {
+                wake acquire;
+                going := files runPending;
+            }
+            answer := other wait;
+        } wakeWith: { wake release; };
+        return if answer = 42 { 0 } else { 6 };
+    }
+}

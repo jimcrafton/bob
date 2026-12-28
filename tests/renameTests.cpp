@@ -215,6 +215,20 @@ TEST(Rename, AMessageAndItsFamily)
     EXPECT_TRUE(has(proveWord("shapes", "unit ->", "single").at("app"), "Shape single count"));
 }
 
+TEST(Rename, OverridesInOtherModules)
+{
+    Texts texts;
+    texts["shapes"] = "module shapes, 1.0.0\n{\n    interface {\n        @[open] class View { @[open] msg draw: (n: int32) -> int32 { return n; } }\n    }\n}\n";
+    texts["app"] = "program app, 1.0.0\nimport shapes, 1.0;\n{\n"
+                   "    class Dial inherits View { @[override] msg draw: (n: int32) -> int32 { return super draw: n; } }\n"
+                   "    msg main: (args: array) -> int32 { d: Dial; return d draw: 1; }\n}\n";
+    for (const char* document : {"shapes", "app"}) {
+        const Texts after = prove(texts, document, texts.at(document).find("draw:"), "paint:");
+        EXPECT_FALSE(has(after.at("shapes"), "draw:"));
+        EXPECT_FALSE(has(after.at("app"), "draw:"));
+    }
+}
+
 TEST(Rename, KeywordMessages)
 {
     Texts after = proveWord("shapes", "from: (int32)", "start:end:every:");
@@ -265,6 +279,28 @@ TEST(Rename, EnumMembersAndConstants)
     EXPECT_TRUE(has(proveWord("shapes", "number", "amount").at("app"), "Token amount: 5;\n        if (t is: Token open) or (t amount ifNil: 0) = 5"));
     EXPECT_TRUE(has(proveWord("app", "LIMIT {", "MAXIMUM").at("shapes"), "@[constant] MAXIMUM := 10;"));
     proveWord("app", "ORIGIN", "ZERO");
+}
+
+TEST(Rename, ThreadLocals)
+{
+    const Texts texts{{"app", "program app, 1.0.0\n{\n    @[threadLocal] hits := 1;\n    namespace deep { @[threadLocal] level: int32; }\n"
+                              "    msg main: (args: array) -> int32 { hits := hits + deep.level; return hits; }\n}\n"}};
+    EXPECT_TRUE(has(prove(texts, "app", texts.at("app").find("hits"), "count").at("app"), "count := count + deep.level; return count;"));
+    EXPECT_TRUE(has(prove(texts, "app", texts.at("app").find("deep.level") + 5, "depth").at("app"), "namespace deep { @[threadLocal] depth: int32; }"));
+}
+
+TEST(Rename, Executors)
+{
+    const Texts texts{{"app", "program app, 1.0.0\n{\n    @[executor] ui;\n    namespace deep { @[executor] files; }\n"
+                              "    @[runsOn: ui, async] msg a { }\n    @[runsOn: deep.files, async] msg b { }\n"
+                              "    msg main -> int32 { ui run: { async self a; }; deep.files stop; return 0; }\n}\n"}};
+    const std::string screen = prove(texts, "app", texts.at("app").find("ui;"), "screen").at("app");
+    EXPECT_TRUE(has(screen, "@[executor] screen;"));
+    EXPECT_TRUE(has(screen, "@[runsOn: screen, async]"));
+    EXPECT_TRUE(has(screen, "screen run: {"));
+    const std::string disk = prove(texts, "app", texts.at("app").find("deep.files stop") + 5, "disk").at("app");
+    EXPECT_TRUE(has(disk, "namespace deep { @[executor] disk; }"));
+    EXPECT_TRUE(has(disk, "@[runsOn: deep.disk, async]"));
 }
 
 TEST(Rename, ToTheSameNameChangesNothing)
@@ -351,6 +387,13 @@ TEST(Rename, ClassSideFamilies)
     const std::string& text = texts.at("pets");
     const Texts after = prove(texts, "pets", text.find("kind"), "sort");
     EXPECT_FALSE(has(after.at("pets"), "kind"));
+    const Texts values{{"pets", "program pets, 1.0.0\n{\n"
+                                "    class Animal { public { size: int32; } @[static] msg kind -> int32 { return 1; } }\n"
+                                "    msg main: (args: array) -> int32 { c: Class of: Animal := Animal; a := c size: 3; return c kind + a size; }\n}\n"}};
+    const std::string& valueText = values.at("pets");
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("Animal"), "Pet").at("pets"), "Animal"));
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("kind"), "sort").at("pets"), "kind"));
+    EXPECT_FALSE(has(prove(values, "pets", valueText.find("size"), "weight").at("pets"), "size"));
     // It would turn into an override of Animal's.
     EXPECT_EQ(refusal(texts, "pets", "own", "size"), "rename.collision pets:3 size");
     EXPECT_EQ(refusal(texts, "pets", "size", "own"), "rename.collision pets:4 own");
@@ -577,7 +620,7 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
     }
     EXPECT_GT(renamed, kAll ? 4000 : 300);
     if (kAll) {
-        EXPECT_EQ(refused["in a string"], 20);
+        EXPECT_EQ(refused["in a string"], 28);
         EXPECT_EQ(refused["rename.implicitUse"], 11);
     }
     refused.erase("in a string");

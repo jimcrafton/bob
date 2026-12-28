@@ -1,0 +1,10 @@
+# expect-exit: 101
+# expect-stderr: runtime trap: couldn't start a thread
+# More stack than the address space holds: the block must not run on this thread instead.
+program trapThreadNotStarted, 0.1.0
+{
+    msg main: (args: array) -> int32 {
+        task := { return 1; } startOnNewThread: (ThreadOptions stackSize: 0x7fffffffffff);
+        return task wait;
+    }
+}

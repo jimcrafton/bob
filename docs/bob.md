@@ -402,7 +402,7 @@ Every variable starts with a value: numbers at zero, strings empty, enums at the
 A literal takes its type from where it's used: in `x + 1` the `1` is whatever `x` is, and passed to a `uint8` parameter it's a `uint8`. With nothing to go by, integers are `int32` and reals `real64`. A suffix forces a type: `10u8`, `5i64`, `2.0r32`. Integers may be written `1_000_000`, `0x7F` or `0b1010`.
 
 ### How can an `int32` receive a message?
-It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 8), and those compile to direct calls.
+It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. Nearly all of these messages are declared in bob, though (Part 8 shows where). The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 8), and those compile to direct calls.
 
 ### What implicit conversions are there?
 Only lossless ones:
@@ -741,12 +741,30 @@ Start with a plain enum and move down this list only when you need to:
 |---|---|---|
 | the reason | an enum | `enum ParseError { empty; badDigit; }` |
 | the reason and its details | an enum with payloads | `enum SyntaxError { unexpected: string; endOfFile; }` |
-| a family of errors that shares fields and behaviour, handled as its base class | a class | `class TimeoutError inherits NetworkError { … }` |
+| a family of errors with shared fields and behaviour, handled as one or one by one | a class | `class TimeoutError inherits NetworkError { … }` |
 
 - **Enums** are the default. `case` makes the caller cover every reason, and adding a member shows you every place that has to deal with it. A plain enum allocates nothing, so it works in `@[noalloc]` code. So does one with payloads, as long as none of them can hold a reference (a string, a container or an object).
 - **A payload is one value.** Put several details in a record: `unclosed: Place;`. An enum with a record payload can't be printed with `\(e)`, though.
-- **Objects** cost an allocation for each failure, so `@[noalloc]` code can't use them. Different subclasses reach the caller as their common base class, and `case` can't tell subclasses apart yet, so choose them when callers treat the whole family alike.
+- **Classes** suit a family where most callers treat every member alike (`e describe`) and a few want one in particular. Each class has its own fields, and shared ones go in the base class. They cost an allocation for each failure, so `@[noalloc]` code can't use them.
 - **Avoid a bare number or string** except in small programs. The caller can't check that it handled every case, and can only compare text.
+
+Different subclasses reach the caller as their common base class. `case` tells them apart, so there's no need for a `code` or `kind` field to do it:
+```
+class NetworkError { public { host: string; } }
+class TimeoutError inherits NetworkError { public { retryAfter: int32; } }
+class RefusedError inherits NetworkError { }
+
+msg delayFor: (port: int32) -> int32 {
+    return self open: port;                       # fails with a TimeoutError or a RefusedError
+    error { [e]
+        case e of {
+            TimeoutError: { return e retryAfter; }  # its own field
+            NetworkError: { return -1; }            # any other
+        }
+    }
+}
+```
+**An enum or a class?** If callers mostly ask *which* error it was, use an enum: it's cheaper, and every `case` names every reason. If they mostly pass it on, print it or retry whatever it was, use a class. The entry for the base class then takes subclasses you add later too, so callers keep working, but the compiler doesn't show you which ones might want an entry for the new class.
 
 **Wrap errors where your module ends.** A message that uses files, a parser and a network can fail in all their ways, but its callers shouldn't have to know its parts. Give it an error type of its own, with the underlying error as the payload:
 ```
@@ -1044,6 +1062,14 @@ grid: array of: [array of: int32 by: [0 to: 2]] by: [0 to: 1];
 ```
 Two fixed-array types written the same way are the same type. A large one passed to a message, or answered from one, travels by pointer to a copy, so even a 64 KB array is fine. It still lives on the stack, though, so keep one of a megabyte or so in an object field or a heap `array`.
 
+A fixed array's elements exist from the start, each with its type's default: `0`, `""`, an empty container, a zeroed record. An object has no such default, so a fixed array of objects needs a value, or elements that can be `nil`:
+```
+cars: array of: Car by: [0 to: 3];                     # error: sema.missingInitializer
+maybe: array of: Car? by: [0 to: 3];                   # four nils, to fill in later
+pair: array of: Car by: [0 to: 1] := [first, second];  # or give every element
+```
+The same goes for protocols, `Class` and tasks (a fixed array can't hold plain blocks at all), and for tuples: `t: [Car, int32];` needs a value, `t: [Car?, int32];` doesn't. A plain `Task`, `TaskPool` or `Semaphore` variable has no default either. bob doesn't make the objects for you, because that would hide the allocations. A class field of such a type must be given when constructing, and a private one needs an initializer.
+
 ### How do constants work?
 ```
 @[constant] LIMIT := 10;
@@ -1053,13 +1079,13 @@ Two fixed-array types written the same way are the same type. A large one passed
 ```
 A constant is computed while compiling (it can call your own messages; Part 13) and embedded in the program. An array constant exists once in read-only memory, however many places use it. A constant written as a bare literal (`LIMIT := 10`) has no fixed type: each use takes the type it needs, as the literal itself would. This is what lets a generated binding's `WM_PAINT := 15` compare with a `uint32` and pass as a `uint8`.
 
-There are no mutable global variables. A unit-level declaration without `@[constant]` is an error.
+There are no variables that all threads share. A unit-level declaration is either `@[constant]` or `@[threadLocal]`, which gives each thread its own (Part 12).
 
 ---
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Decided but not built: class values you can send messages to. Proposed: `@[final]` (or its removal), `@[open]` classes, and built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1080,11 +1106,48 @@ class Rect implements Shape {
     }
 }
 ```
-- Fields go in `public { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
+- Fields go in `public { }`, `readable { }` or `private { }` sections, each written `name: Type`, with an optional initial value (`count: int32 := 1;`).
 - Messages are declared with `msg`. The selector comes first, then `-> Type` if there's a result. Each part is a keyword followed by its parameter in parentheses, spelled like a local: `msg at: (i: int64) put: (value: int32)` has the selector `at:put:` and uses `i` and `value` in its body. Outside the parentheses is always the selector. When the parameter's name is the keyword itself, write just the type: `msg moveBy: (dx: int32) dy: (int32)` is the message `moveBy:dy:`, with parameters `dx` and `dy`. The `)` ends the type, so a type message needs no brackets there: `(values: array of: int32)`. (Before phase 19 parameters were written `name:Type`; that's an error now, and `bobc --fix` rewrites it.)
 - Messages are public unless they're in a `private { }` section.
-- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all.
+- Inside the class, fields are plain names (`w * h`). Outside, a public field is reached through a generated accessor, `r w` and `r w := 5`, which compiles to a plain load or store. Private fields can't be reached from outside at all. Code of the class can also use `other.w` on another instance; a subclass uses the accessor, `other w`.
 - `@[static] msg …` is a class-side message, sent to the class itself (`Point origin`), with no instance. In it, `self` is the class. Subclasses inherit it.
+
+### How do I let others read a field but not change it?
+Put it in a `readable { }` section:
+```
+class Queue {
+    readable { count: int64; items: array of: string; }
+    msg put: (item: string) { items add: item; count incr; }
+}
+
+q: Queue;
+q put: "a";
+n := q count;        # fine
+q count := 0;        # sema.readOnlyField
+q items add: "b";    # sema.notAssignable
+```
+Only the class changes it, and a subclass on its own `self`: the same rule as for private fields. Its constructor can still set it (`Queue count: 3`), so a class with only readable fields and no messages that change them is fixed once it's made. If the field holds an object, that object can still be changed; only the field is protected.
+
+### How do I leave a message to the subclasses?
+Declare it without a body:
+```
+class Shape {
+    public { name: string := "shape"; }
+    msg area -> real64;                              # each subclass defines it
+    msg twice -> real64 { return self area * 2.0; }
+}
+class Circle inherits Shape {
+    public { radius: real64 := 1.0; }
+    msg area -> real64 { return 3.14159 * radius * radius; }
+}
+class Tile inherits Shape { public { area: real64; } }    # a public field defines it too
+
+s: Shape;            # sema.abstractClass: 'area' has no body
+t: Shape := Circle radius: 2.0;
+```
+`Shape` is now abstract: you can use it as a type, but only construct its subclasses. A subclass that doesn't define `area` is abstract as well. Defining `area` takes no `@[override]`, because there's nothing to replace. A body with only `pre` and `post` counts as no body, and every subclass's version then runs that contract. In a `case`, an abstract class needs no entry once its subclasses have theirs.
+
+Use a protocol when classes only share what they can be asked. Use an abstract class when they also share fields and code.
 
 ### How do I change a field from outside? What's a setter?
 `r w := 5` sends `r` the **setter** `w:=`. For a public field the compiler generates it, a plain store. `r` is evaluated once, so `r w := r w + 1` reads the field and writes it back.
@@ -1122,7 +1185,7 @@ class Counter {
 c: Counter;
 d := c bump;              # d is c
 ((c bump) bump) bump;     # so sends can be chained
-cls := Counter hello;     # class-side: the instance is the class, as in `Counter class`
+cls := Counter hello;     # class-side: the instance is the class, as in `cls := Counter`
 ys := xs add: 3;          # built-in messages too: the array after the change
 ```
 - The value has the receiver's type where you wrote the send, so a `Circle` stays a `Circle` even when the message comes from `Shape`.
@@ -1192,10 +1255,28 @@ d bark;
 - If `Dog` had a field that must be given, which `named:` doesn't, `Dog named:` would be a compile error naming the field.
 - A class-side message with the same types as the inherited one overrides it, and says `@[static, override]`. With other types it's a new message in its place, without the mark, so each class can have its own `owning: (handle: …)`. That's an error only if inherited code sends it to `self`.
 
+A class is a value too. `Class of: Animal` holds `Animal` or any class below it, and understands what they do:
+```
+kind: Class of: Animal := Dog;     # often a field or a parameter
+pet := kind named: "Rex";          # a Dog, typed Animal
+same := pet class;                 # Class of: Animal; holds Dog
+kind name;                         # "Dog": what any Class understands works as well
+```
+- `cls hello`, `(obj class) hello` and `Dog hello` do the same when the class is `Dog`.
+- The compiler checks a send against every class the value can hold. If some subclass can't be built by `named:`, `kind named: "x"` is an error that names it.
+- A plain `Class` is any class at all. It understands only the reflection messages (Part 13).
+
 Every class also gets a generated `copy`: a new object of the same class with the same field values (objects inside are shared, not copied), with `init` run again.
 
 ### What are private messages, and who is allowed to send them?
-A message in a `private { }` section can only be sent to `self` or `super`, from the class's own code, its subclasses or its extensions in the same unit. Sending one to any other object, even another instance of the same class, is `sema.privateMessage`. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
+"Private" means the same for messages and fields. The code of the class that declares one (its extensions in the same unit included) can use it on any instance of the class:
+```
+class Account {
+    private { cents: int64; msg key -> int64 { return cents; } }
+    msg isRicherThan: (other: Account) -> bool { return self key > other key; }
+}
+```
+A subclass can use it only on its own `self`; anyone else can't use it at all (`sema.privateMessage`, `sema.privateField`). A `@[shareable]` class is stricter: only `self`, because another task may be using the other object. A subclass can override a private message, and it's dispatched like any other. Reflection never sees private messages.
 
 ### What is a protocol? How is it different from a Java interface or a Swift protocol?
 A protocol is a class marked `@[protocol]`: a set of messages a class promises to understand.
@@ -1212,6 +1293,30 @@ class Circle implements Shape {
 A message with no body is required; one with a body is a default the class adopts unless it defines its own. A protocol has no fields, can't be instantiated, and can refine another (`@[protocol] class Solid inherits Shape`).
 
 Compared to Java interfaces, protocols are closer to Java 8's interfaces with default methods. Compared to Swift, they're explicit: a class conforms by saying `implements`, or by an extension adding the conformance in the same unit. Protocols also carry contracts and declared failures (Part 6). And they're the only way to extend a class hierarchy across modules (below).
+
+### How do I ask an object whether it understands a protocol, or is a certain class?
+Send it `supports:`. Inside the test, the object can be used as that type as well as its own:
+```
+msg greet: (a: Animal) {
+    if a supports: Barker {
+        a bark;                                  # from Barker
+        Console printLine: a name;               # still an Animal
+    }
+}
+```
+It works with a class too (`if a supports: Dog { … }`), and it's the only way down from a general type to a specific one: there's no cast that could be wrong. The narrowing follows the same rules as a nil test, so copy a field to a local first. When combining it with other conditions, put it in parentheses: `if a <> nil and (a supports: Dog)`.
+
+To handle several classes, use `case`. Each entry names a class or a protocol, the more specific one first, and the object has that type inside the entry:
+```
+case shape of {
+    Circle: { return shape radius * 2; }
+    Square: { return shape side; }
+    Shape: { return 0; }                         # any other shape
+}
+```
+When the object isn't in a variable, name it in the entry: `case (shapes at: 0) of { Circle: { [c] … } … }`. The `case` must cover every class or have an `else`. A plain `Shape` can exist too, so that means a `Shape:` entry or an `else`, and either one also takes subclasses you add later: the compiler doesn't point at such a `case` when the family grows, as it does for an enum.
+
+The compiler knows every class in the hierarchy, so a test that is always true or never true is an error. Before reaching for `supports:`, see whether the message belongs on the base class: then no test is needed.
 
 ### What are extensions? Can I add messages to `int32` or `string`?
 Yes. `extends T { … }` adds messages to an existing type:
@@ -1231,6 +1336,41 @@ extends Size {
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. Arrays and the other containers are extended in a `generic` block (below). For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
 An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. To change the receiver, say so (next question). An extension can't declare a binary operator either (`sema.cannotExtend`).
+
+### Where are the messages of `int32` itself defined?
+In bob. The messages of the numbers, `bool` and `char` are declared in a bob source compiled into `bobc`, called the core. You don't import it. This is part of what it says about `int32`:
+```
+extends int32 {
+    @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+
+    msg min: (other: int32) -> int32 {
+        if self < other {
+            return self;
+        }
+        return other;
+    }
+
+    @[intrinsic: "int.incr", mutating] msg incr;
+    @[intrinsic: "number.convert"] msg asInt64 -> int64;
+}
+```
+`min:` is ordinary bob. `@[intrinsic: …]` names the compiler's own code for a message that has no body: `+` is one `add` instruction, not a call. Only the core can use that attribute (`sema.coreOnly`), and only the core can declare operators for a value type.
+
+To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`.
+
+The core is also a good model for your own types. Declare a distinct type, then say in one `extends` what it understands:
+```
+type Celsius := real64;
+
+extends Celsius {
+    @[static] msg freezing -> Celsius { return Celsius fromValue: 0.0; }
+    msg asFahrenheit -> real64 { return self value * 1.8 + 32.0; }
+    msg isBelow: (limit: Celsius) -> bool { return self < limit; }
+    msg clampedFrom: (low: Celsius) to: (high: Celsius) -> Celsius { return (self max: low) min: high; }
+    @[mutating] msg warmBy: (degrees: real64) { self := self + (Celsius fromValue: degrees); }
+}
+```
+A `Celsius` already understands `real64`'s own messages, and they answer a `Celsius`: `max:` and `min:` above come from the core. So your `extends` only adds what's particular to the type.
 
 ### Is there a `++` or `+=`?
 Messages do that: `incr` and `decr` change a number in place, by 1 or by an amount.
@@ -1282,7 +1422,7 @@ class Money {
 total := (Money cents: 150) + (Money cents: 275);
 ```
 It keeps the operator's precedence, so `a + b * c` still multiplies first. Two exceptions:
-- **`=` and `<>` can't be redefined.** On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality.
+- **`=` and `<>` can't be redefined** (`sema.reservedSelector`). On objects they always compare identity. Give a class a keyword message such as `sameAs:` for value equality (next question).
 - **Records and the other value types can't have operators**, because extensions can't declare them. A record has no `=` at all yet.
 
 ### How do equality and hashing work for my own types?
@@ -1293,6 +1433,21 @@ It keeps the operator's precedence, so `a + b * c` still multiplies first. Two e
 | objects | identity, always | no |
 | records | not yet | no |
 | optionals | only against `nil` | no |
+
+To compare objects by value, give the class a keyword message. A subclass that adds fields first asks whether the other object is its kind too, and then can use that object's fields:
+```
+class Point {
+    public { x: int32; y: int32; }
+    msg sameAs: (other: Point) -> bool { return x = other.x and y = other.y; }
+}
+class Pixel inherits Point {
+    public { colour: uint32; }
+    @[override] msg sameAs: (other: Point) -> bool {
+        return (other supports: Pixel) and colour = other.colour and (super sameAs: other);
+    }
+}
+```
+Watch the other direction: a plain `Point` compared with a `Pixel` at the same place answers `true`, while the `Pixel` answers `false`. If both must agree, have `Point` compare the classes first: `self class = other class and …`.
 
 There's no way yet to give your own type its own `=` or hash for the containers to use. To key a table by a record or object, key it by something that identifies it: a string, an id field, or an enum with payloads (Part 7) holding the fields that matter.
 
@@ -1487,11 +1642,40 @@ Every send is checked at compile time. Then the compiler picks one of these, per
 Code you write without reflection never reaches tier 3. In the `Animal` example, `self sound` in `speak` is tier 1v (overridden below `Animal`), `super sound` is tier 1, and `a speak` is tier 1 (`speak` has one implementation).
 
 ### What is a closed class hierarchy, and why would I want one?
-In bob, a concrete class can only be subclassed **inside its own module**. Another module can use it, extend it with new messages, or implement its protocols, but it can't inherit from it (`sema.closedClass`).
+In bob, a concrete class can only be subclassed **inside its own module**, unless it's marked `@[open]` (next question). Another module can use it, extend it with new messages, or implement its protocols, but it can't inherit from it (`sema.closedClass`).
 
 The reason is the table above. For a send to `s area` with `s: Shape` to become a direct call, the compiler has to know every class that could be behind `s`. If any module compiled later could subclass `Shape` and override `area`, it never could. With closed hierarchies, the module that declares a class always knows all its subclasses, so it can make direct calls where there's one implementation and fixed vtables where there are several, and write those facts into its interface for importers. It also avoids C++'s fragile base classes, since nobody outside can depend on a vtable layout.
 
-The cost: you can't subclass a library's concrete base class. You use a protocol plus composition instead, as Go and Rust do. Inheritance is for reuse inside a module; protocols are the extension point between modules.
+The cost: you can't subclass a library's concrete base class. You use a protocol plus composition instead, as Go and Rust do. Inheritance is for reuse inside a module; protocols are the usual extension point between modules.
+
+### How do I let other modules subclass my class?
+Mark the class `@[open]`, and each message they may override:
+```
+module ui, 1.0.0
+{
+    interface {
+        @[open] class View {
+            public { title: string := ""; }
+            @[open] msg draw: (depth: int32) -> int32 { pre { check that: depth > 0; } return depth; }
+            msg show -> int32 { return self draw: 1; }
+        }
+    }
+}
+```
+```
+import ui;
+class Dial inherits View {
+    @[override] msg draw: (depth: int32) -> int32 { return (super draw: depth) + 10; }
+}
+```
+`Dial title: "speed"` is a `View` like any other: `show` runs `Dial`'s `draw:`, after checking the contract `ui` wrote. A subclass in another module gets the same `init` and `destroy` chain, and may use `View`'s private fields and messages on `self`, as one in the module can.
+
+Overriding anything else, such as `show`, is `sema.closedMessage`. Each open message is a promise the module has to keep, and it costs a little:
+- sends to it go through the vtable;
+- it can only fail with what its `@[fails:]` declares, and so can its overrides;
+- objects and blocks passed to it go on the heap, because an override nobody has seen might keep them.
+
+A message without a body in an open class is open without saying so, and so is an override of an open message.
 
 ### How do I see how the compiler dispatched each send?
 `bobc --explain-dispatch prog.bob` prints a line for every send, block and allocation, saying how it was compiled and why:
@@ -1525,7 +1709,7 @@ When the compiler can prove it doesn't outlive the message that creates it. It i
 ```
 objects.bob:65:13: 'Owner' object 'o' -> stack (it doesn't outlive this frame; no reference counting)
 ```
-Objects up to 4 KB qualify. `@[stack] x := C f: …;` makes it a requirement: if the object escapes, it's a compile error at the place it escapes, with the reason. `@[heap]` forces the heap. `obj isOnStack` asks at run time.
+Objects up to 4 KB qualify. `@[stack] x := C f: …;` makes it a requirement: if the object escapes, it's a compile error at the place it escapes, with the reason. `@[heap]` forces the heap. `obj isOnStack` asks at run time. One case always uses the heap: an object built through `self` or a class value (`self name: n`, `kind named: "Rex"`) when the class has subclasses, because its size isn't known there.
 
 ### What are weak and unowned references? How do I break a reference cycle?
 Reference counting can't free a cycle: a parent that holds its children, each holding the parent, keeps every count above zero. Mark one direction as not owning:
@@ -1600,6 +1784,8 @@ defer { file close; }                        # always
 …
 return base;                                 # success: the pages are handed over
 ```
+The body sees variables as they are when the block is left. So if you checked `x <> nil` before the `defer` and assign `x` after it, the body has to check again.
+
 `defer ifFailed` runs only when the block is left by a failure; `[e]` is the error. Use `defer` for what has no owning class: raw pages, borrowed handles, C memory, and actions that aren't resources at all (restoring a setting, re-enabling interrupts). A defer's body can't leave its block itself.
 
 Variables are released, and stack objects destroyed, when the block that declares them ends, after its defers: `{ f := Socket …; … }` closes the socket at the `}`.
@@ -1844,7 +2030,7 @@ Ordinary objects, blocks and pointers aren't. The error says which part of a val
 ```
 error: … its field 'cache' can't be shared: … [sema.notShareable]
 ```
-There are no mutable globals, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
+There are no variables all threads share, so nothing else can reach two tasks at once. Code inside `unsafe` is outside the check.
 
 ### What about mutexes and condition variables?
 They're fields, so data and its lock can't be separated:
@@ -1874,8 +2060,78 @@ t := io start: { return self fetch: url; };
 ```
 A pool with one thread runs its tasks one at a time, in order. Unlike the default pool, its workers aren't replaced when they block, so the limit holds. `startOnNewThread` is for a long-running task that shouldn't hold a pool worker at all.
 
+### How do I name a thread, or give it a priority, a bigger stack or a COM apartment?
+Pass `ThreadOptions`, with only the fields you need:
+```
+audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
+```
+| Field | Example |
+|---|---|
+| `name` | `"audio"`, for debuggers and profilers |
+| `stackSize` | `1048576` (bytes) |
+| `priority` | `ThreadPriority idle`, `low`, `normal`, `high` or `realtime` |
+| `processors` | `[0, 1]`: run only on these |
+| `apartment` | `ComApartment sta` or `mta`: COM is set up before the block runs and closed after its last object is gone |
+
+Inside `Tasks run:`, write `group start: { … } onNewThread: options`. An `sta` thread must run its own message loop. Bad options trap, and so does a thread that Windows can't create.
+
+### A C function wants the thread's handle. How do I get it?
+```
+audio := { self renderLoop; } startOnNewThread;
+unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
+```
+The task keeps the handle open for as long as you hold the task. `Thread current nativeHandle` is the running thread's, open until that thread ends. When the C side keeps the handle longer, use `audio duplicateNativeHandle`: it answers a `NativeThread`, which closes its handle when you let it go. Tasks on a pool have no thread of their own, so asking one for a handle traps.
+
+### How do I know which thread my code runs on?
+`Thread current` answers a `ThreadId`, a value you can compare, store and print:
+```
+home := Thread current;
+…
+check that: Thread current = home because: "windows belong to the thread that made them";
+```
+No two threads get the same id, not even one after the other. That's all it does: there's no `Thread` class to start or stop threads with, because tasks do that. The name `Thread` is taken, so a class of your own needs another.
+
+### Can each thread have a variable of its own?
+Yes, at unit level:
+```
+@[threadLocal] scratch: array of: uint8;
+```
+Every thread that uses `scratch` gets its own, made on first use and released when the thread ends. It's for buffers worth reusing and for counters, where passing one along would be a nuisance.
+
+- **A pool's worker keeps its value for the next task that runs there**, so clear it before you rely on it. State that belongs to one task goes in a variable of the task.
+- **It holds only what tasks can share**: numbers, strings, containers and records of those, and `@[shareable]` objects, but no plain objects or blocks.
+- **Other units can't see it.** Export a message instead.
+- `@[noalloc]` code can't use one.
+
+### How do I keep some work on one thread, such as a UI thread?
+Give that thread a name, an *executor*, and say what runs on it:
+```
+@[executor] ui;
+@[threadLocal] lines: array of: string;
+
+@[runsOn: ui, async] msg show: (line: string) { lines add: line; }
+
+msg main -> int32 {
+    ui run: {
+        {
+            defer { ui stop; }
+            async self show: self load;
+        } start;
+        ui runUntilStopped;
+    };
+    return 0;
+}
+msg load -> string { return "loaded on a worker"; }
+```
+`ui run: { … }` makes the running thread `ui` until the block ends. `runUntilStopped` does what other threads send, in order, until someone sends `ui stop`. The `defer` makes sure of that, however the worker leaves its block.
+
+- **A `@[runsOn: ui]` message can't run anywhere else.** A plain send needs code that is known to be on `ui`, or it's a compile error. If the message is `@[async]` too, any thread can send it with `async`, and it waits for `ui`.
+- **With a loop of your own**, such as a Win32 message loop, write `ui run: { … } wakeWith: { … }`. bob runs the second block, on the sender's thread, when there's something to do. Post your loop a message there, and send `ui runPending` when it arrives.
+- **Sending work to `ui` when nobody runs it traps**, since it would never be done.
+- `@[runsOn:]` goes on a unit's own messages, `@[static]` ones and extensions of value types. Whole classes tied to a thread are planned.
+
 ### How can I deadlock, and how do I avoid it?
-Waiting on your own queue (`(async self later) wait` inside a shareable object) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
+Waiting on your own queue (`(async self later) wait` inside a shareable object, or for a task queued for the executor you're on) is a compile error where the compiler can see it. Most other self-deadlocks trap instead of hanging: re-entering a shareable object or a mutex you already hold, waiting on a one-thread pool for a task queued behind you on it, and waiting with no other task running to wake you. Appendix B lists the trap messages.
 
 What can still deadlock is two objects or locks taken in opposite orders by two tasks, or tasks on a small `TaskPool` waiting for tasks queued behind them. The usual rules apply: take locks in a fixed order, keep `use:` blocks short, and don't wait on tasks queued on your own pool.
 
@@ -1971,7 +2227,7 @@ Code outside `unsafe` can't corrupt memory, and the rules behind that are each c
 - **Bounds.** Arrays, slices, strings' `bytes at:` and vector lanes are checked. A fixed array indexed by its own range needs no check.
 - **Arithmetic.** Overflow, division by zero, bad shifts and conversions that don't fit trap (Part 4). Writes into a subrange are checked.
 - **Lifetimes.** Reference counting frees an object only when nothing refers to it, `@[unowned]` traps if read too late, and a pointer to a local can't outlive its frame (`sema.pointerEscapes`). A pointer can only point at plain data, so nothing reached through one is reference counted.
-- **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no mutable globals (Part 12).
+- **No data races.** Everything that crosses between tasks must be shareable, a started block copies what it captures, and there are no variables all threads share (Part 12).
 
 A violation is a trap (exit code 101 when hosted), never a silent corruption. Traps aren't failures: nothing catches them.
 
@@ -2020,7 +2276,7 @@ Declare the C function as a message without a body:
 - With a body, the same declaration exports a bob message to C under that name.
 - **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.
 
-A C function pointer is `cFunction { int32 -> int32 }`. A block literal can be one if it captures nothing; the compiler wraps it in a C-ABI thunk. This is how the Win32 example writes its window procedure in bob.
+A C function pointer is `cFunction { int32 -> int32 }`. A block literal can be one if it captures nothing; the compiler wraps it in a C-ABI thunk. C may call it, or an `@[extern: "C"]` export, on a thread of its own: bob gives that thread its own heap and `@[threadLocal]` values the first time. This is how the Win32 example writes its window procedure in bob.
 
 Opaque handles, `type HWND := opaque;`, are one-word values C hands out and bob only passes back. Each is its own type, so passing an `HDC` where an `HWND` belongs is a type error.
 
@@ -2087,12 +2343,20 @@ bob builds two kinds of DLL:
   Loading acts through reflection, so `main:` takes the `Reflector` (Part 13), and the plugin's classes are `@[reflect: invoke]`. A freestanding kernel can load the same DLL file too (below). A static module that both the DLL and the program import is linked into each, but its classes still count as one: `=`, `isKindOf:` and `Class named:` match the two copies by name and interface.
 
 ### What happens when I ship a new version of a bob DLL?
-Importers compile against the DLL's interface file, and they trust it. The interface says which messages have one implementation, so importers call those directly, and which classes exist and how they're laid out.
-- **Safe changes:** anything that leaves the interface alone, such as new code inside existing messages, needs no rebuild of the programs that use the DLL.
-- **Interface changes** give the interface a new fingerprint. A program or module compiled against the old one is `sema.staleModule` at its next build, naming what to recompile. But nothing checks an already-built program at run time.
-- **The trap: adding an override.** If version 2 of a DLL overrides a message that version 1 had one implementation of, programs built against version 1 still call the old implementation directly, and the new override is never reached.
+Programs built with an earlier version load the new one without being built again. Either they work with it, or they don't start.
+- **Safe changes:** new code inside messages, new classes, overrides in the DLL's own classes, and new messages in classes that aren't `@[open]`. An old program uses a new override right away, even in classes of its own that inherit from the DLL's.
+- **Changes that stop old programs from loading:** other fields in a class an old program inherits, constructs with fields, or reads fields of; and other messages in an `@[open]` class it inherits or a protocol it implements. The DLL exports a symbol named after each class's layout, and a program needs the ones it was built with. So Windows reports a missing entry point, instead of the program running on wrong offsets.
+- **Changes only you can prevent:** a record with another field, a message with another parameter type, a new failure. Nothing checks these when the program loads.
 
-So treat a DLL's interface like a C++ library's ABI: bump the DLL's version when it changes, and rebuild what uses it. A check in `bobc` that compares a new interface with the previous one is proposed (`proposals-classes.md` §1.11).
+`bobc` reports all of the breaking ones when it builds the DLL:
+```
+ui.bob:1:8: warning: programs built with 'ui' 1.2.0 may not work with this one: 'View' lays out its fields otherwise (new: 'h'); make it version 2.0.0, or build them again [sema.breakingChange]
+```
+It compares with the `.bobi` the build replaces, so it warns once. Before a release, compare with the version you shipped, where it's an error:
+```
+bobc --dll=bob --compare-interface=released/ui.bobi ui.bob
+```
+A new major version may change anything, and so may a `0.x` version unless you compare explicitly. At its next build, whatever was compiled against another interface is `sema.staleModule`, which names what to recompile.
 
 ### What is a freestanding program?
 A program with no OS underneath. `bobc --profile=freestanding --entry=kernelStart kernel.bob` builds one, and `--profile=uefi` builds an EFI application. Most of the language still works (ARC, strings, containers, classes, dispatch), and the program supplies what the OS would through four optional hooks:
@@ -2182,10 +2446,10 @@ There's a bonus. A message that's clean, declared or not, holds its references w
 ## Part 16: Debugging and tools
 
 ### Can I use a debugger?
-Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Strings, dictionaries and optionals still show as raw structs. `debugging.md` has the commands and the limits.
+Yes, on Windows. `bobc -g prog.bob` writes `prog.pdb` beside the program, and WinDbg, `cdb` or codetools then stop at bob lines, step, and show the stack with bob's names (`Shape>>areaOf:scale:`), parameters, locals and fields. Values show in bob's terms: strings as text, containers with their elements, optionals as the value or `nil`, and an object as its own class even when the variable is a base class. The debugger evaluates C++ expressions (`self->size.w`), not bob ones. `debugging.md` has the commands and the limits.
 
 What bob gives you without one:
-- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: put a breakpoint on `bobRuntimeTrap` in a debugger, or a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
+- **Traps** say what went wrong (`bob: runtime trap: index out of range`) and exit with 101. They don't say where: build with `-g` and put a breakpoint on `bobRuntimeTrap` (its caller is the line that trapped), or put a `check that:` or a contract near the suspect, which print their condition and their place when they fail.
 - **Error traces.** At `-O0`, or with `--error-traces=on`, `Console writeTrace` in an `error { }` section or an `ifFailed { }` clause prints where the failure started and every send it passed through (Part 6).
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
@@ -2206,7 +2470,7 @@ The code's prefix says which stage found it: `lex.` (characters), `parse.` (gram
 `bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
-The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover and completion, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
+The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover, completion, references and rename, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
 
 ### Can I drive the compiler from Python?
 The `bob` Python module gives read-only access to the semantic model (`python.md`):
@@ -2247,7 +2511,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 Reserved words: `return fail defer self super nil true false and or xor shl shr if else while for in loop break continue case`. Words such as `class`, `msg`, `type` and `of` are only special in their positions, so they can still name things.
 
 ### B. Diagnostic code reference
-There are about 200 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
+There are more than 250 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
 
 | Code | Means |
 |---|---|
@@ -2264,7 +2528,7 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.jumpLeavesBlock`, `sema.failInBlock` | `break`, `continue` or `fail` in a block, which can't leave it |
 | `sema.returnInNilBlock` | a `return` that would only end an `ifNil:` or `ifNotNil:` block; write `if x <> nil { … }` |
 | `sema.noInstance` | the value of a send that has no instance to answer |
-| `sema.caseNotExhaustive` | `case` misses values; names up to five |
+| `sema.caseNotExhaustive` | `case` misses values or classes; names up to five |
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
@@ -2272,11 +2536,16 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.genericRequirement` | the type lacks a message that the generic block `requires` |
 | `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
+| `sema.readOnlyField` | a `readable { }` field, or one of a `@[shareable]` object, changed from outside |
+| `sema.abstractClass` | the class has a message without a body, so only its subclasses can be constructed |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
-| `sema.closedClass` | a class can't inherit another module's concrete class |
+| `sema.missingInitializer` | the type has no default, such as a `Task`, `TaskPool` or `Semaphore`, or a fixed array or tuple of objects; give a value, or make it (or its parts) optional |
+| `sema.closedClass`, `sema.closedMessage` | a class can only inherit another module's class that's `@[open]`, and only override its `@[open]` messages |
 | `sema.unhandledFailure`, `sema.cannotFail` | a failing send needs a handler, or one was put on a send that can't fail |
 | `sema.droppedFailure` | a statement starts a failing task and throws it away, so its failure could never be handled |
 | `sema.missingOverride`, `sema.nothingToOverride` | a message that replaces an inherited one, or a protocol's default, says `@[override]`, and only such a message does; `bobc --fix` adds it |
+| `sema.alwaysSupports`, `sema.neverSupports` | a `supports:` test whose answer is already known |
+| `sema.supportsNeedsParentheses` | `and` or `or` beside `supports:`; write `(x supports: Dog) and …` (`bobc --fix`) |
 | `sema.asyncUnmarked`, `sema.asyncMark` | a send of an `@[async]` message is written `async x foo`, and only such a send is; `bobc --fix` adds or removes the mark |
 | `parse.oldFailureHandler` | the old `ifFailed: { … }`; the handler is written `ifFailed { … }`, without the colon (`bobc --fix`) |
 | `sema.unsafeRequired` | the operation needs an `unsafe` region |
@@ -2286,6 +2555,8 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.notShareable` | a value crossing between tasks can't be shared; says which part |
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
+| `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
+| `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
 | `compiletime.failed` | compile-time code trapped or ran too long |
@@ -2298,8 +2569,8 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `division by zero` | `/` or `%` by zero |
 | `conversion out of range` | an `asX` conversion whose value doesn't fit, or a NaN |
 | `shift amount out of range` | a negative shift, or one of the width or more |
-| `value out of range` | a write into a subrange that doesn't fit |
-| `no next or previous member` | `succ` past an enum's last member, `pred` before its first |
+| `value out of range` | a write into a subrange that doesn't fit, or a bad `ThreadOptions` value |
+| `no next or previous member` | `succ` or `incr` past an enum's last member, `pred` or `decr` before its first |
 | `index out of range` | an array, slice, `bytes at:` or vector lane index |
 | `key not found` | `at:` on a missing hashtable key |
 | `invalid UTF-8` | text that has to be valid isn't |
@@ -2320,6 +2591,12 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `a message sent through perform: failed` | a reflective send that failed with nothing to handle it |
 | `a 'do:' ran a for loop's body after the loop stopped` | a class's own `do:`, driving a `for`, that kept going after its block answered `false`, or ran it after the loop |
 | `a string passed to C contains a NUL` | a `string` argument to C with a NUL byte in it |
+| `a string doesn't fit the buffer it's written into` | `utf16Into:` with too small a buffer |
+| `couldn't start a thread` | `startOnNewThread` when Windows can't create the thread, or COM can't be set up on it (a bad option is `value out of range`) |
+| `no native thread handle` | asking for the handle of a task that has no thread of its own, such as one on a pool |
+| `a @[threadLocal] variable needs itself to be made, or is made again each time its thread releases it` | a `@[threadLocal]` whose first value uses itself, or whose release makes it again |
+| `work for an executor that isn't running` | an `async` send, or a kept block's plain send, to a `@[runsOn: ui]` message while no thread is in `ui run:` |
+| `an executor was run twice at the same time` | `ui run:` while another one hasn't ended |
 | `called a C function that only the final program links in` | compile-time code calling such a function |
 | `unreachable code reached` | a compiler bug, or memory changed by unsafe code |
 
@@ -2332,8 +2609,11 @@ In canonical order (the order `--lint=fix` writes them):
 | `override` | message | replaces an inherited message or a protocol's default; required there | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
 | `constant` | unit-level declaration | a compile-time constant | 7 |
+| `threadLocal` | unit-level declaration | a variable each thread has its own copy of | 12 |
+| `executor` | unit-level declaration | a name for the thread that does some work | 12 |
 | `mutating` | message of a value's extension | changes the variable or field it's sent to | 8 |
 | `async` | message | sending starts a task | 12 |
+| `runsOn: ui` | message | runs only on that executor's thread | 12 |
 | `interrupt`, `interrupt: n` | message | an interrupt handler | 15 |
 | `deferred` | message | queued from an interrupt, run later | 15 |
 | `protocol` | class | a protocol | 8 |
@@ -2359,7 +2639,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abiFails`, `contract`, `contractFrame`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abstract`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2371,7 +2651,7 @@ In canonical order (the order `--lint=fix` writes them):
 - **`return`, not `^`.** In a block it returns from that block, like a lambda, and it's the only way a block answers a value: there's no last-expression rule. Everywhere else, the bodies of `if`, `for` and `case` included, it returns from the message. There are no non-local returns.
 - **Running a block** is `run`, `run: x` or `run: [x, y]`, not `value` and `value:value:`. Negation is `isFalse`, not `not`.
 - **No `new`.** Objects are made by constructor messages built from their public fields, or by declaring a variable.
-- **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`. Reflection exists but is gated by levels.
+- **No image, no metaclass hierarchy you can program.** Class-side messages are `@[static]`; they're inherited, and a class is a value (`Class of: Animal`). Reflection exists but is gated by levels.
 - **Memory is reference counted**, not garbage collected: break cycles with `@[weak]`.
 - **Not equal is `<>`** (as in Smalltalk), and `==` doesn't exist; `=` on objects compares identity.
 
@@ -2390,20 +2670,20 @@ In canonical order (the order `--lint=fix` writes them):
 
 ### F. bob for Swift and Objective-C programmers
 - **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, enums with payloads, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`), and stack placement of objects is automatic.
-- **Unlike Swift:** generics are written in `generic` blocks and ask for messages (`requires`), not protocols, and are always specialized; no associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
+- **Unlike Swift:** generics are written in `generic` blocks and ask for messages (`requires`), not protocols, and are always specialized; no associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and `@[open]` is on the class and on each message, as in Swift, with everything else closed to its module.
 - **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (used for reflection), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-28, after generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic records and enums; mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
+As of 2026-12-28, after phase 27 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic records and enums; block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
+- **Classes (decided or proposed, Part 8):** user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
-- **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
+- **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF; trap locations; a check that a new DLL interface is compatible with the old.
+- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations; a check that a new DLL interface is compatible with the old.
 - **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

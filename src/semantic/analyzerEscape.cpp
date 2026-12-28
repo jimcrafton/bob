@@ -377,7 +377,7 @@ private:
                     walkExpression(value, effect);
                 }
             };
-            walkExpression(cases->subject, noEffect());
+            walkCaseSubject(cases);
             for (const Node* entryNode : cases->entries) {
                 auto entry = nodeCast<CaseEntry>(entryNode);
                 auto body = entry != nullptr ? nodeCast<BlockLiteral>(entry->body) : nullptr;
@@ -421,6 +421,27 @@ private:
             }
             return;
         }
+    }
+
+    // An object's `case` can bind it (`Circle: { [c] … }`): what happens to `c` happens to the subject.
+    void walkCaseSubject(const CaseStmt* cases)
+    {
+        const LocalInfo* first = nullptr;
+        if (isClass(model_.typeOf(cases->subject))) {
+            for (const Node* node : cases->entries) {
+                auto entry = nodeCast<CaseEntry>(node);
+                const BlockInfo* info = entry != nullptr ? model_.blockOf(entry->body) : nullptr;
+                for (const LocalInfo* bound : info != nullptr ? info->params : std::vector<LocalInfo*>{}) {
+                    declare(bound);
+                    define(bound, entry, cases->subject, false);
+                    if (first != nullptr) {
+                        unite(first, bound);
+                    }
+                    first = first != nullptr ? first : bound;
+                }
+            }
+        }
+        walkExpression(cases->subject, first != nullptr ? aliasEffect(first) : noEffect());
     }
 
     void addBlockSite(const BlockLiteral* literal, const Effect& effect)
@@ -521,6 +542,14 @@ private:
             if (!target->isRequired) {
                 result.push_back(target);
             }
+            return result;
+        }
+        // A protocol that crosses modules has implementers this one can't see, so nothing is known.
+        const ClassInfo* protocol = send.kind == SendKind::dynamicSend ? target->owner : nullptr;
+        if (protocol != nullptr && (protocol->origin.module != nullptr || protocol->origin.exported)) {
+            return result;
+        }
+        if (mayRunUnseen(send)) {
             return result;
         }
         for (const auto& message : model_.messages) {
@@ -638,7 +667,7 @@ private:
             if (receiver->kind == NodeKind::superExpr && !toClass) {
                 apply(message_->self, receiver, receiverEffect);
             }
-            else if (!toClass) {
+            else if (!toClass || isClassValue(model_.typeOf(receiver))) {
                 walkExpression(receiver, receiverEffect);
             }
             for (size_t i = 0; i < arguments.size(); ++i) {
@@ -651,6 +680,7 @@ private:
             return;
         case SendKind::classOf:
         case SendKind::objectIsOnStack:
+        case SendKind::objectSupports:
         case SendKind::className:
         case SendKind::classSuperclass:
         case SendKind::classIsKindOf:
@@ -704,6 +734,9 @@ private:
             return;
         }
         case SendKind::constructObject:
+            if (isClassValue(model_.typeOf(receiver))) {
+                walkExpression(receiver, noEffect());
+            }
             walkArguments(escapeEffect("stored into a field of a new object"));
             return;
         case SendKind::inlineIfNil: {
@@ -835,6 +868,14 @@ private:
             }
             walkArguments(noEffect());
             return;
+        case SendKind::executorOperation:
+            if (arguments.size() == 2) {
+                walkExpression(arguments[1], escapeEffect("run by another thread"));
+            }
+            if (!arguments.empty()) {
+                walkInlined(arguments[0], carriesEscape(send->resultType) ? effect : noEffect(), false);
+            }
+            return;
         case SendKind::taskOperation:
             if (send->op == "run:" || send->op == "run:on:") {
                 // `Tasks run: { [group] … }` runs its block in place.
@@ -845,6 +886,13 @@ private:
                 return;
             }
             walkExpression(receiver, escapeEffect("used here"));
+            if (send->op == "startOnNewThread:" || send->op == "start:onNewThread:") {
+                // The options are read during the send.
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    walkExpression(arguments[i], i + 1 == arguments.size() ? noEffect() : escapeEffect("stored in a container"));
+                }
+                return;
+            }
             walkArguments(escapeEffect("stored in a container"));
             return;
         default:
@@ -1014,7 +1062,7 @@ private:
         }
         case NodeKind::caseStmt: {
             auto caseStmt = static_cast<const CaseStmt*>(statement);
-            walkExpression(caseStmt->subject, noEffect());
+            walkCaseSubject(caseStmt);
             for (const Node* node : caseStmt->entries) {
                 if (auto entry = nodeCast<CaseEntry>(node)) {
                     walkInlined(entry->body, noEffect(), false, false);

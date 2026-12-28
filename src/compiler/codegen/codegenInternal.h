@@ -165,6 +165,8 @@ private:
     unsigned recordSlot(const sema::RecordInfo* record, size_t index);
     void declareMessage(const sema::MessageInfo* message);
     void emitMessage(const sema::MessageInfo* message);
+    llvm::Function* coreFunction(const sema::MessageInfo* message);
+    void emitCoreMessages();
     void emitEntryPoint();
     void beginFunction(llvm::Function* function, const sema::MessageInfo* message, const std::vector<sema::LocalInfo*>& locals);
 
@@ -183,6 +185,20 @@ private:
     void emitCopy(const sema::MessageInfo* message);
     void emitFieldAccessor(const sema::MessageInfo* message);
     // Builds an object: on the heap, or in `place` (a stack slot) when given.
+    bool inOtherDll(const sema::ClassInfo* info) const;
+    bool inheritsFromDll(const sema::ClassInfo* info) const;
+    // Has the image's entry set the superclass, and what's inherited from another DLL (BobClassLink).
+    void linkSuperclass(const sema::ClassInfo* info);
+    // Later versions of a bob DLL (semantics.md, "bob DLLs", "New versions").
+    void dependOnLayout(const sema::ClassInfo* info, bool ofMessages);
+    void emitDllDispatch();
+    llvm::Function* dispatchFunction(const sema::ClassInfo* info, const sema::MessageInfo* message);
+    llvm::FunctionType* calledType(const sema::MessageInfo* message);
+    llvm::Value* slotOf(llvm::Value* cls, const sema::ClassInfo* info, const sema::MessageInfo* message);
+    void forwardTo(llvm::Value* target, llvm::Function* function);
+    llvm::Function* inheritedThunk(const sema::MessageInfo* message, const sema::ClassInfo* info);
+    const sema::ClassInfo* dllClassWith(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
+    bool changesInDll(const sema::ClassInfo* info, const sema::MessageInfo* message) const;
     llvm::Constant* emitClassTable(const sema::ClassInfo* info);
     llvm::Value* classTableEntry(llvm::Value* cls, uint32_t slot, const char* name);
     llvm::Value* receivingClass(const Node* receiver, const sema::SendInfo& send);
@@ -281,6 +297,7 @@ private:
     const sema::ForDoInfo* forDoBlock_ = nullptr;
     void emitCountingLoop(const sema::LocalInfo* local, const Node* lowNode, const Node* highNode, const std::vector<Node*>& body);
     void emitCase(const CaseStmt* statement);
+    llvm::Value* errorSupports(llvm::Value* tagMatches, llvm::StructType* layout, llvm::Value* slot, const sema::ClassInfo* wanted);
     void store(const sema::LocalInfo* local, llvm::Value* value);
     llvm::Value* addressOf(const sema::LocalInfo* local);
     llvm::AllocaInst* entryAlloca(llvm::Type* type, const std::string& name);
@@ -396,6 +413,13 @@ private:
     // A function `void (ptr element)` that retains or releases a value of `type` in memory.
     llvm::Function* elementCallback(const Type* type, bool retain);
     llvm::Constant* elementDescriptor(const Type* type);
+    // Where the running thread's value of a @[threadLocal] variable is (codegenTasks.cpp).
+    llvm::Value* threadLocalAddress(const sema::ThreadLocalInfo* variable);
+    // The BobExecutor of an `@[executor]`, and what is sent to it (codegenTasks.cpp).
+    llvm::Value* executorAddress(const sema::ExecutorInfo* executor);
+    llvm::Value* executorMessageName(const sema::MessageInfo& message);
+    void requireExecutor(const sema::MessageInfo& target);
+    llvm::Value* emitExecutorSend(const Node* node, const sema::SendInfo& send);
     // `i1 (ptr, ptr)`: a payload enum's `=`, same member and equal payloads.
     llvm::Function* payloadEnumEquals(const Type* type);
     // Tuples (design §3.6): the same three, element by element.
@@ -477,6 +501,8 @@ private:
     llvm::Value* stringByte(llvm::Value* bytes, llvm::Value* index);
     // `obj class` and the `Class` messages (codegenReflection.cpp); null if not one.
     llvm::Value* emitReflectionSend(const Node* node, const sema::SendInfo& send);
+    // Whether a class is, or conforms to, another: `supports:` and a `case` over classes.
+    llvm::Value* classSupports(llvm::Value* cls, const sema::ClassInfo* wanted);
     // The class's BobClassMeta, or null below the `introspect` level.
     llvm::Constant* emitClassMeta(const sema::ClassInfo* info);
     // ---- C functions (codegenExtern.cpp) ----
@@ -516,6 +542,9 @@ private:
     llvm::Value* emitTaskSend(const Node* node, const sema::SendInfo& send);
     llvm::Function* emitTaskThunk(const Type* blockType);
     llvm::Value* emitStartTask(llvm::Value* block, const Type* blockType, bool onNewThread, llvm::Value* pool = nullptr);
+    // The same on a new thread, with a `ThreadOptions` object.
+    llvm::Value* emitStartThreadWith(llvm::Value* block, const Type* blockType, llvm::Value* options);
+    std::vector<llvm::Value*> startTaskArguments(llvm::Value* block, const Type* blockType);
     // `@[async]` messages: `<symbol>.start` takes the message's arguments, copies them
     // into an environment object and starts a task that calls the body with them.
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> asyncStarts_;
@@ -540,7 +569,7 @@ private:
     // The `use:` blocks of @[mutex] fields and Semaphores (codegenLocks.cpp) are kept in
     // the same list, so every exit leaves groups and locks innermost first.
     struct OpenGroup {
-        enum class Kind { group, mutex, spinLock, semaphore };
+        enum class Kind { group, mutex, spinLock, semaphore, executor };
         const sema::LocalInfo* local;
         llvm::Value* group;
         // `Tasks run: { … } on: pool`: the default for `group start:` (null: the default pool).
@@ -702,6 +731,7 @@ private:
     std::unordered_map<std::string, llvm::GlobalVariable*> selectors_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> protocolGlobals_;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> reflectionThunks_;
+    std::set<std::pair<const sema::ClassInfo*, bool>> layoutsUsed_;
     std::unordered_map<std::string, llvm::GlobalVariable*> turnNames_;
     std::map<std::pair<const sema::MessageInfo*, const sema::ClassInfo*>, llvm::Function*> turnThunks_;
     llvm::Function* function_ = nullptr;
@@ -709,6 +739,8 @@ private:
     const sema::BlockInfo* block_ = nullptr;
     llvm::Value* environment_ = nullptr;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> functions_;
+    std::vector<const sema::MessageInfo*> coreMessages_;
+    std::unordered_map<const sema::ThreadLocalInfo*, llvm::GlobalVariable*> threadLocals_;
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;
     // An alloca, or in an exported contract function a place in pre's frame.

@@ -181,6 +181,7 @@ json::Value toJson(const MessageItem& message)
     result.set("access", message.access);
     result.set("side", message.classSide ? "class" : "instance");
     result.set("abstract", message.isAbstract);
+    result.set("open", message.isOpen);
     result.set("overrides", message.overrides);
     result.set("implements", message.implements);
     result.set("extension", message.isExtension);
@@ -204,6 +205,7 @@ json::Value toJson(const TypeItem& item)
     json::Value result = json::Value::object();
     result.set("kind", item.kind);
     result.set("name", item.name);
+    result.set("open", item.isOpen);
     result.set("module", item.module);
     result.set("namespace", item.space);
     result.set("range", toJson(item.range));
@@ -244,7 +246,7 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "source", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
 
 const char* kindName(ReferenceKind kind)
 {
@@ -454,6 +456,15 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
             }
         }
         return json::Value();
+    }
+    if (method == "source") {
+        std::optional<std::string> text = Workspace::builtinSource(path);
+        if (!text) {
+            throw RequestError{"serve.unknownSource", "'" + path + "' isn't part of bob; open it as a file"};
+        }
+        json::Value result = json::Value::object();
+        result.set("text", *text);
+        return result;
     }
     if (!workspace_.isOpen(path)) {
         throw RequestError{"serve.unknownDocument", "'" + path + "' isn't open"};

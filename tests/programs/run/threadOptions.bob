@@ -1,0 +1,155 @@
+# expect-exit: 0
+# `ThreadOptions` (docs/semantics.md "Thread options"): each setting is read back from Windows
+# inside the thread, and COM stays open until the task's last object is gone.
+program threadOptions, 0.1.0
+{
+    @[extern: "C", symbol: "LoadLibraryW", strings: utf16] msg loadLibrary: (name: string) -> uint64;
+    @[extern: "C", symbol: "GetProcAddress"] msg procAddress: (library: uint64) name: (name: string) -> uint64;
+
+    type NoArguments := cFunction { -> uint64 };
+    type OfThread := cFunction { uint64 -> int32 };
+    type TwoOut := cFunction { [pointer to: uint64]?, [pointer to: uint64]? -> int32 };
+    type ApartmentType := cFunction { [pointer to: int32]?, [pointer to: int32]? -> int32 };
+    type Description := cFunction { uint64, [pointer to: uint64]? -> int32 };
+
+    unsafe msg entry: (name: string) from: (library: string) -> uint64 {
+        found := self procAddress: (self loadLibrary: library) name: name;
+        check that: found <> 0;
+        return found;
+    }
+
+    unsafe msg thisThread -> uint64 {
+        current := NoArguments fromValue: (self entry: "GetCurrentThread" from: "kernel32.dll");
+        check that: current <> nil;
+        return current run;
+    }
+
+    msg threadName -> string {
+        unsafe {
+            describe := Description fromValue: (self entry: "GetThreadDescription" from: "kernelbase.dll");
+            check that: describe <> nil;
+            address: uint64 := 0;
+            check that: (describe run: [self thisThread, address address]) >= 0;
+            text: pointer to: uint16 := address asPointer;
+            return string fromUtf16: text;
+        }
+    }
+
+    msg threadPriority -> int32 {
+        unsafe {
+            level := OfThread fromValue: (self entry: "GetThreadPriority" from: "kernel32.dll");
+            check that: level <> nil;
+            return level run: self thisThread;
+        }
+    }
+
+    msg processor -> int64 {
+        unsafe {
+            number := NoArguments fromValue: (self entry: "GetCurrentProcessorNumber" from: "kernel32.dll");
+            check that: number <> nil;
+            return (number run % 0x100000000) asInt64;
+        }
+    }
+
+    msg stackBytes -> uint64 {
+        unsafe {
+            limits := TwoOut fromValue: (self entry: "GetCurrentThreadStackLimits" from: "kernel32.dll");
+            check that: limits <> nil;
+            low: uint64 := 0;
+            high: uint64 := 0;
+            limits run: [low address, high address];
+            return high - low;
+        }
+    }
+
+    # APTTYPE: 0 or 3 (the process's first) is an STA, 1 the MTA; -1 is no COM, also when the
+    # thread is only in the MTA because another thread is (qualifier 1).
+    msg comKind -> int32 {
+        unsafe {
+            ask := ApartmentType fromValue: (self entry: "CoGetApartmentType" from: "ole32.dll");
+            check that: ask <> nil;
+            joined: int32 := 0;
+            qualifier: int32 := 0;
+            answer := ask run: [joined address, qualifier address];
+            if answer < 0 or qualifier = 1 {
+                return -1;
+            }
+            return if joined = 3 { 0 } else { joined };
+        }
+    }
+
+    # Stands for a COM object: letting it go outside its apartment is what would crash.
+    @[shareable] class Held {
+        public { kind: int32; gone: Semaphore; }
+        msg destroy {
+            check that: threadOptions comKind = kind;
+            gone release;
+        }
+    }
+
+    msg hold: (options: ThreadOptions) kind: (kind: int32) gone: (gone: Semaphore) gate: (gate: Semaphore) {
+        captured := Held kind: kind gone: gone;
+        { gate acquire; unused := captured kind; } startOnNewThread: options;
+    }
+
+    msg answer: (options: ThreadOptions) kind: (kind: int32) gone: (gone: Semaphore) gate: (gate: Semaphore) {
+        { gate acquire; return Held kind: kind gone: gone; } startOnNewThread: options;
+    }
+
+    msg closesLast: (options: ThreadOptions) kind: (kind: int32) {
+        gone := Semaphore count: 0;
+        gate := Semaphore count: 0;
+        { local := Held kind: kind gone: gone; } startOnNewThread: options;
+        gone acquire;
+        # By now only the task holds the object, so its thread lets it go.
+        self hold: options kind: kind gone: gone gate: gate;
+        gate release;
+        gone acquire;
+        self answer: options kind: kind gone: gone gate: gate;
+        gate release;
+        gone acquire;
+    }
+
+    msg main: (args: array) -> int32 {
+        nothing: ThreadOptions;
+        plain := { return self threadPriority + self comKind; } startOnNewThread: nothing;
+        check that: plain wait = -1;
+
+        name := { return self threadName; } startOnNewThread: (ThreadOptions name: "zvuk ♪");
+        check that: name wait = "zvuk ♪";
+
+        small := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 262144);
+        large := { return self stackBytes; } startOnNewThread: (ThreadOptions stackSize: 16777216);
+        check that: small wait = 262144 and large wait = 16777216;
+
+        levels := "";
+        for level in ThreadPriority {
+            t := { return self threadPriority; } startOnNewThread: (ThreadOptions priority: level);
+            levels := levels + "\(t wait) ";
+        }
+        check that: levels = "-15 -2 0 2 15 ";
+
+        pinned := { return self processor; } startOnNewThread: (ThreadOptions processors: [0]);
+        check that: pinned wait = 0;
+
+        ui := ThreadOptions name: "ui" apartment: ComApartment sta;
+        worker := ThreadOptions apartment: ComApartment mta;
+        both := Tasks run: { [group]
+            a := group start: { return self comKind; } onNewThread: ui;
+            b := group start: { return self comKind; } onNewThread: worker;
+            return a wait * 10 + b wait;
+        };
+        check that: both = 1;
+        self closesLast: ui kind: 0;
+        self closesLast: worker kind: 1;
+
+        # The options are read when the task starts; changing them later does nothing to it.
+        gate := Semaphore count: 0;
+        options := ThreadOptions name: "first";
+        first := { gate acquire; return self threadName; } startOnNewThread: options;
+        options name := "second";
+        gate release;
+        check that: first wait = "first";
+        return 0;
+    }
+}

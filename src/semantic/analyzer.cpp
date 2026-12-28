@@ -34,6 +34,17 @@ bool isComparisonOperator(std::string_view op)
     return op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=";
 }
 
+std::string stringAttribute(const Node* node, std::string_view name)
+{
+    for (const Attribute* attribute : node->attributes) {
+        if (attribute->name == name) {
+            auto value = nodeCast<StringLiteral>(attribute->value);
+            return value != nullptr ? value->value : "";
+        }
+    }
+    return "";
+}
+
 bool hasAttribute(const Node* node, std::string_view name)
 {
     for (const Attribute* attribute : node->attributes) {
@@ -95,12 +106,6 @@ std::string setterField(const std::string& selector)
     return selector.substr(0, selector.size() - 2);
 }
 
-// `count:=` -> `count:set`: an `=` in a symbol would read as an alias in a linker /EXPORT.
-std::string selectorSymbol(const std::string& selector)
-{
-    return isSetterSelector(selector) ? setterField(selector) + ":set" : selector;
-}
-
 // ---------------------------------------------------------------------------
 // declarations
 
@@ -130,6 +135,7 @@ void Analyzer::run(const Unit* unit)
             linksAttribute(attribute, model_.links);
         }
     }
+    loadCore(unit);
     // Imported modules' declarations first (they come from their interfaces),
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
@@ -196,6 +202,9 @@ void Analyzer::run(const Unit* unit)
         const auto constant = model_.constants[i].get();
         checkConstant(constant);
     }
+    for (size_t i = 0; i < model_.threadLocals.size(); ++i) {
+        ensureChecked(model_.threadLocals[i]->maker);
+    }
     for (size_t i = 0; i < model_.compileTimeItems.size(); ++i) {
         const auto item = model_.compileTimeItems[i].get();
         if (item->kind == CompileTimeItem::Kind::block && item->context == nullptr) {
@@ -230,6 +239,7 @@ void Analyzer::run(const Unit* unit)
     resolvePendingDefers(nullptr, false);
     checkFailingMessages();
     checkUnbuildable();
+    describeHiddenSubclasses();
     checkExports(unit);
     checkReflector(unit);
     resolveBlockMeta();
@@ -245,6 +255,9 @@ void Analyzer::run(const Unit* unit)
                       "going away, and a reference kept now would point at it after it's gone");
             }
         }
+    }
+    if (diagnostics_.errorCount() == 0) {
+        checkExecutors();
     }
     if (diagnostics_.errorCount() == 0) {
         analyzeEffects(model_, diagnostics_, checkInterruptHandlers());
@@ -282,6 +295,9 @@ void Analyzer::collect(const Unit* unit)
         }
         else if (auto generic = nodeCast<GenericDecl>(item)) {
             declareGeneric(generic);
+        }
+        else if (auto statement = nodeCast<ExpressionStmt>(item); statement != nullptr && hasAttribute(statement, "executor")) {
+            declareExecutor(statement);
         }
     }
     // A message's types are read as it's declared, so that waits until the generic classes they may name are made.
@@ -332,15 +348,24 @@ void Analyzer::collect(const Unit* unit)
         case NodeKind::enumDecl:
         case NodeKind::typeAliasDecl:
             break;
+        case NodeKind::expressionStmt:
+            if (!hasAttribute(item, "executor")) {
+                unsupported(item, "code and variables at unit level", "a later phase; put the code in a message, or declare a constant 'NAME := value;'");
+            }
+            break;
         case NodeKind::assignment:
         case NodeKind::variableDecl:
             if (hasAttribute(item, "constant")) {
                 declareConstant(item);
                 break;
             }
+            if (hasAttribute(item, "threadLocal")) {
+                declareThreadLocal(item);
+                break;
+            }
             error(item, "sema.unitLevelVariable",
-                  "a unit-level declaration must be a constant: '@[constant] NAME := value;' or '@[constant] name: T := value;' "
-                  "(mutable globals aren't supported yet)");
+                  "a unit-level declaration must be a constant: '@[constant] NAME := value;' or '@[constant] name: T := value;', or a variable "
+                  "each thread has its own of: '@[threadLocal] name: T;' (there are no variables all threads share)");
             break;
         case NodeKind::statementGroup:
             if (hasAttribute(item, "compiletime")) {
@@ -667,6 +692,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "shareable" && attribute->value == nullptr) {
             info->isShareable = true;
         }
+        else if (attribute->name == "open") {
+            applyOpen(info.get(), attribute);
+        }
         else if (attribute->name == "extensionsInside" && attribute->value == nullptr) {
             info->extensionsInside = true;
         }
@@ -676,6 +704,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
         }
         else if (attribute->name == "unbuildable" && importing()) {
             readUnbuildable(info.get(), decl);
+        }
+        else if ((attribute->name == "subclassed" || attribute->name == "unsendable") && importing()) {
+            readHiddenSubclasses(info.get(), decl);
         }
         else if (attribute->name != "reflect") {
             misplacedAttribute(attribute, "the class attribute '@[" + attribute->name + "]'");
@@ -757,10 +788,12 @@ void Analyzer::resolveClass(ClassInfo* info)
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
             }
-            else if (homeOf(parent->origin) != homeOf(info->origin)) {
+            else if (homeOf(parent->origin) != homeOf(info->origin) && !(parent->isOpen && parent->origin.copy == nullptr)) {
                 error(decl->superclass, "sema.closedClass",
-                      "'" + parent->name + "' is a concrete class of module '" + (homeOf(parent->origin) != nullptr ? homeOf(parent->origin)->name : std::string("?")) +
-                          "', and classes are closed to their module; implement one of its protocols instead");
+                      "'" + parent->name + "' is a class of module '" + (homeOf(parent->origin) != nullptr ? homeOf(parent->origin)->name : std::string("?")) +
+                          (parent->origin.copy != nullptr ? "' made from a generic block, and other modules can't inherit those yet"
+                                                          : "' that isn't '@[open]', so only that module can inherit it") +
+                          "; implement one of its protocols instead");
             }
             else {
                 refuseInherited(info, parent);
@@ -821,7 +854,8 @@ void Analyzer::resolveClass(ClassInfo* info)
             fieldInfo.index = static_cast<uint32_t>(info->fields.size());
             fieldInfo.decl = field;
             fieldInfo.owner = info;
-            fieldInfo.isPublic = group->visibility == Visibility::publicScope;
+            fieldInfo.isPublic = group->visibility != Visibility::privateScope;
+            fieldInfo.onlyReadable = group->visibility == Visibility::readableScope;
             fieldInfo.initializer = initializer;
             applyFieldLock(field, info, fieldInfo);
             info->fields.push_back(fieldInfo);
@@ -941,6 +975,21 @@ bool Analyzer::checkSetterDecl(const MessageDecl* decl, bool isStatic)
     return true;
 }
 
+// `=` and `<>` on objects always compare identity, so a declaration would never be sent.
+bool Analyzer::refuseReserved(const MessageDecl* decl)
+{
+    if (isBitwiseOperator(decl->selector) || decl->selector == "shl" || decl->selector == "shr") {
+        error(decl->selectorRange, "sema.reservedSelector", "'" + decl->selector + "' works on integers and bools only, and can't be declared");
+        return true;
+    }
+    if (decl->selector != "=" && decl->selector != "<>") {
+        return false;
+    }
+    error(decl->selectorRange, "sema.reservedSelector",
+          "'" + decl->selector + "' on objects always compares identity and can't be declared; to compare values, declare a keyword message such as 'sameAs:'");
+    return true;
+}
+
 MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
 {
     bool isStatic = hasAttribute(decl, "static") || hasAttribute(decl, "extern");
@@ -960,8 +1009,12 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         return declareDestroy(info, decl, isStatic);
     }
     auto& table = isStatic ? info->classMethods : info->methods;
-    if (decl->selector == "class" || (!isStatic && decl->selector == "isOnStack")) {
-        error(decl->selectorRange, "sema.reservedSelector", "'" + decl->selector + "' is built in (reflection) and can't be declared");
+    if (decl->selector == "class" || decl->selector == "supports:" || (!isStatic && decl->selector == "isOnStack")) {
+        error(decl->selectorRange, "sema.reservedSelector",
+              "'" + decl->selector + "' is built in" + (decl->selector == "supports:" ? "" : " (reflection)") + " and can't be declared");
+        return nullptr;
+    }
+    if (refuseReserved(decl)) {
         return nullptr;
     }
     if (table.count(decl->selector) != 0) {
@@ -972,9 +1025,21 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
         unsupported(decl, "class-side messages in protocols", "a later phase");
         return nullptr;
     }
+    const bool contractOnly = !isStatic && isContractOnly(decl);
+    const bool isAbstract = !info->isProtocol && (importing() ? hasAttribute(decl, "abstract") : !isStatic && (decl->body == nullptr || contractOnly));
     if (decl->body == nullptr && !info->isProtocol && !importing() && !hasAttribute(decl, "extern")) {
-        error(decl->selectorRange, "sema.missingBody",
-              "'" + decl->selector + "' needs a body; only protocols and C functions (@[extern: \"C\"]) declare messages without one");
+        const char* const what = isStatic                             ? "a class-side message"
+                                 : hasAttribute(decl, "interrupt")   ? "an interrupt handler"
+                                 : hasAttribute(decl, "deferred")    ? "a @[deferred] message"
+                                 : hasAttribute(decl, "compiletime") ? "a @[compiletime] message"
+                                                                     : nullptr;
+        if (what != nullptr) {
+            error(decl->selectorRange, "sema.missingBody",
+                  "'" + decl->selector + "' needs a body: " + what + " can't be left to the subclasses");
+        }
+    }
+    if (!importing() && hasAttribute(decl, "abstract")) {
+        error(decl->selectorRange, "sema.invalidAttribute", "an abstract message is written without a body, not with '@[abstract]'");
     }
 
     auto message = std::make_unique<MessageInfo>();
@@ -983,15 +1048,14 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->owner = info;
     message->isInstance = !isStatic;
     // In an interface a protocol default has no body; @[default] marks it.
-    bool contractOnly = info->isProtocol && isContractOnly(decl);
     bool hasBody = (decl->body != nullptr && !contractOnly) || (importing() && hasAttribute(decl, "default"));
     message->isProtocolDefault = info->isProtocol && hasBody;
-    message->isRequired = info->isProtocol && !hasBody;
+    message->isRequired = info->isProtocol ? !hasBody : isAbstract;
     message->contractOnly = contractOnly;
     message->overflow =
         overflowFrom(decl, settings().overflow,
-                     {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
-                      "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
+                     {"overflow", "open", "static", "override", "mutating", "compiletime", "keeps", "default", "abstract", "extern", "symbol", "strings", "variadic", "interrupt", "async", "runsOn", "private", "deferred",
+                      "fails", "abiFails", "contracts", "contract", "contractFrame", "receiver", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
         error(decl->selectorRange, "sema.invalidAttribute", "a private message is written in the class's 'private { }' section, not with '@[private]'");
     }
@@ -1008,7 +1072,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     if (message->isInstance || (!hasAttribute(decl, "extern") && !hasAttribute(decl, "interrupt"))) {
         auto self = std::make_unique<LocalInfo>();
         self->name = "self";
-        self->type = message->isInstance ? info->type : types_.classObject();
+        self->type = message->isInstance ? info->type : types_.classOf(info->type);
         self->isParameter = true;
         self->readOnly = true;
         message->self = self.get();
@@ -1019,12 +1083,14 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     applyExtern(message.get(), decl);
     applyInterrupt(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyDeferred(message.get(), decl);
     applyNoalloc(message.get(), decl, info->noalloc);
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }
     applyFailsAttribute(message.get(), decl);
+    applyOpen(message.get(), decl);
 
     MessageInfo* raw = message.get();
     table[raw->selector] = raw;
@@ -1057,15 +1123,27 @@ void Analyzer::declareClassMembers(ClassInfo* info, const std::vector<Node*>& me
     }
 }
 
+// Every block type written is a type of its own, so two of one shape are the same here.
+bool Analyzer::sameType(const Type* a, const Type* b) const
+{
+    if (a == b) {
+        return true;
+    }
+    if (isOptional(a) && isOptional(b)) {
+        return sameType(canonical(a)->inner, canonical(b)->inner);
+    }
+    return isBlock(canonical(a)) && isBlock(canonical(b)) && types_.blockShape(a) == types_.blockShape(b);
+}
+
 bool Analyzer::sameSignature(const MessageInfo* a, const MessageInfo* b) const
 {
     // `Self` in each class is that class's own.
     const bool bothSelf = isSelfType(a->returnType) && isSelfType(b->returnType) && a->returnType->kind == b->returnType->kind;
-    if (a->params.size() != b->params.size() || (a->returnType != b->returnType && !bothSelf)) {
+    if (a->params.size() != b->params.size() || (!sameType(a->returnType, b->returnType) && !bothSelf)) {
         return false;
     }
     for (size_t i = 0; i < a->params.size(); ++i) {
-        if (a->params[i]->type != b->params[i]->type) {
+        if (!sameType(a->params[i]->type, b->params[i]->type)) {
             return false;
         }
     }
@@ -1090,6 +1168,10 @@ void Analyzer::checkAttributeNames(const Node* node, std::unordered_set<const No
         auto attribute = static_cast<const Attribute*>(node);
         if (!lint::isKnownAttribute(attribute->name)) {
             error(attribute, "sema.unknownAttribute", "'@[" + attribute->name + "]' isn't an attribute bob knows, so it would do nothing");
+        }
+        else if (attribute->name == "intrinsic") {
+            error(attribute, "sema.coreOnly",
+                  "'@[intrinsic]' names the compiler's own code for a message of a built-in type, so only bob's core can use it; write a body");
         }
     }
     for (const ChildRef& child : childrenOf(node)) {
@@ -1117,7 +1199,8 @@ void Analyzer::completeClasses()
     }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         ClassInfo* const info = model_.classes[i].get();
-        if (info->superclass != nullptr) {
+        // A built-in class a signature mentions (File, ThreadOptions) was completed when it was made.
+        if (info->superclass != nullptr || info->initializer != nullptr) {
             continue;
         }
         std::vector<ClassInfo*> pending{info};
@@ -1141,6 +1224,11 @@ void Analyzer::checkOverride(const MessageInfo* message, const MessageInfo* inhe
         error(message->decl->selectorRange, "sema.overrideMismatch",
               overrides + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" + inherited->owner->name + "', so it must " +
                   (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
+    }
+    else if (inherited->executor != message->executor) {
+        error(message->decl->selectorRange, "sema.overrideMismatch",
+              overrides + "a message of '" + inherited->owner->name + "' that " +
+                  (inherited->executor != nullptr ? "is '@[runsOn: " + inherited->executor->name + "]', so it must be too" : "runs on any thread, so it can't be '@[runsOn:]'"));
     }
     else if (inherited->isPrivate != message->isPrivate) {
         error(message->decl->selectorRange, "sema.overrideMismatch",
@@ -1168,6 +1256,9 @@ void Analyzer::refuseOverride(const MessageDecl* decl, const std::string& why)
 {
     if (hasAttribute(decl, "override")) {
         error(decl->selectorRange, "sema.nothingToOverride", "'" + decl->selector + "' can't be @[override]: " + why);
+    }
+    if (hasAttribute(decl, "open")) {
+        error(decl->selectorRange, "sema.invalidOpen", "'" + decl->selector + "' can't be @[open]: " + why);
     }
 }
 
@@ -1211,14 +1302,16 @@ void Analyzer::checkOverrideMark(const ClassInfo* info, const MessageInfo* messa
     }
     const std::string name = "'" + message->selector + "'";
     const MessageInfo* replaced = message->overridden;
+    const ClassInfo* declaring = nullptr;
     if (message->isInstance && info->superclass != nullptr) {
         replaced = info->superclass->lookup(message->selector);
         if (replaced != nullptr && replaced->isRequired) {
+            declaring = replaced->owner;
             replaced = nullptr;
         }
     }
     bool isAnswered = false;
-    if (message->isInstance && replaced == nullptr && !message->isRequired) {
+    if (message->isInstance && replaced == nullptr && declaring == nullptr && !(info->isProtocol && message->isRequired)) {
         for (const ClassInfo* protocol : info->conformedProtocols()) {
             auto found = protocol->methods.find(message->selector);
             if (found == protocol->methods.end()) {
@@ -1250,10 +1343,13 @@ void Analyzer::checkOverrideMark(const ClassInfo* info, const MessageInfo* messa
     if (other != nullptr) {
         why = "the class-side " + name + " of '" + other->owner->name + "' has other parameter or return types, so this one is a new message beside it";
     }
+    else if (declaring != nullptr) {
+        why = "'" + declaring->name + "' only declares it, so there's nothing to replace; leave '@[override]' out";
+    }
     else if (isAnswered) {
         why = "the protocol only requires it, so there's nothing to replace; leave '@[override]' out";
     }
-    else if (message->isRequired) {
+    else if (message->isRequired && info->isProtocol) {
         why = "a message a protocol requires has no body to replace one with";
     }
     else if (info->superclass != nullptr) {
@@ -1271,6 +1367,9 @@ void Analyzer::completeClassSide(ClassInfo* info)
         info->classSlots = info->superclass->classSlots;
     }
     for (MessageInfo* message : info->classMethodList) {
+        if (refusesOverride(info, message)) {
+            continue;
+        }
         const MessageInfo* found = info->superclass != nullptr ? info->superclass->lookupClassSide(message->selector) : nullptr;
         const MessageInfo* inherited = found != nullptr && found->self != nullptr ? found : nullptr;
         if (inherited != nullptr && !sameSignature(message, inherited)) {
@@ -1309,6 +1408,9 @@ void Analyzer::completeClass(ClassInfo* info)
     }
     if (!info->isProtocol) {
         for (MessageInfo* message : info->methodList) {
+            if (refusesOverride(info, message)) {
+                continue;
+            }
             const MessageInfo* inherited = info->superclass != nullptr ? info->superclass->lookup(message->selector) : nullptr;
             const FieldInfo* replaced = inherited != nullptr ? inherited->accessorField : nullptr;
             if (replaced != nullptr && replaced->isAtomic) {
@@ -1326,6 +1428,7 @@ void Analyzer::completeClass(ClassInfo* info)
             }
             checkOverrideMark(info, message);
         }
+        answerWithAccessors(info);
         completeClassSide(info);
 
         std::vector<ClassInfo*> pending(info->protocols.begin(), info->protocols.end());
@@ -1423,6 +1526,7 @@ void Analyzer::completeClass(ClassInfo* info)
         for (const std::string& selector : info->slotSelectors) {
             info->vtable.push_back(info->lookup(selector));
         }
+        settleOpen(info);
 
         auto initializer = std::make_unique<MessageInfo>();
         initializer->selector = "new";
@@ -1471,10 +1575,18 @@ const FieldInfo* Analyzer::selfField(const std::string& name)
     return message->owner->field(name);
 }
 
-bool Analyzer::canAccessField(const FieldInfo* field) const
+namespace {
+
+bool isSelfOrSuper(const Node* node)
 {
-    ClassInfo* current = currentClass();
-    return current != nullptr && field->owner != nullptr && current->isKindOf(field->owner);
+    return node != nullptr && (node->kind == NodeKind::selfExpr || node->kind == NodeKind::superExpr);
+}
+
+}
+
+bool Analyzer::canAccessField(const FieldInfo* field, const Node* receiver) const
+{
+    return canUsePrivate(currentClass(), field->owner, isSelfOrSuper(receiver));
 }
 
 bool Analyzer::isReceivingClass(const Node* node) const
@@ -1482,6 +1594,33 @@ bool Analyzer::isReceivingClass(const Node* node) const
     const MessageInfo* message = context_.message;
     return (node->kind == NodeKind::selfExpr || node->kind == NodeKind::superExpr) && message != nullptr && !message->isInstance &&
            message->owner != nullptr && message->self != nullptr;
+}
+
+bool Analyzer::canSetField(const FieldInfo* field, const Node* holder) const
+{
+    return (field->isPublic && !field->onlyReadable) || canUsePrivate(currentClass(), field->owner, holder == nullptr || isSelfOrSuper(holder));
+}
+
+bool Analyzer::refuseReadOnlyField(const Node* at, const FieldInfo* field, const Node* holder)
+{
+    if (field == nullptr || !field->onlyReadable || canSetField(field, holder)) {
+        return false;
+    }
+    error(at, "sema.readOnlyField", onlyReadableText(field));
+    return true;
+}
+
+std::string Analyzer::onlyReadableText(const FieldInfo* field) const
+{
+    return "'" + field->name + "' is in the 'readable { }' section of '" + field->owner->name + "', so only the code of '" + field->owner->name +
+           "' can change it" + privateReach(field->owner);
+}
+
+// The rest of the rule, where it's what stopped the code: a subclass, on another object.
+std::string Analyzer::privateReach(const ClassInfo* declaring) const
+{
+    const ClassInfo* current = currentClass();
+    return current != nullptr && current->isKindOf(declaring) ? ", and '" + current->name + "' has it only on 'self'" : "";
 }
 
 // `info` is the class to look in: the receiver, or its superclass for `super`.
@@ -1492,19 +1631,26 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
     const bool toSelf = isReceivingClass(receiverNode);
     const bool isSuper = receiverNode->kind == NodeKind::superExpr;
     ClassInfo* receiving = toSelf ? context_.message->owner : const_cast<ClassInfo*>(info);
-    const bool varies = toSelf && !receiving->subclasses.empty();
+    // Or the class a value holds, a `Class of: C`: C or one below it.
+    const bool toValue = isClassValue(model_.typeOf(receiverNode));
+    const bool varies = (toSelf || toValue) && receiving->hasSubclasses();
     const Type* receiverType = toSelf && isSelfType(context_.message->returnType) ? types_.selfOf(receiving->type) : receiving->type;
     MessageInfo* target = info->lookupClassSide(selector);
-    if (target == nullptr && selector == "interruptEntry:") {
+    if (target == nullptr && selector == "interruptEntry:" && !toValue) {
         return checkInterruptEntry(send, info, arguments, false);
     }
     if (target == nullptr) {
-        if (const Type* constructed = checkConstructor(send, receiving, selector, arguments, selectorRange, toSelf)) {
-            if (constructed == types_.error()) {
-                return constructed;
+        const Type* constructed = toValue && selector == "new" ? nullptr
+                                                               : checkConstructor(send, receiving, selector, arguments, selectorRange, toSelf, varies);
+        if (constructed != nullptr) {
+            if (constructed == types_.error() || (toValue && !checkBuildsBelow(send, receiving, selector, selectorRange))) {
+                return types_.error();
             }
             model_.sends[send->id].resultType = receiverType;
             return receiverType;
+        }
+        if (toValue) {
+            return nullptr;
         }
         for (const Node* argument : arguments) {
             check(argument, nullptr);
@@ -1530,6 +1676,17 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
               "'" + selector + "' is a private class-side message of '" + owner + "'; only the messages of '" + owner + "' can send it");
         return types_.error();
     }
+    if (toValue && (target->self == nullptr || !checkSameBelow(receiving, target, selectorRange))) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        if (target->self == nullptr) {
+            error(selectorRange, "sema.unknownMessage",
+                  "'" + selector + "' is a C function, which subclasses don't inherit, so a '" + typeName(receiving->classValue) +
+                      "' doesn't understand it; send it to '" + target->owner->name + "'");
+        }
+        return types_.error();
+    }
     ensureChecked(target);
     noteCall(send, target);
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -1545,7 +1702,7 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
         }
     }
     else {
-        classSends_.push_back({selectorRange, info, target});
+        classSends_.push_back({selectorRange, info, target, toValue});
     }
     const bool usesTable = varies && !isSuper && target->self != nullptr && isOverriddenBelow(receiving, target);
     const Type* result = sentType(send, target, receiverType);
@@ -1554,6 +1711,91 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
     model_.sends[send->id].classInfo = receiving;
     model_.sends[send->id].slot = usesTable ? receiving->classSlotOf(selector) : -1;
     return noteFailingSend(send, target, result);
+}
+
+// `cls hello`, `cls name: "x"` for a `Class of: C`: what `C hello` would do, in the class it holds.
+// Null when C has no such message, so `Class`'s own are looked at.
+const Type* Analyzer::checkClassValueSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
+                                          SourceRange selectorRange)
+{
+    if (!isClassValue(receiver)) {
+        return nullptr;
+    }
+    const Type* type = canonical(canonical(receiver)->inner);
+    if (const MessageInfo* target = extensionMessage(types_.metaOf(type), selector); target != nullptr) {
+        for (const Node* argument : arguments) {
+            check(argument, nullptr);
+        }
+        error(selectorRange, "sema.unknownMessage",
+              "'" + selector + "' is a class-side extension message, which subclasses don't inherit, so a '" + typeName(receiver) +
+                  "' doesn't understand it; send it to '" + typeName(type) + "'");
+        return types_.error();
+    }
+    return checkClassSideSend(send, sendReceiver(send), type->classInfo, selector, arguments, selectorRange);
+}
+
+// Every class a `Class of: C` can hold must understand the message with the same types.
+bool Analyzer::checkSameBelow(const ClassInfo* receiving, const MessageInfo* target, SourceRange selectorRange)
+{
+    std::string other;
+    for (const ClassInfo* below : receiving->withSubclasses()) {
+        auto own = below->classMethods.find(target->selector);
+        if (other.empty() && own != below->classMethods.end() && own->second != target && (own->second->self == nullptr || !sameSignature(own->second, target))) {
+            other = below->name;
+        }
+    }
+    if (auto hidden = receiving->hidden.refused.find(target->selector); other.empty() && hidden != receiving->hidden.refused.end() && hidden->second.missing.empty()) {
+        other = hidden->second.className;
+    }
+    if (other.empty()) {
+        return true;
+    }
+    error(selectorRange, "sema.overrideMismatch",
+          "'" + target->selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + other + "', whose own '" + target->selector +
+              "' has other parameter or result types");
+    return false;
+}
+
+// And a constructor message must give every field any of them requires.
+bool Analyzer::checkBuildsBelow(const Node* send, const ClassInfo* receiving, const std::string& selector, SourceRange selectorRange)
+{
+    const std::vector<const FieldInfo*>& given = model_.sends[send->id].fields;
+    HiddenSubclasses::Refusal refusal;
+    for (const ClassInfo* below : receiving->withSubclasses()) {
+        if (below->isAbstract()) {
+            continue;
+        }
+        if (std::string missing = missingConstructorFields(below, given); refusal.className.empty() && !missing.empty()) {
+            refusal = {below->name, missing};
+        }
+    }
+    if (receiving->openBelow != nullptr && refusal.className.empty() && receiving->hidden.refused.count("*") == 0) {
+        error(selectorRange, "sema.missingConstructorArgument",
+              "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': '" + receiving->openBelow->name +
+                  "' is @[open], so it can be another module's class with more fields to give; send a class-side message that makes one, or name the class to construct");
+        return false;
+    }
+    if (auto hidden = receiving->hidden.refused.find("*"); refusal.className.empty() && hidden != receiving->hidden.refused.end()) {
+        refusal = hidden->second;
+    }
+    if (refusal.className.empty()) {
+        return true;
+    }
+    reportUnbuildableValue(selectorRange, receiving, selector, refusal);
+    return false;
+}
+
+void Analyzer::reportUnbuildableValue(SourceRange selectorRange, const ClassInfo* receiving, const std::string& selector, const HiddenSubclasses::Refusal& refusal)
+{
+    if (std::isdigit(static_cast<unsigned char>(refusal.missing.front())) != 0) {
+        error(selectorRange, "sema.unsupported",
+              "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + refusal.className + "', which has " +
+                  refusal.missing + ", and a constructor message reaches " + std::to_string(kMaxConstructorFields));
+        return;
+    }
+    error(selectorRange, "sema.missingConstructorArgument",
+          "'" + selector + "' can't be sent to a '" + typeName(receiving->classValue) + "': it can be '" + refusal.className + "', and '" + selector +
+              "' doesn't give '" + refusal.missing + "', which has no default; give it one, make it optional, or name the class to construct");
 }
 
 // Chooses the dispatch tier for an instance send: a direct call when the closed
@@ -1571,7 +1813,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             return types_.error();
         }
         if (ofClass) {
-            if (!current->subclasses.empty()) {
+            if (current->hasSubclasses()) {
                 model_.localRefs[receiverNode->id] = lookupLocal("self");
             }
             remember(receiverNode, types_.metaOf(current->superclass->type));
@@ -1621,7 +1863,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (arguments.size() == 1 && selector.back() == ':' && selector.find(':') == selector.size() - 1) {
             std::string name = selector.substr(0, selector.size() - 1);
             const FieldInfo* named = info->isProtocol ? nullptr : info->field(name);
-            if (info->lookup(name + ":=") != nullptr || (named != nullptr && (named->isPublic || canAccessField(named)))) {
+            if (info->lookup(name + ":=") != nullptr || (named != nullptr && canSetField(named, receiverNode))) {
                 reportSetterSyntax(selectorRange, name);
                 return checkInstanceSend(send, receiverNode, receiver, name + ":=", arguments, selectorRange);
             }
@@ -1632,11 +1874,15 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         if (!info->isProtocol && (arguments.empty() || setter)) {
             field = info->field(fieldName);
         }
-        if (field != nullptr && (field->isPublic || canAccessField(field))) {
+        if (field != nullptr && (field->isPublic || canAccessField(field, receiverNode))) {
             bool outside = info->isShareable && !insideShareable(receiverNode, info);
             checkMutexUse(send, field);
             if (setter) {
                 checkArgument(arguments[0], field->type);
+                if (field->onlyReadable && !canSetField(field, receiverNode)) {
+                    error(selectorRange, "sema.readOnlyField", onlyReadableText(field));
+                    return types_.error();
+                }
                 checkAtomicUpdate(arguments[0], field);
                 if (outside) {
                     error(selectorRange, "sema.readOnlyField",
@@ -1655,7 +1901,7 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
             check(argument, nullptr);
         }
         if (field != nullptr) {
-            error(selectorRange, "sema.privateField", "'" + fieldName + "' is a private field of '" + field->owner->name + "'");
+            error(selectorRange, "sema.privateField", "'" + fieldName + "' is a private field of '" + field->owner->name + "'" + privateReach(field->owner));
         }
         else if (setter) {
             error(selectorRange, "sema.unknownMessage", "'" + info->name + "' has no setter '" + fieldName + " :=' and no public field '" + fieldName + "'");
@@ -1674,12 +1920,16 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
         error(selectorRange, "sema.unknownMessage", "'" + selector + "' is a class-side message; send it to '" + info->name + "'");
         return types_.error();
     }
-    if (target->isPrivate && !isSuper && receiverNode->kind != NodeKind::selfExpr) {
+    if (target->isPrivate && !canSendPrivate(currentClass(), target, info, isSelfOrSuper(receiverNode))) {
         for (const Node* argument : arguments) {
             check(argument, nullptr);
         }
+        const std::string& owner = target->owner->name;
+        const bool turns = info->isShareable && currentClass() != nullptr && currentClass()->isKindOf(target->owner);
         error(selectorRange, "sema.privateMessage",
-              "'" + selector + "' is a private message of '" + target->owner->name + "'; only its own messages can send it, to 'self'");
+              "'" + selector + "' is a private message of '" + owner + "'; " +
+                  (turns ? "'" + owner + "' is @[shareable], so another task may be inside the object, and only 'self' can be sent it"
+                         : "only the messages of '" + owner + "' can send it" + privateReach(target->owner)));
         return types_.error();
     }
     ensureChecked(target);
@@ -1945,6 +2195,9 @@ void Analyzer::declareMessage(const MessageDecl* decl)
 {
     bool isExtern = hasAttribute(decl, "extern");
     bool platformHook = unitProgram_ == &model_.platform;
+    if (refuseReserved(decl)) {
+        return;
+    }
     if (hasAttribute(decl, "interrupt")) {
         error(decl->selectorRange, "sema.invalidInterrupt", "an interrupt handler is a message of a class (its objects', or @[static]), not of the program");
         return;
@@ -1967,7 +2220,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     message->selector = decl->selector;
     message->decl = decl;
     message->symbolName = "bob." + unitProgram_->name + "." + decl->selector;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "fails", "abiFails",
+    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "mutating", "compiletime", "keeps", "extern", "symbol", "strings", "variadic", "async", "runsOn", "fails", "abiFails",
                                                                           "contracts", "noalloc", "allocates"});
     refuseMutating(decl);
     refuseOverride(decl, "a unit's own messages have no superclass");
@@ -2044,6 +2297,7 @@ void Analyzer::declareMessage(const MessageDecl* decl)
     }
 
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
     if (platformHook) {
         // The runtime calls hooks from inside its allocator and its traps.
@@ -2113,6 +2367,14 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         }
         if (declared.constant != nullptr) {
             error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
+            return types_.error();
+        }
+        if (declared.threadLocal != nullptr) {
+            error(node, "sema.unknownType", "'" + name->name + "' is a variable, not a type");
+            return types_.error();
+        }
+        if (declared.executor != nullptr) {
+            error(node, "sema.unknownType", "'" + name->name + "' is an executor, not a type");
             return types_.error();
         }
         if (name->name == "Self") {
@@ -2434,6 +2696,12 @@ bool Analyzer::requireValueType(const Node* node, const Type* type)
         error(node, "sema.notAValue", "a task group exists only as the parameter of 'Tasks run: { [group] … }'; it can't be stored or passed");
         return false;
     }
+    if (type->kind == TypeKind::console || type->kind == TypeKind::clock || type->kind == TypeKind::thread || type->kind == TypeKind::cpu ||
+        type->kind == TypeKind::interrupts) {
+        error(node, "sema.notAValue", "'" + type->name + "' only takes messages; it has no values to store or pass" +
+                                          (type->kind == TypeKind::thread ? "; 'Thread current' answers a 'ThreadId'" : ""));
+        return false;
+    }
     return true;
 }
 
@@ -2633,8 +2901,9 @@ void Analyzer::checkMessage(MessageInfo* message)
             popScope();
             scopes_.back() = std::move(bodyScope);
         }
-        // Classes are closed to their module, so only a protocol's contracts run elsewhere.
-        if (message->owner != nullptr && message->owner->isProtocol && message->owner->origin.exported && !message->imported) {
+        // Another module's implementations of a protocol and overrides of an open message run its contract too.
+        const bool runsElsewhere = message->owner != nullptr && (message->owner->isProtocol || message->contractElsewhere);
+        if (runsElsewhere && message->owner->origin.exported && !message->imported) {
             message->exportedPre = message->pre != nullptr;
             message->exportedPost = message->post != nullptr;
         }
@@ -2685,9 +2954,14 @@ void Analyzer::finalizeInferredBlocks(MessageInfo* message)
 
 void Analyzer::checkStatements(const std::vector<Node*>& statements)
 {
+    const std::vector<Node*>* saved = std::exchange(context_.statements, &statements);
     for (const Node* statement : statements) {
         checkStatement(statement);
+        if (context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == statement) {
+            settleThreadLocal(context_.message);
+        }
     }
+    context_.statements = saved;
 }
 
 void Analyzer::checkGroup(const Node* node)
@@ -2730,7 +3004,8 @@ void Analyzer::checkStatement(const Node* statement)
     if (!depth) {
         return;
     }
-    if (statement->kind != NodeKind::statementGroup) {
+    const bool threadLocal = context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == statement;
+    if (statement->kind != NodeKind::statementGroup && !threadLocal) {   // declareThreadLocal checked its attributes
         for (const Attribute* attribute : statement->attributes) {
             bool placement = (attribute->name == "stack" || attribute->name == "heap") && attribute->value == nullptr;
             bool declaration = statement->kind == NodeKind::variableDecl ||
@@ -2739,6 +3014,10 @@ void Analyzer::checkStatement(const Node* statement)
                 continue;
             }
             if (attribute->name == "align" && statement->kind == NodeKind::variableDecl) {
+                continue;
+            }
+            if (attribute->name == "threadLocal" && declaration) {
+                error(attribute, "sema.invalidThreadLocal", "'@[threadLocal]' goes on a declaration at unit level; a local belongs to one call already");
                 continue;
             }
             if (isLockAttribute(attribute) && declaration) {
@@ -2785,9 +3064,11 @@ void Analyzer::checkStatement(const Node* statement)
         }
         else if (canonical(type)->kind == TypeKind::classObject) {
             error(decl->nameRange, "sema.uninitializedReference",
-                  "'" + decl->name + "' is a Class and has no default; give it one ('" + decl->name + " := obj class') or declare it 'Class?'");
+                  "'" + decl->name + "' is a '" + typeName(type) + "' and has no default; give it one ('" + decl->name + " := " +
+                      (isClassValue(type) ? typeName(canonical(type)->inner) : "obj class") + "') or declare it '" +
+                      (isClassValue(type) ? "[" + typeName(type) + "]" : typeName(type)) + "?'");
         }
-        else if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+        else if (needsFirstValue(type)) {
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
         }
         else if (const Type* blank = blankWithoutDefault(type)) {
@@ -2803,7 +3084,7 @@ void Analyzer::checkStatement(const Node* statement)
         local->ownership = ownership;
         model_.localRefs[decl->id] = local;
         if (decl->initializer != nullptr) {
-            noteAssignment(local, model_.typeOf(decl->initializer));
+            noteAssignment(local, model_.typeOf(decl->initializer), decl->initializer);
             noteBlockValue(local, decl->initializer);
         }
         for (const Attribute* attribute : statement->attributes) {
@@ -2906,8 +3187,11 @@ void Analyzer::checkAssignment(const Assignment* assignment)
 {
     if (inPlainContract()) {
         auto identifier = nodeCast<Identifier>(assignment->target);
-        bool field = assignment->target->kind == NodeKind::fieldAccess || assignment->target->kind == NodeKind::selfExpr ||
-                     (identifier != nullptr && lookupLocal(identifier->name) == nullptr && selfField(identifier->name) != nullptr);
+        const LocalInfo* local = identifier != nullptr ? lookupLocal(identifier->name) : nullptr;
+        bool field = assignment->target->kind == NodeKind::selfExpr ||
+                     (local != nullptr && local->isLockedValue) ||
+                     (identifier != nullptr && local == nullptr &&
+                      (selfField(identifier->name) != nullptr || lookupName(identifier->name).threadLocal != nullptr));
         if (field) {
             error(assignment->target, "sema.contractChanges",
                   "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; assign locals only");
@@ -2937,7 +3221,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             }
             const Type* valueType = check(assignment->value, local->type);
             requireAssignable(assignment->value, valueType, local->type, "assign");
-            noteAssignment(local, valueType);
+            noteAssignment(local, valueType, assignment->value);
             noteBlockValue(local, assignment->value);
             return;
         }
@@ -2957,9 +3241,17 @@ void Analyzer::checkAssignment(const Assignment* assignment)
                       "the receiver, or answer a new value");
             }
             checkMutexUse(identifier, field);
+            refuseReadOnlyField(identifier, field, nullptr);
             const Type* valueType = check(assignment->value, field->type);
             requireAssignable(assignment->value, valueType, field->type, "assign");
             checkAtomicUpdate(assignment->value, field);
+            return;
+        }
+        const bool makes = context_.message != nullptr && context_.message->threadLocal != nullptr && context_.message->threadLocal->decl == assignment;
+        if (const Declaration declared = lookupName(identifier->name, identifier->range); declared.threadLocal != nullptr && !makes) {
+            const Type* type = declarationValue(declared, identifier);
+            remember(identifier, type);
+            assignThreadLocal(assignment, type);
             return;
         }
         if (lookupName(identifier->name).constant != nullptr) {
@@ -2981,9 +3273,9 @@ void Analyzer::checkAssignment(const Assignment* assignment)
             valueType = types_.error();
         }
         // `cursor := list` where `list` is narrowed: the new variable takes the declared
-        // (optional) type, so it can be set to nil later, and starts narrowed.
+        // type, so it can be set to nil (or another object) later, and starts narrowed.
         const Type* narrowedValue = nullptr;
-        if (model_.narrowedReads.count(assignment->value->id) != 0) {
+        if (model_.narrowedReads.count(assignment->value->id) != 0 || model_.supportedReads.count(assignment->value->id) != 0) {
             narrowedValue = valueType;
             valueType = model_.localOf(assignment->value)->type;
         }
@@ -2991,7 +3283,7 @@ void Analyzer::checkAssignment(const Assignment* assignment)
         LocalInfo* local = declareLocal(identifier->name, valueType, assignment, identifier->range);
         local->ownership = ownership;
         if (narrowedValue != nullptr) {
-            noteAssignment(local, narrowedValue);
+            noteAssignment(local, narrowedValue, assignment->value);
         }
         if (isOwnQueueTask(assignment->value)) {
             ownQueueTasks_.insert(local);
@@ -3008,6 +3300,11 @@ void Analyzer::checkAssignment(const Assignment* assignment)
     unionWriteTarget_ = assignment->target;
     const Type* targetType = check(assignment->target, nullptr);
     unionWriteTarget_ = savedWriteTarget;
+    checkChange(assignment->target, assignment->target, ":=");
+    if (namesThreadLocal(assignment->target)) {
+        assignThreadLocal(assignment, targetType);
+        return;
+    }
     auto access = nodeCast<FieldAccess>(assignment->target);
     bool objectField = access != nullptr && isClass(model_.typeOf(access->receiver));
     if (access != nullptr && !objectField && !reachesThroughPointer(assignment->target)) {
@@ -3228,6 +3525,7 @@ bool Analyzer::hasNoEffect(const Node* expression) const
         case SendKind::logicalOr:
         case SendKind::negate:
         case SendKind::boolNot:
+        case SendKind::coreCall:
         case SendKind::referenceCompare:
         case SendKind::constant:
         case SendKind::fieldGet:
@@ -3474,7 +3772,7 @@ const Type* Analyzer::checkForDoBody(const BlockLiteral* block, BlockInfo* info,
     context_.inDefer = 0;
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
-        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+        it = it->first->readOnly ? std::next(it) : context_.narrowed.erase(it);
     }
     pushScope(&block->statements);
     auto param = static_cast<const BlockParam*>(block->params[0]);
@@ -3521,6 +3819,16 @@ void Analyzer::checkCase(const CaseStmt* statement)
         checkPayloadEnumCase(statement, canonical(subject));
         return;
     }
+    if (isClass(subject)) {
+        checkClassCase(statement, subject, nullptr);
+        return;
+    }
+    if (isOptional(subject) && isClass(canonical(subject)->inner)) {
+        error(statement->subject, "sema.invalidCaseSubject",
+              "a '" + typeName(subject) + "' may be nil; check that first, so this 'case' is only about the object's class");
+        checkClassCase(statement, canonical(subject)->inner, nullptr);
+        return;
+    }
     if (isOrdinal(subject) || isSubrange(subject)) {
         checkEnumCase(statement, subject);
         return;
@@ -3531,7 +3839,7 @@ void Analyzer::checkCase(const CaseStmt* statement)
     bool usable = isInteger(subject);
     if (!usable && subject != types_.error()) {
         error(statement->subject, "sema.invalidCaseSubject",
-              "'case' works on integers, characters, enums and subranges, not on '" + typeName(subject) + "'");
+              "'case' works on integers, characters, enums, subranges and objects, not on '" + typeName(subject) + "'");
     }
 
     std::vector<CaseRange> seen;
@@ -3708,7 +4016,7 @@ const Type* Analyzer::answerInstance(const Node* node, const Type* type)
         return instance;
     }
     if (instance != nullptr && instance->kind == TypeKind::meta && isClass(instance->instance) && !instance->instance->classInfo->isProtocol) {
-        send.answers = types_.classObject();
+        send.answers = classValueOf(instance->instance);
         return send.answers;
     }
     if (blockValueExpression_ == node) {
@@ -3826,6 +4134,11 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
     if (from->kind == TypeKind::nilType && isClass(to)) {
         message += "; a '" + to->name + "' is never nil, use '" + to->name + "?' to allow it";
     }
+    auto name = model_.classValues.find(node->id);
+    const ClassInfo* named = name != model_.classValues.end() ? name->second : staticClassOf(node);
+    if (named != nullptr && from == types_.classObject() && isClassValue(to) && named->isAbstract()) {
+        message += "; " + abstractText(named) + ", and a '" + typeName(to) + "' only holds classes that can be constructed";
+    }
     if (isNumeric(from) && isNumeric(to)) {
         message += "; convert it explicitly with 'as" + capitalize(to->name) + "'";
     }
@@ -3870,7 +4183,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
             type = checkLiteralConstant(static_cast<const Identifier*>(node), const_cast<ConstantInfo*>(constant), expected);
         }
         else {
-            type = checkIdentifier(static_cast<const Identifier*>(node));
+            type = checkIdentifier(static_cast<const Identifier*>(node), expected);
         }
         break;
     case NodeKind::selfExpr: {
@@ -3878,7 +4191,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         if (message != nullptr && message->extension != nullptr && message->isInstance) {
             LocalInfo* self = lookupLocal("self");
             model_.localRefs[node->id] = self;
-            type = self->type;
+            type = readLocal(node, self, expected);
         }
         else if (message != nullptr && message->extension != nullptr) {
             type = types_.metaOf(message->extension->type);
@@ -3889,7 +4202,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         else if (message->isInstance) {
             LocalInfo* self = lookupLocal("self");
             model_.localRefs[node->id] = self;
-            type = self->type;
+            type = readLocal(node, self, expected);
         }
         else if (message == message->owner->initializer) {
             error(node, "sema.invalidSelf", "field initializers run before the object exists; they can't use 'self'");
@@ -3897,7 +4210,7 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         else {
             type = types_.metaOf(message->owner->type);
             // Below it there may be others it was sent to, so the hidden argument says which.
-            if (message->self != nullptr && !message->owner->subclasses.empty()) {
+            if (message->self != nullptr && message->owner->hasSubclasses()) {
                 model_.localRefs[node->id] = lookupLocal("self");
             }
         }
@@ -3971,7 +4284,42 @@ const Type* Analyzer::check(const Node* node, const Type* expected)
         error(node, "sema.notAnExpression", std::string("expected an expression, found ") + nodeKindName(node->kind));
         break;
     }
-    return remember(node, answerInstance(node, type));
+    return remember(node, answerInstance(node, classNameValue(node, type)));
+}
+
+// `Counter` anywhere but as the receiver of a message is the class itself, a `Class of: Counter`.
+const Type* Analyzer::classNameValue(const Node* node, const Type* type)
+{
+    const bool isName = node->kind == NodeKind::identifier || node->kind == NodeKind::fieldAccess || node->kind == NodeKind::selfExpr;
+    if (!isName || type->kind != TypeKind::meta || !isClass(type->instance) || typeNames_.count(node) != 0) {
+        return type;
+    }
+    const Node* parent = node->parent;
+    if (parent != nullptr && (parent->kind == NodeKind::unarySend || parent->kind == NodeKind::keywordSend) && sendReceiver(parent) == node) {
+        return type;
+    }
+    const Type* value = namedClassValue(node, type->instance);
+    if (!isClassValue(value) && !canonical(type->instance)->classInfo->isAbstract()) {
+        return type;
+    }
+    model_.classValues[node->id] = canonical(type->instance)->classInfo;
+    return value;
+}
+
+const Type* Analyzer::namedClassValue(const Node* name, const Type* classType)
+{
+    if (!isReceivingClass(name)) {
+        return canonical(classType)->classInfo->isAbstract() ? types_.classObject() : classValueOf(classType);
+    }
+    context_.message->selfAsValue = true;
+    return classValueOf(classType);
+}
+
+// `File` and `Library` understand class-side messages of their own kind, which a value couldn't be sent.
+const Type* Analyzer::classValueOf(const Type* classType) const
+{
+    const ClassInfo* info = canonical(classType)->classInfo;
+    return info == model_.fileClass || info == model_.libraryClass || info->isProtocol ? types_.classObject() : types_.classOf(classType);
 }
 
 const Type* Analyzer::checkIntegerLiteral(const IntegerLiteral* literal, const Type* expected)
@@ -4063,7 +4411,7 @@ const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, Constan
     return wanted;
 }
 
-const Type* Analyzer::checkIdentifier(const Identifier* identifier)
+const Type* Analyzer::checkIdentifier(const Identifier* identifier, const Type* expected)
 {
     if (LocalInfo* local = lookupLocal(identifier->name)) {
         model_.localRefs[identifier->id] = local;
@@ -4077,12 +4425,7 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
                       typeName(local->type->enumInfo->members.front().payload) + ": { … } … }'");
             return types_.error();
         }
-        if (identifier != unnarrowedRead_ && context_.narrowed.count(local) != 0 && isOptional(local->type)) {
-            model_.narrowedReads.insert(identifier->id);
-            return canonical(local->type)->inner;
-        }
-        model_.narrowedReads.erase(identifier->id);
-        return local->type;
+        return readLocal(identifier, local, expected);
     }
     if (const FieldInfo* field = selfField(identifier->name)) {
         lookupLocal("self");
@@ -4143,6 +4486,12 @@ const Type* Analyzer::declarationValue(const Declaration& declared, const Node* 
         }
         return constant->type;
     }
+    if (declared.threadLocal != nullptr) {
+        return useThreadLocal(node, declared.threadLocal);
+    }
+    if (declared.executor != nullptr) {
+        return useExecutor(node, declared.executor);
+    }
     if (declared.record != nullptr) {
         return types_.metaOf(declared.record->type);
     }
@@ -4195,10 +4544,12 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
             error(access->fieldRange, "sema.unknownField", "'" + receiver->name + "' has no field '" + access->field + "'");
             return types_.error();
         }
-        if (!canAccessField(field)) {
+        if (!canAccessField(field, access->receiver)) {
+            auto named = nodeCast<Identifier>(access->receiver);
+            const std::string accessor = (named != nullptr ? named->name + " " : "") + access->field;
             error(access->fieldRange, "sema.privateField",
-                  "fields of '" + field->owner->name + "' can only be reached with '.' inside the class" +
-                      std::string(field->isPublic ? "; use the accessor '" + access->field + "' instead" : ""));
+                  "'." + access->field + "' reaches a field of '" + field->owner->name + "' only inside that class" +
+                      privateReach(field->owner) + (field->isPublic ? "; use the accessor instead: '" + accessor + "'" : ""));
             return types_.error();
         }
         if (receiver->classInfo->isShareable && !insideShareable(access->receiver, receiver->classInfo)) {
@@ -4278,6 +4629,8 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     bool literal = send->receiver->kind == NodeKind::integerLiteral;
     bool address = send->selector == "asPointer" && literal;
     bool portNumber = send->selector == "asPort" && literal;
+    readReceiver_ = send->receiver;
+    readSelector_ = &send->selector;
     const Type* receiver = check(send->receiver, address ? types_.integer(64, false) : portNumber ? types_.integer(16, false) : nullptr);
     if (receiver == types_.error()) {
         return types_.error();
@@ -4308,6 +4661,9 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return result;
     }
     if (const Type* result = checkLockUnary(send, receiver)) {
+        return result;
+    }
+    if (const Type* result = checkClassValueSend(send, receiver, selector, {}, send->selectorRange)) {
         return result;
     }
     if (const Type* result = checkReflectionUnary(send, receiver, expected)) {
@@ -4375,45 +4731,21 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (isSubrange(receiver) && isInteger(receiver->inner)) {
         receiver = receiver->inner;
     }
-    if (isNumeric(receiver)) {
-        if (selector == "negated") {
-            if (!receiver->isSigned && isInteger(receiver)) {
-                error(send->selectorRange, "sema.unsignedNegate", "an unsigned '" + receiver->name + "' can't be negated");
-                return types_.error();
-            }
-            addSend(send, SendKind::negate, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector == "abs") {
-            addSend(send, SendKind::absolute, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector == "sqrt") {
-            if (!isReal(receiver)) {
-                error(send->selectorRange, "sema.typeMismatch",
-                      "'sqrt' takes a real, not '" + receiver->name + "'; convert it first with 'asReal64'");
-                return types_.error();
-            }
-            addSend(send, SendKind::squareRoot, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector.rfind("as", 0) == 0) {
-            std::string targetName = selector.substr(2);
-            if (targetName.rfind("UInt", 0) == 0) {
-                targetName = "uint" + targetName.substr(4);
-            }
-            else if (!targetName.empty()) {
-                targetName[0] = static_cast<char>(targetName[0] - 'A' + 'a');
-            }
-            const Type* target = types_.builtin(targetName);
-            if (isNumeric(target)) {
-                addSend(send, SendKind::conversion, selector, receiver, target);
-                return target;
-            }
+    if (isNumeric(receiver) || receiver == types_.boolType()) {
+        if (const Type* result = checkCoreSend(send, receiver, selector)) {
+            return result;
         }
     }
-    if (receiver == types_.boolType() && (selector == "isFalse" || selector == "not")) {
-        if (selector == "not" && !importing() && oldValueReported_.insert(send).second) {
+    if (isInteger(receiver) && selector == "negated") {
+        error(send->selectorRange, "sema.unsignedNegate", "an unsigned '" + receiver->name + "' can't be negated");
+        return types_.error();
+    }
+    if (isInteger(receiver) && selector == "sqrt") {
+        error(send->selectorRange, "sema.typeMismatch", "'sqrt' takes a real, not '" + receiver->name + "'; convert it first with 'asReal64'");
+        return types_.error();
+    }
+    if (receiver == types_.boolType() && selector == "not") {
+        if (!importing() && oldValueReported_.insert(send).second) {
             diagnostics_.error(send->selectorRange, "sema.oldNot", "a bool is negated with 'isFalse' ('done isFalse'), not 'not'",
                                {FixIt{send->selectorRange, "isFalse"}});
         }
@@ -4524,9 +4856,7 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
                       "'" + op + "' needs two bools, or two integers for the bitwise operation; parenthesise a comparison: '(a " + op + " b) = 0'");
                 return types_.error();
             }
-            SendKind kind = op == "and" ? SendKind::logicalAnd : op == "or" ? SendKind::logicalOr : SendKind::bitwise;
-            addSend(send, kind, op, types_.boolType(), types_.boolType());
-            return types_.boolType();
+            return checkCoreOperator(send, types_.boolType());
         }
     }
 
@@ -4540,8 +4870,7 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
             error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs an integer value and an integer shift amount");
             return types_.error();
         }
-        addSend(send, SendKind::shift, op, value, value);
-        return value;
+        return checkCoreOperator(send, value);
     }
 
     if (send->receiver->kind == NodeKind::superExpr) {
@@ -4558,6 +4887,8 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
                 unnarrowedRead_ = send->argument;
             }
         }
+        readReceiver_ = send->receiver;
+        readSelector_ = &op;
         const Type* left = checkOperand(send->receiver, nullptr);
         if ((op == "=" || op == "<>") && (isReference(left) || isNonNullWord(left) || isOptional(left) || left->kind == TypeKind::nilType)) {
             const Type* result = checkReferenceComparison(send, left);
@@ -4604,10 +4935,13 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
     if (common == types_.error()) {
         return types_.error();
     }
+    if (isNumeric(common) || common == types_.boolType()) {
+        if (const Type* result = checkCoreSend(send, common, op)) {
+            return result;
+        }
+    }
     if (comparison) {
-        bool ordered = op != "=" && op != "<>";
-        bool orderable = isNumeric(common) || isEnum(common) || common->kind == TypeKind::character;
-        if (!(orderable || (!ordered && common == types_.boolType()))) {
+        if (!isEnum(common)) {
             if (common->kind == TypeKind::record) {
                 unsupported(send, "comparing records", "a later phase");
             }
@@ -4620,12 +4954,8 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
         return types_.boolType();
     }
     if (isBitwiseOperator(op)) {
-        if (!isInteger(common)) {
-            error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs integer operands, not '" + typeName(common) + "'");
-            return types_.error();
-        }
-        addSend(send, SendKind::bitwise, op, common, common);
-        return common;
+        error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs integer operands, not '" + typeName(common) + "'");
+        return types_.error();
     }
     if (!isNumeric(common) && !isVector(common)) {
         error(send->selectorRange, "sema.unknownMessage", "'" + op + "' needs numeric operands, not '" + typeName(common) + "'");
@@ -4653,6 +4983,9 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     const std::string& selector = send->selector;
     SourceRange selectorRange = send->partRanges.empty() ? send->range : send->partRanges.front();
     if (send->receiver->kind == NodeKind::superExpr) {
+        if (isSetterSelector(selector)) {
+            refuseContractChange(send, nullptr, selector);
+        }
         return checkInstanceSend(send, send->receiver, nullptr, selector, send->arguments, selectorRange);
     }
     if (auto check = nodeCast<Identifier>(send->receiver);
@@ -4666,6 +4999,11 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (selector == "use:" || selector == "waitUntil:then:") {
         mutexReceivers_.insert(send->receiver);
     }
+    if (selector == "supports:" && reportLooseSupports(send)) {
+        return types_.error();
+    }
+    readReceiver_ = send->receiver;
+    readSelector_ = &selector;
     const Type* receiver = check(send->receiver, nullptr);
     if (receiver == types_.error()) {
         for (const Node* argument : send->arguments) {
@@ -4679,8 +5017,17 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (receiver->kind == TypeKind::compilerObject) {
         return checkCompilerSend(send);
     }
+    // An extension's setter on a value is checked with the place it changes.
+    if (isSetterSelector(selector) && (isClass(receiver) || receiver->kind == TypeKind::meta || isPointer(receiver) || isPort(receiver))) {
+        refuseContractChange(send, nullptr, selector);
+    }
     if (const Type* result = checkLockKeyword(send, receiver, expected)) {
         return result;
+    }
+    if (selector == "supports:") {
+        if (const Type* result = checkSupports(send, receiver)) {
+            return result;
+        }
     }
     if (const Type* result = checkExtensionSend(send, receiver, selector, send->arguments, selectorRange)) {
         return result;
@@ -4703,8 +5050,11 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
     if (receiver->kind == TypeKind::meta && receiver->instance != nullptr && receiver->instance->kind == TypeKind::classObject) {
         return checkClassNamed(send);
     }
+    if (const Type* result = checkClassValueSend(send, receiver, selector, send->arguments, selectorRange)) {
+        return result;
+    }
     if (canonical(receiver)->kind == TypeKind::classObject) {
-        return checkClassObjectKeyword(send, expected);
+        return checkClassObjectKeyword(send, receiver, expected);
     }
     if (isOptional(receiver) && (selector == "ifNil:" || selector == "ifNotNil:" || selector == "ifNil:ifNotNil:" ||
                                  selector == "ifNotNil:ifNil:")) {
@@ -4837,48 +5187,23 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         return record->type;
     }
 
-    if (isNumeric(receiver) && send->arguments.size() == 1) {
-        const Node* argument = send->arguments[0];
-        bool integerOnly = selector != "max:" && selector != "min:";
-        SendKind kind = SendKind::minimum;
-        if (selector == "max:") {
-            kind = SendKind::maximum;
+    // Every keyword message of a number takes one of its own type, and an integer declares them all.
+    if (isNumeric(receiver) && model_.coreMessage(types_.int64(), selector) != nullptr) {
+        const Type* argumentType = check(send->arguments[0], receiver);
+        if (argumentType == types_.error()) {
+            return types_.error();
         }
-        else if (selector == "wrapAdd:" || selector == "wrapSub:" || selector == "wrapMul:") {
-            kind = SendKind::wrapArithmetic;
+        const Type* common = commonType(receiver, argumentType);
+        if (common == nullptr) {
+            error(send, "sema.typeMismatch",
+                  "mismatched types for '" + selector + "': '" + typeName(receiver) + "' and '" + typeName(argumentType) + "'");
+            return types_.error();
         }
-        else if (selector == "satAdd:" || selector == "satSub:" || selector == "satMul:") {
-            kind = SendKind::saturateArithmetic;
+        if (const Type* result = checkCoreSend(send, common, selector)) {
+            return result;
         }
-        else if (selector != "min:") {
-            kind = SendKind::staticCall;
-        }
-
-        if (kind != SendKind::staticCall) {
-            const Type* argumentType = check(argument, receiver);
-            if (argumentType == types_.error()) {
-                return types_.error();
-            }
-            const Type* common = commonType(receiver, argumentType);
-            if (common == nullptr) {
-                error(send, "sema.typeMismatch",
-                      "mismatched types for '" + selector + "': '" + typeName(receiver) + "' and '" + typeName(argumentType) + "'");
-                return types_.error();
-            }
-            if (integerOnly && !isInteger(common)) {
-                error(selectorRange, "sema.unknownMessage", "'" + selector + "' needs integer operands");
-                return types_.error();
-            }
-            std::string op = selector.substr(selector.size() - 4, 3);
-            if (kind == SendKind::minimum || kind == SendKind::maximum) {
-                op = selector;
-            }
-            else {
-                op = op == "Add" ? "+" : op == "Sub" ? "-" : "*";
-            }
-            addSend(send, kind, op, common, common);
-            return common;
-        }
+        error(selectorRange, "sema.unknownMessage", "'" + selector + "' needs integer operands");
+        return types_.error();
     }
 
     for (const Node* argument : send->arguments) {
@@ -4916,12 +5241,16 @@ const Type* Analyzer::checkBlockValue(const std::vector<Node*>& statements, cons
     if (statements.empty()) {
         return types_.voidType();
     }
+    auto last = nodeCast<ExpressionStmt>(statements.back());
+    const std::vector<Node*>* saved = std::exchange(context_.statements, &statements);
     for (size_t i = 0; i + 1 < statements.size(); ++i) {
         checkStatement(statements[i]);
     }
-    auto last = nodeCast<ExpressionStmt>(statements.back());
     if (last == nullptr) {
         checkStatement(statements.back());
+    }
+    context_.statements = saved;
+    if (last == nullptr) {
         if (hasExpectation && expected != nullptr && expected != types_.voidType() && !alwaysReturns(statements)) {
             error(statements.back(), "sema.missingBlockValue",
                   "this block must produce a '" + typeName(expected) + "'; end it with an expression or a 'return'");
@@ -4978,7 +5307,7 @@ const Type* Analyzer::checkBlockLiteral(const BlockLiteral* block, const Type* e
     context_.inlinedBlocks.clear();
     context_.branchStarts.clear();
     for (auto it = context_.narrowed.begin(); it != context_.narrowed.end();) {
-        it = (*it)->readOnly ? std::next(it) : context_.narrowed.erase(it);
+        it = it->first->readOnly ? std::next(it) : context_.narrowed.erase(it);
     }
     pushScope(&block->statements);
 
@@ -5833,6 +6162,9 @@ LocalInfo* Analyzer::lookupLocal(const std::string& name)
 
 const Node* Analyzer::rootNode(const Node* node) const
 {
+    if (namesThreadLocal(node)) {
+        return node;
+    }
     if (auto access = nodeCast<FieldAccess>(node); access != nullptr && !isClass(model_.typeOf(access->receiver))) {
         return rootNode(access->receiver);
     }
@@ -5876,7 +6208,7 @@ bool Analyzer::isTypeName(const std::string& name) const
     }
     // Looking a name up only reports when given a range, so this changes nothing.
     Declaration declared = const_cast<Analyzer*>(this)->lookupName(name);
-    return declared && declared.constant == nullptr;
+    return declared.isType();
 }
 
 bool Analyzer::alwaysReturns(const std::vector<Node*>& statements, bool orLeavesLoop) const

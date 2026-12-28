@@ -4,6 +4,19 @@
 
 namespace bob::ast {
 
+const char* visibilityName(Visibility visibility)
+{
+    switch (visibility) {
+    case Visibility::publicScope:
+        return "public";
+    case Visibility::readableScope:
+        return "readable";
+    case Visibility::privateScope:
+        break;
+    }
+    return "private";
+}
+
 namespace {
 
 void addAll(std::vector<ChildRef>& out, const char* role, const std::vector<Node*>& nodes)
@@ -553,7 +566,7 @@ std::vector<Property> propertiesOf(const Node* node)
         out.push_back({"name", static_cast<const TypeAliasDecl*>(node)->name});
         break;
     case NodeKind::fieldGroup:
-        out.push_back({"visibility", static_cast<const FieldGroup*>(node)->visibility == Visibility::publicScope ? "public" : "private"});
+        out.push_back({"visibility", visibilityName(static_cast<const FieldGroup*>(node)->visibility)});
         break;
     case NodeKind::fieldDecl:
         out.push_back({"name", static_cast<const FieldDecl*>(node)->name});

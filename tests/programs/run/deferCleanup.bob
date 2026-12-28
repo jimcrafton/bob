@@ -12,6 +12,31 @@ program deferCleanup, 0.1.0
 
     class Problem { public { text: string; } }
 
+    class Animal { public { name: string; } }
+    class Dog inherits Animal { public { age: int32; } }
+
+    # The body sees what was proved where it's written, as long as nothing assigns it later.
+    msg narrowed: (log: Log) animal: (a: Animal) {
+        case a of {
+            Dog: {
+                defer { log add: "\(a age)"; }
+                log add: a name;
+            }
+        } else { log add: "?"; }
+    }
+
+    # It may check and clear a variable itself.
+    msg clears: (log: Log) animal: (a: Animal?) {
+        b := a;
+        defer { log add: (if b = nil { "nil" } else { "still" }); }
+        defer {
+            if b <> nil {
+                log add: b name;
+                b := nil;
+            }
+        }
+    }
+
     msg plain: (log: Log) {
         defer { log add: "1"; }
         defer { log add: "2"; }
@@ -173,6 +198,16 @@ program deferCleanup, 0.1.0
         log text := "";
         self block: log;
         check that: log text = "1k2k";
+
+        log text := "";
+        self narrowed: log animal: (Dog name: "d" age: 4);
+        self narrowed: log animal: (Animal name: "a");
+        check that: log text = "d4?";
+
+        log text := "";
+        self clears: log animal: (Animal name: "c");
+        self clears: log animal: nil;
+        check that: log text = "cnilnil";
         return 0;
     }
 }

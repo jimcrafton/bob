@@ -401,7 +401,7 @@ import core.io;
 ### 4.3 Classes (reference types)
 - Objects with a header (§6.2): on the heap by default, on the stack when they provably don't escape (§4.3a). Single inheritance (`inherits`), plus any number of `@[protocol]` classes (`implements`).
 - **[Decided]** A concrete class can only be subclassed inside its own module. That gives the compiler complete class-hierarchy knowledge, which is what makes most sends static (§5). Extension across modules goes through protocols (§4.4). See §5.4 for the full rationale.
-- **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). Any other send is `sema.privateMessage`.
+- **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). **Changed 2026-12-27 (P27-01): the class that declares it can send it to any instance, as for private fields; only subclasses are held to `self`, and everyone for a `@[shareable]` class.** Any other send is `sema.privateMessage`.
   - Subclasses can send it to `self`, since that's the same object, so there's no separate `protected`.
   - An override of a private message stays private. Overriding a public message with a private one is an error, because base-typed callers rely on it.
   - It can't fulfil a protocol requirement.
@@ -442,6 +442,8 @@ r := q copy;                     # a shallow copy (then `init`); always on the h
 - Primitives and records are values (stack, or inline in whatever contains them). Records keep C layout and copy on assignment.
 - Class instances are references, on the heap by default. When the compiler proves an object doesn't outlive the message that creates it (escape analysis), it puts the object on the stack with no reference counting and frees it at the end of its scope. Parameters are borrowed and the hierarchy is closed, so each message has a summary of which parameters it stores, returns or captures.
 - `@[stack]` on a declaration *requires* stack placement. If the object escapes, that's a compile error naming where. `@[heap]` keeps an object off the stack (for example, to keep a large object out of a kernel stack). It applies to declarations that create an object (`x: C;`, `x := C f: …`); `copy` and other message results are built inside the message, so they live on the heap.
+
+**Readable fields [decided and built 2026-12-27, P27-02].** `readable { }` is a third section, for fields anyone reads and only the class changes. A section rather than an attribute, because sections already set visibility. Details in `semantics.md`, "Readable fields".
 
 ### 4.4 Protocols: `@[protocol] class` **[Decided]**
 There's no separate `protocol` keyword. A protocol is a class marked `@[protocol]`:
@@ -689,7 +691,7 @@ The central idea: syntactically every operation is a send, and semantically the 
 | Tier | When | Lowered to |
 |---|---|---|
 | 0 Intrinsic | Receiver is a primitive, or a built-in with an intrinsic selector (`array at:`, `bool ifTrue:ifFalse:` and collection `do:` with literal blocks) | Inline LLVM IR (`add nsw`, `icmp`, branch, bounds-checked GEP) |
-| 1 Static | Receiver static type is a record; or class message (`@[static]`); or selector is `@[final]`; or class-hierarchy analysis shows exactly one implementation reachable in the module's closed hierarchy; or the exact dynamic type is known (just constructed, flow analysis) | Direct call, candidate for inlining |
+| 1 Static | Receiver static type is a record; or class message (`@[static]`); or class-hierarchy analysis shows exactly one implementation reachable in the module's closed hierarchy; or the exact dynamic type is known (just constructed, flow analysis) | Direct call, candidate for inlining |
 | 1v Vtable | Receiver static type is a class and several overrides are reachable in its closed hierarchy (§5.4) | One indexed load from the class's vtable + indirect call |
 | 2 Protocol | Receiver static type is a `@[protocol]` class | itable: the class's witness table for the protocol, then a slot (phase 8, `docs/proposals.md` §2) |
 | 3 Dynamic | Reflection `perform:`; dynamically loaded library | `bob_msgSend(self, sel, args...)` |
@@ -719,9 +721,11 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 
 **Problem.** For `s area` where `s: Shape`, the compiler can only make a direct call if it knows *every* class that could be behind `s` and which `area` each one uses. If any module compiled later, or any DLL, can subclass `Shape` and override `area`, that knowledge is never complete. Every send of an overridable message through a class-typed reference then has to be dynamic. Java's JIT works around this at runtime by speculating and deoptimising. We're ahead-of-time compiled and have no such safety net.
 
-**Rule.** A concrete class can only be subclassed (`inherits`) by classes in the same module, with no exceptions and no `@[open]` escape hatch. Extension from outside a module always goes through a `@[protocol]` class (§4.4). Inheritance is a code-reuse tool inside one module, and protocols are the extension point between modules.
+**Rule.** A concrete class can only be subclassed (`inherits`) by classes in the same module. Extension from outside a module goes through a `@[protocol]` class (§4.4). **[Changed 2026-12-27, D15, phase 28]** The one exception is a class marked `@[open]`: other modules may inherit it and override only its `@[open]` messages, and the compiler gives up the facts below for those alone. Inheritance is a code-reuse tool inside one module, and protocols are the extension point between modules.
 
-`@[final]` on a class (no subclasses at all) or on a message (never overridden) was planned as an optimisation hint and a statement of intent inside the module. The compiler can usually work it out on its own. It isn't built: today it's `sema.unknownAttribute`. Roadmap phase 27 builds it or drops it.
+`@[final]` on a class (no subclasses at all) or on a message (never overridden) was planned as an optimisation hint and a statement of intent inside the module. **[Dropped 2026-12-27, D12]** The compiler knows which messages are overridden, `@[override]` prevents overriding one by accident, and what isn't `@[open]` (phase 28) is closed to other modules anyway.
+
+**Abstract messages [decided and built 2026-12-27, P27-03].** A message without a body leaves it to the subclasses, and makes its class one that can't be constructed. It's for bases with fields, where a protocol can't help. No word marks the class: the missing body says it, and the error names the message.
 
 **What the compiler does with a closed hierarchy.** When compiling module `geometry`, it computes for each class and selector the set of implementations reachable from that static type:
 - **One implementation** (the common case, for example an `area` that nobody overrides): a direct call, usable for inlining. Tier 1.
@@ -731,8 +735,8 @@ Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MAS
 **What remains dynamic.** Sends through `@[protocol]`-typed values use itables (phase 8). Only reflection `perform:` and dynamically loaded code use `bob_msgSend`. A send through a *class* type is never dynamic.
 
 **Costs.**
-- You can't subclass another module's *concrete* class, for example a library base class with fields that users extend (UIKit `UIViewController` style). The workaround is a protocol plus composition or delegation, which Go and Rust force anyway. If this ever proves necessary, an `@[open]` attribute can be added later as a purely additive change.
-- Adding a subclass inside a module changes that module's interface (the implementation sets), so dependents must recompile. That's fine for source modules. Libraries have to bump their version (modules and versioning, §12 phase 7).
+- You can't subclass another module's *concrete* class, for example a library base class with fields that users extend (UIKit `UIViewController` style). The workaround is a protocol plus composition or delegation, which Go and Rust force anyway. **[Phase 28]** `@[open]` opts a class out of this.
+- Adding a subclass inside a module changes that module's interface (the implementation sets), so dependents must recompile. That's fine for source modules. Libraries have to bump their version (modules and versioning, §12 phase 7). **[Changed 2026-12-27, P28-03]** A bob DLL may add overrides without one: importers send to its classes through functions the DLL exports.
 - `extends` blocks in other modules can still *add* new messages to a closed class. Added messages are statically dispatched and can't be overridden, so they don't break the analysis.
 
 Prior art: Swift (`open`/`public`/`final`), Kotlin (final by default), C# (`sealed`) and Java 17 sealed classes all restrict subclassing. Go and Rust drop implementation inheritance entirely and extend through interfaces/traits. bob sits between them: inheritance inside a module, protocols across modules.
@@ -813,7 +817,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
       - The block is otherwise ordinary code (locals, `if`, loops), so conditions can be checked per element: `for v in values { check that: v >= 0; }`.
       - The first false `check that:` stops the block.
       - A bare `bool` statement in the block is a compile error pointing to `check that:`, so a forgotten `check` can't silently do nothing.
-      - `pre` and `post` must not change anything (no field assignments, no sends that change `self` or arguments), because checks may be compiled out. Exactly what counts is still to be pinned down.
+      - `pre` and `post` must not change anything (no field assignments, no sends that change `self` or arguments), because checks may be compiled out. **[Built (P11-21, 2026-12-27) for everything but a message that changes its object inside; `semantics.md`, "Contracts".]**
       - Not chosen: every top-level statement being a condition (no loops), assigning conditions to a test object (reads as a mistyped assignment).
    3. **An `error { … }` block inside a `pre` or `post` turns it into a checked guard** (the user's idea). A false check then becomes an ordinary failure: the block fails with a value (`fail StackError empty`), making the message fail with that type (inferred), or answers a stand-in result.
       - Its `fail` leaves the message directly, not through the message's own `error` section, which is for the body's failures.
@@ -857,7 +861,7 @@ Captured ideas, not yet decisions. The guiding idea: **a block is anything in `{
         - Not chosen: enums only (no details travel with the error), objects only (every failure allocates), a per-module switch between them.
      2. **Whether a message can fail, and with what, is inferred from its body.** A message fails if it uses `fail`, or passes on a failure from a send it makes. Its error type is the type of what it fails with. The user's reason: keeping declarations in sync with what code throws never works well (Java's checked exceptions are the cautionary tale), and bob already infers escape, sharing and interrupt safety.
         - **Any message may declare it (P20-02, built 2026-12-21):** optional, checked against the body and the overrides, and useful on a module's public messages. Inference stays the default.
-        - **Protocol messages declare it,** `@[fails: SinkError] msg take: …`, because their implementations can live in modules that don't exist yet. Implementations fail with that type or not at all. Overrides within a class hierarchy are inferred, since classes are closed to their module and the compiler sees them all.
+        - **Protocol messages declare it,** `@[fails: SinkError] msg take: …`, because their implementations can live in modules that don't exist yet. Implementations fail with that type or not at all. Overrides within a class hierarchy are inferred, since classes are closed to their module and the compiler sees them all; an `@[open]` message (phase 28) declares it, as a protocol's does.
         - **Interfaces write the inferred failure out,** like escape summaries. A change that makes a message start failing changes the interface's fingerprint, so dependents are told to recompile instead of breaking silently.
         - **One error type per message.** A body that would fail with two different types is a compile error that asks for one to be converted.
         - **Entry points can't fail:** `main`, interrupt handlers, C exports and Platform hooks have no bob caller to pass it to. Neither, for now, can a block that outlives its send. Inlined blocks (`ifTrue:`, `do:` …) pass failures on to their message.
@@ -1605,7 +1609,7 @@ slots := Semaphore count: 4;                       # slots use: { … }
 8. **The runtime builds on threads plus an event to wait on, behind `platform.h`.** Windows: `CreateThread`, events and `WaitForSingleObject` with a timeout. Linux: `clone`/pthreads and futexes. Once a second thread exists, the method caches take a lock; a single-threaded program pays one predictable branch. The allocator gives each thread its own heap (2026-11-29), so allocating takes no lock at all.
 9. **Where tasks run [decided 2026-11-28].** No `Thread` class.
    - **`start` (also `group start:` and `@[async]` sends)** queues on a default pool with one worker per processor, started on first use. A pool worker that blocks in `wait` is replaced while it waits, as .NET's pool and Go's scheduler do. So a task waiting for another queued task can't starve the pool.
-   - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.**
+   - **`{ … } startOnNewThread`** gives a task a thread of its own, for long or blocking work (.NET's `LongRunning`, Tokio's `spawn_blocking`). **Built.** `startOnNewThread: (ThreadOptions name: …)` sets its name, stack, priority, processors and COM apartment (P26-02).
    - **`TaskPool threads: n` [decided 2026-11-28].** A program can make its own pools, to cap how many tasks run at once or to keep blocking I/O off the default pool. `pool start: { … }` follows the same capture rules as `start` and answers a `Task`. Each pool is first in, first out, so `threads: 1` runs its tasks one at a time, in the order they were started. A `TaskPool` is shareable, so it can be passed to tasks. **Built.** Two calls made while building it:
      - Unlike the default pool's, its workers aren't replaced while they block in `wait`, since that would break the cap and the one-at-a-time order. So a task waiting for one queued behind it on a full pool can deadlock. The certain case, a one-thread pool, traps (`waitOnOwnPool`).
      - Dropping the last reference runs the tasks already queued, then the workers leave.

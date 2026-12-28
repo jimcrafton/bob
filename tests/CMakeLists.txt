@@ -50,7 +50,8 @@ foreach(library Syntax Semantic Tooling)
     target_compile_options(bob${library}Checked PRIVATE $<TARGET_PROPERTY:bob${library},COMPILE_OPTIONS>)
 endforeach()
 target_compile_options(bobSyntaxChecked INTERFACE $<TARGET_PROPERTY:bobSyntax,INTERFACE_COMPILE_OPTIONS>)
-add_dependencies(bobToolingChecked bobTooling)   # which generates version.cpp
+add_dependencies(bobSemanticChecked bobSemantic)   # which generates coreSource.cpp
+add_dependencies(bobToolingChecked bobTooling)   # and version.cpp
 target_link_libraries(bobSemanticChecked PUBLIC bobSyntaxChecked)
 target_link_libraries(bobToolingChecked PRIVATE bobSemanticChecked)
 bobAddToolingClient(bobToolingClient17Checked bobToolingChecked)

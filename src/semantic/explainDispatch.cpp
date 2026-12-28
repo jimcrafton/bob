@@ -50,9 +50,20 @@ std::string selectorOf(const Node* node)
     return "?";
 }
 
+std::string whyTable(const SendInfo& send)
+{
+    return mayRunUnseen(send) ? "@[open], so another module may override it" : "overridden below it";
+}
+
 std::string describe(const SendInfo& send, const SemanticModel& model)
 {
     std::string type = send.operandType != nullptr ? send.operandType->name : "";
+    const bool isMessage = send.target != nullptr && send.target->owner != nullptr && send.target->self != nullptr && send.classInfo != nullptr;
+    const ClassInfo* found = isMessage ? send.classInfo->classWith(send.target) : nullptr;
+    const bool inDll = found != nullptr && found->origin.module != nullptr && !found->origin.module->dll.empty();
+    const std::string throughDll = inDll ? "tier 1v, call to '" + found->name + ">>" + send.target->selector + "' through " + found->origin.module->dll +
+                                               ", which looks it up in the receiver's class (a later version may override it)"
+                                         : "";
     switch (send.kind) {
     case SendKind::arithmetic:
     case SendKind::shift:
@@ -78,6 +89,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic short-circuit branch";
     case SendKind::conversion:
         return "tier 0, intrinsic checked conversion " + type + " -> " + send.resultType->name;
+    case SendKind::coreCall:
+        return "tier 1, call to '" + send.core->extension->type->name + " " + send.core->selector + "' in bob's core, inlined when optimizing";
     case SendKind::staticCall:
         return "tier 1, direct call to '" + model.program.name + " " + send.target->selector + "'";
     case SendKind::recordConstructor:
@@ -109,20 +122,36 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "construction of a '" + send.classInfo->name + "' (" + std::to_string(send.fields.size()) +
                " field(s) passed, then the other fields' initializers and each class's init)";
     case SendKind::classStaticCall:
+        if (inDll) {
+            return throughDll;
+        }
         return "tier 1, direct call to class-side '" +
                (send.target->owner != nullptr ? send.target->owner->name : typeName(send.target->extension->type)) + " " + send.target->selector + "'";
     case SendKind::classVtableCall:
-        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, overridden below it)";
+        if (inDll) {
+            return throughDll;
+        }
+        return "tier 1v, class table slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (class-side, " + whyTable(send) + ")";
     case SendKind::directMethodCall:
+        if (inDll) {
+            return throughDll;
+        }
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector +
                "' (the only implementation in the hierarchy below '" + send.classInfo->name + "')";
     case SendKind::extensionCall:
         return "tier 1, direct call to the extension message '" + typeName(send.target->self->type) + ">>" + send.target->selector + "'" +
                (send.target->isMutating ? ", which changes its receiver in place" : "");
     case SendKind::superCall:
+        if (isMessage && send.classInfo->mayChangeInDll(send.target)) {
+            return "tier 1v, vtable slot " + std::to_string(send.classInfo->slotOf(send.target->selector)) + " of '" + send.classInfo->name +
+                   "' (super; a later version of a DLL may override it)";
+        }
         return "tier 1, direct call to '" + send.target->owner->name + ">>" + send.target->selector + "' (super)";
     case SendKind::vtableCall:
-        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (overridden below it)";
+        if (inDll) {
+            return throughDll;
+        }
+        return "tier 1v, vtable slot " + std::to_string(send.slot) + " of '" + send.classInfo->name + "' (" + whyTable(send) + ")";
     case SendKind::dynamicSend:
         return "tier 2, itable '" + send.classInfo->name + "' slot " + std::to_string(send.slot) + " (receiver is a protocol)";
     case SendKind::fieldGet:
@@ -181,6 +210,9 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic read of the class descriptor";
     case SendKind::objectIsOnStack:
         return "tier 0, intrinsic test of the object header's stack flag";
+    case SendKind::objectSupports:
+        return std::string("tier 1, runtime test of the object's class against the ") + (send.classInfo->isProtocol ? "protocol" : "class") + " '" +
+               send.classInfo->name + "'";
     case SendKind::classIsKindOf:
     case SendKind::classRespondsTo:
     case SendKind::classFields:

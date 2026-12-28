@@ -127,6 +127,7 @@ private:
         }
         auto found = classes_.find(decl);
         const sema::ClassInfo* info = found != classes_.end() ? found->second : nullptr;
+        item.isOpen = info != nullptr && info->isOpen;
         for (const Node* member : decl->members) {
             if (auto message = nodeCast<MessageDecl>(member)) {
                 addMessage(item, message, info, "public");
@@ -135,7 +136,7 @@ private:
             if (group == nullptr) {
                 continue;
             }
-            const char* access = group->visibility == Visibility::privateScope ? "private" : "public";
+            const char* access = visibilityName(group->visibility);
             for (const Node* node : group->fields) {
                 if (auto message = nodeCast<MessageDecl>(node)) {
                     addMessage(item, message, info, access);
@@ -211,7 +212,12 @@ private:
         if (decl->returnType != nullptr) {
             result.returnType = typeUse(decl->returnType);
         }
-        result.isAbstract = item.kind == "protocol" && (decl->body == nullptr || isContractOnly(decl));
+        result.isAbstract = !result.classSide && (decl->body == nullptr || isContractOnly(decl)) && decl->selector != "init" && decl->selector != "destroy";
+        if (owner != nullptr) {
+            const auto& own = result.classSide ? owner->classMethods : owner->methods;
+            auto declared = own.find(decl->selector);
+            result.isOpen = declared != own.end() && declared->second->isOpen;
+        }
         const bool sendable = decl->selector != "init" && decl->selector != "destroy";
         if (owner != nullptr && !result.classSide && sendable) {
             relate(result, owner);
@@ -228,6 +234,7 @@ private:
         if (owner->superclass != nullptr) {
             const sema::MessageInfo* inherited = owner->superclass->lookup(message.selector);
             message.overrides = inherited != nullptr && !inherited->isCopy && !inherited->isRequired;
+            message.implements = inherited != nullptr && inherited->isRequired;
         }
         for (const sema::ClassInfo* protocol : owner->conformedProtocols()) {
             auto found = protocol->methods.find(message.selector);
@@ -315,6 +322,10 @@ private:
             result.container = name;
             result.value = share(typeUse(arguments[0]));
         }
+        else if (selector == "of:" && name == "Class") {
+            result.container = "class";
+            result.value = share(typeUse(arguments[0]));
+        }
         else if (const sema::Type* type = resolved(message)) {
             result = typeOf(type);
         }
@@ -337,13 +348,14 @@ private:
         }
         result.resolved = true;
         result.text = sema::typeName(type);
-        const char* container = containerName(type->kind);
+        // The plain `Class` holds nothing in particular.
+        const char* container = type->kind == TypeKind::classObject && type->inner == nullptr ? nullptr : containerName(type->kind);
         if (container != nullptr) {
             result.container = container;
             if (type->inner != nullptr && type->inner->kind != TypeKind::voidType) {
                 result.value = share(typeOf(type->inner));
             }
-            if (type->key != nullptr && type->kind != TypeKind::task) {
+            if (type->key != nullptr && type->kind != TypeKind::task && type->kind != TypeKind::classObject) {
                 result.key = share(typeOf(type->key));
             }
             return result;
@@ -411,6 +423,8 @@ private:
             return "port";
         case TypeKind::task:
             return "task";
+        case TypeKind::classObject:
+            return "class";
         default:
             return nullptr;
         }

@@ -4,28 +4,13 @@
 // make a `Duration`. A started block copies what it captures and may not change
 // it, and everything it captures or answers must be shareable.
 
+#include "abi.h"
 #include "analyzerInternal.h"
 
 #include <algorithm>
 #include <functional>
 
 namespace bob::sema::detail {
-
-namespace {
-
-struct DurationUnit {
-    const char* selector;
-    int64_t nanoseconds;
-};
-
-const DurationUnit durationUnits[] = {
-    {"nanoseconds", 1},
-    {"microseconds", 1000},
-    {"milliseconds", 1000000},
-    {"seconds", 1000000000},
-};
-
-}
 
 std::string Analyzer::notShareable(const Type* type)
 {
@@ -36,7 +21,7 @@ std::string Analyzer::notShareable(const Type* type)
     switch (type->kind) {
     case TypeKind::classType: {
         const ClassInfo* info = type->classInfo;
-        if (info != nullptr && (info->isShareable || info->isSynchronized)) {
+        if (info != nullptr && (info->isShareable || info->isSynchronized || info == model_.nativeThreadClass)) {
             return "";
         }
         const FieldInfo* plain = nullptr;
@@ -184,18 +169,123 @@ void Analyzer::checkStartedBlock(const BlockLiteral* literal, const BlockInfo* i
     }
 }
 
+void Analyzer::ensureThreadType(const std::string& name, const Node* where)
+{
+    if (name != "ThreadOptions" && name != "ThreadPriority" && name != "ComApartment" && name != "NativeThread") {
+        return;
+    }
+    if (Declaration declared = lookupName(name); declared.isType()) {
+        return;
+    }
+    if (options_.freestanding) {
+        error(where, "sema.platformHosted", "'" + name + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (name == "NativeThread") {
+        makeNativeThread();
+        return;
+    }
+    makeThreadOptions();
+}
+
+void Analyzer::makeNativeThread()
+{
+    if (model_.nativeThreadClass != nullptr) {
+        return;
+    }
+    model_.nativeThreadClass = synthesizeMetaClass("NativeThread", {{"handle", types_.integer(64, false)}});
+    model_.nativeThreadClass->fields[0].isPublic = false;
+    model_.nativeThreadClass->reflectLevel = ReflectLevel::none;
+}
+
+const Type* Analyzer::checkNativeHandle(const UnarySend* send, const Type* receiver)
+{
+    const std::string& selector = send->selector;
+    const Type* type = canonical(receiver);
+    const bool owned = model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type;
+    const bool current = receiver == types_.threadId();
+    const bool duplicates = selector == "duplicateNativeHandle";
+    if ((selector != "nativeHandle" && !duplicates) || (!owned && !current && !isTask(type)) || (owned && duplicates)) {
+        return nullptr;
+    }
+    if (current) {
+        auto asked = nodeCast<UnarySend>(send->receiver);
+        const SendInfo* info = asked != nullptr ? model_.sendOf(asked) : nullptr;
+        if (info == nullptr || info->operandType == nullptr || info->operandType->instance != types_.thread()) {
+            error(send->selectorRange, "sema.invalidThread",
+                  "a ThreadId only identifies a thread; '" + selector + "' is for the running one, written 'Thread current " + selector + "'");
+            return types_.error();
+        }
+    }
+    if (options_.freestanding) {
+        error(send->selectorRange, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime && !current) {
+        error(send->selectorRange, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+    }
+    if (duplicates) {
+        makeNativeThread();
+        addSend(send, SendKind::taskOperation, selector, receiver, model_.nativeThreadClass->type);
+        return model_.nativeThreadClass->type;
+    }
+    requireUnsafe(send, "'nativeHandle'", owned    ? "answers a handle that's closed with the 'NativeThread'"
+                                          : current ? "answers a handle that's closed when the thread ends"
+                                                    : "answers a handle that's closed with the task");
+    addSend(send, SendKind::taskOperation, selector, receiver, types_.integer(64, false));
+    return types_.integer(64, false);
+}
+
+void Analyzer::makeThreadOptions()
+{
+    if (model_.threadOptionsClass != nullptr) {
+        return;
+    }
+    model_.threadPriorityEnum = builtinEnum("ThreadPriority", abi::threadPriorityNames, std::size(abi::threadPriorityNames));
+    model_.comApartmentEnum = builtinEnum("ComApartment", abi::comApartmentNames, std::size(abi::comApartmentNames));
+    model_.threadOptionsClass = synthesizeMetaClass("ThreadOptions", {{"name", types_.string()},
+                                                                     {"stackSize", types_.int64()},
+                                                                     {"priority", types_.optionalOf(model_.threadPriorityEnum->type)},
+                                                                     {"processors", types_.arrayOf(types_.int64())},
+                                                                     {"apartment", types_.optionalOf(model_.comApartmentEnum->type)}});
+    model_.threadOptionsClass->reflectLevel = ReflectLevel::none;
+}
+
+// The argument of `startOnNewThread:` and `start:onNewThread:`.
+void Analyzer::checkThreadOptions(const Node* argument, const std::string& selector)
+{
+    makeThreadOptions();
+    checkArgument(argument, model_.threadOptionsClass->type);
+    if (options_.freestanding) {
+        error(argument, "sema.platformHosted", "'" + selector + "' needs an operating system's threads; a freestanding program has none");
+    }
+    if (context_.compileTime) {
+        error(argument, "sema.invalidThread", "compile-time code runs inside the compiler, so it can't choose how a thread runs");
+    }
+}
+
 const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver)
 {
     const std::string& selector = send->selector;
     const Type* type = canonical(receiver);
-    if (isInteger(type) && type->distinctOf == nullptr && receiver != types_.duration()) {
-        for (const DurationUnit& unit : durationUnits) {
-            if (selector == unit.selector) {
-                addSend(send, SendKind::taskOperation, selector, receiver, types_.duration());
-                return types_.duration();
-            }
+    if (const Type* handle = checkNativeHandle(send, receiver)) {
+        return handle;
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, {}, nullptr);
+    }
+    if (model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type) {
+        error(send->selectorRange, "sema.unknownMessage", "'NativeThread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+        return types_.error();
+    }
+    if (receiver->kind == TypeKind::meta && receiver->instance == types_.thread()) {
+        if (selector != "current") {
+            error(send->selectorRange, "sema.unknownMessage", "'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(receiver));
+            return types_.error();
         }
-        return nullptr;
+        if (context_.compileTime) {
+            error(send, "sema.invalidThread", "compile-time code runs inside the compiler, on no thread of the program");
+        }
+        addSend(send, SendKind::ioOperation, selector, receiver, types_.threadId());
+        return types_.threadId();
     }
     if (receiver == types_.duration()) {
         if (selector == "asNanoseconds") {
@@ -527,7 +617,10 @@ const Type* Analyzer::checkTasksRun(const KeywordSend* send, const Type* expecte
 const Type* Analyzer::checkStartIn(const KeywordSend* send, const std::string& op, const char* example)
 {
     const Type* block = check(send->arguments[0], nullptr);
-    if (send->arguments.size() == 2) {
+    if (op == "start:onNewThread:") {
+        checkThreadOptions(send->arguments[1], op);
+    }
+    else if (send->arguments.size() == 2) {
         checkArgument(send->arguments[1], types_.taskPool());
     }
     if (block == types_.error()) {
@@ -557,11 +650,25 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         error(selectorRange, "sema.unknownMessage", message);
         return types_.error();
     };
+    if (isBlock(type) && selector == "startOnNewThread:") {
+        const Type* task = checkStartedLiteral(send->receiver, type, selector.c_str(), "{ self renderLoop; } startOnNewThread: options");
+        checkThreadOptions(send->arguments[0], selector);
+        if (task != types_.error()) {
+            addSend(send, SendKind::taskOperation, selector, receiver, task);
+        }
+        return task;
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.executor()) {
+        return checkExecutorSend(send, selector, send->arguments, expected);
+    }
     if (type->kind == TypeKind::meta && type->instance == types_.taskGroup()) {
         if (selector == "run:" || selector == "run:on:") {
             return checkTasksRun(send, expected);
         }
         return unknown("'Tasks' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
+    }
+    if (type->kind == TypeKind::meta && type->instance == types_.thread()) {
+        return unknown("'Thread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
     }
     if (type->kind == TypeKind::meta && type->instance == types_.taskPool()) {
         if (selector != "threads:") {
@@ -578,7 +685,7 @@ const Type* Analyzer::checkTaskKeyword(const KeywordSend* send, const Type* rece
         return checkStartIn(send, "pool start:", "pool start: { self crunch: chunk }");
     }
     if (type->kind == TypeKind::taskGroup) {
-        if (selector != "start:" && selector != "start:on:") {
+        if (selector != "start:" && selector != "start:on:" && selector != "start:onNewThread:") {
             return unknown("a task group doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         }
         const LocalInfo* group = model_.localOf(send->receiver);

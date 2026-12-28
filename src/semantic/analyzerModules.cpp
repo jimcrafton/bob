@@ -48,20 +48,6 @@ bool declaresNamespace(const std::vector<Node*>& items, const std::string& space
     return false;
 }
 
-// `import x, 1.4;` accepts 1.4.0 and later with the same major version.
-bool versionSatisfies(const std::string& available, const std::string& requested)
-{
-    if (requested.empty()) {
-        return true;
-    }
-    std::vector<int> have = versionParts(available);
-    std::vector<int> want = versionParts(requested);
-    if (have[0] != want[0]) {
-        return false;
-    }
-    return std::make_pair(have[1], have[2]) >= std::make_pair(want[1], want[2]);
-}
-
 const Attribute* attributeNamed(const Node* node, std::string_view name)
 {
     for (const Attribute* attribute : node->attributes) {
@@ -70,13 +56,6 @@ const Attribute* attributeNamed(const Node* node, std::string_view name)
         }
     }
     return nullptr;
-}
-
-std::string stringAttribute(const Node* node, std::string_view name)
-{
-    const Attribute* attribute = attributeNamed(node, name);
-    auto value = attribute != nullptr ? nodeCast<StringLiteral>(attribute->value) : nullptr;
-    return value != nullptr ? value->value : "";
 }
 
 // "user32, gdi32" or "user32 gdi32": the names, in order, without repeats.
@@ -146,6 +125,56 @@ void Analyzer::loadImports(const std::vector<Import*>& imports, const std::strin
     }
 }
 
+namespace {
+
+std::string textOfFile(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// What an interface's header says of its module.
+void readHeader(ModuleInfo& module, const Unit* unit)
+{
+    module.version = unit->version;
+    module.fingerprint = stringAttribute(unit, "interface");
+    module.needsReflector = attributeNamed(unit, "reflector") != nullptr;
+    module.links = splitLinks(stringAttribute(unit, "links"));
+    module.dll = stringAttribute(unit, "dll");
+    if (module.sourcePath.empty()) {
+        module.sourcePath = stringAttribute(unit, "source");
+    }
+    std::stringstream lines(stringAttribute(unit, "lines"));
+    for (uint32_t line = 0; lines >> line;) {
+        module.genericLines.push_back(line);
+    }
+    std::stringstream depends(stringAttribute(unit, "depends"));
+    std::string entry;
+    while (std::getline(depends, entry, ';')) {
+        size_t equals = entry.find('=');
+        if (equals != std::string::npos) {
+            module.dependencies.push_back({entry.substr(0, equals), entry.substr(equals + 1)});
+        }
+    }
+}
+
+}
+
+void Analyzer::checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module)
+{
+    const std::string built = stringAttribute(unit, "built");
+    const size_t by = built.find("compiler=");
+    if (!options_.compilerId.empty() && (by == std::string::npos || built.substr(by + 9) != options_.compilerId)) {
+        diagnostics_.warning(import->nameRange, "sema.otherCompiler",
+                             "'" + module.name + "' (" + module.interfacePath + ") was built by another bobc, so its code may not work with this one's; " +
+                                 "recompile it, or get a copy built by this version");
+    }
+}
+
+// Calls itself for a module's own imports, which can be a thousand deep: what doesn't is in functions of its own, so
+// that its frame stays small (ToolingPlan.AThousandInterfacesDeepLoads).
 ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer)
 {
     std::string importerName = importer != nullptr ? "'" + importer->name + "'" : "this unit";
@@ -207,10 +236,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         module->sourcePath = given->second.source;
     }
     else {
-        std::ifstream in(found, std::ios::binary);
-        std::ostringstream text;
-        text << in.rdbuf();
-        module->text = text.str();
+        module->text = textOfFile(found);
     }
     DiagnosticEngine parseDiagnostics;
     // Node ids key the whole model, so each interface gets its own range, after the one before.
@@ -224,26 +250,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
               "'" + module->interfacePath + "' isn't a valid interface of '" + import->name + "'; recompile '" + import->name + "'");
         return nullptr;
     }
-    module->version = unit->version;
-    module->fingerprint = stringAttribute(unit, "interface");
-    module->needsReflector = attributeNamed(unit, "reflector") != nullptr;
-    module->links = splitLinks(stringAttribute(unit, "links"));
-    module->dll = stringAttribute(unit, "dll");
-    if (module->sourcePath.empty()) {
-        module->sourcePath = stringAttribute(unit, "source");
-    }
-    std::stringstream lines(stringAttribute(unit, "lines"));
-    for (uint32_t line = 0; lines >> line;) {
-        module->genericLines.push_back(line);
-    }
-    std::stringstream depends(stringAttribute(unit, "depends"));
-    std::string entry;
-    while (std::getline(depends, entry, ';')) {
-        size_t equals = entry.find('=');
-        if (equals != std::string::npos) {
-            module->dependencies.push_back({entry.substr(0, equals), entry.substr(equals + 1)});
-        }
-    }
+    readHeader(*module, unit);
     for (const char* extension : {".lib", ".obj"}) {
         if (given != options_.interfaces.end()) {
             break;   // nothing is linked against an interface given as text
@@ -278,6 +285,8 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
                       "); recompile '" + raw->name + "'");
         }
     }
+
+    checkCompiler(import, unit, *raw);
 
     ModuleInfo* savedModule = unitModule_;
     ProgramInfo* savedProgram = unitProgram_;
@@ -441,6 +450,16 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
             found.push_back({.generic = g.get(), .origin = &g->origin});
         }
     }
+    for (const auto& variable : model_.threadLocals) {
+        if (variable->name == name) {
+            found.push_back({.threadLocal = variable.get(), .origin = &variable->origin});
+        }
+    }
+    for (const auto& executor : model_.executors) {
+        if (executor->name == name) {
+            found.push_back({.executor = executor.get(), .origin = &executor->origin});
+        }
+    }
     return found;
 }
 
@@ -494,6 +513,8 @@ const Node* Analyzer::declarationNode(const Declaration& declared)
            : declared.named != nullptr     ? static_cast<const Node*>(declared.named->decl)
            : declared.constant != nullptr  ? declared.constant->decl
            : declared.generic != nullptr   ? static_cast<const Node*>(declared.generic->decl)
+           : declared.threadLocal != nullptr ? declared.threadLocal->decl
+           : declared.executor != nullptr    ? declared.executor->decl
                                            : nullptr;
 }
 
@@ -526,7 +547,9 @@ std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
                        : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
                        : declaration.named != nullptr     ? declaration.named->name
                        : declaration.generic != nullptr   ? declaration.generic->decl->name
-                                                          : declaration.constant->name;
+                       : declaration.constant != nullptr  ? declaration.constant->name
+                       : declaration.executor != nullptr  ? declaration.executor->name
+                                                          : declaration.threadLocal->name;
     const Origin& origin = *declaration.origin;
     return joinSpace(joinSpace(origin.module != nullptr ? origin.module->name : std::string(), origin.space), name);
 }
@@ -745,6 +768,16 @@ bool Analyzer::declaredHere(const std::string& name) const
             return true;
         }
     }
+    for (const auto& variable : model_.threadLocals) {
+        if (variable->name == name && here(variable->origin)) {
+            return true;
+        }
+    }
+    for (const auto& executor : model_.executors) {
+        if (executor->name == name && here(executor->origin)) {
+            return true;
+        }
+    }
     return types_.builtin(name) != nullptr || name == unitProgram_->name;
 }
 
@@ -752,9 +785,115 @@ void Analyzer::readUnbuildable(ClassInfo* info, const ClassDecl* decl)
 {
     std::stringstream entries(stringAttribute(decl, "unbuildable"));
     for (std::string entry; std::getline(entries, entry, ';');) {
+        // No fields: the class is abstract.
         const size_t space = entry.find(' ');
-        if (space != std::string::npos) {
-            info->unbuildable[entry.substr(0, space)] = entry.substr(space + 1);
+        info->unbuildable[entry.substr(0, space)] = space != std::string::npos ? entry.substr(space + 1) : "";
+    }
+}
+
+// Importers see none of a module's private subclasses, but an object or a class value they're given can be one.
+void Analyzer::describeHiddenSubclasses()
+{
+    for (const auto& info : model_.classes) {
+        if (info->isProtocol || info->origin.module != nullptr || !info->origin.exported) {
+            continue;
+        }
+        HiddenSubclasses& hidden = info->hidden;
+        for (const ClassInfo* below : info->withSubclasses()) {
+            if (below->origin.exported) {
+                continue;
+            }
+            hidden.any = true;
+            for (const auto& [selector, message] : below->methods) {
+                if (info->lookup(selector) != nullptr) {
+                    hidden.messages.insert(selector);
+                }
+            }
+            for (const auto& [selector, message] : below->classMethods) {
+                const MessageInfo* above = info->lookupClassSide(selector);
+                if (above == nullptr || above->self == nullptr) {
+                    continue;
+                }
+                hidden.classMessages.insert(selector);
+                if (message->self == nullptr || !sameSignature(message, above)) {
+                    hidden.refused.insert({selector, {below->name, ""}});
+                }
+            }
+            if (below->isAbstract()) {
+                continue;
+            }
+            for (const auto& [selector, missing] : below->unbuildable) {
+                if (info->lookupClassSide(selector) != nullptr) {
+                    hidden.refused.insert({selector, {below->name, missing}});
+                }
+            }
+            std::string missing;
+            for (const FieldInfo& field : below->fields) {
+                if (field.required && field.index >= info->fields.size()) {
+                    missing += (missing.empty() ? "" : ", ") + field.name;
+                }
+            }
+            if (below->fields.size() > kMaxConstructorFields) {
+                missing = std::to_string(below->fields.size()) + " fields";
+            }
+            if (!missing.empty()) {
+                hidden.refused.insert({"*", {below->name, missing}});
+            }
+        }
+    }
+}
+
+void Analyzer::readHiddenSubclasses(ClassInfo* info, const ClassDecl* decl)
+{
+    HiddenSubclasses& hidden = info->hidden;
+    if (hasAttribute(decl, "subclassed")) {
+        hidden.any = true;
+        // The instance messages overridden, then the class-side ones.
+        std::stringstream sides(stringAttribute(decl, "subclassed"));
+        for (std::set<std::string>* side : {&hidden.messages, &hidden.classMessages}) {
+            std::string selectors;
+            std::getline(sides, selectors, ';');
+            std::stringstream words(selectors);
+            for (std::string selector; words >> selector;) {
+                side->insert(selector);
+            }
+        }
+    }
+    std::stringstream entries(stringAttribute(decl, "unsendable"));
+    for (std::string entry; std::getline(entries, entry, ';');) {
+        std::stringstream words(entry);
+        std::string selector;
+        HiddenSubclasses::Refusal refusal;
+        words >> selector >> refusal.className >> std::ws;
+        std::getline(words, refusal.missing);
+        if (!refusal.className.empty()) {
+            hidden.refused[selector] = refusal;
+        }
+    }
+}
+
+void Analyzer::readReceiverUses(MessageInfo* message, const MessageDecl* decl)
+{
+    std::stringstream uses(stringAttribute(decl, "receiver"));
+    for (std::string use; std::getline(uses, use, ';');) {
+        std::stringstream words(use);
+        std::string word;
+        words >> word;
+        if (word == "value") {
+            message->selfAsValue = true;
+        }
+        else if (word == "sends") {
+            while (words >> word) {
+                message->selfSends.push_back(word);
+            }
+        }
+        else if (word == "builds" && message->owner != nullptr) {
+            std::vector<const FieldInfo*>& given = message->selfBuilds.emplace_back();
+            while (words >> word) {
+                if (const FieldInfo* field = message->owner->field(word)) {
+                    given.push_back(field);
+                }
+            }
         }
     }
 }
@@ -776,6 +915,7 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
             }
         }
     }
+    readReceiverUses(message, decl);
     // A contract its module compiled for other modules to run (design §5.6 item 3, decision 6).
     std::stringstream contract(stringAttribute(decl, "contract"));
     while (contract >> name) {
@@ -817,11 +957,13 @@ bool Analyzer::isInterfaceType(const Type* type) const
                type->record == model_.traceStepRecord.get();
     case TypeKind::classType:
         return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo->isShared || type->classInfo == model_.fieldMetaClass ||
-               type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
+               type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass ||
+               type->classInfo == model_.threadOptionsClass || type->classInfo == model_.nativeThreadClass;
     case TypeKind::enumType:
     case TypeKind::payloadEnum:
         return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
-               type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum;
+               type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum ||
+               type->enumInfo == model_.threadPriorityEnum || type->enumInfo == model_.comApartmentEnum;
     case TypeKind::stringView:
     case TypeKind::metaInfo:
         return false;
@@ -888,6 +1030,10 @@ void Analyzer::checkExports(const Unit* unit)
             require(param->type, message->decl->selectorRange, owner + "'" + message->selector + "'");
         }
         require(message->returnType, message->decl->selectorRange, owner + "'" + message->selector + "'");
+        if (const ExecutorInfo* executor = message->executor; executor != nullptr && executor->origin.module == nullptr && !executor->origin.exported) {
+            error(message->decl->selectorRange, "sema.privateInInterface",
+                  owner + "'" + message->selector + "' runs on '" + executor->name + "', which isn't in the interface section; declare it there");
+        }
         // Interfaces write what a message fails with (design §5.6 item 4).
         for (const Type* failure : {message->failureType, message->slotFailureType}) {
             if (failure != nullptr) {
@@ -971,6 +1117,23 @@ void Analyzer::checkExports(const Unit* unit)
             checkMessage(message, "'" + model_.program.name + " ");
         }
     }
+}
+
+}
+
+namespace bob::sema {
+
+bool versionSatisfies(const std::string& available, const std::string& requested)
+{
+    if (requested.empty()) {
+        return true;
+    }
+    std::vector<int> have = detail::versionParts(available);
+    std::vector<int> want = detail::versionParts(requested);
+    if (have[0] != want[0]) {
+        return false;
+    }
+    return std::make_pair(have[1], have[2]) >= std::make_pair(want[1], want[2]);
 }
 
 }

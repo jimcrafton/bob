@@ -849,6 +849,24 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.taskOf(canonical(result), failure);
     }
+    if (container == "Class" && message->selector == "of:") {
+        const Type* type = resolveType(message->arguments[0]);
+        if (type == types_.error()) {
+            return type;
+        }
+        if (!isClass(type) || isSelfType(type) || canonical(type)->classInfo->isProtocol) {
+            error(message->arguments[0], "sema.expectedType",
+                  isSelfType(type) ? "'Class of:' takes a class by name, not 'Self'"
+                  : isClass(type)  ? "'" + typeName(type) + "' is a protocol and has no class object; 'Class of:' takes a class"
+                                   : "'Class of:' takes a class, not a '" + typeName(type) + "'");
+            return types_.error();
+        }
+        if (!isClassValue(classValueOf(type))) {
+            error(message->arguments[0], "sema.expectedType", "'" + typeName(type) + "' is built in and nothing inherits from it; use the plain 'Class'");
+            return types_.error();
+        }
+        return types_.classOf(type);
+    }
     if (container == "port" && message->selector == "of:") {
         const Type* data = resolveType(message->arguments[0]);
         if (data == types_.error()) {
@@ -874,7 +892,7 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
     }
     error(message, "sema.expectedType",
           "unknown type message '" + message->selector + "'; expected 'array of: T', 'array of: T by: I', 'dictionary of: V', "
-          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T' or a subrange 'lo to: hi'");
+          "'hashtable keys: K values: V', 'set of: T', 'pointer to: T', 'volatilePointer to: T', 'slice of: T', 'port of: T', 'Class of: C' or a subrange 'lo to: hi'");
     return types_.error();
 }
 
@@ -1082,11 +1100,55 @@ std::string Analyzer::notOrdinalReason(const EnumInfo* info, const std::string& 
     return "'" + info->name + "' isn't an ordinal enum (its member '" + carrier + "' carries a payload), so it has no " + what;
 }
 
-// A payload enum's default is its first member with a zero payload, so it has none when that
-// payload can't be zero (§3.7).
-std::string Analyzer::noDefaultReason(const Type* payloadEnum) const
+bool Analyzer::needsFirstValue(const Type* type)
 {
-    const EnumInfo* info = canonical(payloadEnum)->enumInfo;
+    const Type* shape = canonical(type);
+    return isTask(shape) || isRuntimeHandle(shape) ||
+           ((isPayloadEnum(shape) || shape->kind == TypeKind::fixedArray || isTuple(shape)) && !hasZeroValue(shape));
+}
+
+const Type* Analyzer::withOptionalParts(const Type* type)
+{
+    const Type* shape = canonical(type);
+    if (hasZeroValue(shape)) {
+        return type;
+    }
+    if (shape->kind == TypeKind::fixedArray) {
+        return types_.fixedArrayOf(withOptionalParts(shape->inner), shape->key, shape->count);
+    }
+    if (isTuple(shape)) {
+        std::vector<TupleElement> elements = tupleElements(shape);
+        for (TupleElement& element : elements) {
+            element.type = withOptionalParts(element.type);
+        }
+        return types_.tupleOf(elements);
+    }
+    return types_.optionalOf(type);
+}
+
+std::string Analyzer::noDefaultReason(const Type* type)
+{
+    if (isTask(type) || isRuntimeHandle(type)) {
+        return "a '" + typeName(type) + "' has no default; to start with nil, declare it '" + typeName(withOptionalParts(type)) + "'";
+    }
+    if (!isPayloadEnum(canonical(type))) {
+        const Type* part = canonical(type);
+        while (part->kind == TypeKind::fixedArray || isTuple(part)) {
+            if (part->kind == TypeKind::fixedArray) {
+                part = part->inner;
+            }
+            else {
+                const auto& fields = part->record->fields;
+                part = std::find_if(fields.begin(), fields.end(), [](const FieldInfo& field) { return !hasZeroValue(field.type); })->type;
+            }
+            part = canonical(part);
+        }
+        return "'" + typeName(type) + "' has no default, since nothing makes the '" + typeName(part) + "' it holds; to start with nil there, declare it '" +
+               typeName(withOptionalParts(type)) + "'";
+    }
+    // A payload enum's default is its first member with a zero payload, so it has none when that
+    // payload can't be zero (§3.7).
+    const EnumInfo* info = canonical(type)->enumInfo;
     const EnumMemberInfo& first = info->members.front();
     return "'" + info->name + "' has no default: its first member '" + first.name + "' carries a '" + typeName(first.payload) +
            "', which has none; put a payload-less member first";
@@ -1179,6 +1241,9 @@ const Type* Analyzer::checkValueUnary(const UnarySend* send, const Type* receive
 
 bool Analyzer::isAssignableTarget(const Node* node) const
 {
+    if (namesThreadLocal(node)) {
+        return true;
+    }
     if (auto identifier = nodeCast<Identifier>(node)) {
         if (auto field = model_.selfFieldRefs.find(identifier->id); field != model_.selfFieldRefs.end()) {
             const LocalInfo* self = valueSelf(identifier);
@@ -1303,7 +1368,7 @@ const Type* Analyzer::checkOptionalComparison(const BinarySend* send, const Type
 const Type* Analyzer::checkOrdinalIterable(const Node* iterable)
 {
     if (auto identifier = nodeCast<Identifier>(iterable)) {
-        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || lookupName(identifier->name).constant != nullptr) {
+        if (lookupLocal(identifier->name) != nullptr || selfField(identifier->name) != nullptr || (lookupName(identifier->name) && !lookupName(identifier->name).isType())) {
             return nullptr;
         }
         const Type* meta = check(iterable, nullptr);

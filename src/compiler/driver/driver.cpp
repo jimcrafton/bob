@@ -429,6 +429,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
     analyzeOptions.source = &file;
     analyzeOptions.bobDll = options.bobDll;
+    analyzeOptions.compilerId = compilerId();
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     for (const auto& imported : model.modules) {
         readFiles_.push_back(imported->interfacePath);
@@ -442,7 +443,7 @@ int Driver::runBobSource(const DriverOptions& options)
     if (reportDiagnostics(diagnostics, file) != 0) {
         return 1;
     }
-    model.buildStamp = buildStamp(options);
+    model.buildStamp = moduleStamp(options);
     if (options.explainDispatch) {
         out_ << sema::explainDispatch(model, *parsed.arena, file);
     }
@@ -542,6 +543,16 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     std::string dllPath = defaultOutputPath(options);
     std::string headerPath = replaceExtension(dllPath, ".h");
+    std::string interfaceText;
+    if (options.bobDll) {
+        // Its interface, for bob code that imports it (design §6.9): it names the DLL.
+        model.dllName = std::string(llvm::sys::path::filename(dllPath));
+        std::string fingerprint;
+        interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
+        if (int broken = compareInterfaces(options, analyzeOptions, *parsed.unit, file, interfaceText); broken != 0) {
+            return broken;
+        }
+    }
     {
         std::error_code ec;
         llvm::raw_fd_ostream header(headerPath, ec);
@@ -560,10 +571,6 @@ int Driver::runBobSource(const DriverOptions& options)
         return result;
     }
     if (options.bobDll) {
-        // Its interface, for bob code that imports it (design §6.9): it names the DLL.
-        model.dllName = std::string(llvm::sys::path::filename(dllPath));
-        std::string fingerprint;
-        std::string interfaceText = sema::writeInterface(parsed.unit, model, fingerprint, absolutePath(options.inputPath));
         std::string interfacePath = replaceExtension(dllPath, ".bobi");
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
@@ -576,6 +583,49 @@ int Driver::runBobSource(const DriverOptions& options)
         err_ << "bobc: wrote " << dllPath << ", " << replaceExtension(dllPath, ".lib") << " and " << headerPath << "\n";
     }
     return 0;
+}
+
+// Programs built with an earlier version load this one, unless its major version is another. What
+// they can't cope with is an error against a version given with --compare-interface, and a
+// warning against the one this build replaces, which may never have left this machine.
+int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeOptions& analyzeOptions, const ast::Unit& unit, const SourceFile& file,
+                              const std::string& interfaceText)
+{
+    const bool isGiven = !options.compareInterface.empty();
+    const std::string path = isGiven ? options.compareInterface : replaceExtension(defaultOutputPath(options), ".bobi");
+    std::optional<std::string> before = readWhole(path);
+    if (isGiven && !before) {
+        return fail("cannot read '" + path + "', which --compare-interface names");
+    }
+    if (isGiven) {
+        readFiles_.push_back(path);
+    }
+    const InterfaceHeader header = before ? readInterfaceHeader(path) : InterfaceHeader();
+    if (!isGiven && header.dll.empty()) {
+        return 0;
+    }
+    const std::string now = unit.version.empty() ? "0.0.0" : unit.version;
+    if (header.found && (!sema::versionSatisfies(now, header.version) || (!isGiven && llvm::StringRef(now).split('.').first == "0"))) {
+        return 0;
+    }
+    const std::optional<std::vector<std::string>> changes = header.found ? sema::breakingChanges(unit.name, *before, interfaceText, analyzeOptions) : std::nullopt;
+    if (!changes) {
+        return isGiven ? fail("'" + path + "', which --compare-interface names, isn't an interface of '" + unit.name + "'") : 0;
+    }
+    unsigned major = 0;
+    llvm::StringRef(now).split('.').first.getAsInteger(10, major);
+    DiagnosticEngine diagnostics;
+    for (const std::string& change : *changes) {
+        const std::string message = "programs built with '" + unit.name + "' " + header.version + " may not work with this one: " + change + "; make it version " +
+                                    std::to_string(major + 1) + ".0.0" + (isGiven ? ", or undo that" : ", or build them again");
+        if (isGiven) {
+            diagnostics.error(unit.nameRange, "sema.breakingChange", message);
+        }
+        else {
+            diagnostics.warning(unit.nameRange, "sema.breakingChange", message);
+        }
+    }
+    return reportDiagnostics(diagnostics, file);
 }
 
 // An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
@@ -736,6 +786,7 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
         if (!line.starts_with("@[interface:")) {
             continue;
         }
+        header.version = line.rsplit(", ").second.str();
         // `key: "value"` pairs up to the closing `]`; the values hold no quotes.
         llvm::StringRef attributes = line.drop_front(2);
         while (true) {
@@ -809,6 +860,9 @@ DriverOptions moduleOptions(const DriverOptions& options, const std::string& sou
 std::vector<std::string> moduleArguments(const DriverOptions& module)
 {
     std::vector<std::string> arguments = {module.inputPath, "-o", module.outputPath, "-O" + std::to_string(module.optLevel), "--cpu=" + module.cpu};
+    if (module.bobDll) {
+        arguments.push_back("--dll=bob");
+    }
     if (module.profile != Profile::hosted) {
         arguments.push_back(module.profile == Profile::uefi ? "--profile=uefi" : "--profile=freestanding");
         if (!module.entrySymbol.empty()) {
@@ -894,7 +948,7 @@ int runCompiler(const std::string& compiler, const std::vector<std::string>& arg
 class ModuleMaker {
 public:
     ModuleMaker(const DriverOptions& options, const CompileHere& compileHere, llvm::raw_ostream& err)
-        : options_(options), compileHere_(compileHere), err_(err), stamp_(buildStamp(options))
+        : options_(options), compileHere_(compileHere), err_(err), stamp_(moduleStamp(options))
     {
     }
 
@@ -933,6 +987,7 @@ private:
         std::string source;  // empty: prebuilt, an interface without source
         std::string interfacePath;
         std::string libraryPath;
+        std::string dllPath;  // built with --dll=bob: --make keeps it a DLL
         std::vector<size_t> imports;
         State state = State::waiting;
         std::string fingerprint;  // once done
@@ -1016,6 +1071,9 @@ private:
             std::string output = options_.unitOutputDir.empty() ? directoryOf(module.source) : options_.unitOutputDir;
             module.libraryPath = joined(output, name + ".lib");
             module.interfacePath = joined(output, name + ".bobi");
+            if (InterfaceHeader header = readInterfaceHeader(module.interfacePath); !header.dll.empty()) {
+                module.dllPath = joined(output, header.dll);
+            }
             readFiles_.push_back(module.source);
         }
         size_t index = modules_.size();
@@ -1064,11 +1122,15 @@ private:
     // are done, so their fingerprints are the ones it will be compiled against.
     std::optional<std::string> staleReason(const Module& module) const
     {
+        if (!module.dllPath.empty() && isFreestanding(options_)) {
+            return std::nullopt;  // the input's compile says that it can't import a bob DLL
+        }
         if (options_.buildAll) {
             return std::string("--build-all");
         }
-        std::optional<llvm::sys::TimePoint<>> built = modifiedTime(module.libraryPath);
-        if (!built || !llvm::sys::fs::exists(module.interfacePath)) {
+        // The linker leaves an import library that wouldn't change as it is, so a DLL's own time counts.
+        std::optional<llvm::sys::TimePoint<>> built = modifiedTime(module.dllPath.empty() ? module.libraryPath : module.dllPath);
+        if (!built || !llvm::sys::fs::exists(module.libraryPath) || !llvm::sys::fs::exists(module.interfacePath)) {
             return std::string("not built yet");
         }
         if (std::optional<llvm::sys::TimePoint<>> edited = modifiedTime(module.source); edited && *edited > *built) {
@@ -1078,11 +1140,12 @@ private:
         if (!header.found) {
             return "'" + module.interfacePath + "' isn't an interface";
         }
-        if (!header.dll.empty()) {
-            return std::nullopt;  // a bob DLL: rebuilt with --dll=bob, not by --make
+        const auto [builtOptions, builtBy] = llvm::StringRef(header.built).split(" compiler=");
+        if (builtBy != compilerId()) {
+            return std::string("it was built by another bobc");
         }
         if (header.built != stamp_) {
-            return "it was built with other options (" + (header.built.empty() ? std::string("unknown") : header.built) + ")";
+            return "it was built with other options (" + builtOptions.str() + ")";
         }
         auto recorded = [&](const std::string& name) {
             return std::find_if(header.depends.begin(), header.depends.end(), [&](const auto& entry) { return entry.first == name; });
@@ -1163,6 +1226,7 @@ private:
         std::mutex starting;
         std::vector<std::thread> workers;
         size_t running = 0;
+        bool dllRunning = false;  // one at a time: each copies bobrt.dll next to its output
 
         bool progressed = true;
         while (true) {
@@ -1183,7 +1247,8 @@ private:
                         progressed = true;
                         continue;
                     }
-                    if (!ready || failed_ || (parallel && running >= jobs)) {
+                    const bool isDll = !modules_[i].dllPath.empty();
+                    if (!ready || failed_ || (parallel && running >= jobs) || (isDll && dllRunning)) {
                         continue;
                     }
                     std::optional<std::string> reason = staleReason(modules_[i]);
@@ -1198,13 +1263,16 @@ private:
                     if (options_.verbose) {
                         err_ << "bobc: compiling '" << modules_[i].name << "' (" << *reason << ")\n";
                     }
-                    DriverOptions module = moduleOptions(options_, modules_[i].source, modules_[i].libraryPath, interfacesFor(i));
+                    DriverOptions module = moduleOptions(options_, modules_[i].source, isDll ? modules_[i].dllPath : modules_[i].libraryPath, interfacesFor(i));
+                    module.dll = isDll;
+                    module.bobDll = isDll;
                     if (!parallel) {
                         finish(i, compileHere_(module) == 0);
                         continue;
                     }
                     modules_[i].state = State::running;
                     ++running;
+                    dllRunning = dllRunning || isDll;
                     workers.emplace_back([&, i, arguments = moduleArguments(module)]() {
                         Finished done{i, 1, {}};
                         done.exitCode = runCompiler(options_.compilerPath, arguments, starting, done.output);
@@ -1225,6 +1293,7 @@ private:
             }
             for (Finished& done : ended) {
                 --running;
+                dllRunning = dllRunning && modules_[done.index].dllPath.empty();
                 err_ << done.output;
                 finish(done.index, done.exitCode == 0);
             }

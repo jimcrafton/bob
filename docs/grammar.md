@@ -21,7 +21,7 @@ This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` �
 
 **Reserved words** (never identifiers): `return fail defer self super nil true false and or shl shr if else while for in loop break continue case xor`. A reserved word is never a selector part either: `fail:` lexes as `fail` then `:`.
 
-**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public private msg generic requires`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
+**Contextual words** are ordinary identifiers that only mean something at the start of a declaration: `program lib module import use namespace class record enum type extends inherits implements public readable private msg generic requires`. So `obj class` is a unary send, and `msg` or `type` can be variable names.
 
 The token stream is **lossless**: whitespace, newlines and comments are trivia attached to the following token (file-trailing trivia belongs to `endOfFile`), and `reconstructSource()` reproduces the input byte for byte, including a UTF-8 BOM. Bad input produces an `invalid` token plus a diagnostic, and lexing continues.
 
@@ -47,8 +47,8 @@ item        = [attributes] ( namespace | class | record | enum | typeAlias | ext
 namespace   = 'namespace' qualifiedName '{' {item} '}'
 class       = 'class' identifier ['inherits' typeName [typeArguments]] ['implements' typeName [typeArguments] {',' typeName [typeArguments]}]
               '{' {classMember} '}'
-classMember = [attributes] ( 'public' '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
-              # a message in 'public { }' is parse.messageInPublic: messages are public already
+classMember = [attributes] ( ('public' | 'readable') '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
+              # a message in 'public { }' or 'readable { }' is parse.messageInPublic: messages are public already
 typeArguments = keywordSelector typeTerm { keywordSelector typeTerm }   # `inherits Vector of: int32`: a TypeMessage
 record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
@@ -83,9 +83,10 @@ The unit's messages used to sit in `extends <unit> { … }`, each marked `@[stat
 
 ## Messages
 ```
-message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) message; MessageDecl::unsafe
+message     = ['unsafe'] 'msg' pattern ['->' type] ( body | ';' )  # ';' = required (protocol) or abstract (class) message; MessageDecl::unsafe
 pattern     = identifier                                          # unary:   msg increment
             | binaryOperator '(' keywordPart type ')'             # binary:  msg + (other: Point)
+            | wordOperator '(' keywordPart type ')'               # `and` `or` `xor` `shl` `shr`: only bob's core may (sema.reservedSelector)
             | keywordPart binding { keywordPart binding }         # keyword: msg at: (i: int64) put: (value: int32)
             | identifier ':=' '(' keywordPart type ')'            # setter:  msg count := (n: int64)
 binding     = '(' [keywordPart] type ')'                          # (name: Type), or (Type) when the name is the label
@@ -142,7 +143,7 @@ body           = '{' statementList '}'        # braces are mandatory: no one-lin
 - **Braces are mandatory** for every control-statement body and every case entry. A missing `{` is `parse.expectedBraces`.
 - **Conditions** are ordinary expressions without surrounding parentheses. A block literal in operand position inside a condition is `parse.blockInCondition`, because its `{` would be ambiguous with the body. Parenthesise that part: `if (items anySatisfy: { [e] return e; }) { … }`.
 - **`of`** is not reserved (`array of: Part` must keep working). After a `case` subject, the identifier `of` followed by `{` ends the subject instead of being read as a unary send.
-- **Case labels** are members, constants, parenthesised ranges, or types when the subject is an `error` section's `[e]`: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`, `ParseError: { … }`. Which are valid is the analyzer's call. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
+- **Case labels** are members, constants, parenthesised ranges, or types when the subject is an object or an `error` section's `[e]`: `Color red, Color green: { … }`, `0: { … }`, `(1 to: 9): { … }`, `ParseError: { … }`. Which are valid is the analyzer's call. The entry body parses as a block literal, so `{ [n] … }` parses; the analyzer accepts a binding only on a payload enum, where `n` is the payload (`sema.invalidCaseBinding` otherwise). The lexer turns `green:` into a keyword token, and inside the entries the parser splits it back into the label and the colon.
 - **`fail value;`** takes its value like `return`. A bare `fail;` (P20-03) parses anywhere, with a null `value`; the analyzer allows it only in an `error { }` section, where it passes on the failure being handled (`sema.failValue` elsewhere). The old spelling `fail: value;` is `parse.failColon`. `fail` is reserved, so it can't name a variable or be a selector part (`msg fail: …`).
 - **`defer { … }` and `defer ifFailed { [e] … }`** parse into a `DeferStmt` whose `block` is a `BlockLiteral` and whose `onFailure` says whether `ifFailed` was written. `defer` is reserved (phase 18); `ifFailed` is read as part of the statement only right after `defer` and before `{`, so it stays an ordinary name elsewhere. A `defer` without its braced body is `parse.deferBody`. A plain `defer` with a parameter, or a `defer ifFailed` with more than one, is `parse.deferParameters`. The analyzer checks the rest (docs/semantics.md, "defer").
 - `self := v;` is an assignment too; only a `@[mutating]` message may use it (semantics.md).

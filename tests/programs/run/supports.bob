@@ -1,0 +1,121 @@
+# expect-exit: 0
+program supports, 0.1.0
+{
+    @[protocol] class Barker { msg bark -> int32; msg twice -> int32 { return (self bark) * 2; } }
+    @[protocol] class LoudBarker inherits Barker { msg shout -> int32; }
+    @[protocol] class Keeper { msg keep: (o: Animal); msg kept -> string; }
+
+    class Animal {
+        public { name: string; }
+        msg legs -> int32 { return 4; }
+        # `self` narrows like any local.
+        msg noise -> int32 {
+            if self supports: Barker {
+                return self bark;
+            }
+            return 0;
+        }
+    }
+    @[reflect: none] class Dog inherits Animal implements Barker, Keeper {
+        public { tricks: int32 := 3; }
+        private { other: Animal?; }
+        msg bark -> int32 { return 1; }
+        msg keep: (o: Animal) { other := o; }
+        msg kept -> string {
+            if other = nil {
+                return "none";
+            }
+            return other ifNil: { return ""; } ifNotNil: { [o] return o name; };
+        }
+    }
+    class Husky inherits Dog implements LoudBarker {
+        @[override] msg bark -> int32 { return 7; }
+        msg shout -> int32 { return 9; }
+    }
+    class Bird inherits Animal { @[override] msg legs -> int32 { return 2; } }
+    # A plain object, reached only through a protocol.
+    class Robot implements Barker { msg bark -> int32 { return 100; } }
+
+    msg barkOf: (b: Barker) -> int32 { return b bark; }
+
+    # Inside each test `a` understands both its own class and what was tested.
+    msg score: (a: Animal) -> int32 {
+        if a supports: LoudBarker {
+            return a shout + a bark + a legs;
+        }
+        if a supports: Barker {
+            return (self barkOf: a) + a twice + a legs;
+        }
+        return a legs;
+    }
+
+    msg tricks: (a: Animal?) -> int32 {
+        if a <> nil and (a supports: Dog) {
+            return a tricks;
+        }
+        return 0;
+    }
+
+    # An early exit narrows the rest; a new variable starts out narrowed, until it's given something else.
+    msg early: (a: Animal) -> int32 {
+        if (a supports: Dog) isFalse {
+            return -1;
+        }
+        a tricks := 5;
+        b := a;
+        n := b tricks;
+        b := Bird name: "x";
+        return n + b legs;
+    }
+
+    # From one protocol to a class, and to another protocol.
+    msg through: (b: Barker) -> string {
+        if b supports: Husky {
+            return "husky \(b name) \(b shout)";
+        }
+        if b supports: Keeper {
+            return "keeper \(b kept) \(b bark)";
+        }
+        return "other \(b bark)";
+    }
+
+    # What a narrowed object keeps can't stay on the stack.
+    msg fill: (a: Animal) {
+        x := Animal name: "x" + a name;
+        if a supports: Keeper {
+            a keep: x;
+        }
+    }
+
+    msg count: (all: array of: Animal) -> int32 {
+        n := 0;
+        for a in all {
+            while a supports: Barker {
+                n := n + a bark;
+                break;
+            }
+        }
+        return n;
+    }
+
+    msg main: (args: array) -> int32 {
+        husky := Husky name: "h";
+        dog := Dog name: "d";
+        bird := Bird name: "b";
+        check that: (self score: husky) = 20 and (self score: dog) = 7 and (self score: bird) = 2;
+        check that: (self tricks: nil) = 0 and (self tricks: husky) = 3 and (self tricks: bird) = 0;
+        check that: (self early: dog) = 7 and (self early: bird) = -1;
+        check that: husky noise = 7 and bird noise = 0;
+        x: Animal := Dog name: "q";
+        check that: (if x supports: Barker { x bark } else { 0 }) = 1;
+        self fill: dog;
+        self fill: bird;
+        check that: dog kept = "xd";
+        robot: Robot;
+        check that: (self through: robot) = "other 100";
+        check that: (self through: dog) = "keeper xd 1";
+        check that: (self through: husky) = "husky h 9";
+        check that: (self count: [husky, dog, bird]) = 8;
+        return 0;
+    }
+}

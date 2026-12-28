@@ -3,6 +3,7 @@
 #include "semanticModel.h"
 
 #include <algorithm>
+#include <cinttypes>
 
 namespace bob::sema {
 
@@ -230,6 +231,74 @@ uint64_t objectFieldOffset(const ClassInfo* info, size_t index)
     uint64_t offset = 0;
     objectLayout(info, index, &offset);
     return offset;
+}
+
+std::string fingerprintOf(const std::string& text)
+{
+    uint64_t value = 14695981039346656037ull;
+    for (unsigned char c : text) {
+        value = (value ^ c) * 1099511628211ull;
+    }
+    char hex[20];
+    std::snprintf(hex, sizeof(hex), "%016" PRIx64, value);
+    return hex;
+}
+
+namespace {
+
+// A type as code passes and stores it: values with their size, so a changed record counts.
+std::string storedAs(const Type* type)
+{
+    if (type == nullptr) {
+        return "void";
+    }
+    if (type->isSelf) {
+        return "Self";
+    }
+    type = canonical(type);
+    const std::string unit = type->kind == TypeKind::classType && type->classInfo != nullptr ? type->classInfo->unitName + "." : "";
+    const bool isValue = type->kind == TypeKind::record || type->kind == TypeKind::payloadEnum || type->kind == TypeKind::fixedArray || type->kind == TypeKind::optional;
+    return unit + type->name + (isValue ? "/" + std::to_string(sizeOf(type)) : "");
+}
+
+}
+
+std::string calledAs(const MessageInfo* message)
+{
+    if (message == nullptr) {
+        return "";
+    }
+    std::string text = "(";
+    for (const LocalInfo* param : message->params) {
+        text += storedAs(param->type) + ",";
+    }
+    // The generated `copy` answers the class it's in.
+    return text + ")" + (message->isCopy ? "Self" : storedAs(message->returnType)) + (message->slotFailureType != nullptr ? "!" : "") + (message->isAsync ? "~" : "") +
+           (message->executor != nullptr ? "@" + message->executor->symbolName : "");
+}
+
+std::string fieldLayout(const ClassInfo* info)
+{
+    std::string text = info->isShareable ? "shareable;" : "";
+    for (const FieldInfo& field : info->fields) {
+        // One whose accessor is a message isn't read directly.
+        const bool isReplaced = field.isPublic && (info->lookup(field.name) != nullptr || info->lookup(field.name + ":=") != nullptr);
+        text += field.name + ":" + storedAs(field.type) + "@" + std::to_string(objectFieldOffset(info, field.index)) + (field.required ? "r" : "") +
+                (isReplaced ? "m" : "") + (field.isAtomic ? "a" : field.isMutex ? "l" : field.isSpinLock ? "s" : "") + std::to_string(static_cast<int>(field.ownership)) + ";";
+    }
+    return fingerprintOf(text);
+}
+
+std::string messageLayout(const ClassInfo* info)
+{
+    std::string text;
+    for (const std::string& selector : info->isProtocol ? info->witnessSelectors() : info->slotSelectors) {
+        text += selector + calledAs(info->lookup(selector)) + ";";
+    }
+    for (const std::string& selector : info->classSlots) {
+        text += "class " + selector + calledAs(info->lookupClassSide(selector)) + ";";
+    }
+    return fingerprintOf(text);
 }
 
 }

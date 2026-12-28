@@ -115,12 +115,59 @@ TEST(Completion, WithAndWithoutTheSemicolon)
     }
 }
 
+TEST(Completion, Executors)
+{
+    const std::string executors = "    @[executor] ui;\n    namespace deep { @[executor] files; }\n";
+    const Names messages{"run:", "run:wakeWith:", "runPending", "runUntilStopped", "stop"};
+    EXPECT_EQ(namesOf(completionsAt(demo("ui |", executors))), messages);
+    EXPECT_EQ(namesOf(completionsAt(demo("deep.files |;", executors))), messages);
+    EXPECT_EQ(completionsAt(demo("ui |", executors)).receiver, "executor");
+}
+
 TEST(Completion, InheritedClassSideMessages)
 {
     const std::string pets = "    class Animal { @[static] msg kind -> int32 { return 1; } @[static] msg named: (n: string) -> Self { return self title: n; }\n"
                              "        @[static, extern: \"C\"] msg abs: (n: int32) -> int32; public { title: string; } }\n"
                              "    class Dog inherits Animal { @[static] msg bark { } @[static, override] msg kind -> int32 { return 2; } }\n";
     EXPECT_EQ(namesOf(completionsAt(demo("Dog |", pets))), Names({"bark", "kind", "named:"}));
+    // A class value has these, then what every class understands.
+    const Completions value = completionsAt(demo("c := Dog;\nc |", pets));
+    EXPECT_EQ(value.receiver, "Class of: Dog");
+    EXPECT_TRUE(has(value, "bark") && has(value, "kind") && has(value, "named:") && has(value, "superclass"));
+    EXPECT_FALSE(has(value, "abs:") || has(value, "title"));
+}
+
+TEST(Completion, PrivateMessagesWhereTheyCanBeSent)
+{
+    const auto pets = [](const std::string& animal, const std::string& dog) {
+        return "    class Animal { private { msg key -> int32 { return 1; } @[static] msg seed -> int32 { return 1; } } msg walk { }\n"
+               "        msg f: (o: Animal) { " + animal + " } }\n"
+               "    class Dog inherits Animal { msg g: (o: Animal) { " + dog + " } }\n";
+    };
+    EXPECT_TRUE(has(completionsAt(demo("", pets("self |", ""))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("o |", ""))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("", "self |"))), "key"));
+    EXPECT_TRUE(has(completionsAt(demo("", pets("", "Animal |"))), "seed"));
+    const Completions other = completionsAt(demo("", pets("", "o |")));
+    EXPECT_TRUE(has(other, "walk") && !has(other, "key"));
+    EXPECT_FALSE(has(completionsAt(demo("a: Animal;\na |", pets("", ""))), "key"));
+    EXPECT_FALSE(has(completionsAt(demo("Animal |", pets("", ""))), "seed"));
+}
+
+TEST(Completion, WhatSupportsProved)
+{
+    const std::string pets = "    @[protocol] class Barker { msg bark; }\n    @[protocol] class Loud inherits Barker { msg shout; }\n"
+                             "    class Animal { public { title: string := \"\"; } msg walk { } }\n    class Dog inherits Animal implements Loud { msg bark { } msg shout { } }\n"
+                             "    class Cat inherits Animal { msg purr { } }\n";
+    const Completions loud = completionsAt(demo("p: Animal;\nif p supports: Loud { p | }", pets));
+    EXPECT_TRUE(has(loud, "bark") && has(loud, "shout") && has(loud, "walk")) << loud.receiver;
+    const Completions cat = completionsAt(demo("p: Animal;\nif p supports: Cat { p | }", pets));
+    EXPECT_EQ(cat.receiver, "Cat");
+    EXPECT_TRUE(has(cat, "purr") && has(cat, "walk"));
+    const Completions entry = completionsAt(demo("p: Animal;\ncase p of { Cat: { p | } } else { }", pets));
+    EXPECT_TRUE(has(entry, "purr") && has(entry, "walk"));
+    EXPECT_TRUE(has(completionsAt(demo("p: Animal;\ncase p of { Loud: { [l] l | } } else { }", pets)), "shout"));
+    EXPECT_FALSE(has(completionsAt(demo("p: Animal;\nif p supports: Cat { }\np |", pets)), "purr"));
 }
 
 TEST(Completion, WhereverTheStatementStops)
@@ -183,6 +230,8 @@ TEST(Completion, NamesWhereAnExpressionIsMissing)
     }
     EXPECT_TRUE(has(completionsAt(demo("t := { return 1; } |")), "start"));
     EXPECT_FALSE(has(completionsAt(demo("b := { return 1; }; b |")), "start"));
+    EXPECT_TRUE(has(completionsAt(demo("n := Thread current |")), "duplicateNativeHandle"));
+    EXPECT_FALSE(has(completionsAt(demo("home := Thread current; home |")), "duplicateNativeHandle"));
     EXPECT_TRUE(has(completionsAt(demo("(1 = 1) ifTrue: { inner := 1; in|")), "inner"));
 }
 
@@ -289,6 +338,10 @@ TEST(Completion, BuiltInMessagesSayTheirTypes)
     EXPECT_EQ(detail("Console |", "print:"), "Console>>print:");
     EXPECT_EQ(detail("a := [1, 2]; a |", "first").substr(0, 9), "array of:");
     EXPECT_EQ(detail("5 |", "seconds"), "int32>>seconds -> Duration");
+    EXPECT_EQ(detail("5 |", "min:"), "int32>>min: -> int32");
+    EXPECT_EQ(detail("5 |", "shl"), "int32>>shl -> int32");
+    EXPECT_EQ(detail("true |", "isFalse"), "bool>>isFalse -> bool");
+    EXPECT_EQ(detail("char |", "fromValue:"), "char>>fromValue: -> char?");
     EXPECT_EQ(detail("\"a\" |", "split:"), "string>>split: -> array of: string");
     EXPECT_EQ(detail("canvas width |", "asInt32"), "int64>>asInt32 -> int32");
 }
@@ -363,7 +416,7 @@ std::string argumentFor(const std::string& type)
         {"array of: string", "[\"a\"]"}, {"array of: uint8", "[1, 2]"}, {"slice of: uint8", "buffer"}, {"slice of: uint16", "units"},
         {"real64x2", "(real64x2 all: 1.0)"}, {"real64x4", "(real64x4 all: 1.0)"}, {"real32x4", "(real32x4 all: 1.0)"},
         {"real32x8", "(real32x8 all: 1.0)"}, {"pointer to: uint8", "bytes"}, {"pointer to: uint16", "wide"}, {"type", "uint8"},
-        {"Color", "Color red"}, {"Class", "(Canvas class)"}, {"protocol", "Plugin"}, {"Meters", "(Meters fromValue: 1)"}, {"Digit", "digit"}};
+        {"Color", "Color red"}, {"Class", "(Canvas class)"}, {"protocol", "Plugin"}, {"Meters", "(Meters fromValue: 1)"}, {"ThreadOptions", "(ThreadOptions name: \"a\")"}, {"Digit", "digit"}};
     const auto found = known.find(type);
     return found != known.end() ? found->second : "1";
 }
@@ -380,7 +433,7 @@ const char* const kSampleLocals =
 std::string sampleText(const Sample& sample, const std::string& statement)
 {
     const std::string main = sample.freestanding ? "    @[extern: \"C\"] msg start: (n: int32) -> int32\n" : "    msg main: (args: array) reflector: (reflector: Reflector) -> int32\n";
-    return "program p\n{\n" + std::string(kSampleTypes) + "    unsafe msg check\n    {\n" + kSampleLocals + "        " + sample.setup + "\n" +
+    return "program p\n{\n" + std::string(sample.freestanding ? "" : "    @[executor] ui;\n") + kSampleTypes + "    unsafe msg check\n    {\n" + kSampleLocals + "        " + sample.setup + "\n" +
            "            " + statement + sample.after + "\n        error { [e] }\n    }\n" + main + "    {\n        return 0;\n    }\n}\n";
 }
 
@@ -390,6 +443,12 @@ std::vector<Sample> samples()
     return {
         {"", "Console"},
         {"", "Clock", {{"nanosecondsToRun:", "Clock nanosecondsToRun: { digit := 2; };"}}},
+        {"", "Thread"},
+        {"r := Thread current;", "r",
+         {{"nativeHandle", "h := Thread current nativeHandle;"}, {"duplicateNativeHandle", "h := Thread current duplicateNativeHandle;"},
+          {"to:do:", "r to: r do: { [i] };"}, {"asPort", "q: port of: uint8 := r asPort;"},
+          {"asPointer", "q: pointer to: int8 := r asPointer;"}}},
+        {"r := Thread current duplicateNativeHandle;", "r"},
         {"", "File"},
         {"r := File open: \"a\" mode: FileMode read;", "r"},
         {"", "Library"},
@@ -397,6 +456,9 @@ std::vector<Sample> samples()
         {"r := Library load: \"a\";", "r"},
         {"", "Tasks", {{"run:", "Tasks run: { [group] };"}, {"run:on:", "Tasks run: { [group] } on: (TaskPool threads: 1);"}}},
         {"Tasks run: { [r]", "r", {}, false, " };"},
+        {"", "ui",
+         {{"run:", "ui run: { };"}, {"run:wakeWith:", "ui run: { } wakeWith: { };"}, {"runUntilStopped", "ui run: { ui runUntilStopped; };"},
+          {"runPending", "ui run: { more := ui runPending; };"}}},
         {"", "TaskPool"},
         {"r := TaskPool threads: 1;", "r"},
         {"r := { return 1; } start;", "r", {{"wait:ifTimedOut:", "r wait: (1 seconds) ifTimedOut: { return 0; };"}}},
@@ -450,7 +512,8 @@ std::vector<Sample> samples()
           {"ifNotNil:", "r ifNotNil: { [v] };"},
           {"ifNil:ifNotNil:", "r ifNil: { } ifNotNil: { [v] };"},
           {"ifNotNil:ifNil:", "r ifNotNil: { [v] } ifNil: { };"}}},
-        {"r := { return 1; };", "r", {{"start", "{ return 1; } start;"}, {"startOnNewThread", "{ return 1; } startOnNewThread;"}}},
+        {"r := { return 1; };", "r", {{"start", "{ return 1; } start;"}, {"startOnNewThread", "{ return 1; } startOnNewThread;"},
+          {"startOnNewThread:", "{ return 1; } startOnNewThread: (ThreadOptions name: \"a\");"}}},
         {"r := { [a: int32] return a; };", "r"},
         {"", "Class"},
         {"r := canvas class;", "r",

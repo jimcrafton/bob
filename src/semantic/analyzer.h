@@ -4,6 +4,7 @@
 #include "semanticModel.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,9 @@ struct AnalyzeOptions {
     const SourceFile* source = nullptr;
     // The unit is built as a bob DLL (design §6.9): its interface can't have a filled-in generic class.
     bool bobDll = false;
+    // The compiler's id (driver::compilerId): an import whose code another one made is
+    // `sema.otherCompiler`. Empty, as in tools: not checked.
+    std::string compilerId;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
     // Keeps what only tools ask for: SemanticModel::blockModel and genericOffers.
@@ -61,6 +65,13 @@ void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostic
 // sourcePath (absolute) is recorded as `source:` so tools can go from the interface to the module's code; it isn't
 // part of the fingerprint.
 std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, std::string& fingerprint, const std::string& sourcePath = {});
+
+// What a program built with the first of two versions of a bob DLL's interface, and not built
+// again, can't cope with in the second: a sentence each. Nothing if either can't be read.
+std::optional<std::vector<std::string>> breakingChanges(const std::string& name, const std::string& before, const std::string& after, const AnalyzeOptions& options);
+
+// `import x, 1.4;` accepts 1.4.0 and later with the same major version.
+bool versionSatisfies(const std::string& available, const std::string& requested);
 
 // The C header of a unit built as a DLL (`bobc --dll`, design §6.9): a prototype for each
 // `@[extern: "C"]` message with a body (its exports), and the C types they use (records,

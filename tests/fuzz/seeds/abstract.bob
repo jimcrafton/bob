@@ -1,0 +1,25 @@
+program p, 1.0.0
+{
+    @[protocol] class N { msg label -> string; msg size -> int64 { return 1; } }
+    class Shape implements N {
+        public { name: string; }
+        msg area -> real64;
+        msg grow: (by: int64) -> int64 { pre { check that: by > 0; } }
+        msg label -> string;
+        @[override] msg size -> int64;
+        @[static] msg make: (n: string) -> Self { k: Class := self; return self name: n; }
+        private { msg secret; }
+    }
+    class Flat inherits Shape { public { area: real64; } msg size -> int64 { return 2; } }
+    class Tile inherits Flat { msg grow: (by: int64) -> int64 { return by; } msg label -> string { return "t"; } private { msg secret { } } }
+    class Bare inherits Tile { @[override] msg label -> string; @[abstract] msg x; @[static] msg y; }
+    msg f: (s: Shape) -> int32 { case s of { Tile: { [t] return 1; } } }
+    msg main: (args: array) -> int32 {
+        k: Class of: Shape := Tile;
+        s := k make: "a";
+        b: Bare;
+        c: Class of: Shape := Shape;
+        d := Shape make: "b";
+        return self f: s;
+    }
+}

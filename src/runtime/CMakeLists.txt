@@ -5,11 +5,13 @@ string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 set(BOB_RUNTIME_CORE_SOURCES
     core/arrays.cpp
     core/cStrings.cpp
+    core/executors.cpp
     core/io.cpp
     core/objects.cpp
     core/strings.cpp
     core/tables.cpp
     core/tasks.cpp
+    core/threadLocals.cpp
     core/traces.cpp
     core/locks.cpp
     core/unicode.cpp

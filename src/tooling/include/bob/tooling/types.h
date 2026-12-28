@@ -157,7 +157,7 @@ struct TypeUse {
     std::optional<Range> range;        // none for such a part
     bool resolved = false;
     bool optional = false;
-    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task
+    std::string container;             // array, fixedArray, dictionary, hashtable, set, pointer, slice, port, task, class (`Class of: T`)
     std::shared_ptr<const TypeUse> key;     // hashtable: the keys; fixedArray: the index type
     std::shared_ptr<const TypeUse> value;   // the elements or values
     std::string name;
@@ -169,7 +169,7 @@ struct TypeUse {
 
 struct FieldItem {
     std::string name;
-    std::string access;                // public, private
+    std::string access;                // public, readable (a field only), private
     Range range;
     Range nameRange;
     TypeUse type;
@@ -187,14 +187,15 @@ struct MessageItem {
     std::string selector;
     std::string access;
     bool classSide = false;
-    bool isAbstract = false;           // a protocol message with no default
+    bool isAbstract = false;           // no body: a protocol message without a default, or an abstract one
     bool overrides = false;            // replaces a superclass's message or a protocol's default
-    bool implements = false;           // a protocol the type conforms to declares it
+    bool implements = false;           // a protocol it conforms to, or a superclass, declares it without a body
     bool isExtension = false;          // written in an `extends`, so outside the type's range
     Range range;
     Range nameRange;
     std::vector<ParameterItem> parameters;
     std::optional<TypeUse> returnType;
+    bool isOpen = false;               // subclasses in other modules may override it
 };
 
 struct TypeItem {
@@ -209,6 +210,7 @@ struct TypeItem {
     std::vector<FieldItem> fields;
     std::vector<MessageItem> messages;
     std::vector<std::string> blanks;   // of a class in a generic block, as written: "T: type", "size: int32"
+    bool isOpen = false;               // a class other modules may inherit
 };
 
 }

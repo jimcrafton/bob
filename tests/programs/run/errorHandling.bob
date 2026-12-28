@@ -13,11 +13,17 @@ program errorHandling, 0.1.0
         public { text: string; code: int32; }
     }
 
+    # A family of errors: what they share is in the base class, and a subclass adds its own.
     class NetworkError {
-        public { code: int32; }
+        public { host: string; }
+        msg describe -> string { return "can't reach " + host; }
     }
-    class TimeoutError inherits NetworkError { }
-    class RefusedError inherits NetworkError { }
+    class TimeoutError inherits NetworkError {
+        public { retryAfter: int32; }
+    }
+    class RefusedError inherits NetworkError {
+        @[override] msg describe -> string { return host + " refused"; }
+    }
 
     class Parser {
         private { limit: int32 := 100; }
@@ -133,10 +139,13 @@ program errorHandling, 0.1.0
     class Connection {
         @[static] msg open: (port: int32) -> Connection {
             if port = 1 {
-                fail TimeoutError code: 1;
+                fail TimeoutError host: "slow" retryAfter: 30;
             }
             if port = 2 {
-                fail RefusedError code: 2;
+                fail RefusedError host: "shut";
+            }
+            if port = 3 {
+                fail NetworkError host: "lost";
             }
             c: Connection;
             return c;
@@ -220,11 +229,26 @@ program errorHandling, 0.1.0
         error { [e] return "none"; }
     }
 
+    # Both arrive as a NetworkError; `case` tells them apart, and the subclass's own fields are there.
     msg tryOpen: (port: int32) -> int32 {
         c := Connection open: port;
         return 0;
 
-        error { [e] return e code; }
+        error { [e]
+            case e of {
+                TimeoutError: { return e retryAfter; }
+                RefusedError: { return -1; }
+                NetworkError: { return -2; }
+            }
+        }
+    }
+
+    # A caller that treats the family alike doesn't ask.
+    msg openText: (port: int32) -> string {
+        c := Connection open: port;
+        return "open";
+
+        error { [e] return e describe; }
     }
 
     # A unary send of the program, handled with `ifFailed { }` after it.
@@ -257,9 +281,11 @@ program errorHandling, 0.1.0
         check that: (settings describe: "good") = "7" and (settings describe: "file") = "no file";
         check that: (settings describe: "bad") = "syntax: tooBig" and (settings describe: "x") = "unknown: x";
 
-        check that: (self tryOpen: 1) = 1;
-        check that: (self tryOpen: 2) = 2;
-        check that: (self tryOpen: 3) = 0;
+        check that: (self tryOpen: 1) = 30;
+        check that: (self tryOpen: 2) = -1;
+        check that: (self tryOpen: 3) = -2;
+        check that: (self tryOpen: 4) = 0;
+        check that: (self openText: 1) = "can't reach slow" and (self openText: 2) = "shut refused" and (self openText: 4) = "open";
 
         r := self risky ifFailed { [e] e * 2 };
         check that: r = 14;

@@ -100,6 +100,7 @@ bobc app.bob user32.def           # make user32.lib from a .def and link it
 bobc --subsystem=windows hello.bob # a GUI program: no console window (examples/win32)
 bobc --dll mathlib.bob             # a lib as mathlib.dll + mathlib.lib + mathlib.h (C exports)
 bobc --dll=bob api.bob             # a lib for bob code: api.dll + api.lib + api.bobi, sharing bobrt.dll
+bobc --dll=bob --compare-interface=released/api.bobi api.bob   # an error for each change that breaks programs built with the released one
 bobc -O2 --error-traces=on prog.bob   # record error-return traces (default: on at -O0, off otherwise)
 bobc --profile=uefi boot.bob       # → boot.efi, an EFI application entered at efi_main (no OS layer)
 bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /subsystem:native
@@ -138,9 +139,11 @@ bobc --make -v app.bob                       # say what is compiled and why, and
   - its source, or a `.def` it links, is newer than its `.lib`;
   - an interface it was compiled against now has another fingerprint, its imports' imports included (what would otherwise be `sema.staleModule`);
   - it imports a module it didn't before;
-  - it was built with other options. The interface records them as `built: "O2 cpu=baseline profile=hosted …"`, outside the fingerprint.
+  - it was built with other options, or by another `bobc`. The interface records both as `built: "O2 cpu=baseline profile=hosted … compiler=e94ad2080872a082"`, outside the fingerprint. The compiler's id is a hash of the sources that decide a module's code: the front end, the code generator, `src/shared`, the runtime and the LLVM version (`cmake/compilerId.cmake`). Debug and release builds of the same sources have the same id.
 
   Fingerprints decide, not file times. A change to a module's implementation only rebuilds that module, and its `.bobi` is left untouched (`bobc` never rewrites an interface with the same text), so nothing that imports it is rebuilt.
+- **bob DLLs.** A module last built with `--dll=bob` (its `.bobi` says so) is out of date for the same reasons, and `--make` builds it as a DLL again, with the program's options. The first time, build it with `--dll=bob` yourself: `--make` makes a static library of a module that has no `.bobi` yet. It doesn't know about `.obj` or `.lib` files you gave on that command line, so build such a DLL yourself. After switching a module between a static library and a DLL, use `--build-all` once: modules that import it were compiled for the other kind, and don't link (`undefined symbol: class.…`).
+- **Without source.** `--make` can't rebuild a module that has only an interface. When another `bobc` built it, the import is the warning `sema.otherCompiler`, with `--make` or without: get a copy of the library built by this version.
 - **Parallel.** A module compiles as soon as everything it imports is built. Each one runs in its own `bobc` process, because compile-time code runs on the compiler's in-process runtime, one evaluation per process. A module's messages are printed together when it finishes. After a failure, the modules already compiling finish, no new ones start, and `bobc` exits 1. `-j1` compiles them one after another in the same process.
 - **Options.** Modules are compiled with the program's `-O`, `-g`, `--cpu`, `--profile`, `--reflect-max`, `--contracts`, `--error-traces` and toolchain options. `--subsystem`, `--dll` and `-c` apply only to the input.
 - **Exact interfaces.** Each compile is told which interface every module it imports must come from (`--module-interface=geometry=out\geometry.bobi`), so an old `.bobi` lying beside a source can't hide the one just built.

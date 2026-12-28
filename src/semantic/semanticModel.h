@@ -73,6 +73,8 @@ struct FieldInfo {
     // Class fields only: declaring class, visibility, initializer run by `new`.
     const ClassInfo* owner = nullptr;
     bool isPublic = true;
+    // In `readable { }`: public to read, but only what may use a private field changes it.
+    bool onlyReadable = false;
     const ast::Node* initializer = nullptr;
     // A non-optional class field with no initializer: default-constructed when its
     // class allows it, otherwise `required` (a constructor message must pass it).
@@ -97,6 +99,9 @@ struct FieldInfo {
     // The work item of a @[deferred] message ("deferred <selector>"): not a source field,
     // so interfaces, constructors and the shareable rules leave it out.
     bool isHidden = false;
+    // Set when it's really a `@[threadLocal]` variable: `owner` is then
+    // SemanticModel::threadLocalOwner and there is no `decl`.
+    const struct ThreadLocalInfo* threadLocal = nullptr;
 };
 
 struct RecordInfo {
@@ -135,6 +140,8 @@ struct LocalInfo {
     bool readOnly = false;
     // The `[e]` of an `error` section or a `defer ifFailed`, whose `case` can name types.
     bool isCaughtError = false;
+    // The `[v]` of a @[mutex] or @[spinLock] field's `use:`: the field's own storage.
+    bool isLockedValue = false;
     uint32_t index = 0;
     // The block function that owns this variable's storage; null = the message itself.
     const BlockInfo* owner = nullptr;
@@ -176,11 +183,19 @@ struct MessageInfo {
     std::string symbolName;
     OverflowMode overflow = OverflowMode::trap;
     bool isMain = false;
+    // The core's `@[intrinsic: "int.add"]`: the compiler makes the code of each send itself.
+    const struct Intrinsic* intrinsic = nullptr;
     // `@[async]` (design §10.4 stage 3): a send runs the body on another thread and
     // answers `Task of: returnType`. Only for class-side messages and value receivers.
     bool isAsync = false;
+    // `@[runsOn: ui]`: the body runs only on that executor's thread.
+    const struct ExecutorInfo* executor = nullptr;
     // `@[override]`: replaces a superclass's message or a protocol's default.
     bool isOverride = false;
+    // Another module's subclass may override it: `@[open]`, or in an open class an abstract message or an override of an open one.
+    bool isOpen = false;
+    // An open message or one it overrides: subclasses in other modules run its contract.
+    bool contractElsewhere = false;
     // `@[mutating]` on an extension message of a value type: `self` is the caller's variable or field.
     bool isMutating = false;
     // Added by `extends T` to a type other than a class of the same unit (owner is null then).
@@ -191,6 +206,7 @@ struct MessageInfo {
     ClassInfo* owner = nullptr;
     bool isInstance = false;
     bool isProtocolDefault = false;
+    // A protocol's message without a default, or a class's without a body (an abstract message).
     bool isRequired = false;
     // Declared in `private { }` (design §4.3): sendable only to self or super, from the class's own code.
     bool isPrivate = false;
@@ -205,6 +221,8 @@ struct MessageInfo {
     std::vector<std::string> selfSends;
     std::vector<const MessageInfo*> superSends;
     std::vector<std::vector<const FieldInfo*>> selfBuilds;
+    // It uses `self`, the class, as a value: not possible when that's an abstract class.
+    bool selfAsValue = false;
     // `msg init { }`: run automatically after construction (superclass first); not sendable.
     bool isInit = false;
     // `msg destroy { }`: run by the generated destroy function (subclass first) before fields are released; not sendable.
@@ -225,6 +243,8 @@ struct MessageInfo {
     // `@[deferred]` (design §6.8 decision 8): sending it queues the object's work item
     // (at most once until it runs); `Interrupts runDeferred` runs it.
     bool isDeferred = false;
+    // The hidden message that makes this variable's first value on each thread.
+    const struct ThreadLocalInfo* threadLocal = nullptr;
     // `@[compiletime] msg`: callable only from compile-time code; not in the program.
     bool compileTimeOnly = false;
     // `@[extern: "C"]` (design §6.6): class-side, C types only, the C ABI under `cSymbol`.
@@ -293,7 +313,7 @@ struct MessageInfo {
     bool preActive = false;
     bool postActive = false;
     LocalInfo* resultLocal = nullptr;
-    // A protocol message with only pre/post: a requirement whose contract every implementation runs.
+    // A protocol's or an abstract message with only pre/post: every implementation runs the contract.
     bool contractOnly = false;
     // A guard in its contract can fail, so every message running the contract can.
     bool contractFails = false;
@@ -312,6 +332,23 @@ struct MessageInfo {
     uint64_t frameAlign = 1;
 };
 
+// The subclasses a module keeps in its implementation section, as its interface describes them.
+struct HiddenSubclasses {
+    // Why a message can't be sent to a `Class of: C`: `className` constructs without `missing`,
+    // or, when that's empty, has a message of its own with other types.
+    struct Refusal {
+        std::string className;
+        std::string missing;
+    };
+
+    bool any = false;
+    // The selectors one of them overrides, on each side.
+    std::set<std::string> messages;
+    std::set<std::string> classMessages;
+    // By class-side selector; "*" is every constructor message.
+    std::map<std::string, Refusal> refused;
+};
+
 struct ClassInfo {
     Origin origin;
     // The unit that declares it, and its namespace path if any: symbols are
@@ -323,6 +360,10 @@ struct ClassInfo {
     // Made from a generic block in a module's interface, of types every importer can see: each unit that
     // uses it compiles the same class, and the linker keeps one.
     bool isShared = false;
+    // `@[open]`: other modules may inherit it, so it can have subclasses nobody here sees.
+    bool isOpen = false;
+    // The open class at or below this one, if any.
+    const ClassInfo* openBelow = nullptr;
     // `@[shareable]` (design §10.4 decision 6), written or inherited: its messages run one
     // at a time, and outside sends take the object's turn. `extensionsInside`: imported
     // extensions run inside that turn too.
@@ -348,6 +389,8 @@ struct ClassInfo {
     std::vector<std::string> classSlots;
     // Class-side messages that would construct one without a field it requires: selector to the fields missing.
     std::map<std::string, std::string> unbuildable;
+    // What an importer has to know about the subclasses its interface doesn't show.
+    HiddenSubclasses hidden;
     // Vtable slots: inherited slots first, then one per new selector.
     std::vector<std::string> slotSelectors;
     std::vector<const MessageInfo*> vtable;
@@ -361,14 +404,24 @@ struct ClassInfo {
     bool defaultable = false;
     int defaultState = 0;
     Type* type = nullptr;
+    // `Class of: ` this class.
+    const Type* classValue = nullptr;
     bool resolved = false;
     bool resolving = false;
 
+    bool hasSubclasses() const { return !subclasses.empty() || hidden.any || openBelow != nullptr; }
+    // A subclass in another module may have its own `target`; every class has its own `copy`.
+    bool isReplacedElsewhere(const MessageInfo* target) const;
     const FieldInfo* field(std::string_view fieldName) const;
     // Class: self or an ancestor or a conformed protocol; protocol: self or a refined protocol.
     bool isKindOf(const ClassInfo* other) const;
     // Instance message visible on this class or protocol (own, inherited, protocol default).
     MessageInfo* lookup(const std::string& selector) const;
+    // The class, this one or an ancestor, a send of `message` finds it in: one that declares the
+    // selector on its side, or took over a protocol's default. Null for a protocol's.
+    const ClassInfo* classWith(const MessageInfo* message) const;
+    // A later version of a bob DLL may have another implementation for this class.
+    bool mayChangeInDll(const MessageInfo* message) const;
     int slotOf(const std::string& selector) const;
     // Class-side message (own or inherited). C functions and interrupt handlers aren't inherited.
     MessageInfo* lookupClassSide(const std::string& selector) const;
@@ -378,6 +431,10 @@ struct ClassInfo {
     {
         return message->isInstance ? methods : classMethods;
     }
+    // The messages without a body it neither defines nor inherits a body for, in vtable order. Any make it abstract:
+    // it can't be constructed, and no object or `Class of:` value is of exactly this class.
+    std::vector<const MessageInfo*> abstractMessages() const;
+    bool isAbstract() const;
     // This class and every class below it.
     std::vector<const ClassInfo*> withSubclasses() const;
     // Protocol: its witness-table slots. Refined protocols' messages come first
@@ -566,6 +623,28 @@ struct GenericCopy {
     std::vector<std::unique_ptr<CompileTimeItem>> valueItems;
 };
 
+// `@[threadLocal] name: T;` at unit level: each thread has its own, made by `maker` on first use.
+// Uses are in SemanticModel::selfFieldRefs, as `field`.
+struct ThreadLocalInfo {
+    Origin origin;
+    std::string name;
+    // The declaration: a VariableDecl or an Assignment.
+    const ast::Node* decl = nullptr;
+    SourceRange nameRange;
+    MessageInfo* maker = nullptr;
+    FieldInfo field;
+};
+
+// `@[executor] ui;` at unit level (docs/semantics.md "Executors"). Uses are in SemanticModel::executorRefs.
+struct ExecutorInfo {
+    Origin origin;
+    std::string name;
+    // The declaration, an ExpressionStmt.
+    const ast::Node* decl = nullptr;
+    SourceRange nameRange;
+    std::string symbolName;
+};
+
 // An object created by `x: C;` or `x := C f: …` that lives in its creator's
 // frame because it provably doesn't outlive it (design §4.3a).
 struct StackObject {
@@ -589,13 +668,14 @@ enum class SendKind : uint8_t {
     negate,
     absolute,
     squareRoot,
-    boolNot,
+    boolNot,           // `b not`, which is an error (sema.oldNot)
     conversion,
     minimum,
     maximum,
     wrapArithmetic,
     step,              // `n incr`, `n decr: 2`: changes the receiver; `op` is + or -, operandType its type
     saturateArithmetic,
+    coreCall,          // a message the core gives a body (`a min: b`): `core` is it, operandType what both sides are
     staticCall,
     recordConstructor,
     interval,
@@ -702,6 +782,7 @@ enum class SendKind : uint8_t {
     classRespondsTo,
     classCompare,      // `c = d`, `c <> d` (op)
     objectIsOnStack,   // `obj isOnStack`
+    objectSupports,    // `obj supports: Barker`: classInfo is the class or protocol
     classFields,       // `c fields` -> array of: FieldMeta (classInfo)
     classMessages,     // `c messages` -> array of: MessageMeta (classInfo)
     classProtocols,    // `c protocols` -> array of: string
@@ -743,6 +824,8 @@ enum class SendKind : uint8_t {
     // Tasks and durations (design §10.4): `op` is the selector; `operandType` the
     // receiver (an integer for `n milliseconds`, a Duration, a block, a Task).
     taskOperation,
+    // `ui run: { … }`, `ui stop` and the others of an executor.
+    executorOperation,
     // @[atomic] / @[mutex] fields and Semaphore (design §10.4 decision 7): `op` names it
     // ("atomic add:", "mutex use:", "mutex waitUntil:then:", "semaphore use:", …), `field`
     // is the field (its receiver object is the send's receiver, or self for a bare name).
@@ -832,9 +915,13 @@ struct SendInfo {
     const Type* resultType = nullptr;
     OverflowMode overflow = OverflowMode::trap;
     const MessageInfo* target = nullptr;
+    // What src/core/scalar.bob declares for this send of a scalar type's message; `target` is null then.
+    const MessageInfo* core = nullptr;
     const RecordInfo* record = nullptr;
     const ClassInfo* classInfo = nullptr;
     const FieldInfo* field = nullptr;
+    // executorOperation: the executor it's sent to.
+    const struct ExecutorInfo* executor = nullptr;
     int slot = -1;
     // constant: the value's bits. enum sends: the enum.
     uint64_t constant = 0;
@@ -851,7 +938,7 @@ struct SendInfo {
     // A send or field read from outside a @[shareable] object: it takes the object's turn
     // (an @[async] target is queued on the object instead).
     bool takesTurn = false;
-    // constructObject, namedClass: of the class a class-side message was sent to, which may be a
+    // constructObject, namedClass: of the class a message was sent to, which may be a
     // subclass of `classInfo`.
     bool ofReceivingClass = false;
     // The message has no result (`resultType` is void) and the send's value is used: it
@@ -863,14 +950,24 @@ struct SendInfo {
 const ast::Node* sendReceiver(const ast::Node* send);
 // Whether sending can run `message`: the target, or for a table call an override of it.
 bool mayRun(const SendInfo& send, const MessageInfo* message);
+// It may run an override in a module this one can't see (`@[open]`).
+bool mayRunUnseen(const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
+
+// Whether code of `code` can use what `declaring` keeps private: on any object if it's the same class, on `self` in a subclass.
+bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf);
+// The same for sending `target`, a private message found in the class of the receiver.
+bool canSendPrivate(const ClassInfo* code, const MessageInfo* target, const ClassInfo* receiver, bool onSelf);
 
 // One case label as an inclusive range of the subject's values, stored as
 // two's-complement bit patterns and compared with the subject's signedness.
 struct CaseRange {
     uint64_t low = 0;
     uint64_t high = 0;
+    // An entry that names a class or protocol the object is tested against (docs/semantics.md "`case` over
+    // classes"); null when every object that gets there is one.
+    const ClassInfo* classInfo = nullptr;
 };
 
 // `for x in obj` over a class's `do:` (design §5.5, D19): run as `obj do: { [x] body }`,
@@ -931,10 +1028,30 @@ struct ModuleInfo {
     std::vector<uint32_t> genericLines;
 };
 
+// The scalar types' messages, as src/core/scalar.bob declares them. Not one of the imported `modules`:
+// nothing names it, and no interface depends on it.
+struct CoreInfo {
+    ModuleInfo module;
+    const ast::Unit* unit = nullptr;
+    std::unordered_map<const Type*, ExtensionInfo> types;
+    std::vector<std::unique_ptr<MessageInfo>> owned;
+    std::vector<std::unique_ptr<LocalInfo>> locals;
+};
+
+// The built-in number behind a distinct type or a subrange; any other type itself.
+const Type* baseNumber(const Type* type);
+
+// What `message`, one the core declares for the type behind `type`, answers a `type`. Null when a `type` doesn't understand it.
+const Type* coreResult(const Type* type, const MessageInfo* message);
+
+// A selector as part of a symbol's name.
+std::string selectorSymbol(const std::string& selector);
+
 class SemanticModel {
 public:
     TypeTable types;
     ProgramInfo program;
+    std::unique_ptr<CoreInfo> core;
     // `--profile=freestanding|uefi` (design §6.4).
     bool freestanding = false;
     // The built-in `File` class (one private `handle: int64`, 0 = not open) and the
@@ -946,6 +1063,14 @@ public:
     ClassInfo* libraryClass = nullptr;
     EnumInfo* ioErrorEnum = nullptr;
     EnumInfo* fileModeEnum = nullptr;
+    // `ThreadOptions` and the enums of its fields, `ThreadPriority` and `ComApartment`
+    // (docs/semantics.md "Thread options"), created together on first use.
+    ClassInfo* threadOptionsClass = nullptr;
+    EnumInfo* threadPriorityEnum = nullptr;
+    EnumInfo* comApartmentEnum = nullptr;
+    // `NativeThread`, what `duplicateNativeHandle` answers: one private `handle: uint64`,
+    // closed with the object. Nothing changes it, so tasks can share one.
+    ClassInfo* nativeThreadClass = nullptr;
     // `extends Platform { … }`: the freestanding runtime's hooks (no `main`, not sendable).
     ProgramInfo platform;
     std::vector<std::unique_ptr<RecordInfo>> records;
@@ -990,6 +1115,8 @@ public:
     // The unit's own written names of types and constants (a TypeName, an Identifier, a qualified FieldAccess): the
     // declaration each resolved to, an alias's own and not what it stands for. It may be in an imported interface.
     std::unordered_map<ast::NodeId, const ast::Node*> nameDeclarations;
+    // A class's name (or a class-side `self`) used as a value, a `Class of: C`: the class it names.
+    std::unordered_map<ast::NodeId, const ClassInfo*> classValues;
     // The same for a `use x { A, B }` line's names, in order; null for one that isn't there.
     std::unordered_map<ast::NodeId, std::vector<const ast::Node*>> useDeclarations;
     std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
@@ -997,6 +1124,9 @@ public:
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md
     // "Optionals"): typed as the value, unwrapped by codegen.
     std::unordered_set<ast::NodeId> narrowedReads;
+    // Reads of a local that `supports:` narrowed: every type its object is known to have there. The read's own
+    // type is the one its use needs, else the first.
+    std::unordered_map<ast::NodeId, std::vector<const Type*>> supportedReads;
     std::unordered_map<ast::NodeId, SendInfo> sends;
     std::unordered_map<ast::NodeId, const FieldInfo*> fieldRefs;
     // Bare identifiers inside instance messages that name a field of self.
@@ -1017,6 +1147,12 @@ public:
     // `scope` is `outer` or nested inside it.
     bool scopeWithin(const void* scope, const void* outer) const;
     std::vector<std::unique_ptr<ConstantInfo>> constants;
+    std::vector<std::unique_ptr<ThreadLocalInfo>> threadLocals;
+    std::vector<std::unique_ptr<ExecutorInfo>> executors;
+    // Names of executors used as receivers.
+    std::unordered_map<ast::NodeId, const ExecutorInfo*> executorRefs;
+    // Stands in for the object their `field`s belong to; not among `classes`.
+    std::unique_ptr<ClassInfo> threadLocalOwner;
     // Imported modules, in load order (dependencies first).
     std::vector<std::unique_ptr<ModuleInfo>> modules;
     std::map<std::string, ModuleInfo*, std::less<>> modulesByName;
@@ -1044,7 +1180,7 @@ public:
     std::vector<std::string> links;
     // Set by the driver for `bobc --dll=bob`: the DLL the unit's interface names.
     std::string dllName;
-    // Set by the driver: the options the unit was built with (driver::buildStamp), which its
+    // Set by the driver: the options the unit was built with (driver::moduleStamp), which its
     // interface records as `built:` (outside the fingerprint) so `bobc --make` can tell.
     std::string buildStamp;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.
@@ -1111,6 +1247,10 @@ public:
     const NamedTypeInfo* namedType(std::string_view name) const;
     // The extension of exactly this (canonical) type, or null.
     const ExtensionInfo* extensionOf(const Type* type) const;
+    // What the core declares for a value of `type`, or with `classSide` for its name, or null.
+    const MessageInfo* coreMessage(const Type* type, const std::string& selector, bool classSide = false) const;
+    // Every message of the core that a value of `type` understands, or with `classSide` its name, in the core's order.
+    std::vector<const MessageInfo*> coreMessagesOf(const Type* type, bool classSide) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

@@ -15,24 +15,24 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 
 | § | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message (recommended). **Roadmap P28** (D15) |
+| 1.1 | Subclassing across modules | Keep closed by default; `@[open]` per class and message. **Decided (D15, 2026-12-27)**; built (P28-01 to P28-03) |
 | 1.2 | `@[override]` mandatory | **Built in P24-02** as the attribute (D14) |
 | 1.3 | Class-side messages inherited | **Decided (user):** yes, it was an oversight. **Built in P24-01** |
-| 1.4 | `@[final]` | **Decided (user):** implement sensibly or remove. `sema.unknownAttribute` **built in P14-08**, so `@[final]` is rejected today; build-or-drop is D12, **P27-03** |
+| 1.4 | `@[final]` | **Dropped (user, D12, 2026-12-27).** It stays `sema.unknownAttribute` |
 | 1.5 | `destroy` (proposed as `deinit`) | **Decided (user):** named `destroy`. **Built in phase 18** (2026-12-11), with scope-exit release and `defer` |
 | 1.6 | Two protocols with the same default | **Fixed in P14-08** (`sema.conflictingDefaults`) |
 | 1.7, 1.8, 1.10 | `super` to protocol defaults, overrides during `init`, covariant results | Open; not scheduled |
-| 1.9 | Abstract messages in a concrete class | Recommended. **P27-03** |
-| 1.11 | Interface diffing for built importers | Recommended: build it **in P28-03**, which allows new DLL versions to add overrides |
+| 1.9 | Abstract messages in a concrete class | **Built in P27-03**: a message without a body |
+| 1.11 | Interface diffing for built importers | **Built 2026-12-27, P28-03:** `sema.breakingChange` |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
-| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** Still not built (`canAccessField`, `analyzer.cpp:1195`). **P27-01** |
-| 2.3 | Private messages follow the same rule | Recommended. **P27-01** |
-| 2.4 | Read-only public fields | Open: D12. **P27-02** |
+| 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
+| 2.3 | Private messages follow the same rule | **Built in P27-01**; on a `@[shareable]` object only `self` |
+| 2.4 | Read-only public fields | **Decided (user, D12):** `readable { }`. **Built in P27-02** |
 | 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
 | 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
 | 2.7 | `+=` family | **Decided (user):** none |
-| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **P25-01** |
-| 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast. **P25-02** |
+| 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **Built in P25-01** |
+| 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast. **Built in P25-02** |
 | 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user).** `@[mutating]` and `incr`/`decr`: **P23**. The core: **P29** |
 | 6.1–6.5 | Capabilities, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; backlog. `--explain-effects` (part of 6.4) built in phase 16 |
 | 6.6 | Signed, verifiable bob modules | **Wanted (user)**; backlog, reproducible builds first (`/Brepro` still not passed) |
@@ -43,8 +43,8 @@ The roadmap's decisions D1–D16 were taken after this document was written. The
 1. **D8.2 (`ifFailed { }`):** a colon means a message part, and a bare word before `{` means a language form. So the explicit dynamic send in Part 3 is `a bark ifNotSupported { … }`, not `ifNotSupported:`.
 2. **D4 (every block is a function; a block answers a value only through `return`):** `ifSupports:do:` is dropped from Part 3. `if a supports: Barker { a bark; }` narrows already, so one form is enough. In a class `case` (3.1), `return` in an arm leaves the message, as in any statement body.
 3. **D16 (a send with no declared result answers its receiver):** P23 must say what a no-result `@[mutating]` message answers. Recommended: the receiver's updated value, so `x := i incr` gives the new value. Alternatively, add `@[mutating]` to D16's exceptions next to `init` and `destroy`. Decide before P23.
-4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. Build it in P28-03.
-5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Revisit the class row in P25-03.
+4. **P28 needs 1.11.** P28-03 lets a new DLL version add overrides. The `.bobi` diff check (1.11) is what catches a changed exported hierarchy shipped without a version bump. **[Built 2026-12-27.]**
+5. **P20-04 picks the error idiom before P25 builds the class `case`.** Decide the idiom with 3.1 in mind, or revisit it in P25-03. **Picked 2026-12-21** (bob.md, "What should a message fail with?"): an enum, an enum with payloads, then a class for a family handled as its base; wrap errors in the module's own enum at its edge. Class row revisited in P25-03 (2026-12-26): a class for a family most callers treat alike; `case` tells its members apart.
 6. **Phase 16 built `@[noalloc]`.** Core messages (Part 4) can carry it now, and `--explain-effects` (6.4) exists.
 7. **Phase 18 built more than 1.5 proposed:** every local is released and every stack object destroyed at scope exit, and `defer { }` / `defer ifFailed { }` exist.
 
@@ -82,7 +82,7 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 3. run every `init`, superclass first.
 
 ## 1.1 Subclassing across modules
-**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:690`). There's no `@[open]`, and protocols are the extension point between modules.
+**Today.** A concrete class can only be subclassed in its own module (`analyzer.cpp:690`). There's no `@[open]`, and protocols are the extension point between modules. **[Built 2026-12-27, P28-02: `@[open]` classes can be inherited from other modules.]**
 
 **What the closed hierarchy buys:**
 - direct calls and module-private vtable layout;
@@ -107,7 +107,7 @@ Construction (`codeGenerator.cpp`, lines 443–505):
 - class-side messages in protocols;
 - a `--test-of=module` build that gives tests same-module rights.
 
-**Roadmap:** P28 builds `@[open]` (shape in D15) and these composition helpers (P28-04). Protocol requirements satisfied by public fields were built in phase 15.
+**Roadmap:** P28 builds `@[open]` (D15). The composition helpers (P28-04) are left for later. Protocol requirements satisfied by public fields were built in phase 15.
 
 ## 1.2 `@[override]`: mandatory (recommended)
 Require it whenever a selector already exists in a supertype: an instance message, a protocol message (required or default), an inherited class-side message, or a generated accessor or setter (2.5, 2.6). A marker with nothing to override is an error.
@@ -139,14 +139,14 @@ Swift, Kotlin and Delphi require it. It doesn't apply to `init`, `destroy` or `c
 
 **Rule needed (1.3a).** Today a user `@[static]` message beats the generated constructor with the same selector. Once inherited, `Animal`'s `@[static] msg name:` would shadow `Dog`'s generated `name:`. Recommend that the inherited message wins and, with `self` = the receiver, builds a `Dog`. Either way, state the rule.
 
-**Polymorphic class values** (Delphi's `class of T`), which need a class-side vtable, are **P24-04** (added 2026-12-21): `cls := Counter; cls hello;`.
+**Polymorphic class values** (Delphi's `class of T`), which need a class-side vtable, are **P24-04** (added 2026-12-21): `cls := Counter; cls hello;`. **Built 2026-12-26** as `Class of: Counter` (semantics.md, "Class values").
 
 **Later:** class-side messages in protocols.
 
-## 1.4 `@[final]` (decided: implement sensibly or remove)
+## 1.4 `@[final]` (dropped)
 **Done (P14-08):** `sema.unknownAttribute` rejects attributes nothing reads, so `@[final]` is an error today. design.md says so.
 
-**Still to decide (D12, P27-03):**
+**Decided (D12, 2026-12-27): dropped.** `@[override]` already prevents overriding by accident, and with `@[open]` (P28) whatever isn't marked open is closed to other modules. The options were:
 - **Implement:** subclassing a final class is `sema.finalClass`, and overriding a final message is `sema.finalMessage`. About 20 lines, written into interfaces. It matters most once `@[open]` (P28) exists: a final message in an open class can't be overridden from another module.
 - **Or drop** it from design.md, since class-hierarchy analysis already knows which messages are overridden.
 
@@ -178,14 +178,16 @@ class DmaBuffer {
 ## 1.8 Overrides reached during construction
 A base `init` that sends `self foo` reaches the subclass override before the subclass's `init` has run. Recommend a warning on sends to `self` of overridden messages inside `init`. (Delphi allows this; Swift forbids it.)
 
-## 1.9 Abstract messages in a concrete class
+## 1.9 Abstract messages in a concrete class (built in P27-03)
+**Built 2026-12-27** (semantics.md, "Abstract messages"), without an attribute. Not built: abstract class-side messages.
+
 A bodiless message (or `@[abstract]`) in a class makes it non-constructible. The closed hierarchy lets the compiler check that every constructible subclass defines it. It's for bases with fields, where a protocol can't help.
 
 ## 1.10 Covariant results
 Overrides must match exactly. Low priority; a `-> Self` result type covers the common case.
 
 ## 1.11 Hierarchy changes and built importers
-Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users. **Build it in P28-03**, where new DLL versions become allowed to add overrides (interaction 4).
+Adding a subclass or override to an exported hierarchy changes the interface. A `bobc` check that diffs the new `.bobi` against the previous one would catch the unbumped versions that break DLL users. **[Built 2026-12-27, P28-03]** (semantics.md, "New versions of a bob DLL"): new versions can add overrides, and `sema.breakingChange` reports what breaks programs already built.
 
 ---
 
@@ -193,8 +195,8 @@ Adding a subclass or override to an exported hierarchy changes the interface. A 
 
 **Today:**
 - From outside a class, a public field is reached through generated accessors, which compile to plain loads and stores. `p.x` from outside is `sema.privateField` (`analyzer.cpp:3311`). Outside code writes a public field with its setter, `p x := 5` (phase 15), except on `@[shareable]` objects.
-- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1195`). So `Dog` code can read `cat.name` when `name` is private in `Animal`. Still true at `5d86b46`; P27-01 changes it.
-- Private messages can be sent only to `self` or `super`.
+- Inside, `.` works on any instance whenever the current class `isKindOf:` the field's owner (`canAccessField`, `analyzer.cpp:1195`). So `Dog` code can read `cat.name` when `name` is private in `Animal`. P27-01 changed that: `.` on another instance now needs the class that declares the field.
+- Private messages could be sent only to `self` or `super`, until P27-01.
 
 ## 2.1 Outside code goes through messages (recommended: keep)
 This is the uniform access principle (Eiffel, Smalltalk, Ruby; Swift and C# properties), at zero run-time cost.
@@ -202,13 +204,13 @@ This is the uniform access principle (Eiffel, Smalltalk, Ruby; Swift and C# prop
 - There's one place for rules. `@[shareable]` turns already depend on it; setter invariants, change notification and lock checks can attach later.
 - `.` keeps one meaning: raw storage, used only by its owner. Records are the type for direct `.` access.
 
-## 2.2 Private fields (decided)
+## 2.2 Private fields (built in P27-01)
 `.` on another instance is allowed for fields the *current class declares*. Inherited fields are reached only on `self`, by bare name. Another instance's inherited public fields go through accessors. This keeps `other.x` in `Point plus:` working and removes sibling access.
 
-## 2.3 Private messages: the same rule (recommended)
+## 2.3 Private messages: the same rule (built in P27-01)
 A private message can be sent to any instance of the declaring class from that class's code, and from subclasses only to `self`. Then "private" means one thing for fields and messages, and comparison code (`other privateKey`) works.
 
-## 2.4 Read-only public fields (open)
+## 2.4 Read-only public fields (built in P27-02 as `readable { }`)
 Today "public" includes a public setter. Options: a `readable { }` section that generates only the getter, or `@[readonly]` in `public { }`.
 
 ## 2.5 An accessor shadowed by a message (fixed)
@@ -270,7 +272,7 @@ Much depends on knowing the implementations at compile time:
 
 **Why it's needed:**
 - **Errors.** Two error classes fail as their nearest common superclass (`TimeoutError` and `RefusedError` fail as `NetworkError`, semantics.md "Failures"). A handler receives `e: NetworkError` and can't ask which one it got. `tests/programs/run/errorHandling.bob` works around this with a `code` field on the base class that handlers read (`e code`), which is a hand-rolled class tag. A subclass's own data (say, `retryAfter` on `TimeoutError`) is unreachable from the handler.
-- **Equality and comparison.** `msg = (other: Shape)` must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
+- **Equality and comparison.** `msg sameAs: (other: Shape)` (not `=`, which is always identity) must know whether `other` is the same class before it can compare fields. The private-field rule (2.2) only applies once `other` is typed as the declaring class.
 - **Data-shaped hierarchies.** Syntax trees, messages and commands are processed "for each kind, do this". Putting every operation on the classes scatters it across the hierarchy.
 
 Routing these through one protocol per class would only simulate a class test, with more ceremony.
@@ -291,7 +293,7 @@ Routing these through one protocol per class would only simulate a class test, w
 - **The single test is `supports:` with a class as well as a protocol:** `if other supports: Point { … }`, with flow narrowing as for protocols. It's one question, "does it support this type's messages?", whether the type named is a protocol or a class.
 - **No unchecked downcast** (C++ `static_cast`). Every class test narrows inside a branch where it's known to hold.
 - **Reflection-free.** Kind tests walk the `isa` chain, so they don't need a reflection level. This differs from today's `Class isKindOf:`, which needs `identity`.
-- **Error classes can drop their hand-made `code` tags** once this exists. Update `errorHandling.bob` to show the idiom (P25-03).
+- **Error classes can drop their hand-made `code` tags** once this exists. `errorHandling.bob` shows the idiom (P25-03).
 - **Under D4,** `return` in an arm leaves the message, as in every statement body. If `case` becomes an expression (D17), its arms need the value rule that D17 settles.
 
 ---
@@ -383,7 +385,7 @@ extends int64 {
 # Part 5: What this makes bob, and a guiding principle
 
 ## What's distinctive and what isn't
-**Catch-up, not unique:** `destroy`, `@[override]`, class-side inheritance, `@[final]`, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
+**Catch-up, not unique:** `destroy`, `@[override]`, class-side inheritance, abstract messages, setters as messages and `@[mutating]`, and closed-by-default hierarchies. Swift, Delphi, C++, Kotlin and Dart all have equivalents.
 
 **Uncommon, and worth presenting in the Book of Bob:**
 1. **Built-in types defined in bob, loaded into the compiler and executable there.** This isn't a first. Nim already declares `+` on `int` in its `system` module, bound to a compiler built-in (the `magic` pragma, like `@[intrinsic:]`), and runs code at compile time in a VM. bob's addition is the Smalltalk framing: primitives are receivers with declared messages, the same model as user classes.

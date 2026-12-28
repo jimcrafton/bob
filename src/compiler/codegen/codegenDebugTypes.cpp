@@ -141,6 +141,8 @@ std::string Generator::debugTypeName(const Type* type) const
             return pair("Task", type->inner, type->key);
         }
         return type->inner->kind == TypeKind::voidType ? "Task" : of("Task", type->inner);
+    case TypeKind::classObject:
+        return "Class";
     case TypeKind::stringView:
         return "string";
     default:

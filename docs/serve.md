@@ -39,6 +39,7 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 | `outline` | `path` | `{"version", "items": [item...]}` |
 | `classes` | `path` | `{"version", "types": [type...]}` |
 | `definition` | `path`, `line`, `column` | `{"locations": [{"path", "range", "interface"?}...]}`, empty when nothing is there |
+| `source` | `path` | `{"text"}`: the text behind a `bob:` path that `definition` answered; `serve.unknownSource` for any other |
 | `hover` | `path`, `line`, `column` | `{"range", "text"}` or `null` |
 | `complete` | `path`, `line`, `column` | `{"version", "range", "receiver", "items": [{"name", "kind", "detail"}...]}` |
 | `references` | `path`, `line`, `column`, `includeDeclaration` (default `true`) | `{"references": [reference...], "notSearched": [module...], "notAnalyzed": [path...]}` |
@@ -58,32 +59,35 @@ and for each open document that imports one being opened, changed or closed (bel
 
 **Outline items**: `{"kind", "name", "detail", "range", "nameRange", "children": [...]}`. Kinds: `unit`, `import`,
 `namespace`, `class`, `protocol`, `record`, `enum`, `member` (an enum member), `type` (an alias or handle),
-`extends`, `field`, `message`, `section` (`public { }` / `private { }` field groups and unit sections), `generic` (a
+`extends`, `field`, `message`, `section` (`public { }` / `readable { }` / `private { }` field groups and unit sections), `generic` (a
 generic block, named by its blanks: `[T: type]`) and in it `requires` (named by its blank). `detail` is a
 field's type or a message's result, as written. `version` is the document version the outline describes.
 
 **Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
 a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` mean the same as in the outline.
-- A type: `{"kind", "name", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
-  "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `module` is the unit's name (a program's too);
+- A type: `{"kind", "name", "open", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
+  "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `open`: a class other modules may inherit (`@[open]`). `module` is the unit's name (a program's too);
   `namespace` is the path inside it, or empty. `base` is what it `inherits` (a type use, below) or `null`; a protocol's
   is the protocol it refines. `protocols` are type uses. An enum's members are in the outline. A class of a generic
   block also has `blanks`, as written: `["T: type", "size: int32"]`.
-- A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public` or `private` (a record's are
+- A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public`, `readable` or `private` (a record's are
   public). Inherited fields are listed only on the class that declares them.
-- A message: `{"selector", "access", "side", "abstract", "overrides", "implements", "extension", "range", "nameRange",
+- A message: `{"selector", "access", "side", "abstract", "open", "overrides", "implements", "extension", "range", "nameRange",
   "parameters": [{"keyword", "name", "range", "nameRange", "type"}...], "returnType"}`.
   - `side` is `class` (`@[static]`, `@[extern]`) or `instance`. `returnType` is `null` when there is no result.
     `keyword` is `at:`, or empty for a binary message or a setter.
-  - `abstract`: a protocol message without a default. `overrides`: it replaces a superclass's message or a protocol's
-    default. `implements`: a protocol the type conforms to declares it. All three can only be true on the instance side.
+  - `abstract`: it has no body: a protocol message without a default, or a class's abstract one. `overrides`: it replaces
+    a superclass's message or a protocol's default. `implements`: a protocol the type conforms to declares it, or a
+    superclass does without a body. `abstract` and `implements` can only be true on the instance side.
+  - `open`: subclasses in other modules may override it (`@[open]`, or open because its class is).
   - `extension`: written in an `extends T { }` of a `T` declared in the same document, so its `range` is outside the
     type's. Protocols such an `extends` adds are in `protocols`.
 - A type use: `{"text", "range", "resolved", "optional"}` and either a container or a name. A field's or parameter's
   also has `attributes`, the declaration's own as text without the `@[ ]`: `["weak"]`, `["unowned"]`, `["align: 16"]`.
   - `text` is the source. `optional` is true for `T?`, and the rest describes `T`.
   - A container: `container` is `array`, `fixedArray` (`array of: T by: I`), `dictionary`, `hashtable`, `set`,
-    `pointer`, `slice`, `port` or `task`. `value` is the type use of its elements or values. `key` is a hashtable's key
+    `pointer`, `slice`, `port`, `task` or `class` (`Class of: T`). `value` is the type use of its elements or values, or
+    of the class. `key` is a hashtable's key
     or a fixed array's index.
   - A name: `name`, `kind`, `module` and `namespace` (empty when built in). `kind` is `class` or `protocol` (a
     reference, which ARC owns), `record` or `enum` (a value), `type` (a distinct type, named subrange or handle),
@@ -101,6 +105,8 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
 message a send reaches (its `selectorRange`), a class, record, enum or alias named in a type, an enum member, a
 constant. A declaration in an imported module points into the module's source when the source can be found, with
 `interface: {"path", "range"}` giving the place in the `.bobi` as well. Otherwise it points into the `.bobi`.
+- A message of a scalar type (`a + b`, `n min: 3`) is declared in bob's core, which is no file: its path is
+  `bob:core/scalar.bob`. Ask `source` for the text and show it read-only; don't `open` it.
 - The source is the `source:` its `.bobi` records. bobc writes that, absolute, in every interface since 2026-12-21:
   `@[interface: "...", depends: "...", source: "C:\\work\\tiles.bob", ...]`. It is not part of the fingerprint.
 - Else it is `<module>.bob` in the importer's folder or a module path.
@@ -136,7 +142,7 @@ write) and passed in `AnalyzeOptions::interfaces`.
   position is finished: a name where an expression is missing, then the closing brackets and `;`. Other statements and
   members that don't parse are left out of the copy. The document's own diagnostics, version and classes don't change.
   The copy is analyzed once per word, not once per letter.
-- Not listed: `meta`, `address`, a class's `class`, `isOnStack` and accessors, and an enum name's `count`, `first`, `last`,
+- Not listed: `meta`, `address`, a class's `class`, `isOnStack`, `supports:` and accessors, and an enum name's `count`, `first`, `last`,
   `fromValue:` and `do:`. Nothing is listed when no copy parses, or in a string or comment of a text with a syntax error.
 
 **References** lists every use, in the open documents, of what the name under the position stands for; a message stands for

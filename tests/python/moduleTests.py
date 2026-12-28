@@ -5,7 +5,9 @@
 Prints one line per failed check and exits with the number of failures.
 """
 
+import os
 import sys
+import tempfile
 
 sys.path.insert(0, sys.argv[1])
 programs = sys.argv[2]
@@ -32,7 +34,20 @@ stats = unit.class_named("Stats")
 check(stats is not None and stats.is_synchronized and not stats.is_shareable, "Stats is shareable by its fields")
 locks = {f.name: f.lock for f in stats.fields}
 check(locks["hits"] == "atomic" and locks["queue"] == "mutex", "field locks")
+box = bob.analyze(programs + "/run/readableFields.bob").class_named("Queue")
+check([(f.is_public, f.is_read_only) for f in box.fields] == [(True, True)] * 4, "readable fields")
+check(not any(f.is_read_only for f in stats.fields), "fields in other sections")
+shapes = bob.analyze(programs + "/run/abstractMessages.bob")
+check([c.name for c in shapes.classes if c.is_abstract] == ["Shape", "Flat", "Blob", "Reader", "Dial", "Counter"], "abstract classes")
+check(shapes.class_named("Shape").message("area").is_abstract and not shapes.class_named("Circle").message("area").is_abstract, "abstract messages")
 check(all(f.owner == stats for f in stats.fields), "field owners")
+check(not shapes.class_named("Shape").is_open and not shapes.class_named("Shape").message("area").is_open, "closed by default")
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "views.bob")
+    with open(path, "w") as file:
+        file.write("module views, 1.0.0 { interface { @[open] class View { msg area -> int32; @[open] msg draw { } msg show { } } } }")
+    views = bob.analyze(path).class_named("View")
+check(views.is_open and [m.selector for m in views.messages if m.is_open] == ["area", "draw"], "open classes and messages")
 
 take = stats.message("take")
 check(take is not None and take.result.name == "int64" and take.parameters == [], "take's signature")
@@ -44,6 +59,24 @@ check(len(calls) == 1 and calls[0].target == stats.message("hit") and calls[0].t
 check(calls[0].dispatch.startswith("tier "), "dispatch text: " + calls[0].dispatch)
 lines = [s.line for s in unit.sends]
 check(lines == sorted(lines) and len(lines) > 100, "every send, in source order")
+
+# The scalar types' messages are declared in bob's core.
+scalars = bob.analyze_source(
+    "program s, 1.0.0 { type Meters := int32; extends int32 { msg twice -> int32 { return self + self; } }\n"
+    "msg main: (args: array) -> int32 { m := Meters fromValue: 2; far := m + m; n := 3 min: 4; return n twice; } }")
+check(scalars.ok, "scalars analyze: " + str([str(d) for d in scalars.diagnostics]))
+sent = {s.selector: s for s in scalars.sends}
+smaller = sent["min:"].core
+check(sent["min:"].target is None and smaller.extends.name == "int32" and smaller.owner is None, "min: comes from int32's core")
+check(smaller.path == "bob:core/scalar.bob" and repr(smaller) == "<bob.Message int32 min:>", "where min: is: " + repr(smaller))
+line = bob.core_source().split("\n")[smaller.line - 1]
+check(line[smaller.column - 1 :].startswith("min: (other: int32)"), "min:'s place in the core: " + line)
+check(sent["twice"].core is None and sent["twice"].target.extends.name == "int32" and sent["twice"].target.path == "<source>", "an extension's own message")
+meters = [s for s in scalars.sends if s.selector == "+" and s.result.name == "Meters"][0]
+check(meters.core.result.name == "int32", "a distinct type uses its base's +")
+offered = [m.selector for m in meters.result.core_messages]
+check("abs" in offered and "asInt64" in offered and "seconds" not in offered, "what Meters understands: " + str(offered))
+check(stats.message("take").sends[0].core is None, "a lock's message isn't the core's")
 
 add = stats.message("addApples:")
 check([(p.name, str(p.type)) for p in add.parameters] == [("n", "int64")], "parameters")
@@ -133,6 +166,25 @@ check(leaf is not None and leaf.init is None and leaf.destroy is not None and le
 check(plain is not None and plain.init is None and plain.destroy is None, "Plain has neither")
 destroySends = [s for s in cleanup.sends if s.selector == "add:"] if cleanup.ok else []
 check(len(destroySends) == 3, "unit sends include init and destroy bodies: " + str(len(destroySends)))
+
+# `supports:` names what it asks about, and a narrowed read has the type its send needs.
+asking = bob.analyze_source('program q, 1.0.0 { @[protocol] class Barker { msg bark; } class A { } class D inherits A implements Barker { msg bark { } } '
+                            'msg f: (a: A) { if a supports: Barker { a bark; } } msg main: (args: array) -> int32 { return 0; } }')
+kinds = [(s.kind, s.selector) for s in asking.sends] if asking.ok else []
+check(("objectSupports", "supports:") in kinds and ("dynamicSend", "bark") in kinds, "a supports: test and the send it allows: " + str(kinds))
+
+# Class values: `Class of: C` names C, and a send to one has its target.
+classes = bob.analyze_source('program p, 1.0.0 { class A { public { n: int32; } @[static] msg kind -> int32 { return 1; } } '
+                             'class B inherits A { @[static, override] msg kind -> int32 { return 2; } } '
+                             'class Pen { public { sort: Class of: A; any: Class; } } '
+                             'msg main: (args: array) -> int32 { c := (Pen sort: B any: A) sort; return c kind; } }')
+pen = classes.class_named("Pen") if classes.ok else None
+sorts = {f.name: f.type for f in pen.fields} if pen else {}
+check(pen is not None and str(sorts["sort"]) == "Class of: A" and sorts["sort"].kind == "classObject" and str(sorts["sort"].instance) == "A",
+      "a Class of: A field: " + "; ".join(str(d) for d in classes.diagnostics))
+check(pen is not None and sorts["any"].name == "Class" and sorts["any"].instance is None, "a Class field")
+kindSends = [s for s in classes.sends if s.selector == "kind"]
+check(len(kindSends) == 1 and kindSends[0].kind == "classVtableCall" and kindSends[0].target.owner.name == "A", "a send to a class value")
 
 # Blocks (D18): the same answers as `b meta …`.
 blocks = bob.analyze_source('program p, 1.0.0 { msg counter -> { -> int32 } { return { count := count + 1; return count; } context: [count: 0]; } '

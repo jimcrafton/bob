@@ -5,10 +5,12 @@
 // else it imports.
 
 #include "analyzer.h"
+#include "layout.h"
 
-#include <cinttypes>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <set>
 #include <sstream>
 
 namespace bob::sema {
@@ -69,6 +71,11 @@ public:
         for (const auto& constant : model_.constants) {
             if (constant->origin.exported) {
                 inSpace(constant->origin, [&]() { writeConstant(*constant); });
+            }
+        }
+        for (const auto& executor : model_.executors) {
+            if (executor->origin.exported) {
+                inSpace(executor->origin, [&]() { out_ << "    @[executor] " << executor->name << ";\n"; });
             }
         }
         for (const MessageInfo* message : model_.program.messages) {
@@ -170,7 +177,8 @@ private:
             }
             return qualified(type->record->origin, type->record->name);
         case TypeKind::classType:
-            if (type->classInfo == model_.fileClass || type->classInfo == model_.libraryClass) {
+            if (type->classInfo == model_.fileClass || type->classInfo == model_.libraryClass || type->classInfo == model_.threadOptionsClass ||
+                type->classInfo == model_.nativeThreadClass) {
                 return type->classInfo->name;
             }
             return qualified(type->classInfo->origin, type->classInfo->name);
@@ -178,7 +186,7 @@ private:
             return qualified(type->enumInfo->origin, type->enumInfo->name);
         case TypeKind::enumType:
             if (type->enumInfo == model_.ioErrorEnum || type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum ||
-                type->enumInfo == model_.traceKindEnum) {
+                type->enumInfo == model_.traceKindEnum || type->enumInfo == model_.threadPriorityEnum || type->enumInfo == model_.comApartmentEnum) {
                 return type->enumInfo->name;
             }
             return qualified(type->enumInfo->origin, type->enumInfo->name);
@@ -198,6 +206,8 @@ private:
             return std::string(type->isVolatile ? "volatilePointer" : "pointer") + " to: " + spell(type->inner, true);
         case TypeKind::slice:
             return "slice of: " + spell(type->inner, true);
+        case TypeKind::classObject:
+            return type->inner != nullptr ? "Class of: " + spell(type->inner, true) : type->name;
         case TypeKind::ioPort:
             return "port of: " + spell(type->inner, true);
         case TypeKind::subrange:
@@ -345,9 +355,51 @@ private:
         }
     }
 
+    // What a class-side message that another module's subclass inherits does with the class it's sent to,
+    // with what its `super` sends and contracts do: that module checks it can build the subclass.
+    static std::string receiverUses(const MessageInfo& message)
+    {
+        if (message.isInstance || message.self == nullptr || message.owner->openBelow == nullptr) {
+            return "";
+        }
+        std::set<std::string> uses;
+        std::set<const MessageInfo*> seen;
+        std::vector<const MessageInfo*> pending{&message};
+        while (!pending.empty()) {
+            const MessageInfo* each = pending.back();
+            pending.pop_back();
+            if (each == nullptr || !seen.insert(each).second) {
+                continue;
+            }
+            if (each->selfAsValue) {
+                uses.insert("value");
+            }
+            for (const std::string& selector : each->selfSends) {
+                uses.insert("sends " + selector);
+            }
+            for (const std::vector<const FieldInfo*>& given : each->selfBuilds) {
+                std::string build = "builds";
+                for (const FieldInfo* field : given) {
+                    build += " " + field->name;
+                }
+                uses.insert(build);
+            }
+            pending.insert(pending.end(), each->superSends.begin(), each->superSends.end());
+            pending.insert(pending.end(), each->inheritedContracts.begin(), each->inheritedContracts.end());
+        }
+        std::string text;
+        for (const std::string& use : uses) {
+            text += (text.empty() ? "" : ";") + use;
+        }
+        return text;
+    }
+
     std::string signature(const MessageInfo& message, bool isProgram) const
     {
         std::vector<std::string> attributes;
+        if (message.isOpen && message.owner->isOpen) {
+            attributes.push_back("open");
+        }
         if (!isProgram && (message.owner != nullptr || message.extension != nullptr) && !message.isInstance) {
             attributes.push_back("static");
         }
@@ -363,6 +415,9 @@ private:
         if (message.isAsync) {
             attributes.push_back("async");
         }
+        if (message.executor != nullptr) {
+            attributes.push_back("runsOn: " + qualified(message.executor->origin, message.executor->name));
+        }
         if (message.isInterrupt) {
             attributes.push_back(message.interruptVector < 0 ? "interrupt" : "interrupt: " + std::to_string(message.interruptVector));
         }
@@ -375,6 +430,9 @@ private:
         }
         if (message.isProtocolDefault) {
             attributes.push_back("default");
+        }
+        if (message.isRequired && !message.owner->isProtocol) {
+            attributes.push_back("abstract");
         }
         // Kept in the interface for the vtable layout; importers can't send it.
         if (message.isPrivate) {
@@ -391,17 +449,30 @@ private:
                 attributes.push_back("variadic: " + std::to_string(message.cVariadicFixed));
             }
         }
+        // What a private subclass's override keeps counts too: importers can't see it.
+        std::vector<const MessageInfo*> bodies{&message};
+        for (const auto& info : model_.classes) {
+            if (message.owner != nullptr && !message.owner->isProtocol && !info->origin.exported && info.get() != message.owner && info->isKindOf(message.owner)) {
+                const auto& own = info->sideOf(&message);
+                if (auto found = own.find(message.selector); found != own.end() && found->second->params.size() == message.params.size()) {
+                    bodies.push_back(found->second);
+                }
+            }
+        }
         std::string keeps;
-        if (message.selfEscapes) {
+        if (std::any_of(bodies.begin(), bodies.end(), [](const MessageInfo* body) { return body->selfEscapes; })) {
             keeps = "self";
         }
-        for (size_t i = 0; i < message.params.size() && i < message.paramEscapes.size(); ++i) {
-            if (message.paramEscapes[i]) {
+        for (size_t i = 0; i < message.params.size(); ++i) {
+            if (std::any_of(bodies.begin(), bodies.end(), [i](const MessageInfo* body) { return i < body->paramEscapes.size() && body->paramEscapes[i]; })) {
                 keeps += (keeps.empty() ? "" : " ") + message.params[i]->name;
             }
         }
         if (!keeps.empty()) {
             attributes.push_back("keeps: \"" + keeps + "\"");
+        }
+        if (const std::string uses = receiverUses(message); !uses.empty()) {
+            attributes.push_back("receiver: " + quote(uses));
         }
         // Failure (design §5.6 item 4): what a send from an importer must handle (overrides
         // below the class count, since importers don't see private subclasses; a class-side
@@ -545,13 +616,28 @@ private:
         std::string shareable = info.extensionsInside ? ", shareable, extensionsInside" : info.isShareable ? ", shareable" : "";
         std::string unbuildable;
         for (const auto& [selector, fields] : info.unbuildable) {
-            unbuildable += (unbuildable.empty() ? ", unbuildable: \"" : ";") + selector + " " + fields;
+            unbuildable += (unbuildable.empty() ? ", unbuildable: \"" : ";") + selector + (fields.empty() ? "" : " " + fields);
         }
         if (!unbuildable.empty()) {
             unbuildable += "\"";
         }
+        if (info.hidden.any) {
+            const auto selectors = [](const std::set<std::string>& names) {
+                std::string all;
+                for (const std::string& name : names) {
+                    all += (all.empty() ? "" : " ") + name;
+                }
+                return all;
+            };
+            unbuildable += ", subclassed: \"" + selectors(info.hidden.messages) + ";" + selectors(info.hidden.classMessages) + "\"";
+        }
+        std::string refused;
+        for (const auto& [selector, refusal] : info.hidden.refused) {
+            refused += (refused.empty() ? ", unsendable: \"" : ";") + selector + " " + refusal.className + (refusal.missing.empty() ? "" : " " + refusal.missing);
+        }
+        unbuildable += refused.empty() ? "" : refused + "\"";
         out_ << "    "
-             << (info.isProtocol ? "@[protocol] " : "@[reflect: " + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
+             << (info.isProtocol ? "@[protocol] " : (info.isOpen ? "@[open, reflect: " : "@[reflect: ") + std::string(reflectLevelName(info.reflectLevel)) + shareable + unbuildable + "] ")
              << "class " << info.name;
         if (info.superclass != nullptr) {
             out_ << " inherits " << spell(info.superclass->type, false);
@@ -574,12 +660,12 @@ private:
             if (field.owner != &info || field.isHidden) {
                 continue;
             }
-            int visibility = field.isPublic ? 1 : 0;
+            int visibility = field.onlyReadable ? 2 : field.isPublic ? 1 : 0;
             if (visibility != group) {
                 if (group != -1) {
                     out_ << " }\n";
                 }
-                out_ << "        " << (field.isPublic ? "public" : "private") << " {";
+                out_ << "        " << (field.onlyReadable ? "readable" : field.isPublic ? "public" : "private") << " {";
                 group = visibility;
             }
             const char* ownership = field.ownership == Ownership::weak ? "@[weak] " : field.ownership == Ownership::unowned ? "@[unowned] " : "";
@@ -654,17 +740,6 @@ private:
     std::ostringstream out_;
 };
 
-std::string hash(const std::string& text)
-{
-    uint64_t value = 14695981039346656037ull;
-    for (unsigned char c : text) {
-        value = (value ^ c) * 1099511628211ull;
-    }
-    char hex[20];
-    std::snprintf(hex, sizeof(hex), "%016" PRIx64, value);
-    return hex;
-}
-
 }
 
 std::string qualifiedTypeName(const Type* type, const SemanticModel& model, bool grouped)
@@ -681,7 +756,7 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
 {
     InterfaceWriter writer(unit, model);
     std::string body = writer.body();
-    fingerprint = hash(body);
+    fingerprint = fingerprintOf(body);
     std::string depends;
     for (const auto& module : model.modules) {
         depends += (depends.empty() ? "" : ";") + module->name + "=" + module->fingerprint;
@@ -701,11 +776,19 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     for (const std::string& name : model.links) {
         links += (links.empty() ? "" : " ") + name;
     }
+    // What the DLL's layout symbols say, for the next version to compare with (breakingChanges).
+    std::string layouts;
+    for (const auto& info : model.classes) {
+        if (!model.dllName.empty() && info->origin.exported) {
+            layouts += (layouts.empty() ? "" : ";") + info->unitName + "." + info->name + "=" + fieldLayout(info.get()) + " " + messageLayout(info.get());
+        }
+    }
     header += "@[interface: \"" + fingerprint + "\"" + (depends.empty() ? "" : ", depends: \"" + depends + "\"") +
               (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (sourcePath.empty() ? "" : ", source: " + escaped) +
               (lines.empty() ? "" : ", lines: \"" + lines + "\"") +
               (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
-              (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") + "] " +
+              (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") +
+              (layouts.empty() ? "" : ", layouts: \"" + layouts + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +
               (unit->version.empty() ? "0.0.0" : unit->version) + "\n";
     return header + body;

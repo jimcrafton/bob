@@ -172,11 +172,12 @@ A `type` line binds an interface fully, with its bases: its class has a message 
 - An interface that doesn't come from `IUnknown` (`IXAudio2Voice`) has no `Release`. Its class only holds the pointer, through `sharing:`, and there's no `owning:` or `from:`.
 - The function table is a record in the module's `implementation`, `ID2D1BrushVtbl inherits ID2D1ResourceVtbl`: one `cFunction { … }?` field per method, with `this` first. A method that can't be spelled keeps its slot as a `uint64`, with a note.
 
-**Threads.** An object remembers the thread it was wrapped on. Using it on another thread traps, and so does dropping the last reference there:
+**Threads.** An object remembers the thread it was wrapped on (`Thread current`, which is never reused, unlike Windows' thread ids). Using it on another thread traps, and so does dropping the last reference there:
 ```
 bob: check failed in 'Unknown raw': a COM object is used or released on another thread than the one it was wrapped on: …
 ```
 - **Why:** an object in a [single-threaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/single-threaded-apartments) may only be called on its own thread, and `Release` is a call like any other. bob's sharing rules don't prevent it: a `@[shareable]` class can hold a COM object in a private field, and its last reference can go on a pool thread.
+- **A thread of its own for COM:** `{ … } startOnNewThread: (ThreadOptions apartment: ComApartment sta)` sets COM up for the block, and closes it after the task's last object is gone (semantics.md, "Thread options").
 - **`anyThread ID2D1*`** in the manifest turns the check off for objects wrapped as those classes. Use it for:
   - objects of the [multithreaded apartment](https://learn.microsoft.com/en-us/windows/win32/com/multithreaded-apartments), when every thread that uses them is in it;
   - agile objects;

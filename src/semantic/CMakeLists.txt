@@ -6,6 +6,7 @@ add_library(bobSemantic STATIC
     semanticModel.cpp
     builtinMessages.cpp
     analyzer.cpp
+    analyzerCore.cpp
     analyzerTypes.cpp
     analyzerContainers.cpp
     analyzerReflection.cpp
@@ -14,6 +15,8 @@ add_library(bobSemantic STATIC
     analyzerVectors.cpp
     analyzerIo.cpp
     analyzerTasks.cpp
+    analyzerThreadLocals.cpp
+    analyzerExecutors.cpp
     analyzerLocks.cpp
     analyzerExtensions.cpp
     analyzerGenericExtensions.cpp
@@ -30,12 +33,24 @@ add_library(bobSemantic STATIC
     analyzerCompileTime.cpp
     analyzerModules.cpp
     analyzerNarrowing.cpp
+    analyzerClassCase.cpp
+    interfaceChanges.cpp
     interfaceWriter.cpp
     cHeaderWriter.cpp
     layout.cpp
     ranges.cpp
     explainDispatch.cpp
     query.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp"
+)
+
+cmake_path(SET bobCore NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../core/scalar.bob")
+set(bobEmbedCore "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/embedCore.cmake")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${bobCore}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp" -P "${bobEmbedCore}"
+    DEPENDS "${bobCore}" "${bobEmbedCore}"
+    COMMENT "Embedding bob's core"
+    VERBATIM
 )
 
 target_include_directories(bobSemantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

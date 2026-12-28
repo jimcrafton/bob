@@ -26,7 +26,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
 | 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
 | 26 | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
-| 27 | Privacy rules, read-only fields, `@[final]`, abstract messages | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
+| 27 ✅ | Privacy rules, read-only fields, abstract messages; `@[final]` dropped | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
 | 28 | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
@@ -142,59 +142,60 @@ Built as below; `semantics.md` § Tuples is the spec. Left for later: `=` on rec
 | P24-01 ✅ | **Done 2026-12-26** (semantics.md, "Class-side messages"). Class-side lookup walks the superclass chain; `self` is the receiving class (**decided 2026-12-26:** compiled once, the class passed as a hidden argument); `-> Self` as a class-side result type (decided with it); rule 1.3a |
 | P24-02 ✅ | **Done 2026-12-26** (semantics.md, "`@[override]`"). Mandatory `@[override]` (D14), with a fix-it; not on a protocol's required messages (**decided 2026-12-26**). Built after P24-01 and P24-03, so the code is migrated once |
 | P24-03 ✅ | **Done 2026-12-26** (semantics.md, "Fields"). Generated accessors and setters as overridable messages (fixes PC 2.5) |
-| P24-04 | Class values, typed `Class of: Counter` (**decided 2026-12-26**) (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
+| P24-04 ✅ | **Done 2026-12-26** (semantics.md, "Class values"). Class values, typed `Class of: Counter` (**decided 2026-12-26**) (added 2026-12-21, the user's call): `cls := Counter;` holds the class, and `cls hello` sends its class-side messages, so `(c class) hello`, `cls hello` and `Counter hello` agree. Needs a type for "`Counter` or a subclass" (today's `Class` is any class) and a class-side vtable, because `c class` may be a subclass; after P24-01 (PC 1.3 "Later") |
 
 ### Phase 25 — `supports:` and class `case`
 | ID | Task |
 |---|---|
-| P25-01 | `supports:` with flow narrowing, for protocols and classes; no reflection level needed |
-| P25-02 | `case` over classes: completeness over the closed hierarchy, narrowing binding, unreachable branches are errors (`checkClassCase`) |
-| P25-03 | `errorHandling.bob` drops its hand-made `code` tags; docs |
+| P25-01 ✅ | **Done 2026-12-26** (semantics.md, "`supports:`"). `supports:` with flow narrowing, for protocols and classes; no reflection level needed. **Decided 2026-12-26:** a narrowed object keeps its own type's messages; a test whose answer is known is an error; an optional is refused until it's checked for nil; class values keep `isKindOf:` |
+| P25-02 ✅ | **Done 2026-12-26** (semantics.md, "`case` over classes"). `case` over classes: completeness over the closed hierarchy, narrowing binding, unreachable branches are errors (`checkClassCase`); also in `error` sections, for subclasses of a joined error type |
+| P25-03 ✅ | **Done 2026-12-26.** `errorHandling.bob` drops its hand-made `code` tags; the guide on errors as classes and on equality by value; declaring `=` or `<>` is an error (`sema.reservedSelector`) |
+| P25-04 ✅ | **Done 2026-12-27** (semantics.md, "Flow narrowing"). Narrowing in `defer` bodies follows when they run: a local assigned later in the scope isn't narrowed in them, and what they assign counts at the end of the scope (a hole in nil safety since phase 18, found by the 2026-12-26 review) |
 
 ### Phase 26 — threads, part 1
 | ID | Task |
 |---|---|
-| P26-01 | `Thread current` and `ThreadId` |
-| P26-02 | Dedicated tasks with `ThreadOptions` (`name:`, `stackSize:`, then `priority:`, `affinity:`, `apartment:`) |
-| P26-03 | Native handles: borrowed on dedicated tasks, then owned (`destroy` closes) |
-| P26-04 | `@[threadLocal]` on hosted targets |
+| P26-01 ✅ | **Done 2026-12-27** (semantics.md, "`Thread current`"). `Thread current` and `ThreadId`; bobimport's COM thread check uses it. Naming `Console`, `Clock`, `Cpu`, `Interrupts` or `Thread` as a type is `sema.notAValue` (it crashed `bobc`) |
+| P26-02 ✅ | **Done 2026-12-27** (semantics.md, "Thread options"). `startOnNewThread: options` and `group start: { … } onNewThread: options`, with `name`, `stackSize`, `priority`, `processors` and `apartment`. A thread that can't be created traps |
+| P26-03 ✅ | **Done 2026-12-27** (semantics.md, "Native handles"). `nativeHandle` of a task on its own thread and of `Thread current` (both unsafe), and `duplicateNativeHandle`, which answers a `NativeThread` that closes its handle |
+| P26-04 ✅ | **Done 2026-12-27** (semantics.md, "Thread-local variables"). `@[threadLocal]` variables of a unit on hosted targets: made on first use, released newest first as the thread ends, shareable types only. Phase 26 is complete |
 
 ### Phase 27 — privacy and class rules
 | ID | Task |
 |---|---|
-| P27-01 | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
-| P27-02 | Read-only public fields (D12) |
-| P27-03 | `@[final]` built or removed (D12); abstract messages in a concrete class |
+| P27-01 ✅ | Private fields (PC 2.2, decided) and private messages (PC 2.3) follow one rule |
+| P27-02 ✅ | Read-only public fields (D12) |
+| P27-03 ✅ | **Done 2026-12-27** (semantics.md, "Abstract messages"). A message without a body makes its class abstract; `@[final]` is dropped (D12). Phase 27 is complete |
 
 ### Phase 28 — subclassing across modules (`@[open]`)
-Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (`@[final]`), which open classes need most.
+Classes stay closed by default (PC 1.1). `@[open]` opts a class, and each of its messages, into subclassing and overriding from other modules, as in Swift. Placed after 24 (`@[override]`) and 27 (privacy, abstract messages), which open classes need most.
 | ID | Task |
 |---|---|
-| P28-01 | Settle D15; `@[open]` on classes and messages: another module may subclass an open class and override its open messages; `sema.closedClass` points at `@[open]` |
-| P28-02 | A vtable layout that stays stable across modules; an `init` chain that crosses modules; `.bobi` records open classes, open messages and their layout |
-| P28-03 | The analyses at the boundary: open messages declare their failure types (`@[fails:]`) and what they keep (escape summaries), contracts are exported, and importers never turn an open message into a direct call (so a new DLL version can add overrides) |
-| P28-04 | Cheaper composition, per D15: forwarding sugar (`delegates Drawable to painter`), public fields satisfying protocol requirements, class-side messages in protocols, a `--test-of=module` build giving tests same-module rights |
-| P28-05 | Tests: subclassing across a static module and a bob DLL, overrides, the `init` chain, a DLL version that adds an override; docs (`semantics.md`, `bob.md` Part 8) |
+| P28-01 ✅ | **Done 2026-12-27** (semantics.md, "Open classes"). D15 settled; `@[open]` on classes and messages, written in interfaces, and what the module and its importers no longer assume: open messages go through the tables, declare what they fail with, and count as allocating and as keeping their arguments |
+| P28-02 ✅ | **Done 2026-12-27** (semantics.md, "Open classes"). Another module, and a third one after it, may inherit an open class and override its open messages (`sema.closedMessage` for others); `sema.closedClass` points at `@[open]`; fields, `init`, `destroy`, `copy`, the class side, protocols and contracts work across the boundary, from a static module and a bob DLL; the class view, references, rename and Python know about open classes. Also: overriding a message that takes or answers a block |
+| P28-03 ✅ | **Done 2026-12-27** (semantics.md, "New versions of a bob DLL"). Importers send to a DLL's classes through functions it exports, and subclasses elsewhere take what they inherit from the superclass at start, so a new version can add overrides; layout symbols stop an image from loading with a class or protocol laid out otherwise; `sema.breakingChange` and `--compare-interface=` (PC 1.11). Also: a bob DLL whose class defines `=`, `<=` or `>=` links |
+| P28-04 | Left out of phase 28 (D15), each to get its own plan. Cheaper composition: forwarding sugar (`delegates Drawable to painter`), public fields satisfying protocol requirements, class-side messages in protocols, a `--test-of=module` build giving tests same-module rights |
+| P28-05 ✅ | **Done 2026-12-27**, with each step. Tests: subclassing across a static module and a bob DLL, overrides, the `init` chain, a DLL version that adds overrides, one with another layout, breaking changes; docs (`semantics.md`, `bob.md` Part 8 and "What happens when I ship a new version of a bob DLL?") |
 
 ### Phase 29 — `core.scalar`: built-in types defined in bob (PC Part 4)
-The basic types (`int*`, `uint*`, `real*`, `bool`, `char`, pointers, ports) get their messages from a bob source file that ships with `bobc` and is loaded before user code. Bodiless messages bind to compiler primitives with `@[intrinsic: "add"]`; the rest are ordinary `@[inline]` bob. The compiler keeps only representations, the intrinsic set, literal typing, `bool` in conditions, statements and the analyses. Users can add messages to core types but not redefine them (`sema.extensionClash`).
+The basic types (`int*`, `uint*`, `real*`, `bool`, `char`, pointers, ports) get their messages from a bob source file that ships with `bobc` and is loaded before user code. (As planned with the user on 2026-12-27: pointers, ports and the loops `to:do:` and `timesRepeat:` stay in the compiler, and `incr`/`decr` are declared in the core as intrinsics.) Bodiless messages bind to compiler primitives with `@[intrinsic: "add"]`; the rest are ordinary `@[inline]` bob. The compiler keeps only representations, the intrinsic set, literal typing, `bool` in conditions, statements and the analyses. Users can add messages to core types but not redefine them (`sema.extensionClash`).
 | ID | Task |
 |---|---|
-| P29-01 | The core source and its loading: where it lives, loaded before user units, `@[intrinsic:]` on bodiless messages, the intrinsic set; diagnostics stay user-facing ("int64 has no message 'foo'") |
-| P29-02 | Caching: a precompiled `.bobi` and a cached object for the compile-time JIT, keyed by compiler version; compile-time cost measured |
-| P29-03 | Integers moved into the core one family at a time (arithmetic, comparisons, `succ`/`pred`, conversions); a test checks the generated IR is identical before each special case is deleted |
-| P29-04 | The other scalars: reals, `bool`, `char`, pointers, ports; `incr`/`decr` (P23) move into the core |
-| P29-05 | Compile time: intrinsics fold and bodies run in the JIT, so constants keep working; tooling: go-to-definition, hover, reflection and the Python query API see the core's declarations |
-| P29-06 | Docs: `semantics.md`, and a `bob.md` section showing the core as the model for giving user types behaviour |
+| P29-01 ✅ | **Done 2026-12-27** (semantics.md, "The core"). `src/core/scalar.bob`, compiled into `bobc` and the tooling library and read before every unit; `@[intrinsic:]`, for the core only (`sema.coreOnly`) |
+| P29-02 | **Left out 2026-12-27** (user, with the phase 29 plan): reading the core was estimated at 2–3 ms for each compile, too little for a cache to be worth its complexity. Measured with all of P29-03 and P29-04: about 2 ms, on 14 ms without it |
+| P29-03 ✅ | Integers moved into the core one family at a time (arithmetic, comparisons, `succ`/`pred`, conversions); a test checks the generated IR is identical before each special case is deleted. **Operators done 2026-12-27:** arithmetic, bitwise, shifts and comparisons; the generated code of the test programs is unchanged. **Done 2026-12-27:** the other messages too, `min:` and `max:` with bodies written in bob. `succ`/`pred` aren't added |
+| P29-04 ✅ | **Done 2026-12-27** (semantics.md, "The core"): reals, `bool`, `char` and `incr`/`decr`; `isFalse` has a body. Pointers, ports, `to:do:` and `timesRepeat:` stay in the compiler (user, with the phase 29 plan): bob can't write their types in an `extends` |
+| P29-05 ✅ | **Done 2026-12-27** (tooling.md, "The core"). Compile time: intrinsics fold and bodies run in the JIT, so constants keep working. Go-to-definition, hover, completion and the Python module show the core's declarations; its path is `bob:core/scalar.bob`, and `Workspace::builtinSource` and serve's `source` give the text. Run-time reflection has nothing to show: it lists classes only |
+| P29-06 ✅ | **Done 2026-12-27.** `semantics.md`, and a `bob.md` section showing the core as the model for giving user types behaviour |
 
 To settle at the start: whether the core is a readable file in the repo; how overflow modes meet `@[intrinsic:]`; what caching costs and saves. Later, not in this phase: the `core.text`, `core.containers` and `core.io` layers per profile, the analyzer taking rules from core code, and a saved snapshot of the analyzed core.
 
 ### Phase 30 — threads, part 2
 | ID | Task |
 |---|---|
-| P30-01 | `Executor` protocol and `@[runsOn:]`, enforced like `@[shareable]` |
-| P30-02 | Attaching foreign threads |
-| P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data) |
+| P30-01 | Executors and `@[runsOn:]`, enforced like `@[shareable]`. **First half done 2026-12-27** (semantics.md, "Executors"): `@[executor] ui;`, `ui run: { … }` with `wakeWith:` for a loop of the program's own instead of an `Executor` protocol, and `@[runsOn: ui]` on messages. **Open:** `@[runsOn: ui]` classes, `ui assume: { … }` for C callbacks, a Win32 example |
+| P30-02 ✅ | **Done 2026-12-27**, before P30-01, as it was a crash (semantics.md, "Threads that C started"). Attaching foreign threads: automatic in every function C calls, until the thread ends |
+| P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data). Postponed (user, with the phase 30 plan) |
 
 ### Tooling: `bobc --serve` (unscheduled)
 The editor server and JSON diagnostics were built for the codetools++ IDE, outside the phases, and are tracked under phase 12. What's left is unscheduled: it has no place in the order of phases 21–30 until the user slots it.
@@ -204,6 +205,8 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 - P12-29: definitions that point into a module's source, open modules' unsaved text used by the documents that import them, `complete`, and `bobc --diagnostics=json` for batch compiles.
 - P12-30: the `classes` request for a class view.
 - P12-41, P12-42: `references`, `prepareRename` and `rename` (`tooling.md`).
+- P12-43: `bobc --make` rebuilds what another `bobc` built, and keeps bob DLLs DLLs (`building.md`, "Make mode").
+- P12-44: `sema.otherCompiler` warns about an imported module that another `bobc` built.
 - P12-38: debug information, `bobc -g` (`debugging.md`).
 - P12-40: Natvis for bob's types, embedded in the PDB. `.bobmeta`, the `.bobdb` sidecar (`bob-proposal-debugging.md`) and DWARF are open.
 
@@ -239,10 +242,10 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D9 | Payload enum errors: one-type rule per family, `fail Enum member: x` parentheses | P20-01 | **Built 2026-12-21** (P20-01a payload enums as error types, P20-01b several types in an `error` section). **Part decided 2026-12-17** (user, reversing "no unions for errors"): the `error` section receives every type the body fails with and `case`s on it (narrowing, completeness); the message itself still fails with one type; then reconsider `fail` inside `ifFailed { }`. **2026-12-21** (phase 20 plan approved): the enum is the failure type, never a member; no parentheses (`fail LoadError status: n;`); `fail` stays allowed inside `ifFailed { }`, because the section sees neither the body's locals nor which send failed; type arms only in `error` sections for now. Details in `design.md` §5.6 item 4, decision 3 |
 | D10 | Pass-through sugar: `try`-style prefix or an attribute | P20-03 | **Decided 2026-12-21** (phase 20 plan approved): neither; a bare `fail;` in an `error` section passes on the current failure (`error { fail; }`). Built 2026-12-21 |
 | D11 | Owned COM shape (`ComRef of: T` or a class per interface); bobimport naming | P21 | **Decided 2026-12-24** (user, with the phase 21 plan): a class per interface; lower-camel first word (P21-04). Methods that only return an `HRESULT` fail when it's negative and otherwise answer it. COM objects trap when used or released on another thread, unless the manifest says `anyThread` |
-| D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | Discuss |
-| D13 | Threads' open questions (TH §12) | P26, P30 | Discuss per item |
+| D12 | Read-only fields (`readable { }` or `@[readonly]`); keep or drop `@[final]` | P27 | **Decided 2026-12-27** (user, with the phase 27 plan): a `readable { }` section, whose fields a constructor can set; `@[final]` is dropped; an abstract message is one without a body, and defining it takes no `@[override]` |
+| D13 | Threads' open questions (TH §12) | P26, P30 | **Decided for P26 (2026-12-27):** `@[threadLocal]` is the last step; bad options and threads that can't be created trap; no changes to a running task's options; no `Threads` capability; no NUMA, processors past 63, pools of dedicated threads or task-local values. The rest waits for P30 |
 | D14 | `@[override]` spelling (attribute or keyword) | P24-02 | **Decided 2026-12-26:** the attribute, `@[override] msg` |
-| D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | Swift-style, per class and message |
+| D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
 
 ## 4. Not scheduled (backlog)
 - Kernel thread primitives (TH §9), as their own proposal.

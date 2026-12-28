@@ -64,7 +64,11 @@ program classSideInheritance, 0.1.0
 
     # A different signature replaces the message for this class and those below.
     class Handle {
-        private { address: int32; }
+        private {
+            address: int32;
+            # Only this class's code can fill another object's `address`, so subclasses ask it to.
+            @[static] msg fill: (made: Handle) with: (n: int32) { made.address := n; }
+        }
         @[static] msg holding: (n: int32) -> Handle {
             made: Handle;
             made.address := n;
@@ -77,7 +81,7 @@ program classSideInheritance, 0.1.0
     class Brush inherits Handle {
         @[static] msg holding: (n: string) -> Brush {
             made: Brush;
-            made.address := 7;
+            self fill: made with: 7;
             return made;
         }
         @[static, extern: "C", symbol: "bobThird"] msg thirdOf: (n: int32) -> int32;

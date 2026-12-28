@@ -232,6 +232,69 @@ TEST(References, EnumMembersAndConstants)
     three.expectSameFromEach("shapes", "ORIGIN");
 }
 
+TEST(References, ThreadLocals)
+{
+    const std::string text = R"bob(program locals, 1.0.0
+{
+    @[threadLocal] hits: int32;
+    @[threadLocal] names := ["a"];
+    namespace deep { @[threadLocal] level: int32; }
+    msg main: (args: array) -> int32 {
+        hits := hits + 1;
+        names add: "b";
+        deep.level := names count asInt32;
+        return hits + deep.level;
+    }
+}
+)bob";
+    Three three({});
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    for (const auto& problem : three.workspace.diagnostics(at("locals"))) {
+        ADD_FAILURE() << problem.range.start.line << " " << problem.code << " " << problem.message;
+    }
+    EXPECT_EQ(three.references("locals", "hits"), (Lines{"locals:3 declaration hits", "locals:7 write hits", "locals:7 read hits", "locals:10 read hits"}));
+    EXPECT_EQ(three.references("locals", "names"), (Lines{"locals:4 declaration names", "locals:8 write names", "locals:9 read names"}));
+    EXPECT_EQ(three.references("locals", "level"), (Lines{"locals:5 declaration level", "locals:9 write level", "locals:10 read level"}));
+    three.expectSameFromEach("locals", "level");
+    const auto hover = three.workspace.hover(at("locals"), positionOf(text, "hits", 1));
+    ASSERT_TRUE(hover);
+    EXPECT_NE(hover->text.find("@[threadLocal] hits: int32"), std::string::npos) << hover->text;
+}
+
+TEST(References, Executors)
+{
+    const std::string text = R"bob(program locals, 1.0.0
+{
+    @[executor] ui;
+    namespace deep { @[executor] files; }
+    @[runsOn: ui, async] msg note: (n: int64) { }
+    @[runsOn: deep.files, async] msg save: (n: int64) { }
+    msg main: (args: array) -> int32 {
+        ui run: { async self note: 1; };
+        deep.files run: { async self save: 1; } wakeWith: { ui stop; };
+        return 0;
+    }
+}
+)bob";
+    Three three({});
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    for (const auto& problem : three.workspace.diagnostics(at("locals"))) {
+        ADD_FAILURE() << problem.range.start.line << " " << problem.code << " " << problem.message;
+    }
+    EXPECT_EQ(three.references("locals", "ui"),
+              (Lines{"locals:3 declaration ui", "locals:5 read ui", "locals:8 read ui", "locals:9 read ui"}));
+    three.expectSameFromEach("locals", "ui");
+    EXPECT_EQ(three.references("locals", "files"), (Lines{"locals:4 declaration files", "locals:6 read files", "locals:9 read files"}));
+    three.expectSameFromEach("locals", "files");
+    for (int nth : {0, 1, 2}) {
+        const auto hover = three.workspace.hover(at("locals"), positionOf(text, "ui", nth));
+        ASSERT_TRUE(hover) << nth;
+        EXPECT_NE(hover->text.find("executor ui"), std::string::npos) << nth << hover->text;
+    }
+}
+
 TEST(References, FieldsOfRecordsAndPrivateOnes)
 {
     Three three;
@@ -557,6 +620,112 @@ TEST(References, ClassSideOverridesAreOneFamily)
     EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:3 send kind", "locals:4 override kind", "locals:4 send kind",
                                                          "locals:6 send kind"}));
     EXPECT_EQ(three.references("locals", "twice"), (Lines{"locals:3 declaration twice", "locals:6 send twice"}));
+}
+
+TEST(References, OverridesInOtherModules)
+{
+    Three three({});
+    three.texts["shapes"] = "module shapes, 1.0.0\n{\n    interface {\n"
+                            "        @[open] class View {\n"
+                            "            public { size: int32; }\n"
+                            "            @[open] msg draw: (n: int32) -> int32 { return n; }\n"
+                            "            @[open, static] msg kind -> int32 { return 1; }\n"
+                            "        }\n    }\n}\n";
+    three.texts["app"] = "program app, 1.0.0\nimport shapes, 1.0;\n{\n"
+                         "    class Dial inherits View {\n"
+                         "        @[override] msg draw: (n: int32) -> int32 { return (super draw: n) + size; }\n"
+                         "        @[static, override] msg kind -> int32 { return super kind; }\n"
+                         "    }\n"
+                         "    msg main: (args: array) -> int32 { v: View := Dial size: 2; return (v draw: 1) + Dial kind; }\n}\n";
+    three.workspace.open(at("shapes"), three.texts["shapes"], 1);
+    three.workspace.open(at("app"), three.texts["app"], 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("app")).empty());
+    const Lines draws{"app:5 override draw:", "app:5 send draw:", "app:8 send draw:", "shapes:6 declaration draw:"};
+    const Lines kinds{"app:6 override kind", "app:6 send kind", "app:8 send kind", "shapes:7 declaration kind"};
+    for (const char* document : {"app", "shapes"}) {
+        EXPECT_EQ(three.references(document, "draw:"), draws) << document;
+        EXPECT_EQ(three.references(document, "kind"), kinds) << document;
+        EXPECT_EQ(three.references(document, "size").size(), 3u) << document;
+    }
+}
+
+TEST(References, ThroughClassValues)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { public { size: int32; } @[static] msg kind -> int32 { return 1; } }\n"
+                             "    class Dog inherits Animal { @[static, override] msg kind -> int32 { return 2; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        c: Class of: Animal := Dog;\n"
+                             "        a := c size: 3;\n"
+                             "        return c kind + a size;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "kind"), (Lines{"locals:3 declaration kind", "locals:4 override kind", "locals:8 send kind"}));
+    EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog"}));
+    EXPECT_EQ(three.references("locals", "Animal"), (Lines{"locals:3 declaration Animal", "locals:4 typeUse Animal", "locals:6 typeUse Animal"}));
+    EXPECT_EQ(three.references("locals", "size:").size(), 3u);
+}
+
+TEST(References, AbstractMessages)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Shape { msg area -> int32; }\n"
+                             "    class Circle inherits Shape { msg area -> int32 { return 3; } }\n"
+                             "    class Square inherits Shape { public { area: int32; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        s: Shape := Square area: 2;\n"
+                             "        return s area;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    const Lines found = three.references("locals", "area");
+    for (const char* line : {"locals:3 declaration area", "locals:4 implements area", "locals:8 send area"}) {
+        EXPECT_NE(std::find(found.begin(), found.end(), line), found.end()) << line;
+    }
+    EXPECT_EQ(found.size(), 5u) << "Square's field and the constructor message that gives it too";
+}
+
+TEST(References, ThroughSupports)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    @[protocol] class Barker { msg bark; }\n"
+                             "    class Animal { public { size: int32; } }\n"
+                             "    class Dog inherits Animal implements Barker { msg bark { } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        a: Animal := Dog size: 3;\n"
+                             "        if a supports: Barker { a bark; }\n"
+                             "        return a size;\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "Barker"), (Lines{"locals:3 declaration Barker", "locals:5 typeUse Barker", "locals:8 typeUse Barker"}));
+    EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:3 declaration bark", "locals:5 implements bark", "locals:8 send bark"}));
+}
+
+TEST(References, ThroughClassCases)
+{
+    Three three({});
+    const std::string text = "program locals, 1.0.0\n{\n"
+                             "    class Animal { public { size: int32; } }\n"
+                             "    class Dog inherits Animal { msg bark -> int32 { return 1; } }\n"
+                             "    msg main: (args: array) -> int32 {\n"
+                             "        a: Animal := Dog size: 3;\n"
+                             "        case a of {\n"
+                             "            Dog: { [d] return d bark + a bark; }\n"
+                             "        } else { return a size; }\n"
+                             "    }\n}\n";
+    three.texts["locals"] = text;
+    three.workspace.open(at("locals"), text, 1);
+    EXPECT_TRUE(three.workspace.diagnostics(at("locals")).empty());
+    EXPECT_EQ(three.references("locals", "Dog"), (Lines{"locals:4 declaration Dog", "locals:6 typeUse Dog", "locals:8 typeUse Dog"}));
+    EXPECT_EQ(three.references("locals", "bark"), (Lines{"locals:4 declaration bark", "locals:8 send bark", "locals:8 send bark"}));
 }
 
 TEST(References, ChangesThroughAccessors)

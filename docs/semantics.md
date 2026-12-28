@@ -77,7 +77,7 @@ An untyped literal takes its type from context: the declared type, the parameter
 A send whose message declares no result answers the instance the message operates on, when its value is used (`SendInfo::answers`, `answerInstance`). Used as a statement (also through `unsafe ( )` or with an `ifFailed { }` clause) it answers nothing and its code is unchanged.
 - **What it answers:**
   - an instance message (direct, vtable, protocol, extension): the receiver, with its static type at the send; `super m` answers `self`;
-  - a class-side message of a class: the class, a `Class`, as `Counter class` gives. `Class` has no class-side messages yet, so `(Counter hello) hello` is `sema.unknownMessage` (P24-04);
+  - a class-side message of a class: the class, a `Class of: Counter`, as `Counter` by itself gives, so `(Counter hello) hello` works (see "Class values");
   - running a block with no result: the block;
   - a built-in message (`xs add: 3`, `at:put:`, `do:`, `timesRepeat:`, `f write: s`, `t wait` on a bare `Task`, `slots acquire`): the receiver.
 - **Value types.** A record or other value type answers the copy that was `self`, or after a `@[mutating]` message the updated value. A container or bit set answers its value after the change, independent of the variable from then on; `(xs add: 1) add: 2` is still `sema.notAssignable`. `xs do: { … }` answers the collection the loop ran over, even if the body assigned `xs`.
@@ -123,7 +123,7 @@ A send whose message declares no result answers the instance the message operate
   - **Running the body after it stopped traps.** If `do:` runs the block again after it answered false, or after the loop ended (for example a `do:` that stored the block and runs it later), the block traps: `bob: runtime trap: a 'do:' ran a for loop's body after the loop stopped`, exit 101 (`abi::TrapReason::loopBodyAfterStop`, 28).
   - **Not yet in the body:** `fail` is `sema.failInBlock` ("set a variable and 'break', then fail after the loop"), and a failing send without a handler is `sema.unhandledFailure` ("handle it here with 'ifFailed { [e] … }'"). Carrying a failure out would need the same store-and-leave route as `return`.
   - The block is an ordinary block function (not inlined), so `do:` is a real send; escape analysis decides as usual whether its environment stays on the stack. The loop variable is read-only, and narrowed variables that can be assigned stop being narrowed inside the body.
-- `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums).
+- `case x of { … } else { … }` on integers and `char`. Labels are integer literals or `(lo to: hi)` ranges and must not overlap. Because an integer can't be covered completely, `else` is required (`sema.caseNotExhaustive`). A `case` over an enum or a subrange can cover every value and leave `else` out (below). Entries don't bind values (`sema.invalidCaseBinding`), except on a payload enum (see Payload enums) and where they name types (see "`case` over classes").
 
 ## Blocks (phase 3, escaping in phase 8)
 - **Values.** `{ [a, b] statements }` is a closure. Its parameters are the bracketed list after `{` (none: no brackets). It answers a value only through `return`, so `{ [i: int32] return i * i; }` answers `i * i` ("Every block is a function", below).
@@ -202,16 +202,19 @@ A send whose message declares no result answers the instance the message operate
 
 ## Classes, protocols and ARC (phase 4)
 **Declaring**
-- `class Name [inherits Base] [implements P, Q] { public { … } private { … } msg … }`.
+- `class Name [inherits Base] [implements P, Q] { public { … } readable { … } private { … } msg … }`.
 - Messages without `@[static]` are instance messages, where `self` is the receiver. `@[static]` messages are class-side (`Point origin`), where `self` is the class they're sent to; see "Class-side messages".
 - `extends Name [implements P] { msg … }` adds messages and conformances to a class in the same unit, exactly as if declared in the class. For other types, see Extensions.
 - A concrete class can be subclassed only in its own module (design §5.4).
 
 **Private messages** (design §4.3): a `msg` in the `private { }` section.
-- **Instance messages:** they can be sent only to `self` or `super`, from the class's code, its subclasses' code or its same-unit extensions. Any other receiver is `sema.privateMessage`, even another instance of the same class.
+- **Instance messages** follow the rule for private fields (P27-01, `canSendPrivate`): code of the class that declares one, its same-unit extensions included, can send it to any instance (`other key`). A subclass can send it only to `self` or `super`. Anything else is `sema.privateMessage`.
+  - A class that overrides a private message declares it too, so it can send it to its own instances. The class it overrides can send it to all of them.
+  - An instance of a `@[shareable]` class is sent its private messages only through `self`, because another task may be inside any other one.
 - **Class-side (`@[static]`):** they can be sent only from code of the class or a subclass.
 - **Overriding:**
   - An override must keep the visibility, in either direction (`sema.overrideMismatch`).
+  - Its types must be the same as the message it overrides. Block types are the same when their parameters, result and `@[noalloc]` are (`sameType`), which also goes for implementing a protocol's message.
   - A private message dispatches like any other: `self step: n` in a base message reaches a subclass's private override through the vtable.
 - **Not allowed:**
   - meeting a protocol requirement (`sema.privateMessage`);
@@ -225,7 +228,7 @@ A send whose message declares no result answers the instance the message operate
   - the getter or setter of a superclass's public field;
   - a protocol's default, its own class's protocols' or a superclass's. A protocol that redeclares a default of one it refines needs it too.
 - Without it: `sema.missingOverride`. The fix-it puts it in its canonical place in the attributes.
-- **Nothing to override** is `sema.nothingToOverride`: no such message above, a class-side message with other types than the inherited one, a protocol message that's only required, an extension to another type, a unit's own message, `init`, `destroy` and `copy`.
+- **Nothing to override** is `sema.nothingToOverride`: no such message above, a class-side message with other types than the inherited one, a protocol message that's only required, a message the superclass has without a body, an extension to another type, a unit's own message, `init`, `destroy` and `copy`.
 - A message whose types don't match the one it would replace is only `sema.overrideMismatch`, and an unknown superclass is only that error.
 - A superclass's implementation of a required message is an ordinary message: replacing it is an override.
 - `extends` of a class in the same unit is part of the class, so the same rules hold there.
@@ -252,9 +255,86 @@ A send whose message declares no result answers the instance the message operate
 - **C callbacks:** a block that uses `self` captures it when the class has subclasses, so it can't become a `cFunction` (`sema.cFunctionCaptures`). Without subclasses `self` is known, and it can.
 - **Code generation.**
   - Each message is compiled once. The class is a hidden first argument, passed even where nothing reads it, so importers needn't know.
-  - A send is a direct call. A send to `self` that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
-  - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with no class-side messages or no relatives has none.
+  - A send is a direct call. A send to `self` or to a class value that a subclass overrides goes through the class table (`BobClass.classTable`; `SendKind::classVtableCall`, `class table` in `--explain-dispatch`).
+  - The table holds the functions that initialize a new object's fields and run its `init`s, then a slot per class-side message, null when nothing overrides it. A class with neither a superclass nor a subclass has none.
 - **Interfaces** write `-> Self`, and `@[unbuildable: "named: breed, age"]` on a class with messages that can't build it.
+
+**Abstract messages** (P27-03; proposals-classes §1.9)
+```
+class Shape {
+    public { name: string; }
+    msg area -> real64;
+    msg grow: (by: real64) { pre { check that: by > 0.0; } }
+    msg twice -> real64 { return self area * 2.0; }
+}
+class Circle inherits Shape { msg area -> real64 { return 3.0; } msg grow: (by: real64) { } }
+```
+- **An instance message without a body is abstract.** Sends to it are checked as usual and go through the vtable. A body with only `pre` and `post` counts as none, as in a protocol, and every message that defines it runs the contract.
+- **A class is abstract** when it declares or inherits an abstract message that nothing defines (`ClassInfo::isAbstract`, `abstractMessages`). Nothing marks the class. A subclass that leaves one out is abstract too.
+- **No object is of exactly an abstract class.** `s: Shape;`, its constructors, `Shape class new`, and a class-side message that constructs one (`Shape titled: "a"`) are `sema.abstractClass`, which names the messages. `Circle titled: "a"` is fine. A field of type `Shape` has no default, so it has to be given.
+- **Defining one** takes no `@[override]`, since there's nothing to replace (`sema.nothingToOverride`). The signature, visibility and `@[async]` must match, as for any override. `super` to it is an error.
+- **A public or readable field defines it** with its accessor, by the rule for protocols: the same type, no contract, can't fail. Otherwise it's `sema.overrideMismatch`. `msg v := (n: T);` takes a public field.
+- **Taking a body away:** a subclass can declare an inherited message again without a body, or do so with a protocol's default. That replaces something, so it needs `@[override]`.
+- **Protocols:** an abstract class still has to declare every message its protocols require, without a body if it leaves it to subclasses (`sema.missingRequiredMessage`). An inherited abstract message comes before a protocol's default, as any inherited message does.
+- **Class values:** a `Class of: Shape` only holds classes that can be constructed, so what it's sent always works. An abstract class's name used as a value is a plain `Class`: `(c class) isKindOf: Shape` works, `k: Class of: Shape := Shape` is `sema.typeMismatch`. In its class-side messages `self` is still a `Class of: Shape`, so one that uses `self` as a value can't be sent to `Shape` itself (`sema.abstractClass`).
+- **`case` and `supports:`** don't count abstract classes: with every subclass covered, no entry for `Shape` is needed.
+- **Analyses:** what a send can fail with, allocate or keep comes from the messages that define it. `@[noalloc]` and `@[fails:]` on the abstract message bind them.
+- **Needs a body** (`sema.missingBody`): class-side, `@[interrupt]`, `@[deferred]` and `@[compiletime]` messages, `init` and `destroy`.
+- **Reflection:** an abstract class has no `new`. `respondsTo:` and the list of messages leave its abstract messages out; `perform:` runs the one the object's class defines.
+- **Interfaces** write `@[abstract]` on the message, which source can't (`sema.invalidAttribute`). In `@[unbuildable:]`, a selector without fields is one that an abstract class can't be sent.
+
+**Class values** (P24-04; proposals-classes §1.3)
+```
+cls := Dog;                      # a Class of: Dog
+kind: Class of: Animal := cls;
+a := kind named: "Rex";          # a Dog, typed Animal
+b := kind name: "Bo";            # constructor messages too
+```
+- **A class's name used as a value** is the class itself, typed `Class of: C`: assigned, passed, returned, compared, or an element. As the receiver of a message it's what it was, so `Dog named:` is still a direct call. In a class-side message `self` is one too. `obj class`, `Dog class` and a class-side send with no result (D16) have the same type.
+- **`Class of: C`** is C or any class below it. It converts to `Class of:` a superclass and to `Class`, never back (`sema.typeMismatch`). Classes with no such relation have the closest common superclass in a list or an `if`, and `Class` when there's none: `[Dog, Cat]` is an `array of: [Class of: Animal]`.
+- It's a plain pointer without a default, like `Class` (see "Reflection").
+- **C** is a class. A protocol has no class object, and `File` and `Library` are built in, so those are `sema.expectedType`; the class of a `File` is a plain `Class`.
+- **Sends.** `kind msg` does what the class it holds would do with it, so `kind hello`, `(a class) hello` and `Dog hello` agree when `kind` holds `Dog`:
+  1. C's class-side messages, own or inherited, then its constructor messages. `-> Self` gives a C.
+  2. Otherwise what every `Class` understands (`name`, `superclass`, `isKindOf:`, `new` …). So a class-side `name` in C comes before the class's own name; a plain `Class` always gives the latter.
+- **What it refuses.** The message must work for every class the value can hold, and the error names one for which it doesn't:
+  - a constructor or a message that can't give a field some subclass requires (`sema.missingConstructorArgument`);
+  - a message that some subclass replaces with other types (`sema.overrideMismatch`);
+  - C functions, and class-side messages from another module's extension, because subclasses don't inherit those (`sema.unknownMessage`).
+- **Failures, `@[noalloc]`, escapes and interrupts** count every override below C.
+- **Code.** A send is a direct call unless a class below C overrides the message; then it goes through the class table (`SendKind::classVtableCall`). Constructing through a value uses the table's `fields` and `inits` when C has subclasses, on the heap.
+- **Compile time:** compile-time code can use class values, but a constant can't hold one (`sema.notEmbeddable`).
+- **Model:** `TypeKind::classObject` with `inner` C (`isClassValue`), and `SemanticModel::classValues` for each name used as a value.
+
+**Private subclasses in interfaces** (P24-04)
+A module's interface doesn't show the subclasses in its implementation section, but objects and class values it hands out can be of them. So the interface says, on the class they inherit from:
+- `@[subclassed: "speak legs;hello"]`: it has such subclasses, and they override these instance messages (and accessors), then after the `;` these class-side ones. Importers send them through the tables. Before this, an importer called the superclass's message directly, and laid out the vtable without the accessors only a private subclass overrides.
+- `@[unsendable: "named: Dog breed;odd: Cat;* Dog breed"]`: what a `Class of:` it refuses. Each entry has the selector (`*` for the constructor messages), the subclass, and the fields missing (none: it replaces the message with other types).
+- A message's `@[keeps:]` includes what their overrides keep.
+
+**Open classes** (P28-01, P28-02; D15)
+`@[open] class View { @[open] msg draw: (c: Canvas) { … } }`: other modules may inherit the class, and override its open messages.
+- **Where.** On a class in an `interface` section, and on its messages: instance, class-side, private or abstract. `sema.invalidOpen` elsewhere:
+  - a class other modules can't see, and a protocol or its messages, which any module can implement;
+  - a message of a class that isn't open;
+  - `init`, `destroy` and `copy`, since every class's own runs;
+  - C functions, interrupt handlers, `@[compiletime]` and `@[deferred]` messages.
+- **Open without saying so** (`MessageInfo::isOpen`): in an open class, an abstract message (inherited ones too, or no other module could define it), and an override of an open message. In a class that isn't open, an override isn't open either.
+- **An open class can always have subclasses nobody here sees** (`ClassInfo::openBelow`: the open class at or below this one), so on a receiver of its type:
+  - an open message, and `copy`, goes through the vtable or the class table, even with no override in sight. `--explain-dispatch` says "@[open], so another module may override it". Other messages stay direct calls, and so do open ones sent to a class below it that isn't open;
+  - a `case` needs an entry for the class itself, or an `else`;
+  - a constructor message can't be sent to a `Class of: View` (`sema.missingConstructorArgument`), since the class it holds may have more fields to give. A class-side message that constructs can.
+- **Failures.** An open message fails only with what its `@[fails:]` declares, and without one it can't fail (`sema.declaredFailure`). Its overrides in the module are held to the same.
+- **`@[noalloc]`.** Sending an open message counts as allocating unless it's declared `@[noalloc]` (`sema.noalloc.unknownTarget`).
+- **What it keeps.** An open message is assumed to keep its receiver and arguments (`mayRunUnseen`), so objects and blocks passed to it, and objects it's sent to, go on the heap.
+- **Interfaces** write `@[open]` on the class and on every message that's open.
+- **Inheriting one from another module** (P28-02) works as inside the module: fields, `init`, `destroy`, `copy`, class-side messages, class values, protocols, contracts, `@[async]` messages, and private fields and messages on `self`. The subclass can be `@[open]` itself, for a third module. What differs:
+  - **Only open messages can be overridden** (`sema.closedMessage` otherwise): not a message that isn't open, private ones included, not a protocol's default the class took over without redeclaring it `@[open]`, and not the accessor of a public field. A subclass's own new message needs another name, because the module calls its own directly.
+  - **An override fails with what the open message declares,** or not at all (`sema.declaredFailure`), and is `@[noalloc]` when it is.
+  - **A class-side override has the same types** as the one it overrides (`sema.overrideMismatch`), because the module can send it to a `Class of: View`. Inside a module, one with other types replaces it.
+  - **Every class-side message the subclass doesn't override must be able to build it** (`sema.missingConstructorArgument`, on the subclass). `@[static] msg titled: … -> Self { return self title: t; }` can't give a subclass's new required field, and the module may send it to that subclass. Private messages don't count. The interface says what a message does with the class it's sent to: `@[receiver: "builds title log;sends kind;value"]` (it constructs with those fields, sends `self` that message, uses `self` as a value).
+  - **Contracts.** A module compiles the contracts of open messages, and of the messages they override, for other modules to run (see "Contracts", "Across modules").
+- **From a bob DLL** it's the same. A class object can't hold the address of a superclass in another DLL as a constant, so it starts without one. The image lists such classes in the section `.bobsup$m`, and its entry sets them (`bobLinkClasses`), and what they inherit, before it registers its classes. A later version of the DLL can add overrides; see "New versions" under "bob DLLs".
 
 **Creating**
 There's no `new` (design §4.3a).
@@ -268,7 +348,7 @@ There's no `new` (design §4.3a).
   2. Store the fields that were passed.
   3. Run the initializers of the other fields, superclass fields first. A field with no initializer gets its type's default: 0, the first enum member, the low bound of a subrange, nil, an empty string or container, or, for a non-optional class field, a **default-constructed** object of that class.
   4. Send each class's `init`, superclass first.
-- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`).
+- **Required fields.** A non-optional class field with no initializer is *required* when its class can't be default-constructed: it's a protocol, it has required fields itself, or it would contain itself (`next: Node`). A fixed array or tuple field that holds something without a default is required too (`array of: Car by: [0 to: 3]`, `[Car, int32]`; see "First value"), and so is a `Task`, `TaskPool` or `Semaphore` field.
   - A constructor message must pass every required field (`sema.missingConstructorArgument`).
   - `x: C;` is `sema.uninitializedReference` when C has required fields, and the error shows the constructor to write.
   - A *private* required field is an error at its declaration, because nothing outside the class could set it.
@@ -291,7 +371,7 @@ There's no `new` (design §4.3a).
 **Where objects live** (`bobc --explain-dispatch` reports each allocation)
 - An object created by `x: C;` or `x := C f: …` goes **on the stack** when it provably doesn't outlive the function that creates it:
   - Nothing it's assigned to escapes. Escaping means it's stored into a field or container, returned, passed to a block, used as a key, captured by a heap closure, held by a weak or unowned variable, or passed to a message that keeps that parameter or `self`.
-  - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run.
+  - Each message's summary of what it keeps is computed over the whole program, to a fixed point, so recursion is handled. Vtable and protocol sends use every implementation that could run. A protocol that is imported, or in this unit's interface, can have implementers this unit can't see, so a send through it counts as keeping its receiver and arguments; private subclasses are covered by the interface ("Private subclasses in interfaces").
   - No `init` in the class chain keeps `self`.
   - Every variable it's assigned to is declared in the same function and the same loop body, in its variable's scope or one inside it. That lets the end of the scope destroy it, and the next pass of a loop reuse the memory, safely.
   - The object is at most 4 KB (larger ones need `@[stack]`).
@@ -301,7 +381,9 @@ There's no `new` (design §4.3a).
 - Both attributes apply only to declarations that create an object (`sema.invalidAttribute` otherwise). Records and other values already live in the variable.
 
 **Fields**
-- Inside the class (and its subclasses), fields are reached by bare name (`count := count + 1`) or with `.` on another instance (`other.x`).
+- Inside the class (and its subclasses), its own object's fields are reached by bare name (`count := count + 1`) or as `self.count`.
+- **On another object, `.` reaches only fields the current class itself declares** (P27-01): `other.x` in `Point`. In a subclass of `Point` it's `sema.privateField`, for a public `x` too; that one is read and set with its accessor, `other x`. A subclass has inherited private fields only on `self`.
+  - So a subclass's factory (`made: Brush; made.address := n;`) can't fill in a private field it inherits. The class that declares the field gives it a private class-side message: `@[static] msg fill: (made: Handle) with: (n: int32) { made.address := n; }`, sent as `self fill: made with: n`. The COM classes `bobimport` writes do this.
 - Outside, `.` is `sema.privateField`. Public fields get synthesized accessors instead (`p x`, `p x := 5`), compiled to inline loads and stores. A message the class itself declares with the same selector replaces the accessor.
 - **Accessors are messages, and a subclass can override them** (P24-03): with `public { name: string; }` in `Animal` and `msg name -> string` in `Dog`, a `Dog` answers its own message however it's held. `super name` in `Dog` reads the field, and a setter is overridden the same way (`msg name := (n: string)`).
   - **Cost:** an accessor nothing overrides stays a load or store. An overridden one gets a function and a vtable slot in the field's class (`addOverriddenAccessors`), and only sends that could reach the subclass go through it. Importers work out the same slots from the interface, which doesn't list them.
@@ -310,6 +392,18 @@ There's no `new` (design §4.3a).
   - **Inside a message,** the bare name and `other.name` are the field; `self name` and `other name` are messages. Changes through an accessor (`a legs incr`) use the overriding getter or setter.
   - **Private fields** have no accessor to override: a subclass may use the name for an unrelated message.
   - **Protocol defaults:** a public field's accessor, own or inherited, comes before a default of the same selector. If it can't stand in for it (another type, a contract), that's `sema.overrideMismatch`, and the class must define the message.
+
+**Readable fields** (P27-02, D12): `readable { count: int64; }` declares fields anyone can read and only the class can change.
+- **Reading** is as for a public field: the accessor `c count`, which a subclass can override and which can meet a protocol's requirement, `get:of:`, and the constructor message, which can pass it (`Counter count: 3`).
+- **Changing** one follows the rule for private fields (`canSetField`): code of the class on any instance, a subclass on `self`. That goes for assigning it, `incr`, `add:` and the like on a container, a part of a record (`spot.x := 1`), and `@[atomic]` updates.
+  - Anything else is `sema.readOnlyField`, or `sema.notAssignable` where the change goes through the accessor (`c items add: 3`, `c count incr`).
+  - An extension of an imported class reaches the field by its bare name, but only to read it.
+- **An object in a readable field** can still be sent messages that change it. Only the field is fixed, not what it refers to.
+- **There's no generated setter**, so none to override and none for a protocol that requires one. The class or a subclass can declare its own, `msg count := (n: int64)`, which is then an ordinary public message.
+- **Reflection:** `set:of:to:` is `sema.readOnlyField` when the class and name are known, otherwise a `reflection mismatch` trap (`BobFieldEntry::readOnly`).
+- **`@[mutex]` and `@[spinLock]`** fields can't be readable (`sema.invalidAttribute`): reading one means `use:`, which lets the block change it.
+- **`@[shareable]` classes:** as for a public field, the type must be shareable, and reading takes a turn.
+- **Model:** `FieldInfo::isPublic` is true and `onlyReadable` too. Interfaces write the section.
 
 **Setters** (phase 15)
 - `r count := v` sends `r` the setter `count:=`. `r` is evaluated once, then `v`. The send answers nothing, so it's a statement.
@@ -330,7 +424,7 @@ There's no `new` (design §4.3a).
 - Any other type can be optional too (see **Optionals**).
 
 **Equality and records**
-- `=` and `<>` on references compare identity.
+- `=` and `<>` on references compare identity, always. Declaring either in a class, a protocol, an extension of a class or on the program is `sema.reservedSelector` (P25-03): it would never be sent. For equality by value, declare a keyword message such as `sameAs:`.
 - Records can't hold references (`sema.referenceInRecord`), since records are strictly data.
 
 **Protocols**
@@ -345,9 +439,10 @@ There's no `new` (design §4.3a).
 | Receiver's static type | Selector | Compiled to |
 |---|---|---|
 | class `C` | one implementation in `C` and everything below it | **tier 1**: direct call |
+| class `C` of a bob DLL | any | **tier 1v**: call the function the DLL exports for the message, which looks it up ("New versions of a bob DLL") |
 | class `C` | overridden somewhere below `C` | **tier 1v**: load `isa`, call through vtable slot |
 | protocol `P` | any | **tier 2**: itable. Load `isa`, find the class's witness table for `P` (`bobWitness`), call through the message's slot |
-| `super` | any | direct call to the superclass's implementation |
+| `super` | any | direct call to the superclass's implementation; one inherited from another DLL is read from the superclass's slot |
 
 - Instance messages compile to `bob.<Class>.<selector>(self, args…)`. Protocol defaults compile to `bob.<Protocol>.<selector>`; their sends to `self` go through the itable.
 - The method table (`{selector, implementation}`, for `bob_msgSend` and reflection) depends on the class's reflection level (see **Reflection**). At `invoke` each entry points at a thunk, `….msgSend(self, selector, args…)`, which drops the selector and tail-calls the message. `perform:` calls the same thunks. At `identity` and `introspect` the entries have no implementation, and at `none` the table is empty.
@@ -398,7 +493,7 @@ There's no `new` (design §4.3a).
 - Every class has a reflection level: `none`, `identity`, `introspect` or `invoke`. It's `introspect` unless the class says `@[reflect: level]` or the unit header does (`@[reflect: none] program p, …`), which sets the default for the unit's classes. A value that isn't a level is `sema.invalidAttribute`.
 - `--reflect-max=level` caps every class the unit compiles. A class that explicitly asked for more is lowered and gets the warning `sema.reflectCapped`. An imported class keeps the level its module was compiled with; the interface writes it on every class (`@[reflect: introspect] class Square …`).
 - What each level emits: `none` gives no name and an empty method table. `identity` adds the name and the selectors. `introspect` adds the class's introspection table (`BobClassMeta`): its own public fields (name, type name, type key, offset, size, ownership), its own sendable instance messages with their signatures, and every protocol it conforms to. It also holds the qualified name and the level. `invoke` adds the implementations (the `.msgSend` thunks, in the method table and in the introspection table), the default constructor (only when every field has a default), and an entry in the class registry.
-- `obj class` is the object's dynamic class, a `Class`: a plain pointer to the class descriptor, never reference counted. `Button class` names one; a protocol has no class object (`sema.unknownMessage`). Both are tier 0: a load of the object's `isa`, or a constant.
+- `obj class` is the object's dynamic class, a `Class of:` its static class (a `Class` when that's a protocol): a plain pointer to the class descriptor, never reference counted. `Button class` names one; a protocol has no class object (`sema.unknownMessage`). Both are tier 0: a load of the object's `isa`, or a constant.
 - A `Class` has no default: a local needs a value (`sema.uninitializedReference`), a field without an initializer is required, and it can't be a record field. `Class?` is an ordinary value optional.
 - `c name` is a `string`: the class's name, or `""` at `none`. `c superclass` is a `Class?`, nil for a root class.
 - `c isKindOf: d` is true when `d` is `c` or one of its superclasses (`bobClassIsKindOf`). `c respondsTo: "sel"` looks the selector up in `c` and its superclasses by text, so a string built at runtime works too (`bobClassRespondsTo`). It's false at `none`.
@@ -424,7 +519,7 @@ There's no `new` (design §4.3a).
 - `Class named: "unit.Button"` is a `Class?`. It searches the program-wide registry of `invoke` classes, first by qualified name, then by bare name when exactly one class has it. Ambiguous or unknown names give nil, and so do classes below `invoke`.
   - The registry is built by the linker. Each module puts a pointer to each of its `invoke` classes, including private ones, in the COFF section `.bobcls$m`. The runtime brackets the section with `.bobcls$a` and `.bobcls$z` and skips the zero padding the linker may insert.
 - `obj isOnStack` is true when escape analysis put the object in a stack frame (a test of the header's stack flag). Asking doesn't make the object escape.
-- `class` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
+- `class`, `supports:`, `=`, `<>` and the instance message `isOnStack` are built in; declaring them is `sema.reservedSelector`.
 
 ## Enums, subranges and named types (phase 5)
 **Enums** (`enum Color { red; green; blue; }`, `enum PciClass : uint8 { storage := 0x01; … }`)
@@ -551,6 +646,7 @@ return list value;                     # narrowed for the rest of the message
   - **Loops:** at the start of a `while`, `for` or `loop`, and of any send with block arguments (`do:`, `timesRepeat:`, `ifNotNil:` …), every local assigned anywhere inside it stops being narrowed. The body may run again after the assignment.
   - **Inlined blocks:** each block of a send starts from the state before the send. What a block proves never reaches its sibling (`ifNil:ifNotNil:`, case entries) or the code after the send.
   - **Blocks that run as their own function** may run at any later time. Inside one, only narrowed parameters (read-only) stay narrowed. A local such a block assigns is never narrowed again in that message, since any later send could run the block.
+  - **`defer` bodies** run when their scope ends (P25-04). One sees the facts from where it's written, except about locals that a later statement of its scope assigns, another `defer` included. What it proves or assigns has no effect on the code after it. A local it assigns is never narrowed again in that message once the body is over, as for blocks. `defer ifFailed` follows the same rules.
 - **Never narrowed:**
   - fields, since a send could change them;
   - `@[weak]` locals, which can become nil at any moment;
@@ -560,6 +656,43 @@ return list value;                     # narrowed for the rest of the message
   - `SemanticModel::narrowedReads` holds the narrowed identifier reads (typed as the value);
   - codegen loads the optional and takes its payload. A narrowed record optional's fields are reached in the payload, so `p.x := 1` works.
   - The analysis is in `analyzerNarrowing.cpp`.
+
+### `supports:` (P25-01, 2026-12-26)
+`obj supports: T` asks whether an object is a `T`, a class (or a subclass of it) or a protocol. It's a `bool`, and narrows like `x <> nil`:
+```
+if a supports: Barker { a bark; }                    # a: Animal
+if a <> nil and (a supports: Dog) { a tricks; }      # a: Animal?
+```
+- **What it narrows:** a local, a parameter or `self`, by the rules above (branches, early exits, `and`/`or`, loops, assignment, blocks). It says something only when it's true. Any other receiver, a field for example, gives just the `bool`.
+- **A narrowed object keeps its own type too** (decided 2026-12-26). Each read has one ordinary type out of those the object is known to have, picked by its use:
+  - as a receiver, the first that understands the message: the most specific class, then the protocols;
+  - where a type is expected (an argument, a result, an assignment), the first that converts to it;
+  - otherwise the most specific class.
+  So failures, `@[noalloc]`, escape analysis and dispatch follow the type the send goes through. `SemanticModel::supportedReads` has all the types of such a read.
+- **`b := a` with a narrowed `a`** declares `b` with `a`'s declared type, narrowed the same way. Assigning a narrowed local to an existing one carries what was proved.
+- **The argument** is the name of a class or protocol (`sema.supportsType`). For a class value, use `isKindOf:`.
+- **An answer that's already known is an error:** `sema.alwaysSupports` when the type says so (or an earlier test did), `sema.neverSupports` when no object can be both. The hierarchy is closed, so every class is known, except where another module's code is unseen: an imported class with private subclasses, and protocols that cross modules.
+- **An optional receiver** is `sema.optionalReceiver`; check for nil first.
+- **Parentheses:** a keyword message binds loosest, so `x supports: Dog and y` would ask about `Dog and y`. That's `sema.supportsNeedsParentheses`, with a fix-it.
+- **Reserved:** declaring `supports:` in a class or protocol is `sema.reservedSelector`.
+- **Code:** `SendKind::objectSupports`, `classInfo` the type asked about. It loads `isa` and calls `bobClassIsKindOf` (the superclass chain) or `bobClassConforms` (the class's conformance list). Both exist at every reflection level and in freestanding programs; classes copied into several images match by identity. It never fails, allocates or keeps the object.
+
+### `case` over classes (P25-02, 2026-12-26)
+```
+case shape of {
+    Ring: { return shape hole; }                     # a more specific class goes first
+    Circle: { return shape radius; }
+    Named: { [n] return n weight; }                  # a protocol
+    Shape: { return 0; }                             # everything else
+}
+```
+- **Entries** name classes and protocols; anything else is `sema.caseLabelNotType`. An entry takes the objects that are a kind of what it names and that no earlier entry took. It works as a statement and as an expression.
+- **Inside an entry with one label**, a subject that is a local, a parameter or `self` is narrowed as by `supports:`. `[c]` names the object, for any subject (**decided 2026-12-26**): read-only, with the class the entry names. For a protocol it has the subject's type, narrowed. With several labels nothing is narrowed, and `[c]` has the subject's own type. `else` proves nothing.
+- **Coverage.** Without an `else`, every class the object can have needs an entry that takes it (`sema.caseNotExhaustive`, naming up to five). That includes the subject's own class, since a plain `Shape` can exist, unless it's abstract. An entry for the subject's own type takes all that's left, private subclasses of another module too. So unless the subject's class is abstract, a complete `case` has that entry or an `else`, and a subclass added later is no error there. With an abstract one, leaving that entry out makes a new subclass an error.
+- **A protocol as subject** needs an `else` or an entry for the protocol itself, whatever implements it now.
+- **Unreachable entries are errors:** `sema.overlappingCaseLabels` when earlier entries take everything it would, `sema.neverSupports` when no such object can exist (the rule of `supports:`).
+- **The subject** can't be optional (`sema.invalidCaseSubject`: check for nil first) or a class value.
+- **Code:** `SemanticModel::caseRanges` has a range per label with `classInfo` set, or null when the entry takes everything. The subject is evaluated once, its `isa` loaded once, and each label is one test as for `supports:`. What happens to `[c]` in an entry happens to the subject for escape analysis. `ClassCoverage` (`analyzerClassCase.cpp`) does the counting.
 
 ## Strings (phase 5)
 - `string` is a value that no holder ever sees change, so copying is free. Its bytes are always valid UTF-8. Strings aren't NUL-terminated and may contain zero bytes.
@@ -615,6 +748,10 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - **Constants in a type** (analyzerTypeConstants.cpp): a subrange's bounds, and values that fill in a generic class, are literals, enum members, `@[constant]`s, and `+`, `-`, `*`, `/` and `%` of those: `array of: Packet by: [0 to: SIZE - 1]`. They're folded in the analyzer as int64, before any code runs. Anything else is `sema.invalidTypeConstant`: a constant whose value takes a message, a result past int64, dividing by zero, and a constant that's itself calculated in a unit whose arithmetic wraps or saturates. A module's interface has the bounds worked out.
 - A subrange written inline (`[0 to: 3]`) is one type wherever it's written, so `array of: int32 by: [0 to: 3]` written twice is one type: one can be assigned to and passed as the other. A named subrange (`type Index := 0 to: 3;`) stays its own type.
 - A record inside a fixed array changes in place: `(a at: i).x := 5`, `(a at: i).inner.v := 7`, `(m at: 1) at: 2 put: 3` on a fixed array of fixed arrays. The path must start at a variable or field that can be assigned: a local, a field of a record local, or a field of an object (`(items at: 2).x := 20`, and plainly `pos.x := 1`, `other.pos.x := 1`). A read-only parameter is `sema.assignToReadOnly`; anything else, such as a message's result, is `sema.notAssignable`.
+- **First value.** A fixed array's elements and a tuple's parts start as their own defaults: `""`, an empty container, `0`, a record's zeros, `nil` for an optional. Nothing makes an object, a block, a `Class`, a task or a payload enum without a default (`hasZeroValue`), so a type that holds one directly, at any depth of fixed arrays and tuples, has no default (`Analyzer::needsFirstValue`). Neither has a plain `Task`, `TaskPool` or `Semaphore`:
+  - a local or a `@[threadLocal]` variable needs a value (`sema.missingInitializer`), in compile-time code too;
+  - a public or readable class field has to be given when constructing, and a private one needs an initializer (`sema.missingInitializer`).
+  - The message names the optional form, `array of: Car? by: [0 to: 3]`, `[Car?, int32]` or `Semaphore?`, which starts as `nil`. No objects are made for the elements, as `c: Car;` does for one: that would hide the allocations, and a protocol or an abstract class has none to make. Until P11-22 all of these were null pointers.
 
 **Inference**
 - From a literal: `[1, 2]` is `array of: int32`. A typed element steers untyped literals, so `[1, 2.5]` is `real64`.
@@ -662,7 +799,7 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
   - The name's case doesn't matter.
   - `@[compiletime]` on the value is allowed but redundant.
   - A constant needs a value (`sema.invalidConstant`).
-- A unit-level declaration without `@[constant]` is `sema.unitLevelVariable`: mutable globals aren't supported yet.
+- A unit-level declaration needs `@[constant]`, or `@[threadLocal]` ("Thread-local variables" below); any other is `sema.unitLevelVariable`. There are no variables all threads share.
 - Constants are visible in every message, and may refer to each other in any order. They're evaluated in dependency order, and a cycle is an error (`sema.constantCycle` or `compiletime.cycle`).
 - Assigning to one is `sema.assignToConstant`. A constant's value must be **embeddable**: numbers, `bool`, `char`, enums, subranges, enum sets, strings, records, payload enums, fixed arrays and optionals of those, or arrays, sets, dictionaries and hashtables of those (`sema.notEmbeddable` otherwise; objects and blocks exist only while code runs).
 - **How constants are embedded:** strings and arrays become immortal read-only objects shared by every use (a 256-entry table exists once in the binary). Records and scalars become immediate constants. Dictionaries, hashtables and hash sets are rebuilt where they're used.
@@ -736,6 +873,7 @@ The model is Object Pascal's units (design §11.5).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
+- **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
 **Names**
@@ -795,7 +933,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
   - One that only the final link supplies (an `.obj` or `.lib` given to `bobc`) stands in as a stub. The JIT compiles the whole unit, so a constant in a unit that imports such a function still works.
   - Calling the stub at compile time stops the evaluation: "couldn't run constant 'X': it trapped: a call to a C function that only the final program links in ('f' comes from an object or library linked into the final program, so compile-time code can't call it)" (trap reason `linkedLater`).
 - **An imported bob DLL's code** (symbols `bob.M.…` and `class.M.…`) isn't loaded into the JIT: it runs against `bobrt.dll`, not the compiler's runtime. Its symbols stand in as the same stubs, so a program that calls into the DLL can still evaluate its constants (including the DLL's own imported constants); compile-time code that calls the DLL stops with `linkedLater`.
-- A concrete class can't inherit an imported concrete class (`sema.closedClass`), but it can implement an imported protocol.
+- A concrete class can't inherit an imported concrete class (`sema.closedClass`) unless it's `@[open]` (see "Open classes"), but it can implement an imported protocol.
 - `extends` on an imported class adds directly called messages; see Extensions.
 - Symbols carry their unit (`bob.geometry.Square.area`, `class.geometry.Square`).
 - Selectors are emitted once per module and merged by the linker, so protocol sends work across modules.
@@ -883,8 +1021,36 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Accesses claim at most 8 bytes:** after generating a module, and again after optimizing it, every non-atomic load, store, `memcpy` and `memset` that claims more than 8-byte alignment is lowered to 8 (`codegen::capMemoryAlignment`). Layouts keep LLVM's offsets; only the promise each access makes changes, so the backend never picks an aligned move (`movapd`, or an SSE operand folded into `addpd`) for memory that may not be aligned. Unaligned moves cost the same as aligned ones on aligned data.
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
+## The core
+`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
+- **Integers:** the operators, `abs`, `negated` (signed ones only), `min:`, `max:`, `wrapAdd:` and its family, `incr`/`decr`, the conversions, and `seconds` and the other durations.
+- **Reals:** the operators (no `%`), `abs`, `negated`, `sqrt`, `min:`, `max:`, `incr`/`decr` and the conversions.
+- **`bool`:** `and`, `or`, `xor`, `=`, `<>` and `isFalse`. **`char`:** the comparisons, `value`, `asString` and the class side's `fromValue:`.
+- **Still the compiler's own**, because bob can't write their types or they are really control flow: pointers, ports, `asPointer`, `asPort`, `to:do:`, `timesRepeat:` and `printString`. So are the messages of enums, distinct types and subranges themselves (`value`, `succ`, …).
+```
+extends int32 {
+    @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+    msg min: (other: int32) -> int32 {
+        if self < other {
+            return self;
+        }
+        return other;
+    }
+    …
+}
+```
+- **`@[intrinsic: "…"]`** names the compiler's own code for a message, which then has no body (the table is in `analyzerCore.cpp`). Only the core can use it (`sema.coreOnly`).
+- **Bodies** are for messages that don't depend on the sender's overflow mode: `min:`, `max:` and `isFalse`. Such a send is a `SendKind::coreCall`. Each module that uses one gets its own private copy, which is always inlined at `-O1` and above; at `-O0` it's a call. The copies have no debug info, since their source isn't the user's. The core's bodies only send intrinsics, so the checks of effects (`@[noalloc]`, contracts, interrupts) don't look inside them.
+- **Every type is written out.** The test `Core.TypesOfAKindDeclareTheSameMessages` keeps the integers alike, and the two reals.
+- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the message is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type; a conversion answers the type it names. The durations are only for plain integers, not subranges or distinct types, and `and`, `or`, `xor`, `shl` and `shr` aren't for subranges. `coreResult` has these rules, and `Core.EveryMessageCanBeSent` checks that the analyzer keeps them. The amount of `shl` and `shr` can be any integer type.
+- **The overflow mode** of `+`, `-`, `*`, `shl`, `negated`, `abs`, `incr` and `decr` is the one in force where the send is written.
+- **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
+- **Cost:** about 2 ms for each unit, on a 16 ms compile of a small program. There's no cache.
+- **In tools:** `SendInfo::core` is the declaration a send uses, and `SemanticModel::coreMessagesOf(type, classSide)` lists what a type understands. Go-to-definition, hover, completion and the Python module use them. The core is no file, so its path is `bob:core/scalar.bob` ([tooling.md](tooling.md#the-core)). The parsed core is shared by every analysis in a process. Errors never point into it.
+- `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
+
 ## Built-in messages
-What the compiler itself gives a type is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
+What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
 selector, parameter types and result, plus whether it needs `unsafe` and whether it's only for hosted or freestanding
 programs.
 - **Read by:** the "it understands …" part of `sema.unknownMessage`, `Cpu`'s checks (types and `unsafe` included), the
@@ -892,8 +1058,9 @@ programs.
 - **Not read by** the other checks: most answer a type that depends on the receiver or on the arguments. They stay in the
   `analyzer*.cpp` file of their type. `BuiltinMessages.TheAnalyzerAcceptsEveryOne` sends every message in the table to a
   receiver of its type, so a row the analyzer refuses fails the tests. A new built-in message needs a row; nothing
-  notices a missing one.
-- **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `new` and
+  notices a missing one. The core's messages have no row (`Core.TheBuiltinTableDoesNotRepeatIt`); `complete` and
+  `sema.extensionClash` ask the core as well.
+- **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `supports:`, `new` and
   accessors, an enum's members, and selectors that are only recognized to say what to write instead (`ifTrue:`, a string's
   `size`).
 
@@ -986,7 +1153,7 @@ x := f.count;                     # a uint32, 0..127
 
 **bob DLLs (`bobc --dll=bob`, design §6.9)**
 A bob DLL is a `lib` or `module` other bob code uses with everything bob has (objects, strings, containers, protocols, blocks), not only C types. It shares one runtime with the program, `bobrt.dll`, so there is one heap, one class registry, one set of threads and one leak report.
-- **Building one:** `bobc --dll=bob api.bob` writes `api.dll`, its import library `api.lib`, `api.bobi` (its interface, with `dll: "api.dll"` in the header) and `api.h` for any C exports. It links `bobrt.dll`'s import library (`bobrtShared.lib`) and `bobrtImage.lib`: each image's own `mem*`, `_fltused` and `__chkstk`.
+- **Building one:** `bobc --dll=bob api.bob` writes `api.dll`, its import library `api.lib`, `api.bobi` (its interface, with `dll: "api.dll"` in the header) and `api.h` for any C exports. `bobc --make` keeps it a DLL when it builds it again (docs/building.md "Make mode"). It links `bobrt.dll`'s import library (`bobrtShared.lib`) and `bobrtImage.lib`: each image's own `mem*`, `_fltused` and `__chkstk`.
 - **Two ways to use one:**
   - **Linked at build time:** `import api;` as for any module. The program links `api.lib` and loads `api.dll` when it starts.
   - **Loaded at run time** (plugins): `plugin := Library load: "doubler.dll"` (a failing send: `IoError`, `notFound` when the file or a DLL it needs is missing). Then `plugin classesImplementing: Plugin` answers an `array of: Class` of the DLL's `@[reflect: invoke]` classes that conform to the protocol, and `c new` makes one (checked against the type the context expects, as always). `Class named:` finds a loaded DLL's classes too. Loading acts through reflection, so main needs its `Reflector` (`sema.reflectorRequired`). `Library` is a built-in, like `File`.
@@ -998,12 +1165,28 @@ A bob DLL is a `lib` or `module` other bob code uses with everything bob has (ob
   - `runtimeExports.inc` is also the hosted JIT's table (`hosted::runtimeSymbols()`). Every runtime name codegen uses must be in it (`RuntimeExports.ListEveryRuntimeFunctionCodegenCalls` checks).
 - **DLLs are never unloaded.** An object whose class lives in a DLL stays valid as long as the program runs.
 - **How identity crosses images:**
-  - each image brackets its own class registry section and registers it from its entry (`bobStart` for a program, `bobImageDllMain` for a bob DLL) with `bobRegisterClasses`;
+  - each image brackets its own class registry section and registers it from its entry (`bobStart` for a program, `bobImageDllMain` for a bob DLL) with `bobRegisterClasses`, after setting the superclasses that are in other DLLs (`bobLinkClasses`);
   - selectors, and protocol descriptors (now with a qualified name), are per-image copies, matched by address and then by name in the runtime's slow paths (`bobMsgSendLookup`, `bobWitness`, `bobClassNew`);
   - a bob DLL exports its `bob.<unit>.…` and `class.<unit>.…` symbols, and importers reach another DLL's class objects through the import table (functions through the import library's thunks);
   - immortal string and array constants carry no class pointer, since nothing reads it and static data can't point into another image.
 - Compile-time code doesn't load a bob DLL's code (it runs against `bobrt.dll`, not the compiler's runtime), so it can't call into one.
 - A static module that both sides import (`pluginApi` with the `Plugin` protocol) is linked into each image; its protocols match by name. A class defined in such a module also has a copy in each image; the copies match by `BobClass::identity` (`"unit.Class#fingerprint"`, the module's interface fingerprint), so class `=`/`<>` (a pointer compare, then `bobClassSame`), `isKindOf:`, `c new`'s fit check and `Class named:` treat them as one class. A program's own classes have no identity and compare by address.
+
+**New versions of a bob DLL** (P28-03)
+A program, or another DLL, runs with a later version of a bob DLL than the one it was built with, without being built again. It uses the overrides the later version adds, or doesn't load.
+- **Sends to a DLL's class go through the DLL.** It exports a function for each message of each exported class (`bob.ui.View.send.draw`, `bob.ui.View.class.send.kind`), which looks the implementation up in the receiver's class. That holds for messages with one implementation too, open or not, private ones a subclass sends to `self`, and class-side messages sent to a class by name. `--explain-dispatch` says "through ui.dll". The DLL's own sends, and everything between static modules, are compiled as before.
+- **What a subclass elsewhere inherits is looked up when the image starts.** `bobLinkClasses` copies the superclass's vtable and class table slots into those the subclass doesn't fill itself, superclasses first. `super` sends and witness tables read those slots.
+- **Layout symbols.** The DLL exports two symbols for each exported class, named after what importers have compiled in (`sema::fieldLayout`, `sema::messageLayout`): `bob.ui.View.layout.fields.<fingerprint>` (the fields' names, types, order and offsets) and `bob.ui.View.layout.messages.<fingerprint>` (the message slots and their types). A protocol has the second one, for its witness tables. An image imports the ones it relies on:
+  - a subclass, both of every superclass in another DLL;
+  - a class that implements the DLL's protocol, or a send through that protocol, the protocol's;
+  - code that reads or sets a field directly, constructs with fields, or puts an object on the stack, the fields one.
+
+  With a DLL laid out otherwise, Windows doesn't start the program ("entry point not found", exit code `0xC0000139`), and `Library load:` fails with `IoError notFound`. Code that only sends messages imports none, so a closed class can gain fields and messages.
+- **`sema.breakingChange`.** `bobc --dll=bob` compares the new interface with the `.bobi` it's about to replace (`sema::breakingChanges`), and warns about each change that programs built with the old one can't cope with. `--compare-interface=released\ui.bobi` compares with that file instead, and each is an error: use it for a release, since the build before it may have replaced the interface already. It says nothing when the new version isn't one `import ui, <old version>;` accepts (another major version), or, without the option, for a `0.x` version or none.
+  - **Breaking:** something exported is gone or has other types; a record, enum or named type is declared otherwise; an exported class's fields; an open class's or a protocol's messages; another superclass, a protocol dropped, or one added to an open class; `@[open]` added or removed; a first private subclass, or a new exported one, of a class with no open class below it (a `case` over its subclasses may not expect it); another failure type; `@[noalloc]` dropped; a parameter that may be kept now (programs may have put it on the stack); another contract on a message programs can override; `destroy` added or removed; less reflection.
+  - **Not breaking:** overrides, new classes, new messages of closed classes, new unit messages, another value for a constant (programs keep the one they were built with).
+- **Not checked when loading:** what isn't a class's or protocol's layout, such as a record passed by value or a changed parameter type. `sema.breakingChange` is the only guard there.
+- **At build time nothing changes:** a program or module compiled against another interface of the DLL is still `sema.staleModule`.
 
 **Strings into C (design §6.9 step 2)**
 - An import's parameter may be `string` or `string?`. The call converts the argument to a NUL-terminated copy that lives until C returns. A nil `string?` is a null pointer.
@@ -1238,7 +1421,7 @@ jobs: array of: [Task of: string];
 - **Everything it captures, and its result, must be shareable** (`sema.notShareable`, which says why):
   - shareable: numbers, `bool`, `char`, enums, strings, containers, records and optionals of shareable things, `Task`s, `TaskPool`s, `Semaphore`s, `@[shareable]` objects, and objects whose every field is `@[atomic]` or `@[mutex]`;
   - not shareable: objects (including `self` in an instance message), blocks, pointers and slices, and containers, records and optionals holding them. The message says which part: "its elements can't be shared: …", "its field 'x' can't be shared: …".
-- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). There are no mutable globals, so nothing else can reach another task. `unsafe` code is outside the check.
+- **Where the check applies** (the complete list, design §10.4 stage 5): what started blocks capture and answer; the receiver, parameters and result of `@[async]` messages; the parameters and result of a shareable class's public messages and its public fields' types; and `copy` of a shareable class (below). The only variables outside messages and objects are `@[threadLocal]`, whose types must be shareable too ("Thread-local variables" below), so nothing else can reach another task. `unsafe` code is outside the check.
 - `{ … } run` still runs a block in place.
 
 **`Tasks run: { [group] … }`** (stage 2) is structured: every task started with `group start: { … }` finishes before the block is left.
@@ -1251,7 +1434,7 @@ total := Tasks run: { [group]
 ```
 - **Inlined.** The argument must be a block literal with one parameter (`sema.inlinedNeedsBlock`). What it returns is the send's value.
 - **`group start: { … }`** follows exactly the rules of `{ … } start`. It answers the `Task`, which may be waited on, kept and outlive the block. The group holds its own reference.
-- **The group parameter** (type `Tasks`) understands only `start:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
+- **The group parameter** (type `Tasks`) understands only `start:`, `start:on:` and `start:onNewThread:`. It must be sent directly in its block; inlined blocks such as `for`, `do:` and `to:do:` count. From another block it is `sema.groupOutsideRun`.
   - It isn't a value: declaring a `Tasks` variable, parameter or field is `sema.notAValue`, and `h := group` can't be inferred.
   - A started block can't capture it (`sema.notShareable`). Nested work in a task uses its own `Tasks run:`.
 - **Every exit waits.** The end of the block, its `return`, and a failing send in it that nothing handles there (the failure goes on to the message's `error` section or its caller) all wait for the group's tasks first, innermost group first, then release them.
@@ -1436,8 +1619,136 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
 - **Traces** stay on their own thread. A failed wait starts a new trace at the wait (`'Task wait': fails`), then goes on as usual (`caught`, `passes it on`).
 - **Codegen.** A failing family's task keeps `{ result, { i1 failed, E error } }` where a plain task keeps its result (`taskOutcomeType`); the `.run` thunk passes the inner slot to the body, and the task's zeroed memory means "not failed". Its element descriptor releases the error when the task failed and the result otherwise. A wait reads the flag only after the task is done, then goes through `emitOutcome`, shared with `File`'s runtime failures.
 
+**Thread options** (P26-02, 2026-12-27) say how a task's own thread runs.
+```
+audio := { self renderLoop; } startOnNewThread: (ThreadOptions name: "audio" priority: ThreadPriority realtime);
+Tasks run: { [group]
+    group start: { self pumpMessages; } onNewThread: (ThreadOptions apartment: ComApartment sta);
+};
+```
+- **`ThreadOptions`** is a built-in class. Give only the fields you need; `options: ThreadOptions;` has every default. Its enums are `ThreadPriority` and `ComApartment`. All three are made on first use, unless the unit declares the name itself (as for `File`).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | `string` | What debuggers and profilers show. Empty: no name |
+| `stackSize` | `int64` | Bytes of address space for the stack, rounded up by Windows. 0: the program's default |
+| `priority` | `ThreadPriority?` | `idle`, `low`, `normal`, `high`, `realtime`: Windows' `IDLE`, `LOWEST`, `NORMAL`, `HIGHEST`, `TIME_CRITICAL`. nil: normal |
+| `processors` | `array of: int64` | The logical processors it may run on, 0 to 63. Empty: all |
+| `apartment` | `ComApartment?` | `sta` or `mta`: the COM apartment the thread joins. nil: none |
+
+- **The options are read when the task starts**, and set before its block runs. Changing the object later doesn't affect the task.
+- **The block** follows the rules of `{ … } start`.
+- **Bad options trap** in the starting code (`valueOutOfRange`): a negative `stackSize`, or a processor that doesn't exist or that the program may not use.
+- **When Windows can't create the thread**, `startOnNewThread` traps with or without options (`threadNotStarted`). It also does when COM can't be set up. Before P26-02 the block then silently ran on the caller's thread.
+- **`apartment`** calls `CoInitializeEx` before the block, and `CoUninitialize` after the task has let go of everything: the block's variables, what it captured, and a result nobody kept.
+  - A COM object that outlives its task, as in a result somebody waits for, outlives the apartment too. Hand over plain values, or an agile reference (docs/bobimport.md) while the thread still runs.
+  - An STA thread must run its own message loop. A `wait` in it doesn't pump messages.
+- **Hosted only:** in a freestanding program these names and messages are `sema.platformHosted`. In compile-time code the messages are `sema.invalidThread`.
+- **Runtime:** `bobTaskStartThreadWith`. The thread is created suspended and resumed once its options are set. `SetThreadDescription` and ole32 are found at run time, so programs don't depend on them.
+
+**`Thread current`** (P26-01, 2026-12-27) answers a `ThreadId`, the thread the code runs on.
+```
+@[shareable] class Log { private { owner: ThreadId := Thread current; } }
+check that: Thread current = uiThread;
+```
+- **`ThreadId`** is a built-in distinct `uint64`: it's shareable plain data, compares, prints, and can be a key. `value` is its number.
+- **A number is never 0 and never given out twice** while the program runs, though Windows does reuse its own. The numbers follow no order: a thread gets one when it first asks.
+- **Any thread has one**, also a thread that C code started. A program and its bob DLLs share the numbering.
+- **It only identifies.** `Thread` takes no other message, and it isn't a value: declaring a variable, field, parameter or result of type `Thread` is `sema.notAValue`, as for `Console`, `Clock`, `Cpu` and `Interrupts`.
+- **A task stays on one thread** from start to end. Tasks on the same pool worker see the same id, one after the other.
+- It allocates nothing and leaves the C error (`GetLastError`) alone. In a freestanding program it's always 1.
+- **Compile-time code** can't use it (`sema.invalidThread`).
+- **Runtime:** `bobThreadCurrent`, from `platformThreadNumber`. `@[shareable]` turns keep using the OS's number.
+
+**Native handles** (P26-03, 2026-12-27) are for C functions that want the thread itself.
+```
+audio := { self renderLoop; } startOnNewThread;
+unsafe (self setPriorityBoost: audio nativeHandle disabled: 1);
+kept := audio duplicateNativeHandle;      # a NativeThread, which closes its handle itself
+```
+
+| Send | Answers | Open until |
+|---|---|---|
+| `t nativeHandle` | `uint64`, the Windows `HANDLE` of the task's own thread | the task's last reference goes, also after the thread has ended |
+| `Thread current nativeHandle` | `uint64`, the running thread's | that thread ends |
+| `t duplicateNativeHandle`, `Thread current duplicateNativeHandle` | a `NativeThread` with a new handle to the same thread | the `NativeThread`'s last reference goes |
+| `n nativeHandle` (a `NativeThread`) | `uint64`, its handle | as above |
+
+- **`nativeHandle` needs an unsafe region** (`sema.unsafeRequired`), since nothing stops the number from being used after the handle is closed. `duplicateNativeHandle` doesn't.
+- **For a handle type of your own**, write `HANDLE fromValue: t nativeHandle`.
+- **Only a task from `startOnNewThread` has one.** On a pool or `@[async]` task both messages trap (`noThreadHandle`): its thread belongs to the pool. So does `nativeHandle` of a `NativeThread` declared without a value.
+- **`Thread current` must be written there.** A stored `ThreadId` only identifies a thread, so `home nativeHandle` is `sema.invalidThread`.
+- **It's a real handle**, never the pseudo handle of `GetCurrentThread`, so another thread can use it. Threads that C code started have one too.
+- **`NativeThread`** is made on first use, as `File` is. It's shareable, because nothing changes it, and has no `copy`.
+- **Never close or misuse a handle you didn't duplicate yourself:** `CloseHandle` on one, `TerminateThread` and `SuspendThread` break the runtime.
+- **Hosted only** (`sema.platformHosted`), and not in compile-time code (`sema.invalidThread`).
+- **Runtime:** `bobTaskNativeHandle`, `bobThreadNativeHandle`, `bobNativeHandleDuplicate`, `bobNativeHandleCheck`, `bobNativeHandleClose`. The current thread's handle is in fiber-local storage, whose callback closes it when the thread ends. A bob DLL that's unloaded closes the ones it gave out.
+
+**Thread-local variables** (P26-04, 2026-12-27): each thread has its own.
+```
+@[threadLocal] scratch: array of: uint8;
+@[threadLocal] hits := 1;
+```
+- **At unit level or in a namespace**, with a type, a value or both, as a local's declaration (the same defaults and inference). On a local it's `sema.invalidThreadLocal`; other attributes are `sema.invalidAttribute`.
+- **It stays inside its unit.** In an `interface` section it's `sema.invalidThreadLocal`: export messages that use it.
+- **Made on first use, on each thread.** The value is worked out where a thread first reads, changes or assigns the variable, so also before a first plain assignment. It can't fail (`sema.unhandledFailure`, `sema.entryCantFail`).
+  - A variable that needs itself to be made is `sema.threadLocalCycle`. Through a message that's an error only when the type is inferred; with a written type it traps if it happens (`threadLocalCycle`).
+- **It behaves like a field:** read, assigned, changed in place (`scratch add: 1`, `place.x := 3`), and not narrowed by a `nil` check. It has no address (`sema.invalidAddress`), and a pattern can't assign it (`sema.notAssignable`).
+- **Its type must be shareable** (`sema.notShareable`), so plain objects and blocks aren't allowed. Otherwise a message of a `@[shareable]` object could leave one of the object's own objects in a variable, for its thread to use outside the turn.
+- **Released when the thread ends, newest first.** Each value goes after those that were made later, so one that used another to be made goes before it.
+  - A task on its own thread releases them before `wait` returns, and before COM closes.
+  - A pool's worker keeps its values from one task to the next. The default pool's workers release theirs after `main` returns, those of a `TaskPool` when the pool goes.
+  - The main thread's go after `main` returns. If a task is still running then, only the main thread's are released.
+  - A `destroy` that uses a variable already released makes it again, and it's released after. One that goes on without end traps after 1000 (`threadLocalCycle`).
+- **`@[noalloc]` code can't use one** (`sema.noalloc.allocates`), since any use may be the thread's first.
+- **Compile-time code** can't name one (`sema.invalidThreadLocal`). A message it calls can use one: each compile-time run starts afresh.
+- **Threads that C started** have their own values too, released when the thread ends ("Threads that C started" below).
+- **Hosted only** (`sema.platformHosted`).
+- **Inside:** each variable has a hidden message, its maker, whose body is the declaration and a `return` of it (`ThreadLocalInfo`). Uses are in `SemanticModel::selfFieldRefs`.
+- **Runtime:** `bobThreadLocalValue` (`core/threadLocals.cpp`) looks the variable's slot up in the thread's table.
+
+**Threads that C started** (P30-02, 2026-12-27) may call bob: a `CreateThread` body, a callback on a system thread pool, or a host that uses a bob DLL from several threads. There's nothing to write.
+- **Every way in from C registers the thread:** `@[extern: "C"]` exports and blocks that became a `cFunction`. The thread gets its own heap, `@[threadLocal]` values and failure trace. On a thread that's already known this is one look-up, and it leaves the C error (`GetLastError`) alone.
+- **It stays registered until it ends**, not just for the call, so its `@[threadLocal]` values are there in the next one. At its end they're released and its heap goes to the next thread that needs one.
+  - Windows ends the thread meanwhile, so a `destroy` that runs then shouldn't wait for another thread.
+- **What it may do** is what any thread may: start and wait for tasks, and send to `@[shareable]` objects.
+- **Nothing waits for it.** If it's still there when `main` returns, its values aren't released, and there's no leak report.
+- **When a host unloads a bob DLL,** all threads' values are dropped without being released, as no code of the DLL may run on them any more.
+- **Before P30-02** such a thread used the main thread's heap and values without a lock, which corrupted memory when both ran.
+- **Hosted only.** A freestanding program has one thread.
+- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
+
+**Executors** (P30-01, first half, 2026-12-27). An executor is a name for the one thread that does some work, such as the UI thread.
+```
+@[executor] ui;                                          # at unit level; may be in an interface or a namespace
+@[runsOn: ui] msg redraw { … }                           # runs only on ui's thread
+@[runsOn: ui, async] msg rename: (t: string) { … }       # can be sent from anywhere
+ui run: {                                                # this thread is `ui` for the length of the block
+    { async self rename: "done"; ui stop; } start;       # a worker: the rename waits for `ui`
+    ui runUntilStopped;
+};
+```
+- **`ui run: { … }`** makes the running thread `ui`'s and answers the block's value. The block is inlined. On every way out, a failure included, the work still waiting is done first, in order; then `ui` has ended. It can be run again later, by any thread. A second `run:` while one hasn't ended traps (`executorBusy`).
+- **`ui runUntilStopped`** does the work sent to `ui`, first come first served, and sleeps in between, until `ui stop`. A default-pool worker that sleeps here is replaced, as in `wait`.
+- **`ui stop`** can be sent from any code. It's remembered until a `runUntilStopped` ends by it, or the `run:` does. After `run:` has ended it does nothing; before the first one it traps.
+- **A loop of the program's own**, such as Win32's: `ui run: { loop } wakeWith: { wake }`.
+  - The `wakeWith:` block runs on whichever thread sent work when nothing was waiting, and at a `stop`. It's checked like a started block (it copies what it captures, which must be shareable), and has no parameters and no answer. It should only wake the loop, with something like `PostMessageW`.
+  - The loop then sends `ui runPending`, which does the work that was waiting when it was sent, and answers `false` once `ui` was stopped. If more came meanwhile it wakes the loop again rather than keep it.
+- **`@[runsOn: ui]`** goes on a unit's own messages, `@[static]` ones, and messages that extend a value type. `sema.invalidRunsOn` elsewhere: `main`, C functions, interrupt handlers, Platform hooks, compile-time messages, and an object's messages (classes tied to an executor are the second half of P30-01). An override runs on the same executor as what it overrides (`sema.overrideMismatch`).
+- **A plain send of such a message needs code known to run on `ui`** (`sema.wrongExecutor`): another `@[runsOn: ui]` message, or the block of `ui run:`. So do `runUntilStopped` and `runPending`.
+  - A started block, a `wakeWith:` block and a block that became a `cFunction` run elsewhere, so they know nothing. Any other block counts as the code around it, because blocks can't leave their thread.
+  - Such a block may still be kept and run after `run:` has ended, so a send from a block that isn't inlined is also checked when it runs (`executorNotRunning`).
+  - Code can be on two executors at once, with one `run:` inside another.
+- **An `async` send** goes from anywhere and queues the task for `ui`; one from `ui`'s own thread waits its turn too. While no thread runs `ui` it traps (`executorNotRunning`), naming the message and the executor. Values crossing are checked as for any `@[async]` message.
+- **Waiting on `ui` for a task queued for `ui`** could never end. `(async self m) wait` is `sema.waitOnOwnQueue`; the rest traps (`waitOnOwnQueue`). `isDone` and `wait: (0 seconds) ifTimedOut: { … }` are fine.
+- **`@[threadLocal]` values** stay with the thread from one task to the next.
+- **The name** is no value: it can't be stored or passed. `@[noalloc]` code can't use one (`sema.noalloc.unknownTarget`), nor can compile-time code (`sema.invalidThread`).
+- **Interfaces** write `@[executor] ui;` and `@[runsOn: shapes.ui]`. An exported message's executor must be exported too (`sema.privateInInterface`). Changing what a message runs on breaks programs built with the old version (`sema.breakingChange`).
+- **Hosted only** (`sema.platformHosted`).
+- **Compiler and runtime:** `ExecutorInfo`, `MessageInfo::executor`, `analyzerExecutors.cpp` (`checkExecutors` walks the unit when it has no other errors). Each executor is one global, `bob.<unit>.executor.<name>` (`BobExecutor`), which the unit that declares it defines. `core/executors.cpp` has the queue.
+
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
-- `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
+- `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any plain integer (not a subrange or a distinct type) and trap on overflow.
 - `d asNanoseconds` gets the `int64` back.
 - As a distinct type it mixes only with itself.
 
@@ -1447,7 +1758,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
   - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
   - `group start:` and `@[async]` sends use the pool too, unless the group or the task names a `TaskPool`.
-- **`startOnNewThread`** (`bobTaskStartThread`) creates one thread for the task, which ends with it.
+- **`startOnNewThread`** (`bobTaskStartThread`, `bobTaskStartThreadWith` with options) creates one thread for the task, which ends with it, and traps if it can't.
 - Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
 - Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.
@@ -1470,7 +1781,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
     - fields and accessors;
     - the class's messages (inherited and protocol defaults included) and its constructor keywords;
     - the record constructor;
-    - `class`, `copy`, `isOnStack`, `meta`, `printString`, `address`;
+    - `class`, `copy`, `isOnStack`, `supports:`, `meta`, `printString`, `address`;
     - the [built-in messages](#built-in-messages) of T's kind (string views and predicates, numeric conversions `asX`, `max:`, `to:do:`, the duration units, enum `value`/`ordinal`/`succ`/`pred`/`name`, `fromValue:`…).
   - The same selector from two extensions of T is `sema.redeclared`.
 - **Inside an instance message:**
@@ -1518,7 +1829,7 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - **Names** in the block mean what they mean in its module (`homeOf`, `LookupScope`), whatever the importer declares or imports. So its code can use only what's in the interface section or imported: a private name or message is `sema.privateInInterface` when the module is compiled.
   - **One class** (`ClassInfo::isShared`). Each unit that uses `Vector of: int32` compiles it, under symbols with the block's module in them (`bob.containers.Vector of: int32.push:`), and the linker keeps one (link-once, in a COMDAT). Compile the units with the same options, as `--make` does: which unit's code is kept isn't defined.
   - **A class of the unit's own.** It isn't shared if it's filled in with a type the unit doesn't export, or if a type meets `requires` only by an `extends` the unit doesn't export. Another unit's class of the same name is then a different one. It can't be in an interface (`sema.privateInInterface`).
-  - **No inheriting there yet** (`sema.unsupported`): a class in an exported block can't inherit a class, and none can inherit it. Sends are compiled knowing every subclass, and another module could make one this unit never sees. Protocols are fine.
+  - **No inheriting there yet** (`sema.unsupported`): a class in an exported block can't inherit a class, and none can inherit it (`sema.closedClass`). Sends are compiled knowing every subclass, and another module could make one this unit never sees. `@[open]` lifts that for ordinary classes, not yet for these: on a class in a generic block it's `sema.invalidOpen`. A class in a block that isn't exported can inherit an imported `@[open]` class. Protocols are fine.
   - **Errors** at an importer's use end with the place in the module's source instead of a note. Uses are checked against `requires` as the module's own are.
   - **DLLs.** A bob DLL can export a block, but its interface can't have a filled-in class (`sema.privateInInterface`): each side of the DLL would have its own.
 - **Extensions** (step 8, analyzerGenericExtensions.cpp): `extends array of: T { msg largest -> T? { … } }` in a block adds messages to every array whose elements fit `requires`.
@@ -1620,10 +1931,11 @@ y := self risky ifFailed { return 1; };       # any failing send, unary and bina
 - **Several types in one section** (D9, P20-01b). The section receives every type its body fails with (`MessageInfo::sectionErrors`), so sends that fail differently need no conversion.
   - **`case e of { ParseError: { … } LoadError: { … } }`** tells them apart. Each entry names a type, and `e` has that type inside it. Look at its value there with an ordinary nested `case`. Every type needs an entry, or the `case` an `else` (`sema.caseNotExhaustive`). It works as a statement and as an expression.
   - **That's the only use of `e` while it can be several types**: reading it any other way, `fail e` included, is `sema.errorTypes`. An entry naming two types (`ParseError, LoadError: { … }`) and the `else` leave it that way.
-  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). A subclass can't be told apart from its joined superclass yet (P25-02).
-  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`); an entry with a parameter is `sema.invalidCaseBinding`.
+  - **Related types join, in any order:** classes to their nearest common superclass, a narrower number to a wider one (`int32` and `int64` reach the section as `int64`, from sends as well as `fail`). An entry can name a subclass of the joined class (P25-02): `TimeoutError: { … } NetworkError: { … }`, by the rules of [`case` over classes](#case-over-classes-p25-02-2026-12-26), also next to entries for other types.
+  - **Entries that name types also work when only one type can reach the section.** Naming one that can't is `sema.neverFailsWith`. A label that isn't a type is `sema.caseLabelNotType` (with one possible type, a `case` of ordinary labels stays an ordinary `case`).
+  - **`[v]` in an entry with one label** binds the error, with the type the entry names. With several labels it's `sema.invalidCaseBinding`.
   - **`defer ifFailed { [e] … }`** in such a body sees the same error, with the same rules.
-  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general.
+  - Only a caught error has these entries: not `ifFailed { [e] … }`, whose error always has one type, and not `case` in general. An error that's an object can always be told apart by class.
 - **Entry points can't fail** (`sema.entryCantFail`): `main`, interrupt handlers, `@[extern: "C"]` exports, Platform hooks, `@[deferred]` messages, `init`, `destroy`. They handle failures in their section instead.
 - **`@[async]` messages can fail.** The send doesn't fail: it answers a `Task of: R fails: E` that keeps the failure, and the task's waits fail with it (see "Failing tasks" under `Task of: T`). `ifFailed { }` on the send itself is `sema.cannotFail`.
 - **Foreign exceptions aren't failures.** Nothing in bob unwinds: there are no landing pads or personality routines, so a C++ exception, a Windows SEH exception or a `longjmp` that passes up through bob frames skips them, and their releases, `@[mutex]` unlocks and shareable turns don't run. As with C, a library must catch its own exceptions before returning to bob code (COM already returns HRESULTs). Catching them at the C-to-bob edge and turning them into a trap is possible later.
@@ -1667,7 +1979,7 @@ file := self open: path;
 defer { file close; }                        # every exit, in reverse
 ```
 - **`defer { … }`** runs when its scope (see "Scope exit") is left by any route. **`defer ifFailed { … }`** runs only on a failure exit: a `fail` that leaves the message, or a failure going to the `error` section (a failing send nothing handles at the send, or a `fail` in the body). An `ifFailed { }` handler that returns is an ordinary return.
-- **Order:** the defers reached in a scope run in reverse, before its variables are released. They read variables as they are at the exit, not when the `defer` ran. A body's defers run before its `error` section. A defer in a loop body runs at the end of every pass.
+- **Order:** the defers reached in a scope run in reverse, before its variables are released. They read variables as they are at the exit, not when the `defer` ran, so what's known about a local ends if something assigns it later in the scope (see "Flow narrowing"). A body's defers run before its `error` section. A defer in a loop body runs at the end of every pass.
 - **`[e]`** in `defer ifFailed` is the error leaving the scope, read-only: the body's failure type (`sectionErrorType`) in a message with an `error` section, otherwise (and in the section) the message's. It's typed once the message's failure types are known, after the body or the section is checked. Where nothing can fail, a `defer ifFailed` is the warning `sema.deferNeverFails`, as it is in a block that runs as its own function.
 - **The body can't leave** (`sema.deferLeaves`): no `return`, `fail`, or `break`/`continue` out of it (loops inside it are fine). A failing send in it must have `ifFailed { }` (`sema.unhandledFailure`). In a `pre`/`post` it's `sema.contractChanges`. Otherwise it's checked like the code around it, `@[noalloc]` included.
 - **Code generation:** the code keeps a stack of open scopes, each with the defers reached in it. Each exit emits, for every scope it leaves (innermost first), its defers, the releases of its variables and the destroys of its stack objects, and between scopes the `Tasks run:` waits and lock releases. A failure exit passes its owned error to `defer ifFailed`, which binds `[e]` with its own reference. A defer's body is emitted once per exit.
@@ -1715,11 +2027,11 @@ msg pop -> int32 {
 - Inside a guard's `error` block it's `sema.checkOutsideContract`: the block runs once a check is already false.
 - A bare `bool` statement is `sema.bareCondition`, so a forgotten `check` can't silently do nothing.
 - **Plain sections must not change anything**, since they can be compiled out:
-  - assigning a field (bare or `x.f :=`) is `sema.contractChanges`;
+  - changing anything but a local is `sema.contractChanges`. That covers assigning a field or a setter (`x n := 3`), changing a container, `incr`, `@[atomic]` updates, changing the value in a `@[mutex]` field's `use:`, and writing through a pointer, slice or port;
   - `fail` is `sema.failInContract`;
   - `return` is `sema.returnInContract`.
   
-  Locals are fine. Sends that change objects aren't checked yet.
+  Locals are fine, their fields and elements too: `ys := xs; ys add: 3;` changes a copy. A message that changes its object inside (`log append: x`) isn't checked yet.
 - **pre's locals** are visible in `post`, and only there: the body and the `error` section can't see them (`sema.undeclared`). This replaces `old`. `post` doesn't see the body's locals either.
 - `[result]` on a message without a result is `sema.postResult`. `[result: T]` must name the result type.
 - Failing sends inside a section never go to the message's `error` section. They need `ifFailed { }`.
@@ -1780,8 +2092,8 @@ class Gauge implements Meter {
 - **Code generation.** The inherited contract's `self`, parameters and `[result]` share this function's slots. Its `pre` locals get slots of their own. Inherited `pre`s run before the message's own, and its own `post` runs before the inherited ones. A guard's `return` answers the stand-in result and skips the remaining posts.
 - **On a `@[shareable]` class** (design §10.4 decision 6). The implementation already holds the object's turn when it checks an inherited contract. The contract's sends to `self` go through the protocol (or the protocol's module), which takes the turn, so they would trap as re-entry. Instead, the message marks its turn around each inherited contract (`bobTurnContract`, +1 before and -1 after, also on a guard's early `return` or `fail`). While it's marked, a send back into the object from the owning thread runs nested (`BobTurn::contractDepth`, `nested`) instead of trapping. It's safe because a contract only reads, and pre and post run between the message's steps. Outside a contract, re-entry still traps.
 - **Across modules** (`codegenContracts.cpp`). An implementation in another module doesn't compile the protocol's contract itself. It calls functions that the protocol's own module compiled, so the check text, the trap's file and line, and the `@[contracts:]` / `--contracts=off` setting all stay with the unit that wrote the contract.
-  - **Which messages:** only protocol messages export their contracts. Classes are closed to their module (`sema.closedClass`), so an override is always in the same unit as the message it overrides.
-  - **The functions.** For every exported protocol message with a `pre` or `post`, its module defines:
+  - **Which messages:** protocol messages, `@[open]` messages, and the messages an open one overrides (`MessageInfo::contractElsewhere`). Any other message is only overridden in the unit that declares it.
+  - **The functions.** For every such exported message with a `pre` or `post`, its module defines:
     - `<symbol>.pre`: `i32 (self, params…, frame, failure, resultOut)`;
     - `<symbol>.post`: `i32 (self, params…, frame, [result,] failure, resultOut)`;
     - `<symbol>.drop`: `void (frame)`, only when the frame isn't empty.
@@ -1792,7 +2104,7 @@ class Gauge implements Meter {
     - `1`: a guard returned. Its stand-in result, owned, is in `*resultOut`, and the implementation returns it without running any post.
     - `2`: a guard failed. The protocol's failure slot `{ i1, E }` holds the error, and the implementation copies it into its own slot and returns.
   - **The frame.** pre's locals (`MessageInfo::frameLocals`, laid out by sema in `frameOffsets`, each slot at least a word so a closure's box pointer fits) live in a byte buffer of `frameSize` bytes that the implementation allocates in its own stack frame. It zeroes the buffer at entry, passes it to pre and post, and calls `drop` on every return. A heap object made in pre for one of these locals isn't placed on the stack: it would outlive pre.
-  - **The interface** writes `@[contract: "pre post fails", contractFrame: "<size> <align>"]` on the protocol message. `fails` means a guard can fail; `contractFrame` is left out when pre declares nothing. The importer reads these into `exportedPre`, `exportedPost`, `contractFails` and `frameSize`/`frameAlign`; the contract's source isn't in the `.bobi`.
+  - **The interface** writes `@[contract: "pre post fails", contractFrame: "<size> <align>"]` on the message. `fails` means a guard can fail; `contractFrame` is left out when pre declares nothing. The importer reads these into `exportedPre`, `exportedPost`, `contractFails` and `frameSize`/`frameAlign`; the contract's source isn't in the `.bobi`.
 
 **Code generation.**
 - pre's statements come first in the function.
@@ -1871,7 +2183,7 @@ class Ring {
 `sema::SemanticModel` keeps every result keyed by AST node id:
 - `expressionTypes`: the type of every expression;
 - `localRefs`: the variable behind an identifier, declaration, implicit-declaring assignment or `for`;
-- `sends`: how each send is implemented (kind, operand type, target message or record, overflow mode);
+- `sends`: how each send is implemented (kind, operand type, target message or record, overflow mode, and in `core` the core's declaration when it's one of those);
 - `fieldRefs`, `caseRanges`, `implicitDeclarations`, `exhaustiveCases` (a `case` that covers every value);
 - `enums` and `namedTypes`. A `for` over a collection records its `collectionRange` send on the `for` statement, because the iterable may itself be a send (`s bytes`).
 

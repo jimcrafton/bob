@@ -111,6 +111,48 @@ TEST(ServeWorkspace, DefinitionFindsLocalsFieldsMessagesAndTypes)
     EXPECT_TRUE(workspace.definition("shop.bob", Position{2, 1}).empty());
 }
 
+// `int32` and the other scalar types' messages are declared in bob's core, which is compiled in.
+TEST(ServeWorkspace, ScalarMessagesLeadToTheCore)
+{
+    Workspace workspace;
+    const std::string text = "program p, 1.0.0\n{\n    type Meters := int32;\n"
+                             "    msg main: (args: array) -> int32\n    {\n        a: Meters := Meters fromValue: 3;\n        n := 4;\n"
+                             "        b := a + a;\n        m := n min: 7;\n        n incr;\n        c := char fromValue: 65;\n"
+                             "        w := 5 seconds;\n        return m;\n    }\n}\n";
+    workspace.open("p.bob", text, 1);
+    ASSERT_TRUE(workspace.diagnostics("p.bob").empty());
+    const std::optional<std::string> core = Workspace::builtinSource("bob:core/scalar.bob");
+    ASSERT_TRUE(core);
+    EXPECT_FALSE(Workspace::builtinSource("p.bob"));
+
+    const auto declaration = [&](const std::string& send) {
+        const std::vector<Location> found = workspace.definition("p.bob", positionOf(text, send));
+        EXPECT_EQ(found.size(), 1u) << send;
+        if (found.size() != 1) {
+            return std::string();
+        }
+        EXPECT_EQ(found[0].path, "bob:core/scalar.bob") << send;
+        const size_t begin = core->rfind('\n', found[0].range.offset) + 1;
+        const std::string line = core->substr(begin, core->find('\n', begin) - begin);
+        EXPECT_EQ(found[0].range.start.column, found[0].range.offset - begin + 1) << send;
+        return line.substr(line.find("msg"));
+    };
+    EXPECT_EQ(declaration("+ a"), "msg + (other: int32) -> int32;");
+    EXPECT_EQ(declaration("min: 7"), "msg min: (other: int32) -> int32 {");
+    EXPECT_EQ(declaration("incr"), "msg incr;");
+    EXPECT_EQ(declaration("fromValue: 65"), "msg fromValue: (value: uint32) -> char?;");
+    EXPECT_EQ(declaration("seconds"), "msg seconds -> Duration;");
+
+    std::optional<bob::tooling::Hover> hover = workspace.hover("p.bob", positionOf(text, "min: 7"));
+    ASSERT_TRUE(hover);
+    EXPECT_EQ(hover->text, "msg int32>>min: (other: int32) -> int32\nfrom core.scalar\ncoreCall");
+    hover = workspace.hover("p.bob", positionOf(text, "+ a"));
+    ASSERT_TRUE(hover);
+    EXPECT_EQ(hover->text, "msg int32>>+ (other: int32) -> int32\nfrom core.scalar\nanswers Meters here\narithmetic");
+    // It can't be renamed, and has no list of uses.
+    EXPECT_TRUE(workspace.references("p.bob", positionOf(text, "min: 7"), true).references.empty());
+}
+
 TEST(ServeWorkspace, HoverSaysWhatANameIs)
 {
     Workspace workspace;
@@ -556,6 +598,45 @@ TEST(ServeWorkspace, ClassesGiveFieldTypesAsTextAndStructure)
     EXPECT_EQ(where->fields[2].type.kind, "enum");
 }
 
+TEST(ServeWorkspace, ClassesMarkAbstractMessages)
+{
+    Workspace workspace;
+    workspace.open("a.bob", "program p, 1.0.0\n{\n"
+                            "    class Shape { msg area -> int32; msg name -> int32 { return 1; } msg grow: (n: int32) { pre { check that: n > 0; } } msg init { } }\n"
+                            "    class Circle inherits Shape { msg area -> int32 { return 1; } @[override] msg name -> int32 { return 2; } msg grow: (n: int32) { } }\n"
+                            "}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("a.bob");
+    const bob::tooling::TypeItem& shape = *namedItem(types, "Shape");
+    const bob::tooling::TypeItem& circle = *namedItem(types, "Circle");
+    EXPECT_TRUE(messageNamed(shape, "area")->isAbstract);
+    EXPECT_TRUE(messageNamed(shape, "grow:")->isAbstract);
+    EXPECT_FALSE(messageNamed(shape, "name")->isAbstract);
+    EXPECT_FALSE(messageNamed(shape, "init")->isAbstract);
+    EXPECT_TRUE(messageNamed(circle, "area")->implements);
+    EXPECT_FALSE(messageNamed(circle, "area")->overrides);
+    EXPECT_FALSE(messageNamed(circle, "area")->isAbstract);
+    EXPECT_TRUE(messageNamed(circle, "name")->overrides);
+    EXPECT_FALSE(messageNamed(circle, "name")->implements);
+}
+
+TEST(ServeWorkspace, ClassesMarkWhatIsOpen)
+{
+    Workspace workspace;
+    workspace.open("a.bob", "module a, 1.0.0\n{\n    interface {\n"
+                            "        @[open] class View { msg area -> int32; @[open] msg draw { } msg show { } @[open, static] msg kind { } }\n"
+                            "        class Shut inherits View { @[override] msg draw { } msg area -> int32 { return 1; } }\n    }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("a.bob");
+    const bob::tooling::TypeItem& view = *namedItem(types, "View");
+    const bob::tooling::TypeItem& shut = *namedItem(types, "Shut");
+    EXPECT_TRUE(view.isOpen);
+    EXPECT_FALSE(shut.isOpen);
+    EXPECT_TRUE(messageNamed(view, "area")->isOpen) << "abstract";
+    EXPECT_TRUE(messageNamed(view, "draw")->isOpen);
+    EXPECT_FALSE(messageNamed(view, "show")->isOpen);
+    EXPECT_TRUE(messageNamed(view, "kind")->isOpen);
+    EXPECT_FALSE(messageNamed(shut, "draw")->isOpen);
+}
+
 TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
 {
     Workspace workspace;
@@ -616,6 +697,11 @@ TEST(ServeWorkspace, ClassesGiveMessagesWithSideAccessAndWhatTheyReplace)
     EXPECT_FALSE(messageNamed(square, "area")->isExtension);
     ASSERT_EQ(where.messages.size(), 1u);
     EXPECT_TRUE(where.messages[0].isExtension);
+    workspace.open("box.bob", "program box, 1.0.0\n{\n    class Box { public { a: int32; } readable { b: int32; } private { c: int32; } }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> boxes = workspace.classes("box.bob");
+    const bob::tooling::TypeItem& box = *namedItem(boxes, "Box");
+    ASSERT_EQ(box.fields.size(), 3u);
+    EXPECT_EQ(box.fields[0].access + " " + box.fields[1].access + " " + box.fields[2].access, "public readable private");
 }
 
 TEST(ServeWorkspace, ClassesKeepTheShapeOfATypeThatDoesNotResolve)
@@ -700,6 +786,27 @@ TEST(ServeWorkspace, ClassesNameTheModuleOfAnImportedType)
     ASSERT_EQ(types.size(), 2u);
     EXPECT_EQ(types[1].module, "tiles");
     EXPECT_EQ(types[1].space, "board");
+}
+
+TEST(ServeWorkspace, AClassOfAClassHoldsItsName)
+{
+    Workspace workspace;
+    workspace.open("pens.bob", "program pens, 1.0.0\n{\n    class A { }\n    @[alias] type Sort := Class of: A;\n"
+                               "    class Pen { public { sort: Class of: A; any: Class; many: array of: [Class of: A]; named: Sort; lost: Class of: Gone; } }\n"
+                               "    msg main: (args: array) -> int32 { return 0; }\n}\n", 1);
+    const std::vector<bob::tooling::TypeItem> types = workspace.classes("pens.bob");
+    const bob::tooling::TypeItem* pen = namedItem(types, "Pen");
+    ASSERT_NE(pen, nullptr);
+    const auto holds = [&](const char* name) {
+        const bob::tooling::TypeUse& type = namedItem(pen->fields, name)->type;
+        return type.container + type.kind + "/" + (type.value != nullptr ? type.value->text : std::string());
+    };
+    EXPECT_EQ(holds("sort"), "class/A");
+    EXPECT_EQ(holds("any"), "builtin/");
+    EXPECT_EQ(holds("many"), "array/Class of: A");
+    EXPECT_EQ(holds("named"), "class/A");
+    EXPECT_EQ(holds("lost"), "class/Gone");
+    EXPECT_FALSE(namedItem(pen->fields, "lost")->type.resolved);
 }
 
 TEST(ServeWorkspace, ClassesResolveEveryTypeOfTheRunPrograms)

@@ -180,6 +180,9 @@ void Analyzer::checkSelfAssignment(const Assignment* assignment)
 std::string Analyzer::placeProblem(const Node* node) const
 {
     node = unwrapAttributes(node);
+    if (namesThreadLocal(node)) {
+        return "";
+    }
     if (const LocalInfo* self = valueSelf(node)) {
         return self->readOnly ? "'self' is a copy here; make this message @[mutating] too" : "";
     }
@@ -245,7 +248,10 @@ std::string Analyzer::prepareWriteBack(const UnarySend* accessor)
         }
     }
     const FieldInfo* field = target == nullptr && info != nullptr && !info->isProtocol ? info->field(accessor->selector) : nullptr;
-    if (field != nullptr && !field->isPublic && !canAccessField(field)) {
+    if (field != nullptr && !canSetField(field, holder)) {
+        if (field->onlyReadable) {
+            return onlyReadableText(field);
+        }
         field = nullptr;
     }
     if (target == nullptr && field == nullptr) {
@@ -319,7 +325,9 @@ void Analyzer::checkChangedContainer(const Node* receiver, const std::string& se
     if (accessor == nullptr) {
         if (!isAssignableTarget(receiver)) {
             error(receiver, "sema.notAssignable", "'" + selector + "' changes the " + what + ", so its receiver must be a variable or field");
+            return;
         }
+        checkChange(receiver, receiver, selector);
         return;
     }
     std::string problem = prepareWriteBack(accessor);
@@ -343,12 +351,33 @@ void Analyzer::checkMutatedPlace(const Node* send, const Node* receiver, const s
         error(receiver, "sema.notAssignable", "'" + selector + "' changes what it's sent to, but " + problem);
         return;
     }
-    const Node* place = model_.changedPlace(receiver);
-    if (inPlainContract() && (valueSelf(rootNode(place)) != nullptr || rootsAtObjectField(place) || reachesThroughPointer(place))) {
-        error(send, "sema.contractChanges",
-              "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + selector +
-                  "' may only change a local here");
+    checkChange(send, model_.changedPlace(receiver), selector);
+}
+
+void Analyzer::checkChange(const Node* at, const Node* place, const std::string& selector)
+{
+    // `.` has its own rule, so only a bare name can reach a field this code may just read.
+    auto field = model_.selfFieldRefs.find(rootNode(place)->id);
+    if (field == model_.selfFieldRefs.end() || !refuseReadOnlyField(at, field->second, nullptr)) {
+        refuseContractChange(at, place, selector);
     }
+}
+
+void Analyzer::refuseContractChange(const Node* at, const Node* place, const std::string& selector)
+{
+    if (!inPlainContract()) {
+        return;
+    }
+    if (place != nullptr) {
+        const LocalInfo* root = rootLocal(place);
+        const bool locked = root != nullptr && root->isLockedValue;
+        if (!locked && valueSelf(rootNode(place)) == nullptr && !rootsAtObjectField(place) && !reachesThroughPointer(place)) {
+            return;
+        }
+    }
+    error(at, "sema.contractChanges",
+          "a 'pre' or 'post' must not change anything, since plain contracts can be compiled out; '" + selector +
+              "' may only change a local here");
 }
 
 const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments)
@@ -377,13 +406,20 @@ const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const st
         if (context_.compileTime) {
             error(send, "sema.invalidAtomic", "compile-time code runs inside the compiler, not on threads; '" + field->name + "' is @[atomic]");
         }
+        auto accessor = nodeCast<UnarySend>(unwrapAttributes(place));
+        if (!refuseReadOnlyField(send, field, accessor != nullptr ? accessor->receiver : nullptr)) {
+            refuseContractChange(send, nullptr, selector);
+        }
         addSend(send, SendKind::lockOperation, up ? "atomic add:" : "atomic subtract:", field->type, field->type);
         model_.sends[send->id].field = field;
         return field->type;
     }
     checkMutatedPlace(send, place, selector, receiver);
+    if (!isEnumStep) {
+        return checkCoreSend(send, receiver, selector);
+    }
     addSend(send, SendKind::step, up ? "+" : "-", receiver, types_.voidType());
-    model_.sends[send->id].enumInfo = isEnumStep ? type->enumInfo : nullptr;
+    model_.sends[send->id].enumInfo = type->enumInfo;
     return types_.voidType();
 }
 

@@ -1,0 +1,14 @@
+program executors
+{
+    @[executor] ui;
+    namespace deep { @[executor] files; }
+    @[runsOn: ui, async] msg note: (n: int64) -> int64 { return self total + n; }
+    @[runsOn: ui] msg total -> int64 { return 3; }
+    class Box { @[static, runsOn: deep.files, async] msg save { } }
+    msg main -> int32
+    {
+        ui run: { { async self note: 1; ui stop; } start; ui runUntilStopped; } wakeWith: { deep.files stop; };
+        deep.files run: { async Box save; more := deep.files runPending; };
+        return 0;
+    }
+}

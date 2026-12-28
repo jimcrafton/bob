@@ -202,7 +202,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isInstance = !isStatic;
     message->isMutating = mutating;
     message->overflow =
-        overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "runsOn", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = lookupCopy_ != nullptr ? qualifiedTypeName(type, model_, false) : type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -234,6 +234,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     }
     declareParams(message.get(), decl);
     applyAsync(message.get(), decl);
+    applyRunsOn(message.get(), decl);
     applyNoalloc(message.get(), decl, settings().noalloc && !importing());
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
@@ -248,6 +249,9 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
 // What the compiler already gives the type, so an extension can't silently shadow it.
 bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector, bool classSide) const
 {
+    if (const MessageInfo* declared = model_.coreMessage(type, selector, classSide); declared != nullptr && coreResult(type, declared) != nullptr) {
+        return true;
+    }
     if (selector == "meta") {
         return true;
     }
@@ -265,7 +269,7 @@ bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector,
             }
             return constructor;
         }
-        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "copy" ||
+        if (info->lookup(selector) != nullptr || selector == "class" || selector == "isOnStack" || selector == "supports:" || selector == "copy" ||
             builtinMessage(type, false, selector) != nullptr) {
             return true;
         }
