@@ -98,11 +98,12 @@ void Analyzer::checkBlocks()
             continue;
         }
         each.range.copy = 0;
-        const auto inBlock = std::find_if(generics_.begin(), generics_.end(), [&](const auto& generic) {
+        const std::vector<GenericItem*> items = genericItems();
+        const auto inBlock = std::find_if(items.begin(), items.end(), [&](const GenericItem* generic) {
             return generic->origin.module == nullptr && isInside(each.range, generic->block);
         });
         // The last checks look at the whole unit; what they find outside a block is the real analysis's.
-        if ((each.severity != Severity::error || i >= blocks.firstUnitWide_) && inBlock == generics_.end()) {
+        if ((each.severity != Severity::error || i >= blocks.firstUnitWide_) && inBlock == items.end()) {
             continue;
         }
         if (each.severity != Severity::error) {
@@ -110,9 +111,9 @@ void Analyzer::checkBlocks()
             continue;
         }
         diagnostics_.error(each.range, each.code, each.message, each.fixIts);
-        if (inBlock != generics_.end()) {
+        if (inBlock != items.end()) {
             const GenericDecl* failed = (*inBlock)->block;
-            for (auto& generic : generics_) {
+            for (GenericItem* generic : items) {
                 generic->isBuilt = generic->isBuilt && generic->block != failed;
             }
         }
@@ -155,6 +156,15 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
         }
         bool first = true;
         for (const Node* node : block->items) {
+            const auto extension = std::find_if(genericExtensions_.begin(), genericExtensions_.end(), [&](const auto& each) { return each->decl == node; });
+            if (extension != genericExtensions_.end() && (*extension)->isBuilt) {
+                (*extension)->own = copyExtension(node, **extension, arguments, nullptr, "", first ? CopyFor::firstOfBlock : CopyFor::block);
+                if ((*extension)->own == nullptr) {
+                    return;
+                }
+                first = false;
+                continue;
+            }
             auto decl = nodeCast<ClassDecl>(node);
             const auto generic = std::find_if(generics_.begin(), generics_.end(), [&](const auto& each) { return each->decl == decl; });
             if (decl == nullptr || generic == generics_.end() || !(*generic)->isBuilt) {
@@ -214,7 +224,7 @@ void Analyzer::readRequirements()
         if (!copy->isOwn) {
             continue;
         }
-        LookupScope scope(*this, copy->classInfo->origin);
+        LookupScope scope(*this, Origin{nullptr, false, "", copy.get()});
         for (const RequiresDecl* requirement : copy->requirements) {
             std::vector<RequiredMessage>& messages = blankMessages_[filledIn(copy.get(), requirement->param)];
             for (const Node* node : requirement->messages) {
@@ -228,11 +238,13 @@ void Analyzer::finishBlockCheck()
 {
     for (size_t i = 0; i < model_.messages.size(); ++i) {
         MessageInfo* const message = model_.messages[i].get();
-        if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr && isChecked(message->origin)) {
+        if ((message->owner != nullptr || message->extension != nullptr) && (!message->isRequired || message->contractOnly) && message->decl != nullptr &&
+            isChecked(message->origin)) {
             ensureChecked(message);
         }
     }
     checkFits();
+    checkExtensionClashes();
     firstUnitWide_ = diagnostics_.diagnostics().size();
     diagnostics_.mute(false);
     finalizePendingContainers();
@@ -288,7 +300,7 @@ const Type* Analyzer::checkBlankSend(const Type* receiver, const std::string& se
     const std::string name = toType ? canonical(type->instance)->name : type->name;
     error(selectorRange, "sema.notRequired",
           toType ? "'" + name + "' can be any type, so it takes no messages itself; only its values do, those in 'requires " + name + " { … }'"
-                 : "'" + name + "' can be any type, and not every type has '" + selector + "'; if this class needs it, list it in 'requires " + name + " { … }'");
+                 : "'" + name + "' can be any type, and not every type has '" + selector + "'; if this " + (lookupCopy_ != nullptr && lookupCopy_->extension != nullptr ? "extension" : "class") + " needs it, list it in 'requires " + name + " { … }'");
     return types_.error();
 }
 
@@ -301,7 +313,7 @@ void Analyzer::checkFits()
     for (const auto& [use, copy, from] : usesToFit_) {
         // An exported block can't lean on what importers don't see, whoever fills it in.
         if (const std::string met = from != nullptr && from->isExported ? privatelyMet(copy) : ""; !met.empty()) {
-            LookupScope scope(*this, from->classInfo->origin);
+            LookupScope scope(*this, Origin{nullptr, false, "", from});
             reportPrivateUse(use->range, met.substr(1, met.size() - 2));
         }
         auto found = known.find(copy);
@@ -321,8 +333,12 @@ void Analyzer::checkFits()
 
 std::string Analyzer::whyUnfit(const GenericCopy* copy)
 {
+    CheckingApart apart(*this);
     LookupScope scope(*this, Origin{nullptr, false, "", copy});
+    const std::string needs = "'" + (copy->pattern != nullptr ? copy->pattern->name : copy->selector) + "' needs ";
+    const bool wasMuted = diagnostics_.isMuted();
     diagnostics_.mute(true);
+    std::string why;
     for (const RequiresDecl* requirement : copy->requirements) {
         const Type* type = filledIn(copy, requirement->param);
         for (const Node* node : requirement->messages) {
@@ -330,13 +346,16 @@ std::string Analyzer::whyUnfit(const GenericCopy* copy)
             if (required.result == types_.error() || std::count(required.params.begin(), required.params.end(), types_.error()) != 0) {
                 continue;   // reported in the block
             }
-            const std::string why = whyNotUnderstood(type, required);
-            if (!why.empty()) {
-                return "'" + copy->pattern->name + "' needs " + why;
+            if (why.empty()) {
+                why = whyNotUnderstood(type, required);
             }
         }
     }
-    return "";
+    diagnostics_.mute(wasMuted);
+    if (!wasMuted) {
+        diagnostics_.forgetMuted();
+    }
+    return why.empty() ? "" : needs + why;
 }
 
 // Sends the message to a parameter of type `type`, as the block's code would, and sees what that gives.
@@ -346,6 +365,16 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
     const MessageDecl* decl = required.decl;
     const std::string& selector = decl->selector;
     const SourceRange at = decl->selectorRange;
+    // A message has to be checked where its own errors are heard.
+    fillInExtensions(type, selector, decl);
+    MessageInfo* known = isClass(type) ? type->classInfo->lookup(selector) : nullptr;
+    known = known != nullptr ? known : extensionMessage(type, selector);
+    if (known != nullptr && !isBlockCheck_) {
+        diagnostics_.mute(false);
+        ensureChecked(known);
+        diagnostics_.mute(true);
+    }
+    const ast::NodeId firstNode = arena.nextId();
     probes_.push_back(std::make_unique<MessageInfo>());
     MessageInfo* probe = probes_.back().get();
     probe->selector = selector;
@@ -402,6 +431,10 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
     const bool understood = diagnostics_.errorCount() == errors && result != types_.error();
     popScope();
     context_ = FunctionContext{};
+    // Only asked: no send of the program's.
+    for (ast::NodeId id = firstNode; id < arena.nextId(); ++id) {
+        model_.sends.erase(id);
+    }
 
     const bool wantsResult = required.result != types_.voidType();
     if (understood && (!wantsResult || typeIdentity(result, model_) == typeIdentity(required.result, model_))) {
@@ -422,10 +455,7 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
     if (isBlank(type)) {
         return "'" + selector + "', and " + name + " may not have it; list it in 'requires " + type->name + " { … }' too";
     }
-    const MessageInfo* found = isClass(type) ? type->classInfo->lookup(selector) : nullptr;
-    if (found == nullptr) {
-        found = extensionMessage(type, selector);
-    }
+    const MessageInfo* found = known;
     if (found == nullptr || found->isPrivate || !found->isInstance) {
         return "'" + selector + "', and " + name + " doesn't have it";
     }

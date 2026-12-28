@@ -504,7 +504,8 @@ struct GenericArgument {
     const ConstantInfo* constant = nullptr;
 };
 
-// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`. Its tree
+// A class made from a generic block's (docs/bob-proposal-generics.md): `Vector of: int32`, or an `extends array of: T`
+// made for `array of: int32`. Its tree
 // is a copy with ids of its own, and an ordinary class to everything after name lookup.
 // What the unit a generic block is written in says about its code; its copies in other units keep it.
 struct GenericSettings {
@@ -524,8 +525,16 @@ struct ExportedGeneric {
 
 struct GenericCopy {
     const ast::GenericDecl* block = nullptr;
-    // The class in the generic block, which is never analyzed itself.
+    // The class in the generic block, which is never analyzed itself; null for a copied `extends`, which has
+    // `extension` instead, the type it's for, and the message whose send first needed it.
     const ast::ClassDecl* pattern = nullptr;
+    const ast::ExtendsDecl* extension = nullptr;
+    const Type* extended = nullptr;
+    std::string selector;
+    // Why the types don't fit an `extends` block's `requires`; empty when they do.
+    std::string unfit;
+    // The copied tree: a ClassDecl or an ExtendsDecl.
+    const ast::Node* tree = nullptr;
     // The module the block was imported from (null: this unit's own), and how far down its source a line of
     // the block is from the same line in the interface file.
     const ModuleInfo* home = nullptr;
@@ -533,7 +542,7 @@ struct GenericCopy {
     // The block is in an `interface` section, so other modules can fill it in too.
     bool isExported = false;
     GenericSettings settings;
-    ClassInfo* classInfo = nullptr;
+    ClassInfo* classInfo = nullptr;   // null for an `extends`
     // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
     uint32_t number = 0;
     // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.

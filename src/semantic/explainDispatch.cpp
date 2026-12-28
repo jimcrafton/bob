@@ -314,7 +314,7 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
     std::vector<Line> lines;
     for (const auto& message : model.messages) {
         const MessageDecl* decl = message->decl;
-        const bool isElsewhere = message->owner != nullptr && homeOf(message->owner->origin) != nullptr;   // another module's source
+        const bool isElsewhere = homeOf(message->owner != nullptr ? message->owner->origin : message->origin) != nullptr;   // another module's source
         if (decl == nullptr || isElsewhere || message->imported || message->compileTimeOnly || message->isRequired) {
             continue;
         }

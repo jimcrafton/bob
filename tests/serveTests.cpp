@@ -35,10 +35,11 @@ json::Value parsed(const std::string& line)
 
 std::vector<json::Value> runServer(const std::string& input, Workspace& workspace)
 {
-    std::istringstream in(input);
+    // Never freed: after an `exit` the server's reader thread may still be reading it, as it would stdin.
+    auto* in = new std::istringstream(input);
     std::ostringstream out;
     bob::serve::Server server(workspace);
-    EXPECT_EQ(server.run(in, out), 0);
+    EXPECT_EQ(server.run(*in, out), 0);
     std::vector<json::Value> lines;
     std::istringstream written(out.str());
     std::string line;

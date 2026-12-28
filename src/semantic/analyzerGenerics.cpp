@@ -27,7 +27,6 @@ uint32_t blockLine(const SourceFile& file, const GenericDecl* decl)
 
 void Analyzer::declareGeneric(const GenericDecl* decl)
 {
-    constexpr const char* later = "a later step of generics";
     for (const Attribute* attribute : decl->attributes) {
         if (!importing()) {
             misplacedAttribute(attribute, "the attribute '@[" + attribute->name + "]' on a generic block");
@@ -35,8 +34,13 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
     }
     // `generic [T: type]`, without the block.
     const SourceRange header{decl->range.begin, decl->params.empty() ? decl->range.end : decl->params.back()->range.end + 1};
-    std::vector<GenericClass*> classes;
+    std::vector<GenericItem*> items;
     for (const Node* item : decl->items) {
+        if (auto extends = nodeCast<ExtendsDecl>(item)) {
+            declareGenericExtension(decl, extends);
+            items.push_back(genericExtensions_.back().get());
+            continue;
+        }
         auto classDecl = nodeCast<ClassDecl>(item);
         if (classDecl == nullptr) {
             continue;
@@ -51,11 +55,12 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
         generic.decl = classDecl;
         generic.origin = currentOrigin();
         generic.settings = unitSettings();
-        classes.push_back(&generic);
+        items.push_back(&generic);
     }
     if (importing()) {
         // Its module checked it.
-        for (GenericClass* generic : classes) {
+        importedBlocks_[unitModule_].insert(decl);
+        for (GenericItem* generic : items) {
             readImportedGeneric(decl, *generic);
         }
         return;
@@ -67,17 +72,22 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
     if (exporting_) {
         exportGeneric(decl);
     }
-    bool reported = false;
-    for (const Node* item : decl->items) {
-        if (auto extends = nodeCast<ExtendsDecl>(item)) {
-            unsupported({extends->range.begin, extends->target->range.end}, "'extends' in a generic block", later);
-            reported = true;
-        }
+    const bool isBuilt = checkRequires(decl);
+    for (GenericItem* generic : items) {
+        generic->isBuilt = isBuilt;
     }
-    reported = !checkRequires(decl) || reported;
-    for (GenericClass* generic : classes) {
-        generic->isBuilt = !reported;
+}
+
+std::vector<Analyzer::GenericItem*> Analyzer::genericItems() const
+{
+    std::vector<GenericItem*> items;
+    for (const auto& generic : generics_) {
+        items.push_back(generic.get());
     }
+    for (const auto& extension : genericExtensions_) {
+        items.push_back(extension.get());
+    }
+    return items;
 }
 
 GenericSettings Analyzer::unitSettings() const
@@ -118,7 +128,7 @@ void Analyzer::exportGeneric(const GenericDecl* decl)
     model_.exportedGenerics.push_back(std::move(exported));
 }
 
-void Analyzer::readImportedGeneric(const GenericDecl* decl, GenericClass& generic)
+void Analyzer::readImportedGeneric(const GenericDecl* decl, GenericItem& generic)
 {
     generic.isBuilt = true;
     generic.settings = GenericSettings{};
@@ -131,14 +141,9 @@ void Analyzer::readImportedGeneric(const GenericDecl* decl, GenericClass& generi
         generic.settings.noalloc = generic.settings.noalloc || attribute->name == "noalloc";
     }
     const std::vector<uint32_t>& lines = unitModule_->genericLines;
-    std::set<const GenericDecl*> earlier;
-    for (const auto& each : generics_) {
-        if (each->origin.module == unitModule_ && each->block != decl) {
-            earlier.insert(each->block);
-        }
-    }
-    if (earlier.size() < lines.size()) {
-        generic.lineShift = static_cast<int64_t>(lines[earlier.size()]) - blockLine(*unitModule_->file, decl);
+    const size_t earlier = importedBlocks_[unitModule_].size() - 1;
+    if (earlier < lines.size()) {
+        generic.lineShift = static_cast<int64_t>(lines[earlier]) - blockLine(*unitModule_->file, decl);
     }
 }
 
@@ -163,12 +168,15 @@ void Analyzer::reportBareGeneric(const Node* name, const GenericClass& found)
 
 void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
 {
-    if (generics_.empty()) {
+    if (generics_.empty() && genericExtensions_.empty()) {
         return;
     }
     const bool exporting = exporting_;
     exporting_ = false;
     resolveValueParams(items);
+    for (const auto& extension : genericExtensions_) {
+        extension->isBuilt = extension->isBuilt && (extension->origin.module != nullptr || checkExtensionTarget(*extension));
+    }
     if (!importing() && isBlockCheck_) {
         copyBlocks(items);
     }
@@ -181,19 +189,27 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
             fillInUses(item.node);
         }
     }
-    // A copy's own uses may make more copies.
-    for (; filledCopies_ < model_.genericCopies.size(); ++filledCopies_) {
-        const GenericCopy* copy = model_.genericCopies[filledCopies_].get();
-        LookupScope scope(*this, copy->classInfo->origin);
-        fillInUses(copy->classInfo->decl);
-        for (const RequiresDecl* requirement : copy->requirements) {
-            fillInUses(requirement);
-        }
-    }
+    fillInCopies();
     if (!importing()) {
         shareCopies();
     }
     exporting_ = exporting;
+}
+
+void Analyzer::fillInCopies()
+{
+    // A copy's own uses may make more copies.
+    for (; filledCopies_ < model_.genericCopies.size(); ++filledCopies_) {
+        const GenericCopy* copy = model_.genericCopies[filledCopies_].get();
+        if (copy->extension != nullptr && !copy->isOwn) {
+            continue;   // copyExtension does it
+        }
+        LookupScope scope(*this, Origin{nullptr, false, "", copy});
+        fillInUses(copy->tree);
+        for (const RequiresDecl* requirement : copy->requirements) {
+            fillInUses(requirement);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -226,13 +242,14 @@ const ClassInfo* Analyzer::filledInClass(const Type* type) const
 void Analyzer::findPrivateExtensions()
 {
     for (const PendingExtension& pending : pendingExtensions_) {
-        if (pending.module != nullptr || pending.exporting) {
+        if (pending.module != nullptr || pending.exporting || pending.copy != nullptr) {
             continue;
         }
         LookupScope scope(*this, Origin{nullptr, false, pending.space});
         diagnostics_.mute(true);   // declareExtensions reports what's wrong with it
         const Type* type = canonical(resolveType(pending.decl->target));
         diagnostics_.mute(false);
+        diagnostics_.forgetMuted();
         muteOutsideBlocks();
         for (const Node* member : pending.decl->members) {
             if (auto message = nodeCast<MessageDecl>(member); message != nullptr && type != types_.error()) {
@@ -242,7 +259,7 @@ void Analyzer::findPrivateExtensions()
     }
 }
 
-std::string Analyzer::privatelyMet(const GenericCopy* copy) const
+std::string Analyzer::privatelyMet(const GenericCopy* copy)
 {
     for (const Node* item : copy->block->items) {
         auto requirement = nodeCast<RequiresDecl>(item);
@@ -256,7 +273,14 @@ std::string Analyzer::privatelyMet(const GenericCopy* copy) const
             const std::string type = typeIdentity(copy->arguments[i].type, model_);
             for (const Node* message : requirement->messages) {
                 const std::string& selector = static_cast<const MessageDecl*>(message)->selector;
-                if (privateExtensions_.count({type, selector}) != 0) {
+                const auto generic = extensionsBySelector_.find(selector);
+                const bool isGeneric = generic != extensionsBySelector_.end() &&
+                                       std::any_of(generic->second.begin(), generic->second.end(), [&](const GenericExtension* each) {
+                                           std::vector<GenericArgument> ignored;
+                                           return each->origin.module == nullptr && !each->origin.exported &&
+                                                  extendedType(*each, copy->arguments[i].type, ignored) != nullptr;
+                                       });
+                if (isGeneric || privateExtensions_.count({type, selector}) != 0) {
                     return "'" + typeName(copy->arguments[i].type) + " " + selector + "'";
                 }
             }
@@ -270,12 +294,20 @@ void Analyzer::shareCopies()
 {
     findPrivateExtensions();
     for (const auto& copy : model_.genericCopies) {
-        ClassInfo* info = copy->classInfo;
-        const bool isKnown = std::all_of(copy->arguments.begin(), copy->arguments.end(), [&](const GenericArgument& each) { return isInterfaceType(each.type); });
-        info->isShared = copy->isExported && isKnown && privatelyMet(copy.get()).empty();
-        if (copy->home != nullptr) {
-            info->unitName = info->isShared ? copy->home->name : model_.program.name + "." + copy->home->name;
-        }
+        shareCopy(copy.get());
+    }
+}
+
+void Analyzer::shareCopy(const GenericCopy* copy)
+{
+    ClassInfo* info = copy->classInfo;
+    if (info == nullptr) {
+        return;   // the messages of an `extends` are the unit's own, as any extension's are
+    }
+    const bool isKnown = std::all_of(copy->arguments.begin(), copy->arguments.end(), [&](const GenericArgument& each) { return isInterfaceType(each.type); });
+    info->isShared = copy->isExported && isKnown && privatelyMet(copy).empty();
+    if (copy->home != nullptr) {
+        info->unitName = info->isShared ? copy->home->name : model_.program.name + "." + copy->home->name;
     }
 }
 
@@ -292,7 +324,8 @@ void Analyzer::checkPrivateUse(SourceRange range, const Declaration& declared)
 void Analyzer::checkPrivateUse(SourceRange range, const MessageInfo* target)
 {
     // A class's messages are in the interface if it is.
-    if (target->owner == nullptr && target->decl != nullptr && !target->imported && !target->origin.exported) {
+    const bool isExported = target->origin.exported || (target->origin.copy != nullptr && target->origin.copy->isExported);
+    if (target->owner == nullptr && target->decl != nullptr && !target->imported && !isExported) {
         reportPrivateUse(range, target->extension != nullptr ? typeName(target->extension->type) + " " + target->selector : target->selector);
     }
 }
@@ -302,9 +335,9 @@ void Analyzer::reportPrivateUse(SourceRange range, const std::string& name)
     if (!isBlockCheck_ || lookupCopy_ == nullptr || !lookupCopy_->isOwn || !lookupCopy_->isExported) {
         return;
     }
+    const std::string compiled = lookupCopy_->pattern != nullptr ? "'" + lookupCopy_->pattern->name + "'" : "this extension";
     error(range, "sema.privateInInterface",
-          "'" + name + "' isn't in the interface section, and other modules compile '" + lookupCopy_->pattern->name +
-              "' from this code, so they'd need it; move '" + name + "' there, or this generic block to 'implementation'");
+          "'" + name + "' isn't in the interface section, and other modules compile " + compiled + " from this code, so they'd need it; move '" + name + "' there, or this generic block to 'implementation'");
 }
 
 // Sends are compiled knowing every subclass, and another module may make one this unit never sees.
@@ -370,11 +403,11 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
 
 // What `of:` gives each parameter, in the parameters' order. One parameter takes what follows
 // whole, a tuple too; several take a list in order, or by name.
-bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments)
+bool Analyzer::givenArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Node*>& given)
 {
     const std::vector<Node*>& params = generic.block->params;
     auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
-    std::vector<const Node*> given(params.size(), nullptr);
+    given.assign(params.size(), nullptr);
     if (params.size() == 1) {
         given[0] = use->arguments[0];
     }
@@ -408,6 +441,17 @@ bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& gene
             }
             given[at] = element->type;
         }
+    }
+    return true;
+}
+
+bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments)
+{
+    const std::vector<Node*>& params = generic.block->params;
+    auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
+    std::vector<const Node*> given;
+    if (!givenArguments(use, generic, given)) {
+        return false;
     }
     bool ok = true;
     for (size_t i = 0; i < params.size(); ++i) {
@@ -450,7 +494,7 @@ void Analyzer::resolveValueParams(const std::vector<UnitItem>& items)
                 error(param->valueType, "sema.invalidGenericValue",
                       "'" + param->name + "' can't be a '" + typeName(type) + "': a generic's value is a whole number, a 'bool' or an enum whose members carry nothing");
             }
-            for (auto& generic : generics_) {
+            for (GenericItem* generic : genericItems()) {
                 generic->isBuilt = generic->isBuilt && generic->block != block;
             }
         }
@@ -574,16 +618,50 @@ std::vector<std::string> Analyzer::identities(const std::vector<GenericArgument>
     return result;
 }
 
-const GenericCopy* Analyzer::knownCopy(const ClassDecl* pattern, const std::vector<GenericArgument>& arguments) const
+const GenericCopy* Analyzer::knownCopy(const Node* pattern, const std::vector<GenericArgument>& arguments) const
 {
     const auto found = copiesByTypes_.find({pattern, identities(arguments)});
     return found != copiesByTypes_.end() ? found->second : nullptr;
 }
 
-const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose)
+GenericCopy* Analyzer::newCopy(const Node* use, const GenericItem& generic, const Node* pattern, const std::vector<GenericArgument>& arguments,
+                               const std::string& name, CopyFor purpose)
 {
     constexpr int maxDepth = 50;
     constexpr size_t maxCopies = 1000;
+    const int depth = lookupCopy_ == nullptr ? 1 : lookupCopy_->depth + 1;
+    if (depth > maxDepth || model_.genericCopies.size() >= maxCopies) {
+        reportTooManyCopies(use, pattern, name);
+        return nullptr;
+    }
+    auto owned = std::make_unique<GenericCopy>();
+    GenericCopy* copy = owned.get();
+    copy->block = generic.block;
+    copy->number = static_cast<uint32_t>(model_.genericCopies.size() + 1);
+    // An interface file's uses are the business of the `import`.
+    copy->use = importing() && currentImport_ != nullptr ? currentImport_ : use;
+    copy->home = generic.origin.module;
+    copy->lineShift = generic.lineShift;
+    copy->isExported = generic.origin.module != nullptr || generic.origin.exported;
+    copy->settings = generic.settings;
+    copy->neededBy = lookupCopy_;
+    copy->depth = depth;
+    copy->isOwn = purpose != CopyFor::use;
+    copy->arguments = arguments;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        addBlank(copy, static_cast<const GenericParam*>(generic.block->params[i]), copy->arguments[i]);
+    }
+    model_.genericCopies.push_back(std::move(owned));
+    // The items of a block share its blanks, so one of them reads what these need.
+    if ((isBlockCheck_ || pattern->kind == NodeKind::extendsDecl) && purpose != CopyFor::block) {
+        copyRequirements(copy);
+    }
+    copiesByTypes_[{pattern, identities(arguments)}] = copy;
+    return copy;
+}
+
+const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose)
+{
     if (const GenericCopy* known = knownCopy(generic.decl, arguments)) {
         return known;
     }
@@ -616,38 +694,15 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
         name = written + " #" + std::to_string(n);
     }
 
-    const int depth = lookupCopy_ == nullptr ? 1 : lookupCopy_->depth + 1;
-    if (depth > maxDepth || model_.genericCopies.size() >= maxCopies) {
-        reportTooManyCopies(use, generic, name);
+    GenericCopy* copy = newCopy(use, generic, generic.decl, arguments, name, purpose);
+    if (copy == nullptr) {
         return nullptr;
     }
-    auto owned = std::make_unique<GenericCopy>();
-    GenericCopy* copy = owned.get();
-    copy->block = generic.block;
     copy->pattern = generic.decl;
-    copy->number = static_cast<uint32_t>(model_.genericCopies.size() + 1);
-    // An interface file's uses are the business of the `import`.
-    copy->use = importing() && currentImport_ != nullptr ? currentImport_ : use;
-    copy->home = generic.origin.module;
-    copy->lineShift = generic.lineShift;
-    copy->isExported = generic.origin.module != nullptr || generic.origin.exported;
-    copy->settings = generic.settings;
-    copy->neededBy = lookupCopy_;
-    copy->depth = depth;
-    copy->isOwn = purpose != CopyFor::use;
-    copy->arguments = arguments;
-    for (size_t i = 0; i < arguments.size(); ++i) {
-        addBlank(copy, static_cast<const GenericParam*>(generic.block->params[i]), copy->arguments[i]);
-    }
-    model_.genericCopies.push_back(std::move(owned));
-    // The classes of a block share its blanks, so one of them reads what these need.
-    if (isBlockCheck_ && purpose != CopyFor::block) {
-        copyRequirements(copy);
-    }
-    copiesByTypes_[{generic.decl, identities(arguments)}] = copy;
     copyNames_.insert(unit + name);
     auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl, copy->number));
     decl->name = name;
+    copy->tree = decl;
 
     // This unit compiles it, wherever the block and the use are.
     const bool exporting = exporting_;
@@ -675,7 +730,7 @@ const Node* Analyzer::unitUse(const Node* use) const
     return use;
 }
 
-void Analyzer::reportTooManyCopies(const Node* use, const GenericClass& generic, const std::string& name)
+void Analyzer::reportTooManyCopies(const Node* use, const Node* pattern, const std::string& name)
 {
     tooManyCopies_ = true;
     // Said in full, so it goes straight to where the unit asks for the first of them.
@@ -683,7 +738,7 @@ void Analyzer::reportTooManyCopies(const Node* use, const GenericClass& generic,
     // The first of them say best what repeats.
     std::vector<const GenericCopy*> chain;
     for (const GenericCopy* copy = lookupCopy_; copy != nullptr; copy = copy->neededBy) {
-        if (copy->pattern == generic.decl) {
+        if (copy->pattern == pattern || copy->extension == pattern) {
             chain.push_back(copy);
         }
     }
@@ -691,9 +746,17 @@ void Analyzer::reportTooManyCopies(const Node* use, const GenericClass& generic,
         diagnostics_.error(at, "sema.genericTooDeep", "filling in this unit's generic classes makes too many classes; '" + name + "' is one more than it may");
         return;
     }
+    if (pattern->kind == NodeKind::extendsDecl) {
+        const GenericCopy* first = chain.back();
+        diagnostics_.error(at, "sema.genericTooDeep",
+              "'" + first->selector + "' never stops needing more types: for '" + typeName(first->extended) + "' it needs the one for '" +
+                  typeName(chain[chain.size() - 2]->extended) + "', and so on");
+        return;
+    }
+    const std::string& generic = static_cast<const ClassDecl*>(pattern)->name;
     diagnostics_.error(at, "sema.genericTooDeep",
-          "'" + generic.decl->name + "' never stops needing more classes: '" + chain.back()->classInfo->name + "' needs '" + chain[chain.size() - 2]->classInfo->name +
-              "', and so on; use '" + generic.decl->name + "' with the same blanks inside itself");
+          "'" + generic + "' never stops needing more classes: '" + chain.back()->classInfo->name + "' needs '" + chain[chain.size() - 2]->classInfo->name +
+              "', and so on; use '" + generic + "' with the same blanks inside itself");
 }
 
 }
@@ -737,23 +800,28 @@ void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostic
         while (asked->neededBy != nullptr) {
             asked = asked->neededBy;
         }
-        std::string message = "'" + asked->classInfo->name + "' can't be made: ";
-        if (asked != copy) {
+        std::string message = asked->classInfo != nullptr ? "'" + asked->classInfo->name + "' can't be made: "
+                                                          : "'" + typeName(asked->extended) + "' can't have '" + asked->selector + "': ";
+        if (asked != copy && copy->classInfo != nullptr) {
             const std::string& needed = copy->classInfo->name;
             message += "it needs " + (needed.size() > 200 ? "another '" + copy->pattern->name + "'" : "'" + needed + "'") + ", and there ";
         }
+        else if (asked != copy) {
+            message += "it needs '" + copy->selector + "' for '" + typeName(copy->extended) + "', and there ";
+        }
+        const std::string where = copy->pattern != nullptr ? "'" + copy->pattern->name + "'" : "the extension of '" + typeName(copy->extended) + "'";
         message += each.message;
         if (copy->home != nullptr) {
             // Its source isn't the file diagnostics are shown in.
             const SourcePlace place = placeOf(model, nullptr, inBlock);
-            message += " (in '" + copy->pattern->name + "', " + place.file->path() + ":" + std::to_string(place.at.line) + ")";
+            message += " (in " + where + ", " + place.file->path() + ":" + std::to_string(place.at.line) + ")";
         }
         Diagnostic atUse{Severity::error, asked->use->range, each.code, message, {}};
         result.push_back(std::move(atUse));
         if (copy->home != nullptr) {
             continue;
         }
-        result.push_back({Severity::note, each.range, each.code, "the problem is here in '" + copy->pattern->name + "'", {}});
+        result.push_back({Severity::note, each.range, each.code, "the problem is here in " + where, {}});
     }
     diagnostics.replace(std::move(result));
 }

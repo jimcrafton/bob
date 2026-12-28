@@ -173,6 +173,7 @@ void Analyzer::run(const Unit* unit)
     unitProgram_ = &model_.program;
     exporting_ = false;
     completeClasses();
+    finishedCopies_ = model_.genericCopies.size();
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
         resolveDefaultable(info);
@@ -183,7 +184,9 @@ void Analyzer::run(const Unit* unit)
     }
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
-        checkFieldInitializers(info);
+        if (lateClasses_.count(info) == 0) {
+            checkFieldInitializers(info);
+        }
     }
     if (isBlockCheck_) {
         finishBlockCheck();
@@ -206,16 +209,19 @@ void Analyzer::run(const Unit* unit)
     for (MessageInfo* message : model_.platform.messages) {
         ensureChecked(message);
     }
-    for (const auto& extension : model_.extensions) {
-        for (MessageInfo* message : extension->messageList) {
-            if (!message->imported) {
-                ensureChecked(message);
+    // By index: a send of a generic extension's message makes one more.
+    for (size_t i = 0; i < model_.extensions.size(); ++i) {
+        const ExtensionInfo* extension = model_.extensions[i].get();
+        for (size_t j = 0; j < extension->messageList.size(); ++j) {
+            if (!extension->messageList[j]->imported) {
+                ensureChecked(extension->messageList[j]);
             }
         }
     }
     for (size_t i = 0; i < model_.messages.size(); ++i) {
         const auto message = model_.messages[i].get();
-        if (message->owner != nullptr && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
+        const bool isLate = message->extension != nullptr && message->origin.copy != nullptr;
+        if ((message->owner != nullptr || isLate) && (!message->isRequired || message->contractOnly) && message->decl != nullptr) {
             ensureChecked(message);
         }
     }
@@ -2530,30 +2536,34 @@ void Analyzer::ensureChecked(MessageInfo* message)
     if (!depth) {
         return;
     }
-    // A block inside an operand has its own operands.
-    OperandChecks* savedOperands = operandChecks_;
-    operandChecks_ = nullptr;
     state = 1;
-    FunctionContext savedContext = context_;
-    auto savedScopes = std::move(scopes_);
-    auto savedOwners = std::move(scopeOwners_);
-    auto savedOverflow = std::move(overflow_);
-    int savedUnsafe = unsafeDepth_;
-    scopes_.clear();
-    scopeOwners_.clear();
-    overflow_.clear();
+    CheckingApart apart(*this);
     unsafeDepth_ = message->decl != nullptr && message->decl->unsafe ? 1 : 0;
 
     LookupScope scope(*this, message->origin);
     checkMessage(message);
-
-    context_ = savedContext;
-    scopes_ = std::move(savedScopes);
-    scopeOwners_ = std::move(savedOwners);
-    overflow_ = std::move(savedOverflow);
-    unsafeDepth_ = savedUnsafe;
-    operandChecks_ = savedOperands;
     state = 2;
+}
+
+Analyzer::CheckingApart::CheckingApart(Analyzer& analyzer)
+    : analyzer_(analyzer), operands_(analyzer.operandChecks_), context_(analyzer.context_), scopes_(std::move(analyzer.scopes_)),
+      owners_(std::move(analyzer.scopeOwners_)), overflow_(std::move(analyzer.overflow_)), unsafe_(analyzer.unsafeDepth_)
+{
+    analyzer.operandChecks_ = nullptr;
+    analyzer.scopes_.clear();
+    analyzer.scopeOwners_.clear();
+    analyzer.overflow_.clear();
+    analyzer.unsafeDepth_ = 0;
+}
+
+Analyzer::CheckingApart::~CheckingApart()
+{
+    analyzer_.operandChecks_ = operands_;
+    analyzer_.context_ = std::move(context_);
+    analyzer_.scopes_ = std::move(scopes_);
+    analyzer_.scopeOwners_ = std::move(owners_);
+    analyzer_.overflow_ = std::move(overflow_);
+    analyzer_.unsafeDepth_ = unsafe_;
 }
 
 void Analyzer::checkMessage(MessageInfo* message)

@@ -1926,6 +1926,46 @@ TEST_F(Modules, GenericClassesAcrossModules)
     EXPECT_NE((*failure)->getBuffer().find("items count < 100 (containers.bob:19:"), llvm::StringRef::npos) << (*failure)->getBuffer().str();
 }
 
+TEST_F(Modules, GenericExtensionsAcrossModules)
+{
+    for (const char* name : {"sorting.bob", "sortApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("sortApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        RunResult run = runExe(workPath("sortApp.exe"));
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdOut.find("leak"), std::string::npos) << run.stdOut;
+    }
+    for (const char* name : {"containers.bob", "extendsApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    ASSERT_EQ(make("extendsApp.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("extendsApp.exe")).exitCode, 0);
+
+    struct Case {
+        const char* module;
+        const char* interface_;
+        const char* implementation;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"m1", "generic [T: type] { extends array of: T { msg foo -> int64 { return self bar; } } }",
+         "generic [T: type] { extends array of: T { msg bar -> int64 { return 1; } } }", "'array of: T bar' isn't in the interface section, and other modules compile this extension"},
+        {"m2", "generic [T: type] { requires T { msg bar -> int64; } class B { public { v: T?; } } } msg m: (b: B of: [array of: int32]) { }",
+         "generic [T: type] { extends array of: T { msg bar -> int64 { return 1; } } }", "which needs 'array of: int32 bar' from an 'extends' that isn't in the interface section"},
+        {"m3", "generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }", "msg m: (a: array of: int32) { a largest; }",
+         "'array of: T' already has 'largest' from another generic block in module 'sorting'"},
+    };
+    for (const Case& c : cases) {
+        const std::string file = std::string(c.module) + ".bob";
+        write(file, std::string("module ") + c.module + ", 1.0.0\nimport sorting;\n{\n    interface {\n" + c.interface_ + "\n}\n    implementation {\n" + c.implementation + "\n}\n}\n");
+        EXPECT_NE(build(file, output), 0) << c.interface_;
+        EXPECT_NE(output.find(c.expected), std::string::npos) << output;
+    }
+}
+
 TEST_F(Modules, GenericInterfaceRules)
 {
     std::string output;

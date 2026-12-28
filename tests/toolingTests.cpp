@@ -907,8 +907,9 @@ TEST(Tooling, GenericBlocksOfOtherModules)
 {
     Workspace workspace;
     std::map<std::string, std::string> texts;
-    for (const char* name : {"containers.bob", "scores.bob", "genericApp.bob"}) {
-        const std::string path = std::string(BOB_TEST_PROGRAMS_DIR) + "/modules/" + name;
+    for (const char* name : {"modules/containers.bob", "modules/scores.bob", "modules/genericApp.bob", "modules/sorting.bob", "modules/sortApp.bob",
+                             "run/genericExtensions.bob", "run/genericExtensionsNested.bob"}) {
+        const std::string path = std::string(BOB_TEST_PROGRAMS_DIR) + "/" + name;
         std::ifstream in(path, std::ios::binary);
         std::stringstream read;
         read << in.rdbuf();

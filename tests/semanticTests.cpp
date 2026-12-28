@@ -4085,9 +4085,9 @@ TEST(Semantic, GenericsNotBuiltYet)
     };
     const char* const tail = " isn't supported yet (planned for a later step of generics)";
     const Case cases[] = {
-        {"program p, 1.0.0 { generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }\n"
+        {"program p, 1.0.0 { generic [T: type, R: type] { extends array of: T { msg map: (f: { T -> R }) -> R? { return nil; } } }\n"
          "msg main: (args: array) -> int32 { return 0; } }",
-         "'extends' in a generic block"},
+         "filling in 'R' from an argument"},
     };
     for (const Case& c : cases) {
         Analyzed a;
@@ -4120,6 +4120,59 @@ TEST(Semantic, GenericsNotBuiltYet)
     EXPECT_TRUE(list->hasCode("sema.expectedType")) << list->text();
     auto unknown = analyzeMain("a: Nothing of: [int32, 64]; return 0;");
     EXPECT_TRUE(unknown->hasCode("sema.expectedType")) << unknown->text();
+}
+
+// Step 8: `extends array of: T`, with the blanks from the receiver.
+TEST(Semantic, GenericExtensions)
+{
+    struct Case {
+        const char* items;
+        const char* body;
+        const char* code;
+        const char* expected;   // the only error
+    };
+    const std::string foo = "msg foo -> int32 { return 1; } } }";
+    const Case cases[] = {
+        {"record Packet { x: int32; } generic [T: type] { requires T { msg rank -> int32; } extends array of: T { msg largest -> T? { return nil; } } }",
+         "a := [Packet x: 1]; b := a largest; c := a largest;", "sema.genericRequirement", "'largest' needs 'rank', and 'Packet' doesn't have it"},
+        {"generic [T: type, R: type] { extends array of: T { msg foo { } } }", "a := [1]; a foo;", "sema.genericArguments", "nothing can fill in 'R' here"},
+        {"generic [T: type] { extends T { msg foo { } } }", "", "sema.cannotExtend", "'T' can be any type"},
+        {"generic [T: type] { extends int32 { msg foo { } } }", "", "sema.cannotExtend", "one for another type goes outside the block"},
+        {"@[alias] type Nums := array of: int32; extends Nums { msg foo { } }", "", "sema.cannotExtend", "in a generic block: 'generic [T: type] { extends array of: T"},
+        {"generic [T: type] { extends array of: T { msg count -> int64 { return 1; } } }", "", "sema.extensionClash", "'array of: T' already understands 'count'"},
+        {"generic [T: type] { extends array of: T { msg foo { } } } generic [E: type] { extends array of: E { msg foo { } } }", "a := [1]; a foo;", "sema.redeclared",
+         "'array of: E' already has 'foo' from another generic block"},
+        {"generic [T: type] { extends array of: T { msg wrap -> int64 { return ([self]) wrap; } } }", "a := [1]; a wrap;", "sema.genericTooDeep",
+         "'wrap' never stops needing more types"},
+        {"generic [T: type] { extends array of: T { msg foo { (self at: 0) bar; } } }", "a := [1]; a foo;", "sema.notRequired",
+         "if this extension needs it, list it in 'requires T"},
+        {"generic [T: type] { class V { public { v: T?; } } class S inherits V of: T { msg foo { } } extends V { msg foo { } } }", "", "sema.extensionClash",
+         "'S of: T' has a 'foo' of its own"},
+        {"generic [T: type] { class V { public { v: T?; } } class S inherits V of: T { } extends array of: T { msg s -> S of: T { r: S of: T; return r; } } }",
+         "v: V of: int32; a := [1]; a s;", "sema.unsupported", "name it in the program too, as in '@[alias] type Name := S of: int32;'"},
+        {"generic [T: type] { extends array of: T { msg foo { } @[noalloc] msg slow -> array of: T { r: array of: T; for e in self { r add: e; } return r; } } }",
+         "a := [1]; a foo;", "sema.noalloc.allocates", "'array of: int32' can't have 'foo': 'slow' is @[noalloc] but may allocate"},
+        {"generic [T: type] { extends array of: T { msg foo { } } }", "a := [\"x\"]; a foo; a bar;", "sema.unknownMessage", "'array of: string' doesn't understand 'bar'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain(std::string(c.body) + " return 0;", "", c.items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.items << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.expected << "\n" << a->text();
+    }
+
+    // One copy for each type, whoever sends it; none for a type nothing is sent to.
+    auto a = analyzeMain("a := [1]; b := a second; c := [2] second; d := [\"x\"] second; e := [1.5]; return 0;", "",
+                         "generic [T: type] { extends array of: T { msg second -> T? { return nil; } } }");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(a->model.genericCopies.size(), 2u);
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "b")->type), "int32?");
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "d")->type), "string?");
+    // The name of the alias that avoids the limit above.
+    auto named = analyzeMain("v: V of: int32; a := [1]; a s; return 0;", "",
+                             "generic [T: type] { class V { public { v: T?; } } class S inherits V of: T { } extends array of: T { msg s -> S of: T { r: S of: T; return r; } } }\n"
+                             "@[alias] type Name := S of: int32;");
+    EXPECT_EQ(named->diagnostics.errorCount(), 0u) << named->text();
 }
 
 // Step 2: a use of a generic class is a class of its own, from a copy of the tree.

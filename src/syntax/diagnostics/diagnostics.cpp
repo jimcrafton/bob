@@ -19,6 +19,7 @@ void DiagnosticEngine::report(Severity severity, SourceRange range, std::string 
 {
     if (severity == Severity::error) {
         ++errorCount_;
+        mutedErrors_ += isMuted_ ? 1 : 0;
     }
     if (!isMuted_) {
         diagnostics_.push_back({severity, range, std::move(code), std::move(message)});
@@ -47,6 +48,7 @@ void DiagnosticEngine::clear()
 {
     diagnostics_.clear();
     errorCount_ = 0;
+    mutedErrors_ = 0;
 }
 
 void DiagnosticEngine::replace(std::vector<Diagnostic> diagnostics)

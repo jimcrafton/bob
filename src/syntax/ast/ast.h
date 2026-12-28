@@ -571,6 +571,7 @@ public:
     Node* byId(NodeId id) const;
     size_t size() const { return nodes_.size(); }
     NodeId firstId() const { return firstId_; }
+    NodeId nextId() const { return static_cast<NodeId>(firstId_ + nodes_.size()); }
 
 private:
     NodeId firstId_ = 1;

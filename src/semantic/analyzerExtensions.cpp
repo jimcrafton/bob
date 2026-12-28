@@ -27,12 +27,12 @@ void Analyzer::declareExtensions()
         unitModule_ = pending.module;
         unitProgram_ = unitModule_ != nullptr ? &unitModule_->program : &model_.program;
         exporting_ = pending.exporting;
-        LookupScope scope(*this, Origin{pending.module, false, pending.space});
+        LookupScope scope(*this, Origin{pending.module, false, pending.space, pending.copy});
         const ExtendsDecl* decl = pending.decl;
         auto target = nodeCast<TypeName>(decl->target);
         const Declaration declared = target != nullptr ? lookupName(target->name) : Declaration{};
         ClassInfo* info = declared.classInfo;
-        if (info != nullptr && info->origin.module == unitModule_) {
+        if (pending.copy == nullptr && info != nullptr && info->origin.module == unitModule_) {
             model_.typeNodes[target->id] = info->type;
             noteName(target, declared);
             addProtocols(info, decl->protocols);
@@ -70,6 +70,14 @@ std::string Analyzer::extensionProblem(const Type* type) const
                    "; a protocol's messages and defaults belong to its own module";
         }
         return "";
+    case TypeKind::array:
+    case TypeKind::dictionary:
+    case TypeKind::hashtable:
+    case TypeKind::set:
+        if (lookupCopy_ != nullptr) {
+            return "";
+        }
+        return "a container is extended for every type it may hold, in a generic block: 'generic [T: type] { extends array of: T { … } }'";
     default:
         return "'extends' adds messages to a named type (a class, record, enum, distinct type, bool, number type, char or string); '" +
                typeName(type) + "' can't be extended";
@@ -83,6 +91,9 @@ void Analyzer::declareExtension(const ExtendsDecl* decl)
         return;
     }
     type = canonical(type);
+    if (lookupCopy_ != nullptr) {
+        model_.genericCopies[lookupCopy_->number - 1]->extended = type;
+    }
     std::string problem = extensionProblem(type);
     if (!problem.empty()) {
         error(decl->target, "sema.cannotExtend", problem);
@@ -158,6 +169,17 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
               "'" + typeName(type) + "' already has '" + decl->selector + "' from an extension" + (module != nullptr ? " in module '" + module->name + "'" : ""));
         return;
     }
+    if (lookupCopy_ != nullptr && isClass(type)) {
+        // Sent to the class above, it would go past this one.
+        for (const ClassInfo* below : type->classInfo->withSubclasses()) {
+            if (below != type->classInfo && (isStatic ? below->lookupClassSide(decl->selector) : below->lookup(decl->selector)) != nullptr &&
+                !builtinUnderstands(type, decl->selector, isStatic)) {
+                error(decl->selectorRange, "sema.extensionClash",
+                      "'" + below->name + "' has a '" + decl->selector + "' of its own, and inherits '" + type->name + "'; an extension can't add one there");
+                return;
+            }
+        }
+    }
     if (builtinUnderstands(type, decl->selector, isStatic)) {
         error(decl->selectorRange, "sema.extensionClash",
               "'" + typeName(type) + "' already understands '" + decl->selector + "'" + (isStatic ? " on its class side" : "") +
@@ -176,7 +198,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isMutating = mutating;
     message->overflow =
         overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
-    std::string typePart = type->name;
+    std::string typePart = lookupCopy_ != nullptr ? qualifiedTypeName(type, model_, false) : type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
                                : type->kind == TypeKind::enumType || type->kind == TypeKind::payloadEnum ? &type->enumInfo->origin
@@ -329,14 +351,30 @@ MessageInfo* Analyzer::extensionMessage(const Type* receiver, const std::string&
 const Type* Analyzer::checkExtensionSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments,
                                          SourceRange selectorRange)
 {
-    (void)selectorRange;
-    if (model_.extensions.empty()) {
+    const Type* type = canonical(receiver);
+    const GenericCopy* unfit = fillInExtensions(type, selector, send);
+    if (model_.extensions.empty() && unfit == nullptr) {
         return nullptr;
     }
-    const Type* type = canonical(receiver);
     MessageInfo* target = extensionMessage(type, selector);
+    if (target == nullptr && unfit != nullptr) {
+        if (!unfit->unfit.empty() && (diagnostics_.isMuted() || reportedUnfit_.insert(unfit).second)) {
+            error(selectorRange, "sema.genericRequirement", unfit->unfit);
+        }
+        for (const Node* argument : arguments) {
+            if (argument->kind != NodeKind::blockLiteral) {   // nothing says what one takes
+                check(argument, nullptr);
+            }
+        }
+        return types_.error();
+    }
     if (target == nullptr) {
         return nullptr;
+    }
+    if (const GenericCopy* copy = target->origin.copy; copy != nullptr && isBlockCheck_) {
+        if (const std::string met = privatelyMet(copy); !met.empty()) {
+            reportPrivateUse(selectorRange, met.substr(1, met.size() - 2));
+        }
     }
     ensureChecked(target);
     noteCall(send, target);

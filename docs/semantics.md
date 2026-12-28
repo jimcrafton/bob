@@ -1459,7 +1459,7 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - a record, an enum, or a distinct type or subrange;
   - `bool`, an integer or real type, `char` or `string`.
   
-  Anything else is `sema.cannotExtend`, which also covers protocols of other modules. Aliases resolve first. An unknown name is `sema.unknownType`.
+  Anything else is `sema.cannotExtend`, which also covers protocols of other modules. Containers are extended in a generic block (§ Generics). Aliases resolve first. An unknown name is `sema.unknownType`.
 - **Members** are instance messages and `@[static]` messages. These are rejected with `sema.cannotExtend`:
   - binary selectors;
   - `init`;
@@ -1521,7 +1521,14 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - **No inheriting there yet** (`sema.unsupported`): a class in an exported block can't inherit a class, and none can inherit it. Sends are compiled knowing every subclass, and another module could make one this unit never sees. Protocols are fine.
   - **Errors** at an importer's use end with the place in the module's source instead of a note. Uses are checked against `requires` as the module's own are.
   - **DLLs.** A bob DLL can export a block, but its interface can't have a filled-in class (`sema.privateInInterface`): each side of the DLL would have its own.
-- **Not built yet** (`sema.unsupported`, once at each): `extends` in a block. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
+- **Extensions** (step 8, analyzerGenericExtensions.cpp): `extends array of: T { msg largest -> T? { … } }` in a block adds messages to every array whose elements fit `requires`.
+  - **What can be extended:** `array of: T`, `dictionary of: T`, `hashtable keys: string values: T` and generic classes, `Vector of: T` (or `Vector` in its own block), with blanks anywhere inside: `array of: T?`, `array of: [name: string, value: T]`. Not `T` itself, nor a type without a blank (`sema.cannotExtend`). A blank can't be a key or a set's element (above).
+  - **The receiver fills in the blanks.** Each blank must be in the extended type: else `sema.genericArguments` at the `extends`. One that's in every message's parameters is `sema.unsupported` until step 9. An object of a subclass gets its superclass's.
+  - **When.** The first send of one of its messages to a type copies the whole `extends` for that type (`copyExtension`); from there on it's an ordinary extension (§ Extensions), with the same rules: called directly, no `implements`, no replacing. That happens while messages are checked, so generic classes first needed there are taken through the earlier phases then (`finishLateClasses`). One that inherits a class the program already uses is `sema.unsupported`, because sends to that class may already be direct calls; naming it in the program (`@[alias] type Name := Stack of: int32;`) avoids it.
+  - **Clashes.** A message the type already has is `sema.extensionClash`, as is one that a subclass of an extended generic class has. Two blocks that give a type the same message are `sema.redeclared`, at the later block, or at the send when neither is this unit's.
+  - **A type that doesn't fit** is `sema.genericRequirement` at the send, once for each type: "'largest' needs 'rank', and 'Packet' doesn't have it".
+  - **In modules** a block in `interface` is exported as source, as classes are. Its messages are compiled into each unit that sends them, as private functions; the linker doesn't merge them.
+- **Not built yet** (`sema.unsupported`, once at each): a blank filled in from an argument. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
 ```
