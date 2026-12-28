@@ -1,0 +1,73 @@
+# expect-exit: 0
+# `map:` and others in a generic block: the arguments fill in the blanks the receiver doesn't.
+program genericArguments, 1.0.0
+{
+    record Point { x: int32; y: int32; }
+    class Part { public { n: int32; name: string; } }
+    extends int32 { msg rank -> int32 { return self; } }
+    generic [T: type] {
+        class Vector { private { items: array of: T; } msg push: (v: T) { items add: v; } msg items -> array of: T { return items; } }
+        @[protocol] class Source { msg next -> T?; }
+    }
+    class Three implements Source of: int32 { msg next -> int32? { return 3; } }
+    generic [T: type, R: type] {
+        extends array of: T {
+            msg map: (change: { T -> R }) -> array of: R { r: array of: R; for e in self { r add: (change run: e); } return r; }
+            msg from: (start: R) fold: (step: { R, T -> R }) -> R { acc := start; for e in self { acc := step run: [acc, e]; } return acc; }
+            msg zip: (other: array of: R) -> array of: [a: T, b: R] {
+                r: array of: [a: T, b: R];
+                for i in 0 to: (self count min: other count) - 1 { r add: [a: self at: i, b: other at: i]; }
+                return r;
+            }
+            msg pairWith: (other: R?) -> int64 { if other = nil { return 0; } return 1; }
+            msg drain: (s: Source of: R) -> R? { return s next; }
+            msg gather: (change: { T -> R }) -> Vector of: R { v: Vector of: R; for e in self { v push: (change run: e); } return v; }
+            msg mapTwice: (change: { T -> R }) -> array of: [array of: R] { r: array of: [array of: R]; r add: (self map: change); r add: (self map: { [e] return change run: e; }); return r; }
+        }
+        extends Vector of: T { msg collect: (change: { T -> R }) -> array of: R { return self items map: change; } }
+    }
+    generic [T: type, K: type] {
+        requires K { msg rank -> int32; }
+        extends array of: T {
+            msg topBy: (key: { T -> K }) -> T? {
+                best: T? := nil; top := -1;
+                for e in self { k := (key run: e) rank; if k > top { top := k; best := e; } }
+                return best;
+            }
+        }
+    }
+    msg main: (args: array) -> int32 {
+        nums := [1, 2, 3];
+        words := nums map: { [n] return "n" + n printString; };
+        if (words at: 2) <> "n3" { return 1; }
+        doubled := nums map: { [n] return n * 2; };
+        if (doubled at: 1) <> 4 { return 2; }
+        extra := 10;
+        points := nums map: { [n] return Point x: n y: extra; };
+        if (points at: 0).y <> 10 { return 3; }
+        parts := words map: { [w] return Part n: 1 name: w; };
+        if ((parts map: { [p] return p name; }) at: 0) <> "n1" { return 4; }
+        if (nums from: 0 fold: { [a, n] return a + n; }) <> 6 { return 5; }
+        if (nums from: "" fold: { [a, n] return a + n printString; }) <> "123" { return 6; }
+        z := nums zip: ["a", "b"];
+        if z count <> 2 or (z at: 1).b <> "b" { return 7; }
+        if (nums pairWith: "x") <> 1 { return 8; }
+        t: Three;
+        d := nums drain: t;
+        if d = nil or d <> 3 { return 9; }
+        g := words gather: { [w] return w; };
+        if ((g collect: { [w] return w + "!"; }) at: 0) <> "n1!" { return 10; }
+        q := parts topBy: { [p] return p n; };
+        if q = nil or q name <> "n1" { return 11; }
+        change := { [n: int32] return n * 100; };
+        if ((nums map: change) at: 2) <> 300 { return 12; }
+        if (((nums map: { [n] return [n, n + 1]; }) at: 0) at: 1) <> 2 { return 13; }
+        nested := nums map: { [n] return nums map: { [m] return m * n; }; };
+        if ((nested at: 2) at: 2) <> 9 { return 14; }
+        if ((nums mapTwice: { [n] return n printString; }) at: 1) count <> 3 { return 15; }
+        if ((nums map: { [n] return (words at: 0) + n printString; }) map: { [s] return s = "n11"; }) count <> 3 { return 16; }
+        ctx := nums map: ({ [n] total := total + n; return total; } context: [total: 0]);
+        if (ctx at: 2) <> 6 { return 17; }
+        return 0;
+    }
+}
