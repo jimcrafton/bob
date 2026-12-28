@@ -1,0 +1,84 @@
+# expect-exit: 0
+# `extends array of: T` in a generic block: the receiver's type fills in the blanks.
+program genericExtensions, 1.0.0
+{
+    record Point { x: int32; y: int32; }
+    extends Point { msg rank -> int32 { return x + y; } }
+    class Part { public { n: int32; } msg rank -> int32 { return n; } }
+    extends int32 { msg rank -> int32 { return self; } }
+    extends string { msg rank -> int32 { if self = "ccc" { return 3; } return 1; } }
+
+    generic [T: type] {
+        requires T { msg rank -> int32; }
+        class Best { private { held: T?; } msg offer: (v: T) { held := v; } msg held -> T? { return held; } }
+        extends array of: T {
+            msg largest -> T? {
+                best: T? := nil;
+                rank := 0;
+                for each in self {
+                    if best = nil or each rank > rank { best := each; rank := each rank; }
+                }
+                return best;
+            }
+            msg ranked -> array of: int32 { r: array of: int32; for e in self { r add: e rank; } return r; }
+            msg best -> Best of: T { b: Best of: T; if (self largest) = nil { return b; } for e in self { b offer: e; } return b; }
+        }
+    }
+    generic [T: type] {
+        class Vector {
+            private { items: array of: T; }
+            msg push: (v: T) { items add: v; }
+            msg items -> array of: T { return items; }
+        }
+        extends array of: T {
+            msg toVector -> Vector of: T { v: Vector of: T; for e in self { v push: e; } return v; }
+            msg second -> T? { if self count < 2 { return nil; } return self at: 1; }
+            msg countWhere: (test: { T -> bool }) -> int64 { n := 0 asInt64; for e in self { if test run: e { n := n + 1; } } return n; }
+            @[mutating] msg swapEnds { if self count > 1 { a := self at: 0; b := self at: self count - 1; self at: 0 put: b; self at: self count - 1 put: a; } }
+            msg nested -> array of: [array of: T] { r: array of: [array of: T]; r add: self; return r; }
+        }
+        extends Vector { msg size -> int64 { return self items count; } }
+        extends dictionary of: T { msg anyValue -> T? { for v in self values { return v; } return nil; } }
+    }
+    generic [V: type] {
+        extends hashtable keys: int32 values: V { msg total -> int64 { return self count; } }
+    }
+    generic [T: type] {
+        extends Vector of: T { msg lastOne -> T? { return (self items) last; } }
+    }
+    msg main: (args: array) -> int32 {
+        nums := [3, 9, 4];
+        big := nums largest;
+        if big = nil or big <> 9 { return 1; }
+        words := ["a", "ccc", "bb"];
+        long := words largest;
+        if long = nil or long <> "ccc" { return 2; }
+        parts := [Part n: 5, Part n: 7];
+        top := parts largest;
+        if top = nil or top n <> 7 { return 3; }
+        points := [Point x: 1 y: 2, Point x: 5 y: 6];
+        p := points largest;
+        if p = nil or p.x <> 5 { return 4; }
+        if (parts ranked at: 0) <> 5 { return 5; }
+        if (parts countWhere: { [q: Part] return q n > 5; }) <> 1 { return 6; }
+        nums swapEnds;
+        if (nums at: 0) <> 4 or (nums at: 2) <> 3 { return 7; }
+        v := parts toVector;
+        if v size <> 2 { return 8; }
+        l := v lastOne;
+        if l = nil or l n <> 7 { return 9; }
+        if ((nums nested) at: 0) count <> 3 { return 10; }
+        t: hashtable keys: int32 values: string;
+        t at: 1 put: "x";
+        if t total <> 1 { return 11; }
+        h := (words best) held;
+        if h = nil { return 12; }
+        s := words second;
+        if s = nil or s <> "ccc" { return 13; }
+        d: dictionary of: Part;
+        d at: "a" put: (Part n: 3);
+        e := d anyValue;
+        if e = nil or e n <> 3 { return 14; }
+        return 0;
+    }
+}
