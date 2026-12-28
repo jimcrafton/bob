@@ -111,6 +111,48 @@ TEST(ServeWorkspace, DefinitionFindsLocalsFieldsMessagesAndTypes)
     EXPECT_TRUE(workspace.definition("shop.bob", Position{2, 1}).empty());
 }
 
+// `int32` and the other scalar types' messages are declared in bob's core, which is compiled in.
+TEST(ServeWorkspace, ScalarMessagesLeadToTheCore)
+{
+    Workspace workspace;
+    const std::string text = "program p, 1.0.0\n{\n    type Meters := int32;\n"
+                             "    msg main: (args: array) -> int32\n    {\n        a: Meters := Meters fromValue: 3;\n        n := 4;\n"
+                             "        b := a + a;\n        m := n min: 7;\n        n incr;\n        c := char fromValue: 65;\n"
+                             "        w := 5 seconds;\n        return m;\n    }\n}\n";
+    workspace.open("p.bob", text, 1);
+    ASSERT_TRUE(workspace.diagnostics("p.bob").empty());
+    const std::optional<std::string> core = Workspace::builtinSource("bob:core/scalar.bob");
+    ASSERT_TRUE(core);
+    EXPECT_FALSE(Workspace::builtinSource("p.bob"));
+
+    const auto declaration = [&](const std::string& send) {
+        const std::vector<Location> found = workspace.definition("p.bob", positionOf(text, send));
+        EXPECT_EQ(found.size(), 1u) << send;
+        if (found.size() != 1) {
+            return std::string();
+        }
+        EXPECT_EQ(found[0].path, "bob:core/scalar.bob") << send;
+        const size_t begin = core->rfind('\n', found[0].range.offset) + 1;
+        const std::string line = core->substr(begin, core->find('\n', begin) - begin);
+        EXPECT_EQ(found[0].range.start.column, found[0].range.offset - begin + 1) << send;
+        return line.substr(line.find("msg"));
+    };
+    EXPECT_EQ(declaration("+ a"), "msg + (other: int32) -> int32;");
+    EXPECT_EQ(declaration("min: 7"), "msg min: (other: int32) -> int32 {");
+    EXPECT_EQ(declaration("incr"), "msg incr;");
+    EXPECT_EQ(declaration("fromValue: 65"), "msg fromValue: (value: uint32) -> char?;");
+    EXPECT_EQ(declaration("seconds"), "msg seconds -> Duration;");
+
+    std::optional<bob::tooling::Hover> hover = workspace.hover("p.bob", positionOf(text, "min: 7"));
+    ASSERT_TRUE(hover);
+    EXPECT_EQ(hover->text, "msg int32>>min: (other: int32) -> int32\nfrom core.scalar\ncoreCall");
+    hover = workspace.hover("p.bob", positionOf(text, "+ a"));
+    ASSERT_TRUE(hover);
+    EXPECT_EQ(hover->text, "msg int32>>+ (other: int32) -> int32\nfrom core.scalar\nanswers Meters here\narithmetic");
+    // It can't be renamed, and has no list of uses.
+    EXPECT_TRUE(workspace.references("p.bob", positionOf(text, "min: 7"), true).references.empty());
+}
+
 TEST(ServeWorkspace, HoverSaysWhatANameIs)
 {
     Workspace workspace;

@@ -60,6 +60,24 @@ check(calls[0].dispatch.startswith("tier "), "dispatch text: " + calls[0].dispat
 lines = [s.line for s in unit.sends]
 check(lines == sorted(lines) and len(lines) > 100, "every send, in source order")
 
+# The scalar types' messages are declared in bob's core.
+scalars = bob.analyze_source(
+    "program s, 1.0.0 { type Meters := int32; extends int32 { msg twice -> int32 { return self + self; } }\n"
+    "msg main: (args: array) -> int32 { m := Meters fromValue: 2; far := m + m; n := 3 min: 4; return n twice; } }")
+check(scalars.ok, "scalars analyze: " + str([str(d) for d in scalars.diagnostics]))
+sent = {s.selector: s for s in scalars.sends}
+smaller = sent["min:"].core
+check(sent["min:"].target is None and smaller.extends.name == "int32" and smaller.owner is None, "min: comes from int32's core")
+check(smaller.path == "bob:core/scalar.bob" and repr(smaller) == "<bob.Message int32 min:>", "where min: is: " + repr(smaller))
+line = bob.core_source().split("\n")[smaller.line - 1]
+check(line[smaller.column - 1 :].startswith("min: (other: int32)"), "min:'s place in the core: " + line)
+check(sent["twice"].core is None and sent["twice"].target.extends.name == "int32" and sent["twice"].target.path == "<source>", "an extension's own message")
+meters = [s for s in scalars.sends if s.selector == "+" and s.result.name == "Meters"][0]
+check(meters.core.result.name == "int32", "a distinct type uses its base's +")
+offered = [m.selector for m in meters.result.core_messages]
+check("abs" in offered and "asInt64" in offered and "seconds" not in offered, "what Meters understands: " + str(offered))
+check(stats.message("take").sends[0].core is None, "a lock's message isn't the core's")
+
 add = stats.message("addApples:")
 check([(p.name, str(p.type)) for p in add.parameters] == [("n", "int64")], "parameters")
 check(add.failure is None, "addApples: can't fail")

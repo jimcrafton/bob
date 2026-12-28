@@ -74,6 +74,17 @@ What each question answers is described in [serve.md](serve.md#methods), which h
   libraries' sources; `bobc --version` prints its own on the second line. When a tool's differs from a project's `bobc`,
   the two may disagree about a program. It's a reason for a warning only: a changed comment changes the id too.
 
+## The core
+The messages of `int32` and the other scalar types are declared in bob, in a source compiled into the library
+([semantics.md](semantics.md#the-core)). `definition` on `a + b` or `n min: 3` answers a place in it.
+- **The path is `bob:core/scalar.bob`**, which is no file. `Workspace::builtinSource(path)` gives its text, and nothing for
+  any other path. Show it read-only: opened as a document it has errors, since only the core itself may use
+  `@[intrinsic]`.
+- **`hover`** gives the declaration, `from core.scalar`, and `answers Meters here` when a distinct type gets its own type
+  back from its base's message.
+- **`complete`** lists the core's messages, the operators `and`, `or`, `xor`, `shl` and `shr` included, but not `+` and the like.
+- **`references` and `rename`** don't cover them.
+
 ## References, and the symbols behind them
 ```cpp
 bob::tooling::References found = workspace.references(path, position, /*includeDeclaration*/ true);

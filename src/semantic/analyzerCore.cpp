@@ -67,6 +67,12 @@ const ParsedCore& parsedCore()
 
 }
 
+const SourceFile& coreFile()
+{
+    static const SourceFile file("bob:core/scalar.bob", std::string(coreSource()));
+    return file;
+}
+
 const Intrinsic* intrinsicNamed(std::string_view name)
 {
     const auto found = std::find_if(std::begin(intrinsics), std::end(intrinsics), [&](const Intrinsic& each) { return name == each.name; });
@@ -83,6 +89,7 @@ void Analyzer::loadCore(const Unit* user)
     ModuleInfo& module = core->module;
     module.name = "core.scalar";
     module.program.name = module.name;
+    module.interfacePath = coreFile().path();
     const auto problem = [&](const std::string& what) { error(user->nameRange, "sema.badCore", "bob's own core is broken: " + what); };
     if (!parsedCore().isValid) {
         problem("it has syntax errors");
@@ -90,6 +97,7 @@ void Analyzer::loadCore(const Unit* user)
     }
     const Unit* unit = parsedCore().parsed.unit;
     module.version = unit->version;
+    core->unit = unit;
     model_.core = std::move(core);
 
     ModuleInfo* const savedModule = unitModule_;
@@ -164,16 +172,16 @@ bool Analyzer::declareCoreMessage(const Type* type, const MessageDecl* decl)
 // `type`: the receiver's, once it has been brought to what the message takes. Null when the core doesn't declare `selector`.
 const Type* Analyzer::checkCoreSend(const Node* send, const Type* type, const std::string& selector, bool classSide)
 {
-    const Type* base = baseNumber(type);
-    MessageInfo* message = const_cast<MessageInfo*>(model_.coreMessage(base, selector, classSide));
-    // Seconds are counted, so neither a percentage nor a distance makes a Duration.
-    if (message == nullptr || (message->returnType == types_.duration() && canonical(model_.typeOf(sendReceiver(send))) != base)) {
+    MessageInfo* message = const_cast<MessageInfo*>(model_.coreMessage(type, selector, classSide));
+    if (message == nullptr) {
+        return nullptr;
+    }
+    // A subrange has become its base type here, which understands more.
+    if (message->decl->messageKind == ast::MessageKind::unary && coreResult(model_.typeOf(sendReceiver(send)), message) == nullptr) {
         return nullptr;
     }
     const Intrinsic* intrinsic = message->intrinsic;
-    // Declared for the type itself, it answers a distinct type's own.
-    const bool answersSelf = message->returnType == base && (intrinsic == nullptr || intrinsic->kind != SendKind::conversion);
-    const Type* result = answersSelf ? type : message->returnType;
+    const Type* result = coreResult(type, message);
     if (intrinsic != nullptr) {
         addSend(send, intrinsic->kind, intrinsic->op != nullptr ? intrinsic->op : selector, type, result);
     }

@@ -3,6 +3,7 @@
 // Python keeps it. Names are snake_case, as Python expects.
 
 #include "ast/ast.h"
+#include "core.h"
 #include "explainDispatch.h"
 #include "query.h"
 
@@ -32,6 +33,34 @@ Location locate(const SessionPtr& session, uint32_t offset)
 {
     bob::LineColumn at = session->position(offset);
     return Location{at.line, at.column};
+}
+
+// The file a message is declared in. An imported module's is its interface; bob's core has the path `bob:core/scalar.bob`.
+struct Place {
+    std::string path;
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+Place placeOf(const SessionPtr& session, const sema::MessageInfo* message)
+{
+    if (message->decl == nullptr) {
+        return Place{};
+    }
+    const sema::ModuleInfo* module = message->origin.module != nullptr ? message->origin.module
+                                     : message->owner != nullptr       ? message->owner->origin.module
+                                                                       : nullptr;
+    const auto in = [&](const bob::SourceFile& file) {
+        const bob::LineColumn at = file.lineColumn(message->decl->selectorRange.begin);
+        return Place{file.path(), at.line, at.column};
+    };
+    if (module == nullptr) {
+        return in(session->file());
+    }
+    if (session->model().core != nullptr && module == &session->model().core->module) {
+        return in(sema::coreFile());
+    }
+    return in(bob::SourceFile(module->interfacePath, module->text));
 }
 
 struct Type {
@@ -208,6 +237,15 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("instance", [](const Type& t) {
             return sema::isClassValue(t.type) ? typeOf(t.session, sema::canonical(t.type)->inner) : std::nullopt;
         }, "For a 'Class of: C', the type C: what the class makes an instance of; None for other types")
+        .def_property_readonly("core_messages", [](const Type& t) {
+            std::vector<Message> result;
+            for (const bool classSide : {false, true}) {
+                for (const sema::MessageInfo* message : t.session->model().coreMessagesOf(t.type, classSide)) {
+                    result.push_back(Message{t.session, message});
+                }
+            }
+            return result;
+        }, "What bob's core declares for a scalar type (int32, real64, bool, char, a distinct type or subrange of one); empty for others")
         .def("__str__", &Type::name)
         .def("__repr__", [](const Type& t) { return "<bob.Type " + t.name() + ">"; })
         .def("__eq__", [](const Type& a, const Type& b) { return sema::canonical(a.type) == sema::canonical(b.type); })
@@ -258,6 +296,12 @@ PYBIND11_MODULE(bob, m)
             }
             return Message{s.session, s.site.info->target};
         }, "The message it calls, when it calls one")
+        .def_property_readonly("core", [](const Send& s) -> std::optional<Message> {
+            if (s.site.info->core == nullptr) {
+                return std::nullopt;
+            }
+            return Message{s.session, s.site.info->core};
+        }, "What bob's core declares for it, when it's a scalar type's message ('a + b', 'n min: 3'); target is None then")
         .def_property_readonly("result", [](const Send& s) {
             return typeOf(s.session, s.site.info->answers != nullptr ? s.site.info->answers : s.site.info->resultType);
         }, "Its type, or None")
@@ -322,11 +366,17 @@ PYBIND11_MODULE(bob, m)
             return types;
         }, "The types that reach its 'error' section, empty when it has none or nothing in the body fails")
         .def_property_readonly("sends", [](const Message& x) { return sendsOf(x.session, x.session->sendsIn(x.info)); }, "The send sites in its body")
-        .def_property_readonly("line", [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).line : 0; })
-        .def_property_readonly("column",
-                               [](const Message& x) { return x.info->decl != nullptr ? locate(x.session, x.info->decl->selectorRange.begin).column : 0; })
+        .def_property_readonly("path", [](const Message& x) { return placeOf(x.session, x.info).path; },
+                               "The file it's declared in: 'bob:core/scalar.bob' for a scalar type's message (core_source() is its text)")
+        .def_property_readonly("line", [](const Message& x) { return placeOf(x.session, x.info).line; })
+        .def_property_readonly("column", [](const Message& x) { return placeOf(x.session, x.info).column; })
+        .def_property_readonly("extends", [](const Message& x) -> std::optional<Type> {
+            return x.info->extension != nullptr ? typeOf(x.session, x.info->extension->type) : std::nullopt;
+        }, "The type whose 'extends' declares it, or None")
         .def("__repr__", [](const Message& x) {
-            return "<bob.Message " + (x.info->owner != nullptr ? x.info->owner->name + (x.info->isInstance ? " " : " class ") : std::string()) +
+            return "<bob.Message " + (x.info->owner != nullptr ? x.info->owner->name + (x.info->isInstance ? " " : " class ")
+                                       : x.info->extension != nullptr ? sema::typeName(x.info->extension->type) + (x.info->isInstance ? " " : " class ")
+                                                                      : std::string()) +
                    x.info->selector + ">";
         })
         .def("__eq__", [](const Message& a, const Message& b) { return a.info == b.info; })
@@ -547,6 +597,9 @@ PYBIND11_MODULE(bob, m)
     }, py::arg("path"), py::arg("module_paths") = std::vector<std::string>{}, py::arg("freestanding") = false, py::arg("entry") = "",
           "Parse and analyze a .bob file. Imports are looked up next to it, then in module_paths. "
           "freestanding=True is --profile=freestanding (entry: the --entry symbol).");
+
+    m.def("core_source", [] { return std::string(sema::coreFile().text()); },
+          "The bob source of the scalar types' messages, which Message.line and Message.column are about when Message.path is 'bob:core/scalar.bob'");
 
     m.def("analyze_source", [](std::string text, std::string path, std::vector<std::string> module_paths, bool freestanding, std::string entry) {
         return Unit{Session::analyzeSource(std::move(text), std::move(path), optionsFrom(std::move(module_paths), freestanding, std::move(entry)))};

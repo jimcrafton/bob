@@ -48,7 +48,11 @@ public:
     std::vector<OutlineItem> outline(const std::string& path);
     // Every class, protocol, record and enum the document declares, in source order, for a class view.
     std::vector<TypeItem> classes(const std::string& path);
+    // The messages of `int32` and the other scalar types are declared in bob's core, which is no file: their path is
+    // `bob:core/scalar.bob`, and `builtinSource` has its text.
     std::vector<Location> definition(const std::string& path, Position position);
+    // The text behind a path that starts with `bob:`, for a read-only view; none for any other path.
+    static std::optional<std::string> builtinSource(const std::string& path);
     // Every use, in the open documents, of what the name at the position stands for. A message stands for its whole
     // family: what it overrides, what overrides it, the protocol messages it implements and their other
     // implementations, and the fields whose accessors take part. Without `includeDeclaration`, those of kind

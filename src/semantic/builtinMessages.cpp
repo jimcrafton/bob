@@ -26,11 +26,6 @@ bool isDuration(const Type* type)
     return type->distinctOf != nullptr && type->name == "Duration";
 }
 
-bool isPlainInteger(const Type* type)
-{
-    return isInteger(type) && type->distinctOf == nullptr;
-}
-
 bool isIntegerSubrange(const Type* type)
 {
     return isSubrange(type) && isInteger(type->inner);
@@ -45,11 +40,6 @@ const Type* numberOf(const Type* type)
 bool isIntegerLike(const Type* type)
 {
     return isInteger(numberOf(type));
-}
-
-bool isNumberLike(const Type* type)
-{
-    return isNumeric(numberOf(type));
 }
 
 bool isRunnable(const Type* type)
@@ -201,9 +191,6 @@ std::vector<BuiltinMessages> makeTable()
           {"join:", "array of: string", "string"}}},
         {"string view", kInstance, kGroup, [](const Type* t) { return isStringView(t); }, {{"count", "", "int64"}, {"do:", "block", ""}}},
         {"string bytes", kInstance, kGroup, [](const Type* t) { return isStringView(t) && t->count == 0; }, {{"at:", "int64", "uint8"}}},
-        {"char", kClassSide, kNamed, [](const Type* t) { return isKind(t, TypeKind::character); }, {{"fromValue:", "uint32", "char?"}}},
-        {"char", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::character); },
-         {{"value", "", "uint32"}, {"asString", "", "string"}}},
 
         // ---- containers
         {"container", kInstance, kGroup,
@@ -252,44 +239,11 @@ std::vector<BuiltinMessages> makeTable()
          {{"value", "", "raw"}}},
         {"Duration", kInstance, kGroup, isDuration, {{"asNanoseconds", "", "int64"}}},
 
-        // ---- numbers
-        {"number", kInstance, kGroup, isNumberLike, {{"abs", "", "Self"},
-          {"min:", "Self", "Self"},
-          {"max:", "Self", "Self"},
-          {"incr", "", ""},
-          {"decr", "", ""},
-          {"incr:", "Self", ""},
-          {"decr:", "Self", ""}}},
-        {"signed number", kInstance, kGroup, [](const Type* t) { return isNumberLike(t) && (isReal(t) || numberOf(t)->isSigned); },
-         {{"negated", "", "Self"}}},
-        {"real", kInstance, kGroup, [](const Type* t) { return isReal(t); }, {{"sqrt", "", "Self"}}},
-        {"integer", kInstance, kGroup, isIntegerLike,
-         {{"wrapAdd:", "Self", "Self"},
-          {"wrapSub:", "Self", "Self"},
-          {"wrapMul:", "Self", "Self"},
-          {"satAdd:", "Self", "Self"},
-          {"satSub:", "Self", "Self"},
-          {"satMul:", "Self", "Self"},
-          {"to:do:", "Self; block", ""},
-          {"timesRepeat:", "block", ""}}},
-        {"plain integer", kInstance, kGroup, isPlainInteger,
-         {{"nanoseconds", "", "Duration"}, {"microseconds", "", "Duration"}, {"milliseconds", "", "Duration"}, {"seconds", "", "Duration"}}},
+        // ---- integers, beyond what src/core/scalar.bob declares
+        {"integer", kInstance, kGroup, isIntegerLike, {{"to:do:", "Self; block", ""}, {"timesRepeat:", "block", ""}}},
         {"integer", kInstance, kGroup, isIntegerLike, {{"asPort", "", "port", kUnsafe}, {"asPort:", "type", "port", kUnsafe}}},
         {"address", kInstance, kGroup, [](const Type* t) { return isIntegerLike(t) && numberOf(t)->bits == 64 && !numberOf(t)->isSigned; },
          {{"asPointer", "", "pointer", kUnsafe}}},
-        {"number", kInstance, kGroup, isNumberLike,
-         {{"asInt8", "", "int8"},
-          {"asInt16", "", "int16"},
-          {"asInt32", "", "int32"},
-          {"asInt64", "", "int64"},
-          {"asUInt8", "", "uint8"},
-          {"asUInt16", "", "uint16"},
-          {"asUInt32", "", "uint32"},
-          {"asUInt64", "", "uint64"},
-          {"asReal32", "", "real32"},
-          {"asReal64", "", "real64"}}},
-        {"bool", kInstance, kGroup, [](const Type* t) { return isKind(t, TypeKind::boolType); },
-         {{"isFalse", "", "bool"}}},
 
         // ---- vectors
         {"real64x2", kClassSide, kNamed, [](const Type* t) { return isVectorOf(t, 64, 2); }, {{"all:", "T", "Self"}, {"x:y:", "T; T", "Self"}}},

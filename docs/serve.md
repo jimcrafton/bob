@@ -39,6 +39,7 @@ bobc's text diagnostics). A range is `{"line", "column", "endLine", "endColumn"}
 | `outline` | `path` | `{"version", "items": [item...]}` |
 | `classes` | `path` | `{"version", "types": [type...]}` |
 | `definition` | `path`, `line`, `column` | `{"locations": [{"path", "range", "interface"?}...]}`, empty when nothing is there |
+| `source` | `path` | `{"text"}`: the text behind a `bob:` path that `definition` answered; `serve.unknownSource` for any other |
 | `hover` | `path`, `line`, `column` | `{"range", "text"}` or `null` |
 | `complete` | `path`, `line`, `column` | `{"version", "range", "receiver", "items": [{"name", "kind", "detail"}...]}` |
 | `references` | `path`, `line`, `column`, `includeDeclaration` (default `true`) | `{"references": [reference...], "notSearched": [module...], "notAnalyzed": [path...]}` |
@@ -101,6 +102,8 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
 message a send reaches (its `selectorRange`), a class, record, enum or alias named in a type, an enum member, a
 constant. A declaration in an imported module points into the module's source when the source can be found, with
 `interface: {"path", "range"}` giving the place in the `.bobi` as well. Otherwise it points into the `.bobi`.
+- A message of a scalar type (`a + b`, `n min: 3`) is declared in bob's core, which is no file: its path is
+  `bob:core/scalar.bob`. Ask `source` for the text and show it read-only; don't `open` it.
 - The source is the `source:` its `.bobi` records. bobc writes that, absolute, in every interface since 2026-12-21:
   `@[interface: "...", depends: "...", source: "C:\\work\\tiles.bob", ...]`. It is not part of the fingerprint.
 - Else it is `<module>.bob` in the importer's folder or a module path.

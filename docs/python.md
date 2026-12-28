@@ -40,6 +40,7 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 **Functions**
 - `bob.analyze(path, module_paths=[], freestanding=False, entry="")` → `Unit`. Raises `ValueError` if the file can't be read. `freestanding=True` is `--profile=freestanding`, with `entry` as the `--entry` symbol.
 - `bob.analyze_source(text, path="<source>", module_paths=[], freestanding=False, entry="")` → `Unit`.
+- `bob.core_source()` → the bob source that declares the scalar types' messages (semantics.md, "The core"), whose path is `bob:core/scalar.bob`.
 - `bob.__version__`.
 
 **`Unit`:** `path`, `name`, `kind` (`"program"`, `"module"`, `"lib"`, `"fragment"`), `ok`, `diagnostics`, `imports` (module names), `classes`, `records`, `enums`, `messages` (the program's own), `sends` (every send site, in source order), `blocks` (every block literal, in source order), `class_named(name)`.
@@ -50,17 +51,19 @@ Names are snake_case. A type, class or message that doesn't exist is `None`. Lin
 
 **`Field`:** `name`, `type`, `owner`, `is_public`, `is_read_only` (in `readable { }`; `is_public` is true too), `lock` (`"atomic"`, `"mutex"`, `"spinLock"` or `None`), `ownership` (`"strong"`, `"weak"`, `"unowned"`), `line`, `column`.
 
-**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_open` (subclasses in other modules may override it), `is_abstract` (no body: abstract, or required by a protocol), `is_mutating`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `line`, `column`.
+**`Message`:** `selector`, `owner` (`None` for the program's), `is_instance`, `is_private`, `is_open` (subclasses in other modules may override it), `is_abstract` (no body: abstract, or required by a protocol), `is_mutating`, `is_async`, `is_interrupt`, `is_deferred`, `is_init`, `is_destroy`, `is_extern`, `is_noalloc` (declared or required), `may_allocate` and `allocation_reason` (the effect analysis, `a → b what`), `runs_blocks` (the block parameters it runs), `parameters` (`Parameter`: `name`, `type`), `result` (`None` for none), `failure` (what it fails with, inferred; `None` when it can't fail), `section_errors` (the types that reach its `error` section), `sends` (the send sites in its body, blocks included), `extends` (the type whose `extends` declares it, or `None`), `path`, `line`, `column`.
+- `path` is the file that declares it: the unit's own, an imported module's `.bobi`, or `bob:core/scalar.bob`. `line` and `column` are in that file.
 
 **`Send`:** a message sent somewhere in the unit.
 - `selector`, `line`, `column`.
 - `kind`: how the compiler implements it, for example `directMethodCall`, `vtableCall`, `dynamicSend`, `staticCall`, `arithmetic`, `containerAt`, `lockOperation` or `taskOperation`. The names are `SendKind`'s in `src/semantic/semanticModel.h`.
 - `dispatch`: the text `bobc --explain-dispatch` writes for it, such as `tier 1, direct call of 'hit'`.
 - `target`: the `Message` it calls, when it calls one.
+- `core`: for a scalar type's message (`a + b`, `n min: 3`), the `Message` that bob's core declares; `target` is `None` then.
 - `result`, `operand`: types, or `None`.
 - `answers_receiver`: true when the message has no result and the send's value is used, so the value is the receiver (or the class, for a class-side message); `result` is then its type.
 
-**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). and `instance` (for a `Class of: C`, the type C; else `None`). `str(t)` is the name, and two types compare equal when they're the same type.
+**`Type`:** `name` (as bob spells it: `int64`, `array of: string`, `Counter?`) and `kind` (`integer`, `classType`, `optional`, `array`, … : `TypeKind`'s names, except `tuple` for a tuple) and `elements` (a tuple's `(label, Type)` pairs, the label `""` when unnamed; empty for other types) and `parameters` (a block's or C function's `(label, Type)` pairs, the label `""` when unlabelled). and `instance` (for a `Class of: C`, the type C; else `None`) and `core_messages` (what bob's core declares for a scalar type, class side included; empty for other types). `str(t)` is the name, and two types compare equal when they're the same type.
 
 **`Block`:** a block literal, with the same answers as `b meta …` (design §5.5, D18). `type`, `representation` (`"inlined"`, `"function"`, `"stackFunction"`, `"heapClosure"`, `"cFunction"`), `escapes`, `escape_reason` (`""` when it doesn't), `context` (what it captures, as `(name, held)` pairs, held `"reference"`, `"box"` or `"copy"`; a `context:` entry under its own name), `line`, `column`. `Unit.blocks` lists them in source order.
 

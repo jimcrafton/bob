@@ -402,7 +402,7 @@ Every variable starts with a value: numbers at zero, strings empty, enums at the
 A literal takes its type from where it's used: in `x + 1` the `1` is whatever `x` is, and passed to a `uint8` parameter it's a `uint8`. With nothing to go by, integers are `int32` and reals `real64`. A suffix forces a type: `10u8`, `5i64`, `2.0r32`. Integers may be written `1_000_000`, `0x7F` or `0b1010`.
 
 ### How can an `int32` receive a message?
-It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 8), and those compile to direct calls.
+It doesn't become an object. `3 max: 7`, `x abs` and `n printString` are messages in the syntax, and the compiler turns each into the instruction or runtime call it stands for: `x + 1` is a single `add`. Nearly all of these messages are declared in bob, though (Part 8 shows where). The value stays 4 bytes in a register. You can even add your own messages to `int32` with an extension (Part 8), and those compile to direct calls.
 
 ### What implicit conversions are there?
 Only lossless ones:
@@ -1336,6 +1336,41 @@ extends Size {
 `5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
 An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. To change the receiver, say so (next question). An extension can't declare a binary operator either (`sema.cannotExtend`).
+
+### Where are the messages of `int32` itself defined?
+In bob. The messages of the numbers, `bool` and `char` are declared in a bob source compiled into `bobc`, called the core. You don't import it. This is part of what it says about `int32`:
+```
+extends int32 {
+    @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+
+    msg min: (other: int32) -> int32 {
+        if self < other {
+            return self;
+        }
+        return other;
+    }
+
+    @[intrinsic: "int.incr", mutating] msg incr;
+    @[intrinsic: "number.convert"] msg asInt64 -> int64;
+}
+```
+`min:` is ordinary bob. `@[intrinsic: …]` names the compiler's own code for a message that has no body: `+` is one `add` instruction, not a call. Only the core can use that attribute (`sema.coreOnly`), and only the core can declare operators for a value type.
+
+To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`.
+
+The core is also a good model for your own types. Declare a distinct type, then say in one `extends` what it understands:
+```
+type Celsius := real64;
+
+extends Celsius {
+    @[static] msg freezing -> Celsius { return Celsius fromValue: 0.0; }
+    msg asFahrenheit -> real64 { return self value * 1.8 + 32.0; }
+    msg isBelow: (limit: Celsius) -> bool { return self < limit; }
+    msg clampedFrom: (low: Celsius) to: (high: Celsius) -> Celsius { return (self max: low) min: high; }
+    @[mutating] msg warmBy: (degrees: real64) { self := self + (Celsius fromValue: degrees); }
+}
+```
+A `Celsius` already understands `real64`'s own messages, and they answer a `Celsius`: `max:` and `min:` above come from the core. So your `extends` only adds what's particular to the type.
 
 ### Is there a `++` or `+=`?
 Messages do that: `incr` and `decr` change a number in place, by 1 or by an amount.

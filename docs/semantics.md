@@ -1040,14 +1040,15 @@ extends int32 {
 - **`@[intrinsic: "…"]`** names the compiler's own code for a message, which then has no body (the table is in `analyzerCore.cpp`). Only the core can use it (`sema.coreOnly`).
 - **Bodies** are for messages that don't depend on the sender's overflow mode: `min:`, `max:` and `isFalse`. Such a send is a `SendKind::coreCall`. Each module that uses one gets its own private copy, which is always inlined at `-O1` and above; at `-O0` it's a call. The copies have no debug info, since their source isn't the user's. The core's bodies only send intrinsics, so the checks of effects (`@[noalloc]`, contracts, interrupts) don't look inside them.
 - **Every type is written out.** The test `Core.TypesOfAKindDeclareTheSameMessages` keeps the integers alike, and the two reals.
-- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the message is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type; a conversion answers the type it names. The durations are only for plain integers, not subranges or distinct types. The amount of `shl` and `shr` can be any integer type.
+- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the message is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type; a conversion answers the type it names. The durations are only for plain integers, not subranges or distinct types, and `and`, `or`, `xor`, `shl` and `shr` aren't for subranges. `coreResult` has these rules, and `Core.EveryMessageCanBeSent` checks that the analyzer keeps them. The amount of `shl` and `shr` can be any integer type.
 - **The overflow mode** of `+`, `-`, `*`, `shl`, `negated`, `abs`, `incr` and `decr` is the one in force where the send is written.
 - **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
 - **Cost:** about 2 ms for each unit, on a 16 ms compile of a small program. There's no cache.
+- **In tools:** `SendInfo::core` is the declaration a send uses, and `SemanticModel::coreMessagesOf(type, classSide)` lists what a type understands. Go-to-definition, hover, completion and the Python module use them. The core is no file, so its path is `bob:core/scalar.bob` ([tooling.md](tooling.md#the-core)). The parsed core is shared by every analysis in a process. Errors never point into it.
 - `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
 
 ## Built-in messages
-The messages of every built-in type are listed in one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
+What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
 selector, parameter types and result, plus whether it needs `unsafe` and whether it's only for hosted or freestanding
 programs.
 - **Read by:** the "it understands …" part of `sema.unknownMessage`, `Cpu`'s checks (types and `unsafe` included), the
@@ -1055,7 +1056,8 @@ programs.
 - **Not read by** the other checks: most answer a type that depends on the receiver or on the arguments. They stay in the
   `analyzer*.cpp` file of their type. `BuiltinMessages.TheAnalyzerAcceptsEveryOne` sends every message in the table to a
   receiver of its type, so a row the analyzer refuses fails the tests. A new built-in message needs a row; nothing
-  notices a missing one, except for the core's messages (`Core.AgreesWithTheBuiltinTable`).
+  notices a missing one. The core's messages have no row (`Core.TheBuiltinTableDoesNotRepeatIt`); `complete` and
+  `sema.extensionClash` ask the core as well.
 - **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `supports:`, `new` and
   accessors, an enum's members, and selectors that are only recognized to say what to write instead (`ifTrue:`, a string's
   `size`).

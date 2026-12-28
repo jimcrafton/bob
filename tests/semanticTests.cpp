@@ -122,30 +122,58 @@ TEST(Core, TypesOfAKindDeclareTheSameMessages)
     }
 }
 
-// The compiler's own table (builtinMessages.h) lists them too, for completion and "it understands ...".
-TEST(Core, AgreesWithTheBuiltinTable)
+// One place declares each message: the compiler's own table (builtinMessages.h) has only what the core can't.
+TEST(Core, TheBuiltinTableDoesNotRepeatIt)
 {
     using namespace bob::sema;
     auto a = analyzeMain("return 0;");
     ASSERT_NE(a->model.core, nullptr);
     EXPECT_EQ(a->model.core->types.size(), 12u);
-    const std::set<std::string> compilers{"to:do:", "timesRepeat:", "asPort", "asPort:", "asPointer", "printString"};
     for (const auto& [type, core] : a->model.core->types) {
         for (const bool classSide : {false, true}) {
-            std::set<std::string> listed;
             for (const BuiltinMessage* message : builtinMessagesOf(type, classSide)) {
-                if (compilers.count(message->selector) == 0) {
-                    listed.insert(message->selector);
-                    const MessageInfo* declared = a->model.coreMessage(type, message->selector, classSide);
-                    ASSERT_NE(declared, nullptr) << type->name << ' ' << message->selector;
-                    EXPECT_EQ(resultType(*message, type), declared->returnType == a->model.types.voidType() ? "" : declared->returnType->name)
-                        << type->name << ' ' << message->selector;
-                }
-            }
-            for (const auto& [selector, message] : classSide ? core.classMethods : core.methods) {
-                EXPECT_TRUE(message->decl->messageKind == bob::ast::MessageKind::binary || listed.count(selector) != 0) << type->name << ' ' << selector;
+                EXPECT_EQ(a->model.coreMessage(type, message->selector, classSide), nullptr) << type->name << ' ' << message->selector;
             }
         }
+    }
+}
+
+// What the model says a type understands, and what each message answers, is what the analyzer does with a send.
+TEST(Core, EveryMessageCanBeSent)
+{
+    using namespace bob::sema;
+    const std::string types = "type Meters := int32; type Ratio := real64; type Letter := char; type Flag := bool; type Percent := 0 to: 100;";
+    const std::vector<std::string> names{"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "real32", "real64", "bool", "char",
+                                         "Meters", "Ratio", "Letter", "Flag", "Percent", "Duration"};
+    std::string messages;
+    for (const std::string& name : names) {
+        messages += "msg of" + name + ": (v: " + name + ") { } ";
+    }
+    auto declared = analyzeMain("return 0;", "", types + messages);
+    ASSERT_EQ(declared->diagnostics.errorCount(), 0u) << declared->text();
+    for (const MessageInfo* holder : declared->model.program.messages) {
+        if (holder->params.empty() || holder->params[0]->name != "v") {
+            continue;
+        }
+        const Type* type = holder->params[0]->type;
+        const std::string name = typeName(type);
+        std::string body;
+        size_t count = 0;
+        for (const MessageInfo* message : declared->model.coreMessagesOf(type, false)) {
+            const std::string x = "x" + std::to_string(count++);
+            const Type* result = coreResult(type, message);
+            // A distinct type's own `value` is its base's bits.
+            if (message->selector == "value" && canonical(type)->distinctOf != nullptr) {
+                continue;
+            }
+            std::string argument = message->params.empty() ? "" : message->selector.substr(0, 3) == "sh" ? " 1" : " b";
+            const bool steps = message->isMutating;
+            body += steps ? x + ": " + name + " := a; " + x + " " + message->selector + argument + "; "
+                          : x + " := a " + message->selector + argument + "; y" + x + ": " + typeName(result) + " := " + x + "; ";
+        }
+        auto sent = analyzeMain("return 0;", "", types + " msg go: (a: " + name + ") with: (b: " + name + ") { " + body + "}");
+        EXPECT_EQ(sent->diagnostics.errorCount(), 0u) << name << '\n' << sent->text();
+        EXPECT_EQ(count == 0, name == "Flag") << name;
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "ast/ast.h"
 #include "builtinMessages.h"
+#include "core.h"
 #include "lexer/lexer.h"
 #include "problems.h"
 #include "repair.h"
@@ -287,7 +288,13 @@ private:
             dispatch += ", slot " + std::to_string(send.slot);
         }
         std::optional<Target> target;
-        if (send.target != nullptr) {
+        if (send.core != nullptr) {
+            target = messageTarget(send.core, at);
+            if (send.resultType != nullptr && send.resultType != send.core->returnType) {
+                target->text += "\nanswers " + sema::typeName(send.resultType) + " here";
+            }
+        }
+        else if (send.target != nullptr) {
             target = messageTarget(send.target, at);
         }
         else if (send.field != nullptr) {
@@ -443,7 +450,7 @@ private:
         if (message->owner != nullptr) {
             return message->owner->name;
         }
-        return "";
+        return message->extension != nullptr ? sema::typeName(message->extension->type) : "";
     }
 
     Target messageTarget(const sema::MessageInfo* message, SourceRange at) const
@@ -1288,6 +1295,11 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
         result.push_back(Location{doc.path, rangeIn(session.file(), target->declName.value_or(nameRangeOf(target->decl)))});
         return result;
     }
+    if (session.model().core != nullptr && session.model().core->unit == root) {
+        const SourceFile& core = sema::coreFile();
+        result.push_back(Location{core.path(), rangeIn(core, nameRangeOf(target->decl)), {}, std::nullopt});
+        return result;
+    }
     for (const auto& module : session.model().modules) {
         if (module->parsed != nullptr && module->parsed->unit == root) {
             std::unique_ptr<SourceFile>& file = doc.interfaces[module->interfacePath];
@@ -1308,6 +1320,12 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
         }
     }
     return result;
+}
+
+std::optional<std::string> Workspace::builtinSource(const std::string& path)
+{
+    const SourceFile& core = sema::coreFile();
+    return keyOf(path) == keyOf(core.path()) ? std::optional<std::string>(core.text()) : std::nullopt;
 }
 
 namespace {
@@ -1412,13 +1430,18 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
     return found;
 }
 
-std::string messageDetail(const std::string& owner, const sema::MessageInfo* message)
+std::string messageDetail(const std::string& owner, const sema::MessageInfo* message, const sema::Type* result)
 {
     std::string detail = owner.empty() ? message->selector : owner + ">>" + message->selector;
-    if (message->returnType != nullptr && message->returnType->kind != sema::TypeKind::voidType) {
-        detail += " -> " + sema::typeName(message->returnType);
+    if (result != nullptr && result->kind != sema::TypeKind::voidType) {
+        detail += " -> " + sema::typeName(result);
     }
     return detail;
+}
+
+std::string messageDetail(const std::string& owner, const sema::MessageInfo* message)
+{
+    return messageDetail(owner, message, message->returnType);
 }
 
 }
@@ -1565,6 +1588,11 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
         if (!classSide || type->enumInfo == nullptr) {   // an enum's name offers its members
             addBuiltin(sema::builtinMessagesOf(type, classSide));
+            for (const sema::MessageInfo* declared : model.coreMessagesOf(type, classSide)) {
+                if (isWord(declared->selector.front())) {   // not `+`
+                    add(declared->selector, "message", messageDetail(sema::typeName(type), declared, sema::coreResult(type, declared)));
+                }
+            }
         }
         if (!classSide && sema::isBlock(type) && !type->labels.empty()) {
             std::string selector;
@@ -1633,6 +1661,13 @@ Completions Workspace::complete(const std::string& path, Position position)
         }
         for (const std::string& name : sema::builtinReceiverNames(freestanding)) {
             add(name, "type", "");
+        }
+        if (model.core != nullptr) {
+            for (const auto& [type, declared] : model.core->types) {
+                if (!declared.classMethods.empty()) {
+                    add(type->name, "type", "");
+                }
+            }
         }
     }
     sortItems();

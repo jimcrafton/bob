@@ -925,6 +925,7 @@ struct ModuleInfo {
 // nothing names it, and no interface depends on it.
 struct CoreInfo {
     ModuleInfo module;
+    const ast::Unit* unit = nullptr;
     std::unordered_map<const Type*, ExtensionInfo> types;
     std::vector<std::unique_ptr<MessageInfo>> owned;
     std::vector<std::unique_ptr<LocalInfo>> locals;
@@ -932,6 +933,9 @@ struct CoreInfo {
 
 // The built-in number behind a distinct type or a subrange; any other type itself.
 const Type* baseNumber(const Type* type);
+
+// What `message`, one the core declares for the type behind `type`, answers a `type`. Null when a `type` doesn't understand it.
+const Type* coreResult(const Type* type, const MessageInfo* message);
 
 // A selector as part of a symbol's name.
 std::string selectorSymbol(const std::string& selector);
@@ -1117,6 +1121,8 @@ public:
     const ExtensionInfo* extensionOf(const Type* type) const;
     // What the core declares for a value of `type`, or with `classSide` for its name, or null.
     const MessageInfo* coreMessage(const Type* type, const std::string& selector, bool classSide = false) const;
+    // Every message of the core that a value of `type` understands, or with `classSide` its name, in the core's order.
+    std::vector<const MessageInfo*> coreMessagesOf(const Type* type, bool classSide) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

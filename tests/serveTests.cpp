@@ -207,6 +207,20 @@ TEST(ServeServer, AnswersRequestsAndPushesDiagnostics)
     EXPECT_TRUE(lines[9].find("result")->isNull());
 }
 
+TEST(ServeServer, SourceGivesTheTextOfTheCore)
+{
+    Workspace workspace;
+    const auto source = [](const char* path) {
+        json::Value params = json::Value::object();
+        params.set("path", path);
+        return params;
+    };
+    const std::vector<json::Value> lines = runServer(request(1, "source", source("bob:core/scalar.bob")) + request(2, "source", source("shop.bob")), workspace);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_NE(lines[0].find("result")->find("text")->asString().find("module core.scalar"), std::string::npos);
+    EXPECT_EQ(lines[1].find("error")->find("code")->asString(), "serve.unknownSource");
+}
+
 TEST(ServeServer, QueuedChangesAnalyzeOnlyTheLatestText)
 {
     Workspace workspace;

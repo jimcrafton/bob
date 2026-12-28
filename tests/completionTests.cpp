@@ -329,6 +329,10 @@ TEST(Completion, BuiltInMessagesSayTheirTypes)
     EXPECT_EQ(detail("Console |", "print:"), "Console>>print:");
     EXPECT_EQ(detail("a := [1, 2]; a |", "first").substr(0, 9), "array of:");
     EXPECT_EQ(detail("5 |", "seconds"), "int32>>seconds -> Duration");
+    EXPECT_EQ(detail("5 |", "min:"), "int32>>min: -> int32");
+    EXPECT_EQ(detail("5 |", "shl"), "int32>>shl -> int32");
+    EXPECT_EQ(detail("true |", "isFalse"), "bool>>isFalse -> bool");
+    EXPECT_EQ(detail("char |", "fromValue:"), "char>>fromValue: -> char?");
     EXPECT_EQ(detail("\"a\" |", "split:"), "string>>split: -> array of: string");
     EXPECT_EQ(detail("canvas width |", "asInt32"), "int64>>asInt32 -> int32");
 }

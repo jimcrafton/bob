@@ -239,7 +239,7 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "source", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
 
 const char* kindName(ReferenceKind kind)
 {
@@ -449,6 +449,15 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
             }
         }
         return json::Value();
+    }
+    if (method == "source") {
+        std::optional<std::string> text = Workspace::builtinSource(path);
+        if (!text) {
+            throw RequestError{"serve.unknownSource", "'" + path + "' isn't part of bob; open it as a file"};
+        }
+        json::Value result = json::Value::object();
+        result.set("text", *text);
+        return result;
     }
     if (!workspace_.isOpen(path)) {
         throw RequestError{"serve.unknownDocument", "'" + path + "' isn't open"};

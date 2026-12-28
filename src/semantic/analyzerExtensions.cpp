@@ -217,6 +217,9 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
 // What the compiler already gives the type, so an extension can't silently shadow it.
 bool Analyzer::builtinUnderstands(const Type* type, const std::string& selector, bool classSide) const
 {
+    if (const MessageInfo* declared = model_.coreMessage(type, selector, classSide); declared != nullptr && coreResult(type, declared) != nullptr) {
+        return true;
+    }
     if (selector == "meta") {
         return true;
     }

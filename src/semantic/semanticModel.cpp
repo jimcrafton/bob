@@ -1,5 +1,7 @@
 #include "semanticModel.h"
 
+#include "core.h"
+
 #include <algorithm>
 #include <iterator>
 
@@ -175,6 +177,43 @@ const Type* baseNumber(const Type* type)
         type = canonical(type->distinctOf != nullptr ? type->distinctOf : type->inner);
     }
     return type;
+}
+
+const Type* coreResult(const Type* type, const MessageInfo* message)
+{
+    type = canonical(type);
+    const Type* value = type->kind == TypeKind::meta && type->instance != nullptr ? canonical(type->instance) : type;
+    const Type* base = message->extension->type;
+    const bool isDistinct = value->distinctOf != nullptr;
+    // Seconds are counted, so neither a percentage nor a distance makes a Duration.
+    const bool plainOnly = base->kind == TypeKind::boolType || message->returnType->name == "Duration";
+    // A range of values has no bits of its own.
+    const bool onBits = message->intrinsic != nullptr && (message->intrinsic->kind == SendKind::bitwise || message->intrinsic->kind == SendKind::shift);
+    const bool takesRange = isSubrange(value) && isInteger(base) && !onBits;
+    if (value != base && (plainOnly || (!isDistinct && !takesRange))) {
+        return nullptr;
+    }
+    // Declared for the type itself, it answers a distinct type's own. A conversion answers the type it names.
+    const bool converts = message->intrinsic != nullptr && message->intrinsic->kind == SendKind::conversion;
+    return isDistinct && message->returnType == base && !converts ? value : message->returnType;
+}
+
+std::vector<const MessageInfo*> SemanticModel::coreMessagesOf(const Type* type, bool classSide) const
+{
+    std::vector<const MessageInfo*> result;
+    if (core == nullptr) {
+        return result;
+    }
+    const auto declared = core->types.find(baseNumber(type));
+    if (declared == core->types.end()) {
+        return result;
+    }
+    for (const MessageInfo* message : declared->second.messageList) {
+        if (message->isInstance != classSide && coreResult(type, message) != nullptr) {
+            result.push_back(message);
+        }
+    }
+    return result;
 }
 
 const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector, bool classSide) const
