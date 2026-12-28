@@ -200,6 +200,48 @@ TEST(GenericTools, ExecutorsInABlock)
     EXPECT_EQ(two.rename("panes", "[executor] u", "screen"), "3 edits");
 }
 
+TEST(GenericTools, RecordsAndEnums)
+{
+    Two two;
+    two.texts = {{"spans", "module spans, 1.0.0\n{\n    interface {\n        generic [T: type] {\n            record Span { from: T; to: T; }\n"
+                           "            enum Found { at: T; nothing; }\n            class Log { msg last: (s: Span) -> Found of: T { return Found at: s.to; } }\n"
+                           "            extends Span of: T { msg turned -> Span of: T { return Span from: to to: from; } }\n        }\n    }\n}\n"},
+                 {"app", "program app\nimport spans;\n{\n    @[alias] type Ints := Span of: int32;\n    @[alias] type Got := Found of: int32;\n"
+                         "    msg main -> int32 {\n        s := Ints from: 1 to: 2;\n        t := s turned;\n        g := Got at: t.to;\n        return 0;\n    }\n}\n"}};
+    for (const auto& [name, text] : two.texts) {
+        two.workspace.open(at(name), text, 1);
+    }
+    for (const auto& [name, text] : two.texts) {
+        for (const auto& problem : two.workspace.diagnostics(at(name))) {
+            ADD_FAILURE() << name << ":" << problem.range.start.line << " " << problem.message;
+        }
+    }
+    EXPECT_EQ(two.hover("spans", "record Sp"), "generic record Span [T: type]");
+    EXPECT_EQ(two.hover("spans", "enum Fo"), "generic enum Found [T: type]");
+    EXPECT_EQ(two.hover("spans", "last: (s: Sp"), "generic record Span [T: type]");
+    EXPECT_EQ(two.hover("app", "Ints := Sp"), "generic record Span [T: type]\nfrom spans");
+    EXPECT_EQ(two.definition("app", "Got := Fo"), "spans:6");
+    EXPECT_EQ(two.definition("app", "s tur"), "spans:8");
+    EXPECT_EQ(two.definition("app", "at: t.t"), "spans:5");
+    EXPECT_EQ(two.references("spans", "record Sp"), (Lines{"app:4", "spans:5", "spans:7", "spans:8", "spans:8", "spans:8"}));
+    EXPECT_EQ(two.references("spans", "enum Fo"), (Lines{"app:5", "spans:6", "spans:7", "spans:7"}));
+    EXPECT_EQ(two.references("spans", "to: T; }\n            enum Found { a"), (Lines{"app:9", "spans:6", "spans:7"}));
+    const auto names = two.complete("app", "t := ");
+    EXPECT_EQ(names.at("Span"), "record generic [T: type]");
+    EXPECT_EQ(names.at("Found"), "enum generic [T: type]");
+    EXPECT_EQ(names.count("Span of: int32") + names.count("Found of: int32"), 0u);
+    EXPECT_EQ(two.complete("app", "t := s ").at("turned"), "message Span of: int32>>turned -> Span of: int32");
+    const auto types = two.workspace.classes(at("spans"));
+    ASSERT_EQ(types.size(), 3u);
+    EXPECT_EQ(types[0].kind + " " + types[0].name + " " + types[0].blanks.at(0), "record Span T: type");
+    EXPECT_EQ(types[0].fields.at(1).name + " " + types[0].fields.at(1).type.name, "to T");
+    EXPECT_EQ(types[1].kind + " " + types[1].name + " " + types[1].blanks.at(0), "enum Found T: type");
+    EXPECT_EQ(types[2].messages.at(0).returnType->name, "Found");
+    const auto outline = two.workspace.outline(at("spans"));
+    EXPECT_EQ(outline.at(0).children.at(0).children.at(0).children.at(1).kind, "enum");
+    EXPECT_EQ(two.rename("app", "Ints := Sp", "Range"), "6 edits");
+}
+
 TEST(GenericTools, HoverAndDefinitionWhereItsUsed)
 {
     Two two;

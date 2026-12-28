@@ -586,9 +586,10 @@ struct ExportedGeneric {
 
 struct GenericCopy {
     const ast::GenericDecl* block = nullptr;
-    // The class in the generic block, which is never analyzed itself; null for a copied `extends`, which has
-    // `extension` instead, the type it's for, and the message whose send first needed it.
-    const ast::ClassDecl* pattern = nullptr;
+    // The class, record or enum in the generic block, which is never analyzed itself, and its name there; null for a
+    // copied `extends`, which has `extension` instead, the type it's for, and the message whose send first needed it.
+    const ast::Node* pattern = nullptr;
+    std::string patternName;
     const ast::ExtendsDecl* extension = nullptr;
     const Type* extended = nullptr;
     std::string selector;
@@ -597,7 +598,7 @@ struct GenericCopy {
     bool isFromArguments = false;
     // Why the types don't fit an `extends` block's `requires`; empty when they do.
     std::string unfit;
-    // The copied tree: a ClassDecl or an ExtendsDecl.
+    // The copied tree, of what `pattern` or `extension` is.
     const ast::Node* tree = nullptr;
     // The module the block was imported from (null: this unit's own), and how far down its source a line of
     // the block is from the same line in the interface file.
@@ -606,7 +607,12 @@ struct GenericCopy {
     // The block is in an `interface` section, so other modules can fill it in too.
     bool isExported = false;
     GenericSettings settings;
-    ClassInfo* classInfo = nullptr;   // null for an `extends`
+    // Which of them it is; all null for an `extends`.
+    ClassInfo* classInfo = nullptr;
+    RecordInfo* record = nullptr;
+    EnumInfo* enumInfo = nullptr;
+    // Every unit that makes it makes the same one, and an interface may mention it.
+    bool isShared = false;
     // Its place in SemanticModel::genericCopies, from 1: the SourceRange::copy of its tree.
     uint32_t number = 0;
     // The first `of:` that asked for it; the copy that is in, and how many there are up to one the unit asked for.
@@ -623,7 +629,14 @@ struct GenericCopy {
     std::vector<std::unique_ptr<NamedTypeInfo>> blanks;
     std::vector<std::unique_ptr<ConstantInfo>> values;
     std::vector<std::unique_ptr<CompileTimeItem>> valueItems;
+
+    // `Vector of: int32`, and its type; null for an `extends`, and for an enum that isn't resolved yet.
+    const std::string& name() const;
+    const Type* type() const;
 };
+
+// The copy `type` was made as; null when it isn't a generic one filled in.
+const GenericCopy* copyOf(const Type* type);
 
 // `@[threadLocal] name: T;` at unit level: each thread has its own, made by `maker` on first use.
 // Uses are in SemanticModel::selfFieldRefs, as `field`.

@@ -819,7 +819,8 @@ bool hasZeroValue(const Type* type)
         return hasZeroValue(type->inner);
     case TypeKind::record:
         for (const FieldInfo& field : type->record->fields) {
-            if (!hasZeroValue(field.type)) {
+            // Only a tuple may hold what can't be zeros: in a record's field that's an error.
+            if (type->record->isTuple && !hasZeroValue(field.type)) {
                 return false;
             }
         }

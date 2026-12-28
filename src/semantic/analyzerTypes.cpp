@@ -33,7 +33,7 @@ uint64_t literalBits(const IntegerLiteral* literal)
 
 void Analyzer::declareEnum(const EnumDecl* decl)
 {
-    if (declaredHere(decl->name)) {
+    if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
     }
@@ -233,6 +233,7 @@ struct ValueType {
     const void* key() const { return record != nullptr ? static_cast<const void*>(record) : info; }
     size_t count() const { return record != nullptr ? record->fields.size() : info->members.size(); }
     const Type*& held() const { return record != nullptr ? record->fields[next].type : info->members[next].payload; }
+    const Origin& origin() const { return record != nullptr ? record->origin : info->origin; }
     const Node* site() const { return record != nullptr ? record->fields[next].decl->type : info->members[next].decl->payloadType; }
     std::string place() const
     {
@@ -288,11 +289,13 @@ void Analyzer::checkValueTypes(bool withRecords)
             path += " -> " + stack[first + (target - first + i) % length].place();
         }
         const ValueType& holder = stack[target];
+        LookupScope scope(*this, holder.origin());
         if (holder.info != nullptr) {
+            const std::string& name = holder.info->name;
             error(holder.site(), "sema.recursiveEnum",
                   "'" + holder.info->name + "' would contain itself (" + path +
                       "), so it would be infinitely large; hold the inner one through a class field or a container such as "
-                      "'array of: " + holder.info->name + "'");
+                      "'array of: " + (copyOf(holder.info->type) != nullptr ? "[" + name + "]" : name) + "'");
         }
         else {
             error(holder.site(), "sema.recursiveRecord",
@@ -335,6 +338,7 @@ void Analyzer::checkValueTypes(bool withRecords)
             bool isTuple = holder.record != nullptr && holder.record->isTuple;
             if (!isTuple && (depth > kMaxValueDepth || parts > kMaxValueParts)) {
                 if (holder.reports()) {
+                    LookupScope scope(*this, holder.origin());
                     error(holder.site(), "sema.typeTooLarge",
                           "'" + (holder.record != nullptr ? holder.record->name : holder.info->name) + "' would hold " +
                               (depth > kMaxValueDepth ? "values nested more than " + std::to_string(kMaxValueDepth) + " levels deep"
@@ -367,8 +371,10 @@ void Analyzer::checkValueTypes(bool withRecords)
         at.record = record.get();
         for (; at.next < at.count(); ++at.next) {
             const Type* type = at.held();
-            if (isPayloadEnum(canonical(type)) && !hasZeroValue(type)) {
+            // One that starts with a blank is checked again with what fills it in.
+            if (isPayloadEnum(canonical(type)) && !hasZeroValue(type) && blankWithoutDefault(type) == nullptr) {
                 if (at.reports()) {
+                    LookupScope scope(*this, at.origin());
                     error(at.site(), "sema.invalidElementType", "records start zero-filled, and " + noDefaultReason(type));
                 }
                 at.held() = types_.error();
@@ -381,6 +387,7 @@ void Analyzer::checkValueTypes(bool withRecords)
         }
         for (EnumMemberInfo& member : info->members) {
             if (member.payload != nullptr && member.payload != types_.error() && alignmentOf(member.payload) > 16) {
+                LookupScope scope(*this, info->origin);
                 unsupported(member.decl->payloadType, "a payload aligned to more than 16 bytes", "a later phase");
                 member.payload = types_.error();
             }

@@ -585,7 +585,7 @@ private:
     void flattenItems(const std::vector<Node*>& nodes, bool inInterface, const std::string& space, bool sectionsAllowed, bool moduleUnit,
                       std::vector<UnitItem>& out);
     // generics (analyzerGenerics.cpp, docs/bob-proposal-generics.md)
-    // A class or an `extends` in a generic block. `isBuilt` is false when the block has something that
+    // A class, record, enum or `extends` in a generic block. `isBuilt` is false when the block has something that
     // isn't supported yet or is wrong (reported there), so its uses add no errors.
     struct GenericItem {
         const GenericDecl* block = nullptr;
@@ -595,8 +595,9 @@ private:
         int64_t lineShift = 0;
         GenericSettings settings;
     };
-    struct GenericClass : GenericItem {
-        const ClassDecl* decl = nullptr;
+    struct GenericType : GenericItem {
+        const Node* decl = nullptr;
+        std::string name;
     };
     struct GenericExtension : GenericItem {
         const ExtendsDecl* decl = nullptr;
@@ -630,26 +631,26 @@ private:
     void refuseInherited(const ClassInfo* info, const ClassInfo* parent);
     // A type an interface can mention: built in, imported, or in the interface section; containers of those.
     bool isInterfaceType(const Type* type) const;
-    // A generic class filled in, in `type`; null when there's none.
-    const ClassInfo* filledInClass(const Type* type) const;
+    // A generic class filled in, in `type`, or with `isAny` a record or enum too; null when there's none.
+    static const GenericCopy* filledInPart(const Type* type, bool isAny);
     const Type* fillInGeneric(const TypeMessage* use);
     // The types of the blocks' value parameters; a block with one that can't be is no longer built.
     void resolveValueParams(const std::vector<UnitItem>& items);
     // What `of:` writes for each parameter, in the parameters' order; false (reported) if that's wrong.
-    bool givenArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Node*>& given);
-    bool genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments);
+    bool givenArguments(const TypeMessage* use, const GenericType& generic, std::vector<const Node*>& given);
+    bool genericArguments(const TypeMessage* use, const GenericType& generic, std::vector<GenericArgument>& arguments);
     bool valueArgument(const Node* node, const GenericParam* param, GenericArgument& argument);
     void addBlank(GenericCopy* copy, const GenericParam* param, GenericArgument& argument);
-    // The one class of these types, made on first need; null when there are too many.
+    // The one class, record or enum of these types, made on first need; null when there are too many.
     enum class CopyFor { use, block, firstOfBlock };
-    const GenericCopy* copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose = CopyFor::use);
+    const GenericCopy* copyType(const Node* use, const GenericType& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose = CopyFor::use);
     // A copy that has its blanks, numbered, but nothing copied yet; null when there are too many.
     GenericCopy* newCopy(const Node* use, const GenericItem& generic, const Node* pattern, const std::vector<GenericArgument>& arguments,
                          const std::string& name, CopyFor purpose);
     // `extends array of: T` (analyzerGenericExtensions.cpp).
     void declareGenericExtension(const GenericDecl* block, const ExtendsDecl* decl);
     bool checkExtensionTarget(const GenericExtension& extension);
-    const GenericClass* genericIn(const std::string& name, const GenericItem& item);
+    const GenericType* genericIn(const std::string& name, const GenericItem& item);
     void findFilledBlanks(const Node* target, const GenericItem& item, std::set<std::string>& found);
     // Fills in `arguments` so that `target` is `type`; false if none do.
     bool matchTarget(const Node* target, const Type* type, const GenericItem& item, std::vector<GenericArgument>& arguments);
@@ -683,10 +684,10 @@ private:
     void checkExtensionClashes();
     std::vector<std::string> identities(const std::vector<GenericArgument>& arguments) const;
     const GenericCopy* knownCopy(const Node* pattern, const std::vector<GenericArgument>& arguments) const;
-    // Inside a copy, the bare name of a class of the same block: it has the same blanks.
-    const GenericClass* sameBlock(const std::string& name) const;
-    // What `name` is before `of:`: the generic class, inside its own block too. Null when it's something else.
-    const GenericClass* genericNamed(const std::string& name, SourceRange range = {});
+    // Inside a copy, the bare name of a type of the same block: it has the same blanks.
+    const GenericType* sameBlock(const std::string& name) const;
+    // What `name` is before `of:`: the generic type, inside its own block too. Null when it's something else.
+    const GenericType* genericNamed(const std::string& name, SourceRange range = {});
     // Whether `node` is just the name of one of the copy's blanks.
     bool namesBlank(const Node* node) const;
     // `use`, or if that's in a copy, the unit's own that led to it.
@@ -714,7 +715,7 @@ private:
     std::string whyUnfit(const GenericCopy* copy);
     std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
     // `Vector` without `of:`.
-    void reportBareGeneric(const Node* name, const GenericClass& generic);
+    void reportBareGeneric(const Node* name, const GenericType& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
     Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_, lookupCopy_}; }
@@ -726,7 +727,7 @@ private:
         EnumInfo* enumInfo = nullptr;
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
-        const GenericClass* generic = nullptr;
+        const GenericType* generic = nullptr;
         ThreadLocalInfo* threadLocal = nullptr;
         const ExecutorInfo* executor = nullptr;
         const Origin* origin = nullptr;
@@ -1224,7 +1225,7 @@ private:
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
-    std::vector<std::unique_ptr<GenericClass>> generics_;
+    std::vector<std::unique_ptr<GenericType>> generics_;
     std::vector<std::unique_ptr<GenericExtension>> genericExtensions_;
     std::unordered_map<std::string, std::vector<const GenericExtension*>> extensionsBySelector_;
     std::unordered_set<const GenericCopy*> reportedUnfit_;

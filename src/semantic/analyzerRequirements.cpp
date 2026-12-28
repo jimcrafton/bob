@@ -208,12 +208,11 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
                 first = false;
                 continue;
             }
-            auto decl = nodeCast<ClassDecl>(node);
-            const auto generic = std::find_if(generics_.begin(), generics_.end(), [&](const auto& each) { return each->decl == decl; });
-            if (decl == nullptr || generic == generics_.end() || !(*generic)->isBuilt) {
+            const auto generic = std::find_if(generics_.begin(), generics_.end(), [&](const auto& each) { return each->decl == node; });
+            if (generic == generics_.end() || !(*generic)->isBuilt) {
                 continue;
             }
-            if (copyClass(decl, **generic, arguments, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
+            if (copyType(node, **generic, arguments, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
                 return;
             }
             first = false;
@@ -302,7 +301,8 @@ void Analyzer::finishBlockCheck()
 // ---------------------------------------------------------------------------
 // The blanks in a block's code
 
-// The blank that keeps `type` from having a default (`T`, `[T, int32]`, `array of: T by: …`), or null.
+// The blank that keeps `type` from having a default (`T`, `[T, int32]`, `array of: T by: …`, an enum whose first
+// member carries a `T`), or null. A record starts as zeros, and what can't isn't allowed in one.
 const Type* Analyzer::blankWithoutDefault(const Type* type) const
 {
     type = canonical(type);
@@ -312,7 +312,10 @@ const Type* Analyzer::blankWithoutDefault(const Type* type) const
     if (type->kind == TypeKind::fixedArray) {
         return blankWithoutDefault(type->inner);
     }
-    if (type->kind == TypeKind::record) {
+    if (type->kind == TypeKind::payloadEnum) {
+        return blankWithoutDefault(type->enumInfo->members.front().payload);
+    }
+    if (isTuple(type)) {
         for (const FieldInfo& field : type->record->fields) {
             if (const Type* blank = blankWithoutDefault(field.type)) {
                 return blank;
@@ -382,7 +385,7 @@ std::string Analyzer::whyUnfit(const GenericCopy* copy)
 {
     CheckingApart apart(*this);
     LookupScope scope(*this, Origin{nullptr, false, "", copy});
-    const std::string needs = "'" + (copy->pattern != nullptr ? copy->pattern->name : copy->selector) + "' needs ";
+    const std::string needs = "'" + (copy->pattern != nullptr ? copy->patternName : copy->selector) + "' needs ";
     const bool wasMuted = diagnostics_.isMuted();
     diagnostics_.mute(true);
     std::string why;

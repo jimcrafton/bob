@@ -64,18 +64,25 @@ private:
             else if (auto block = nodeCast<GenericDecl>(node)) {
                 addGeneric(block, space);
             }
-            else if (auto record = nodeCast<RecordDecl>(node)) {
-                TypeItem& item = add(record, "record", record->name, record->nameRange, space);
-                if (record->base != nullptr) {
-                    item.base = typeUse(record->base);
-                }
-                for (const Node* field : record->fields) {
-                    addField(item, field, "public");
-                }
+            else {
+                addValueType(node, std::string(typeNameOf(node)), space);
             }
-            else if (auto enumeration = nodeCast<EnumDecl>(node)) {
-                add(enumeration, "enum", enumeration->name, enumeration->nameRange, space);
+        }
+    }
+
+    void addValueType(const Node* node, const std::string& written, const std::string& space)
+    {
+        if (auto record = nodeCast<RecordDecl>(node)) {
+            TypeItem& item = add(record, "record", written, record->nameRange, space);
+            if (record->base != nullptr) {
+                item.base = typeUse(record->base);
             }
+            for (const Node* field : record->fields) {
+                addField(item, field, "public");
+            }
+        }
+        else if (auto enumeration = nodeCast<EnumDecl>(node)) {
+            add(enumeration, "enum", written, enumeration->nameRange, space);
         }
     }
 
@@ -92,22 +99,27 @@ private:
         return item;
     }
 
-    // Its classes, each as the copy that is filled in with the block's own blanks; one with errors as it's written.
+    // Its types, each as the copy that is filled in with the block's own blanks; one with errors as it's written.
     void addGeneric(const GenericDecl* block, const std::string& space)
     {
         for (const Node* node : block->items) {
             if (node->kind == NodeKind::extendsDecl) {
                 genericExtensions_.push_back(node);
             }
-            auto cls = nodeCast<ClassDecl>(node);
-            if (cls == nullptr) {
+            const std::string written(typeNameOf(node));
+            if (written.empty()) {
                 continue;
             }
-            const AnalyzedCode code = codeAt(session_, cls->range.begin);
-            auto copy = nodeCast<ClassDecl>(code.root);
+            const AnalyzedCode code = codeAt(session_, node->range.begin);
+            const Node* const copy = code.root != nullptr && code.root->kind == node->kind ? code.root : nullptr;
             const sema::SemanticModel* const unit = model_;
             model_ = copy != nullptr ? code.model : unit;
-            addClass(copy != nullptr ? copy : cls, cls->name, space);
+            if (auto cls = nodeCast<ClassDecl>(copy != nullptr ? copy : node)) {
+                addClass(cls, written, space);
+            }
+            else {
+                addValueType(copy != nullptr ? copy : node, written, space);
+            }
             for (const Node* param : block->params) {
                 items_.back().blanks.push_back(textOf(text_, param));
             }
@@ -362,16 +374,15 @@ private:
         }
         result.name = result.text;
         if (type->classInfo != nullptr) {
-            const ClassDecl* written = writtenClass(type->classInfo);
-            name(result, type->classInfo->isProtocol ? "protocol" : "class", written != type->classInfo->decl ? written->name : type->classInfo->name,
+            name(result, type->classInfo->isProtocol ? "protocol" : "class", writtenName(type->classInfo->origin, type->classInfo->decl, type->classInfo->name),
                  type->classInfo->origin, type->classInfo->decl != nullptr);
         }
         else if (type->record != nullptr) {
-            name(result, type->record->isTuple ? "tuple" : "record", type->record->isTuple ? result.text : type->record->name, type->record->origin,
+            name(result, type->record->isTuple ? "tuple" : "record", type->record->isTuple ? result.text : writtenName(type->record->origin, type->record->decl, type->record->name), type->record->origin,
                  type->record->decl != nullptr);
         }
         else if (type->enumInfo != nullptr && (type->kind == TypeKind::enumType || type->kind == TypeKind::payloadEnum)) {
-            name(result, "enum", type->enumInfo->name, type->enumInfo->origin, type->enumInfo->decl != nullptr);
+            name(result, "enum", writtenName(type->enumInfo->origin, type->enumInfo->decl, type->enumInfo->name), type->enumInfo->origin, type->enumInfo->decl != nullptr);
         }
         else if (type->kind == TypeKind::block || type->kind == TypeKind::blockToInfer || type->kind == TypeKind::cFunction) {
             result.kind = "block";
@@ -389,6 +400,13 @@ private:
             }
         }
         return result;
+    }
+
+    // `Stack`, of one that's filled in.
+    static std::string writtenName(const sema::Origin& origin, const Node* decl, const std::string& name)
+    {
+        const Node* written = writtenType(origin, decl);
+        return written != decl ? std::string(typeNameOf(written)) : name;
     }
 
     void name(TypeUse& result, const char* kind, const std::string& name, const sema::Origin& origin, bool declared) const

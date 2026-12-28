@@ -54,7 +54,7 @@ std::string Generator::debugClassName(const sema::ClassInfo* info) const
 {
     std::string name = info->name;
     if (const sema::GenericCopy* copy = info->origin.copy) {
-        name = copy->pattern->name;
+        name = copy->patternName;
         for (const sema::GenericArgument& argument : copy->arguments) {
             name += (&argument == &copy->arguments.front() ? "<" : ", ") + (argument.isValue ? argument.text : debugTypeName(argument.type));
         }

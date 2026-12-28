@@ -1361,8 +1361,7 @@ TEST(Parser, GenericBlockErrors)
         {"generic [T] { }", "error: expected a parameter, as in 'generic [T: type]' or 'generic [T: type, size: int32]', found 'T' [parse.expected]"},
         {"generic [T: 5] { }", "error: expected 'type', or the type of a value such as 'int32', found '5' [parse.expected]"},
         {"generic [T: type, T: int32] { }", "error: duplicate parameter name 'T' [parse.duplicateParameter]"},
-        {"generic [T: type] { record R { x: T; } }", "error: expected 'requires', 'class' or 'extends' in the generic block, found 'record' [parse.expected]"},
-        {"generic [T: type] { generic [U: type] { } }", "error: expected 'requires', 'class' or 'extends' in the generic block, found 'generic' [parse.expected]"},
+        {"generic [T: type] { generic [U: type] { } }", "error: expected 'requires', 'class', 'record', 'enum' or 'extends' in the generic block, found 'generic' [parse.expected]"},
         {"generic [T: type] { requires T { x: int32; } }", "error: expected 'msg' in the 'requires' block, found 'x:' [parse.expected]"},
     };
     for (const Case& c : cases) {

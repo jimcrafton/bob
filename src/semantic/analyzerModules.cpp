@@ -446,7 +446,7 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
         }
     }
     for (const auto& g : generics_) {
-        if (g->decl->name == name) {
+        if (g->name == name) {
             found.push_back({.generic = g.get(), .origin = &g->origin});
         }
     }
@@ -525,8 +525,8 @@ void Analyzer::noteName(const Node* name, const Declaration& declared)
         checkPrivateUse(name->range, declared);
     }
     // In its own block a class's name means the copy that is being looked at.
-    if (declared.classInfo != nullptr && declared.classInfo->origin.copy != nullptr) {
-        declaration = declared.classInfo->origin.copy->pattern;
+    if (const GenericCopy* copy = declared ? declared.origin->copy : nullptr; copy != nullptr && copy->tree == declaration) {
+        declaration = copy->pattern;
     }
     // A blank is an alias without a declaration of its own.
     if (declaration == nullptr && declared.named != nullptr && lookupCopy_ != nullptr) {
@@ -546,7 +546,7 @@ std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
                        : declaration.classInfo != nullptr ? declaration.classInfo->name
                        : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
                        : declaration.named != nullptr     ? declaration.named->name
-                       : declaration.generic != nullptr   ? declaration.generic->decl->name
+                       : declaration.generic != nullptr   ? declaration.generic->name
                        : declaration.constant != nullptr  ? declaration.constant->name
                        : declaration.executor != nullptr  ? declaration.executor->name
                                                           : declaration.threadLocal->name;
@@ -584,9 +584,12 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
                 return {.constant = value.get(), .origin = &value->origin};
             }
         }
-        if (const GenericClass* generic = sameBlock(name)) {
+        if (const GenericType* generic = sameBlock(name)) {
             if (const GenericCopy* copy = knownCopy(generic->decl, lookupCopy_->arguments)) {
-                return {.classInfo = copy->classInfo, .origin = &copy->classInfo->origin};
+                return {.record = copy->record, .classInfo = copy->classInfo, .enumInfo = copy->enumInfo,
+                        .origin = copy->record != nullptr      ? &copy->record->origin
+                                  : copy->classInfo != nullptr ? &copy->classInfo->origin
+                                                               : &copy->enumInfo->origin};
             }
         }
     }
@@ -739,7 +742,7 @@ bool Analyzer::declaredHere(const std::string& name) const
 {
     auto here = [&](const Origin& origin) { return origin.module == unitModule_ && origin.space == space_; };
     for (const auto& g : generics_) {
-        if (g->decl->name == name && here(g->origin)) {
+        if (g->name == name && here(g->origin)) {
             return true;
         }
     }
@@ -950,13 +953,16 @@ bool Analyzer::isInterfaceType(const Type* type) const
         }
         return true;
     }
+    if (const GenericCopy* copy = copyOf(type); copy != nullptr && copy->isShared) {
+        return true;
+    }
     switch (type->kind) {
     case TypeKind::record:
         return type->record->origin.module != nullptr || type->record->origin.exported ||
                type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
                type->record == model_.traceStepRecord.get();
     case TypeKind::classType:
-        return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo->isShared || type->classInfo == model_.fieldMetaClass ||
+        return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
                type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass ||
                type->classInfo == model_.threadOptionsClass || type->classInfo == model_.nativeThreadClass;
     case TypeKind::enumType:
@@ -990,27 +996,61 @@ bool Analyzer::isInterfaceType(const Type* type) const
     return (type->inner == nullptr || isInterfaceType(type->inner)) && (type->key == nullptr || isInterfaceType(type->key));
 }
 
+namespace {
+
+// A generic record or enum, filled in, that a value of `type` may hold; null when there's none.
+const GenericCopy* filledInValue(const Type* type)
+{
+    std::unordered_set<const Type*> seen;
+    std::vector<const Type*> pending{type};
+    while (!pending.empty()) {
+        const Type* next = canonical(pending.back());
+        pending.pop_back();
+        if (next == nullptr || !seen.insert(next).second) {
+            continue;
+        }
+        if (const GenericCopy* copy = copyOf(next); copy != nullptr && copy->classInfo == nullptr) {
+            return copy;
+        }
+        pending.insert(pending.end(), {next->inner, next->key});
+        if (next->kind == TypeKind::record) {
+            for (const FieldInfo& field : next->record->fields) {
+                pending.push_back(field.type);
+            }
+        }
+        if (next->kind == TypeKind::payloadEnum) {
+            for (const EnumMemberInfo& member : next->enumInfo->members) {
+                pending.push_back(member.payload);
+            }
+        }
+    }
+    return nullptr;
+}
+
+}
+
 void Analyzer::checkExports(const Unit* unit)
 {
     if (unit->unitKind != UnitKind::module && unit->unitKind != UnitKind::library) {
         return;
     }
     auto require = [&](const Type* type, SourceRange range, const std::string& what) {
-        const ClassInfo* filledIn = filledInClass(type);
+        const GenericCopy* filledIn = filledInPart(type, false);
         if (filledIn != nullptr && options_.bobDll) {
             error(range, "sema.privateInInterface",
-                  what + " uses '" + filledIn->name + "', and a generic class that's filled in can't cross a DLL: each side would have a class of its own; "
+                  what + " uses '" + filledIn->name() + "', and a generic class that's filled in can't cross a DLL: each side would have a class of its own; "
                          "use a protocol there, or build this module as a static library");
             return;
         }
-        if (filledIn != nullptr && !filledIn->isShared && filledIn->origin.copy->isExported) {
-            if (const std::string met = privatelyMet(filledIn->origin.copy); !met.empty()) {
+        filledIn = filledIn != nullptr ? filledIn : filledInPart(type, true);
+        if (filledIn != nullptr && !filledIn->isShared && filledIn->isExported) {
+            if (const std::string met = privatelyMet(filledIn); !met.empty()) {
                 error(range, "sema.privateInInterface",
-                      what + " uses '" + filledIn->name + "', which needs " + met + " from an 'extends' that isn't in the interface section; move it there, "
+                      what + " uses '" + filledIn->name() + "', which needs " + met + " from an 'extends' that isn't in the interface section; move it there, "
                              "or keep this declaration in 'implementation'");
                 return;
             }
-            for (const GenericArgument& argument : filledIn->origin.copy->arguments) {
+            for (const GenericArgument& argument : filledIn->arguments) {
                 if (!isInterfaceType(argument.type)) {
                     type = argument.type;   // what's to be moved
                     break;
@@ -1097,6 +1137,13 @@ void Analyzer::checkExports(const Unit* unit)
             continue;
         }
         require(constant->type, constant->nameRange, "the constant '" + constant->name + "'");
+        // The interface would have to spell its value out, and an expression has no `of:` for types.
+        if (const GenericCopy* filledIn = filledInValue(constant->type)) {
+            error(constant->nameRange, "sema.privateInInterface",
+                  "an exported constant can't hold a generic record or enum that's filled in ('" + filledIn->name() + "') yet; keep '" + constant->name +
+                      "' in 'implementation', or answer it from a message");
+            continue;
+        }
         std::function<bool(const Type*)> writable = [&](const Type* type) -> bool {
             type = canonical(type);
             if (type->kind == TypeKind::dictionary || type->kind == TypeKind::hashtable) {

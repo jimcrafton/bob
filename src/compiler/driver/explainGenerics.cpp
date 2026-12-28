@@ -20,6 +20,18 @@ std::string counted(size_t count, const std::string& what)
     return std::to_string(count) + " " + what + (count == 1 ? "" : "s");
 }
 
+// The messages an `extends` added; `added` has those of every block that extends the type.
+std::vector<const sema::MessageInfo*> messagesOf(const sema::GenericCopy& copy)
+{
+    std::vector<const sema::MessageInfo*> messages;
+    for (const sema::MessageInfo* message : copy.added != nullptr ? copy.added->messageList : std::vector<sema::MessageInfo*>{}) {   // null when its types don't fit
+        if (message->origin.copy == &copy) {
+            messages.push_back(message);
+        }
+    }
+    return messages;
+}
+
 // What its functions are called: `bob.app.Stack of: int32.push:`, and for an extension's messages their own names. Each
 // may be followed by a `.` and more, as a block's function is.
 std::vector<std::string> symbolsOf(const sema::GenericCopy& copy)
@@ -28,10 +40,8 @@ std::vector<std::string> symbolsOf(const sema::GenericCopy& copy)
     if (copy.classInfo != nullptr) {
         names.push_back("bob." + copy.classInfo->unitName + "." + copy.classInfo->name);
     }
-    else if (copy.added != nullptr) {   // null when its types don't fit
-        for (const sema::MessageInfo* message : copy.added->messageList) {
-            names.push_back(message->symbolName);
-        }
+    for (const sema::MessageInfo* message : messagesOf(copy)) {
+        names.push_back(message->symbolName);
     }
     return names;
 }
@@ -43,7 +53,7 @@ std::string nameOf(const sema::GenericCopy& copy)
         return "'" + copy.classInfo->name + "'";
     }
     std::string name;
-    for (const sema::MessageInfo* message : copy.added->messageList) {
+    for (const sema::MessageInfo* message : messagesOf(copy)) {
         name += (name.empty() ? "'" : ", '") + sema::typeName(copy.extended) + ">>" + message->selector + "'";
     }
     if (copy.isFromArguments) {
@@ -114,7 +124,7 @@ bool explainGenerics(const sema::SemanticModel& model, const SourceFile& file, c
             line += "; the linker keeps one for all units";
         }
         if (copy->neededBy != nullptr) {
-            line += "; needed by " + (symbolsOf(*copy->neededBy).empty() ? std::string("another") : nameOf(*copy->neededBy));
+            line += "; needed by " + (copy->neededBy->pattern != nullptr ? "'" + copy->neededBy->name() + "'" : symbolsOf(*copy->neededBy).empty() ? std::string("another") : nameOf(*copy->neededBy));
         }
         inAll += bytes;
         lines.push_back({bytes, line});

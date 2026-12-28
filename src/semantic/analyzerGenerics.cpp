@@ -1,6 +1,6 @@
 // Generic blocks (docs/bob-proposal-generics.md): `Vector of: int32` becomes a class of its own, made
-// from a copy of the generic one's syntax tree. Its nodes have their own ids, so nothing after name
-// lookup knows the class was ever generic.
+// from a copy of the generic one's syntax tree, and so do records and enums. Its nodes have their own
+// ids, so nothing after name lookup knows it was ever generic.
 
 #include "analyzerInternal.h"
 #include "ast/astClone.h"
@@ -42,17 +42,21 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
             continue;
         }
         auto classDecl = nodeCast<ClassDecl>(item);
-        if (classDecl == nullptr) {
+        auto record = nodeCast<RecordDecl>(item);
+        auto enumDecl = nodeCast<EnumDecl>(item);
+        if (classDecl == nullptr && record == nullptr && enumDecl == nullptr) {
             continue;
         }
-        if (declaredHere(classDecl->name)) {
-            error(classDecl->nameRange, "sema.redeclared", "'" + classDecl->name + "' is already declared");
+        const std::string& name = classDecl != nullptr ? classDecl->name : record != nullptr ? record->name : enumDecl->name;
+        if (declaredHere(name)) {
+            error(classDecl != nullptr ? classDecl->nameRange : record != nullptr ? record->nameRange : enumDecl->nameRange, "sema.redeclared", "'" + name + "' is already declared");
             continue;
         }
-        generics_.push_back(std::make_unique<GenericClass>());
-        GenericClass& generic = *generics_.back();
+        generics_.push_back(std::make_unique<GenericType>());
+        GenericType& generic = *generics_.back();
         generic.block = decl;
-        generic.decl = classDecl;
+        generic.decl = item;
+        generic.name = name;
         generic.origin = currentOrigin();
         generic.settings = unitSettings();
         items.push_back(&generic);
@@ -147,12 +151,12 @@ void Analyzer::readImportedGeneric(const GenericDecl* decl, GenericItem& generic
     }
 }
 
-void Analyzer::reportBareGeneric(const Node* name, const GenericClass& found)
+void Analyzer::reportBareGeneric(const Node* name, const GenericType& found)
 {
     if (!found.isBuilt) {
         return;
     }
-    const std::string& generic = found.decl->name;
+    const std::string& generic = found.name;
     std::string blanks;
     for (const Node* node : found.block->params) {
         blanks += (blanks.empty() ? "" : ", ") + static_cast<const GenericParam*>(node)->name;
@@ -161,6 +165,12 @@ void Analyzer::reportBareGeneric(const Node* name, const GenericClass& found)
     if (send != nullptr && send->receiver == name && send->selector.rfind("of:", 0) == 0) {
         error(name, "sema.genericArguments",
               "'" + generic + " of: …' is a type, and an expression can't spell one out; give it a name, as in '@[alias] type Filled := " + generic + " of: …;', and use that");
+        return;
+    }
+    if (name->kind == NodeKind::identifier && found.decl->kind != NodeKind::classDecl) {
+        // Values are made with its name, and that can't have an `of:` there.
+        error(name, "sema.genericArguments",
+              "'" + generic + "' is generic, so give the one you mean a name, as in '@[alias] type Filled := " + generic + " of: …;', and use that");
         return;
     }
     error(name, "sema.genericArguments", "'" + generic + "' is generic, so say what fills in " + blanks + ": '" + generic + " of: …'");
@@ -217,25 +227,32 @@ void Analyzer::fillInCopies()
 // ---------------------------------------------------------------------------
 // Classes shared with other modules
 
-const ClassInfo* Analyzer::filledInClass(const Type* type) const
+const GenericCopy* Analyzer::filledInPart(const Type* type, bool isAny)
 {
-    type = canonical(type);
-    if (type == nullptr) {
-        return nullptr;
-    }
-    if (type->kind == TypeKind::classType) {
-        return type->classInfo->origin.copy != nullptr ? type->classInfo : nullptr;
-    }
-    std::vector<const Type*> parts = type->params;
-    parts.insert(parts.end(), {type->inner, type->key, type->result});
-    if (isTuple(type)) {
-        for (const FieldInfo& field : type->record->fields) {
-            parts.push_back(field.type);
+    std::unordered_set<const Type*> seen;
+    std::vector<const Type*> pending{type};
+    while (!pending.empty()) {
+        const Type* next = canonical(pending.back());
+        pending.pop_back();
+        if (next == nullptr || !seen.insert(next).second) {
+            continue;
         }
-    }
-    for (const Type* part : parts) {
-        if (const ClassInfo* found = part != type ? filledInClass(part) : nullptr) {
-            return found;
+        const GenericCopy* copy = copyOf(next);
+        if (copy != nullptr && (isAny || copy->classInfo != nullptr)) {
+            return copy;
+        }
+        pending.insert(pending.end(), next->params.begin(), next->params.end());
+        pending.insert(pending.end(), {next->inner, next->key, next->result});
+        if (isTuple(next)) {
+            for (const FieldInfo& field : next->record->fields) {
+                pending.push_back(field.type);
+            }
+        }
+        // One the unit declares itself answers for what it holds.
+        if (copy != nullptr && copy->enumInfo != nullptr) {
+            for (const EnumMemberInfo& member : copy->enumInfo->members) {
+                pending.push_back(member.payload);
+            }
         }
     }
     return nullptr;
@@ -302,12 +319,17 @@ void Analyzer::shareCopies()
 
 void Analyzer::shareCopy(const GenericCopy* copy)
 {
-    ClassInfo* info = copy->classInfo;
-    if (info == nullptr) {
+    if (copy->pattern == nullptr) {
         return;   // the messages of an `extends` are the unit's own, as any extension's are
     }
     const bool isKnown = std::all_of(copy->arguments.begin(), copy->arguments.end(), [&](const GenericArgument& each) { return isInterfaceType(each.type); });
-    info->isShared = copy->isExported && isKnown && privatelyMet(copy).empty();
+    const bool isShared = copy->isExported && isKnown && privatelyMet(copy).empty();
+    model_.genericCopies[copy->number - 1]->isShared = isShared;
+    ClassInfo* info = copy->classInfo;
+    if (info == nullptr) {
+        return;
+    }
+    info->isShared = isShared;
     if (copy->home != nullptr) {
         info->unitName = info->isShared ? copy->home->name : model_.program.name + "." + copy->home->name;
     }
@@ -337,7 +359,7 @@ void Analyzer::reportPrivateUse(SourceRange range, const std::string& name)
     if (!isBlockCheck_ || lookupCopy_ == nullptr || !lookupCopy_->isOwn || !lookupCopy_->isExported) {
         return;
     }
-    const std::string compiled = lookupCopy_->pattern != nullptr ? "'" + lookupCopy_->pattern->name + "'" : "this extension";
+    const std::string compiled = lookupCopy_->pattern != nullptr ? "'" + lookupCopy_->patternName + "'" : "this extension";
     error(range, "sema.privateInInterface",
           "'" + name + "' isn't in the interface section, and other modules compile " + compiled + " from this code, so they'd need it; move '" + name + "' there, or this generic block to 'implementation'");
 }
@@ -369,8 +391,8 @@ void Analyzer::fillInUses(const Node* root)
         auto typeName = nodeCast<TypeName>(node);
         auto identifier = nodeCast<Identifier>(node);
         if (typeName != nullptr || identifier != nullptr) {
-            if (const GenericClass* generic = sameBlock(typeName != nullptr ? typeName->name : identifier->name)) {
-                copyClass(node, *generic, lookupCopy_->arguments);
+            if (const GenericType* generic = sameBlock(typeName != nullptr ? typeName->name : identifier->name)) {
+                copyType(node, *generic, lookupCopy_->arguments);
             }
         }
         const std::vector<ChildRef> children = childrenOf(node);
@@ -388,7 +410,7 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
     if (known != genericUses_.end() && model_.nameDeclarations.count(use->receiver->id) != 0) {
         return known->second;
     }
-    const GenericClass& generic = *genericNamed(static_cast<const TypeName*>(use->receiver)->name, use->receiver->range);
+    const GenericType& generic = *genericNamed(static_cast<const TypeName*>(use->receiver)->name, use->receiver->range);
     if (known != genericUses_.end()) {
         model_.nameDeclarations[use->receiver->id] = generic.decl;   // a use that doesn't fit, which checkBlocks reported
         return known->second;
@@ -397,8 +419,11 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
     std::vector<GenericArgument> arguments;
     const Type* type = types_.error();
     if (generic.isBuilt && genericArguments(use, generic, arguments)) {
-        if (const GenericCopy* copy = copyClass(use, generic, arguments)) {
-            type = copy->classInfo->type;
+        if (const GenericCopy* copy = copyType(use, generic, arguments)) {
+            if (copy->enumInfo != nullptr) {
+                resolveEnum(copy->enumInfo);
+            }
+            type = copy->type();
             if (isBlockCheck_ && !importing() && (lookupCopy_ == nullptr || lookupCopy_->isOwn)) {
                 usesToFit_.push_back({use, copy, lookupCopy_});
             }
@@ -410,7 +435,7 @@ const Type* Analyzer::fillInGeneric(const TypeMessage* use)
 
 // What `of:` gives each parameter, in the parameters' order. One parameter takes what follows
 // whole, a tuple too; several take a list in order, or by name.
-bool Analyzer::givenArguments(const TypeMessage* use, const GenericClass& generic, std::vector<const Node*>& given)
+bool Analyzer::givenArguments(const TypeMessage* use, const GenericType& generic, std::vector<const Node*>& given)
 {
     const std::vector<Node*>& params = generic.block->params;
     auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
@@ -423,11 +448,11 @@ bool Analyzer::givenArguments(const TypeMessage* use, const GenericClass& generi
         for (size_t i = 0; i < params.size(); ++i) {
             blanks += (i == 0 ? "" : ", ") + paramName(i);
         }
-        const std::string takes = "'" + generic.decl->name + "' has " + std::to_string(params.size()) + " blanks to fill in (" + blanks + ")";
+        const std::string takes = "'" + generic.name + "' has " + std::to_string(params.size()) + " blanks to fill in (" + blanks + ")";
         auto list = nodeCast<TupleType>(use->arguments[0]);
         if (list == nullptr || list->elements.size() != params.size()) {
             error(use->arguments[0], "sema.genericArguments",
-                  takes + ", and this gives " + std::to_string(list != nullptr ? list->elements.size() : 1) + "; write '" + generic.decl->name + " of: [" + blanks + "]'");
+                  takes + ", and this gives " + std::to_string(list != nullptr ? list->elements.size() : 1) + "; write '" + generic.name + " of: [" + blanks + "]'");
             return false;
         }
         const bool named = !static_cast<const TupleTypeElement*>(list->elements[0])->name.empty();
@@ -452,7 +477,7 @@ bool Analyzer::givenArguments(const TypeMessage* use, const GenericClass& generi
     return true;
 }
 
-bool Analyzer::genericArguments(const TypeMessage* use, const GenericClass& generic, std::vector<GenericArgument>& arguments)
+bool Analyzer::genericArguments(const TypeMessage* use, const GenericType& generic, std::vector<GenericArgument>& arguments)
 {
     const std::vector<Node*>& params = generic.block->params;
     auto paramName = [&](size_t i) -> const std::string& { return static_cast<const GenericParam*>(params[i])->name; };
@@ -592,19 +617,19 @@ void Analyzer::addBlank(GenericCopy* copy, const GenericParam* param, GenericArg
     copy->values.push_back(std::move(constant));
 }
 
-const Analyzer::GenericClass* Analyzer::sameBlock(const std::string& name) const
+const Analyzer::GenericType* Analyzer::sameBlock(const std::string& name) const
 {
     if (lookupCopy_ == nullptr) {
         return nullptr;
     }
     const auto found = std::find_if(generics_.begin(), generics_.end(),
-                                    [&](const auto& each) { return each->block == lookupCopy_->block && each->decl->name == name; });
+                                    [&](const auto& each) { return each->block == lookupCopy_->block && each->name == name; });
     return found != generics_.end() ? found->get() : nullptr;
 }
 
-const Analyzer::GenericClass* Analyzer::genericNamed(const std::string& name, SourceRange range)
+const Analyzer::GenericType* Analyzer::genericNamed(const std::string& name, SourceRange range)
 {
-    const GenericClass* generic = sameBlock(name);
+    const GenericType* generic = sameBlock(name);
     return generic != nullptr ? generic : lookupName(name, range).generic;
 }
 
@@ -673,7 +698,7 @@ GenericCopy* Analyzer::newCopy(const Node* use, const GenericItem& generic, cons
     return copy;
 }
 
-const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose)
+const GenericCopy* Analyzer::copyType(const Node* use, const GenericType& generic, const std::vector<GenericArgument>& arguments, CopyFor purpose)
 {
     if (const GenericCopy* known = knownCopy(generic.decl, arguments)) {
         return known;
@@ -682,7 +707,7 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
         return nullptr;
     }
     // `Vector of: int32`, `Pair of: [string, n.Date]`: what a program would write for it at the unit's top level.
-    std::string name = generic.decl->name + " of: ";
+    std::string name = generic.name + " of: ";
     auto spelled = [&](const GenericArgument& argument, bool grouped) {
         return argument.isValue ? argument.text : qualifiedTypeName(argument.type, model_, grouped);
     };
@@ -712,9 +737,9 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
         return nullptr;
     }
     copy->pattern = generic.decl;
+    copy->patternName = generic.name;
     copyNames_.insert(unit + name);
-    auto decl = static_cast<ClassDecl*>(cloneTree(model_.copiedNodes, generic.decl, copy->number));
-    decl->name = name;
+    Node* decl = cloneTree(model_.copiedNodes, generic.decl, copy->number);
     copy->tree = decl;
 
     // This unit compiles it, wherever the block and the use are.
@@ -726,12 +751,26 @@ const GenericCopy* Analyzer::copyClass(const Node* use, const GenericClass& gene
     unitProgram_ = &model_.program;
     {
         LookupScope scope(*this, Origin{nullptr, false, "", copy});
-        declareClass(decl);
+        if (auto record = nodeCast<RecordDecl>(decl)) {
+            record->name = name;
+            declareRecord(record);
+            copy->record = model_.records.back().get();
+        }
+        else if (auto enumDecl = nodeCast<EnumDecl>(decl)) {
+            enumDecl->name = name;
+            declareEnum(enumDecl);
+            copy->enumInfo = model_.enums.back().get();
+        }
+        else {
+            auto classDecl = static_cast<ClassDecl*>(decl);
+            classDecl->name = name;
+            declareClass(classDecl);
+            copy->classInfo = model_.classes.back().get();
+        }
     }
     exporting_ = exporting;
     unitModule_ = module;
     unitProgram_ = program;
-    copy->classInfo = model_.classes.back().get();
     return copy;
 }
 
@@ -756,7 +795,7 @@ void Analyzer::reportTooManyCopies(const Node* use, const Node* pattern, const s
         }
     }
     if (chain.size() < 2) {
-        diagnostics_.error(at, "sema.genericTooDeep", "filling in this unit's generic classes makes too many classes; '" + name + "' is one more than it may");
+        diagnostics_.error(at, "sema.genericTooDeep", "filling in this unit's generic blocks makes too many types; '" + name + "' is one more than it may");
         return;
     }
     if (pattern->kind == NodeKind::extendsDecl) {
@@ -774,9 +813,10 @@ void Analyzer::reportTooManyCopies(const Node* use, const Node* pattern, const s
                   named(chain[chain.size() - 2]) + ", and so on");
         return;
     }
-    const std::string& generic = static_cast<const ClassDecl*>(pattern)->name;
+    const std::string& generic = chain.back()->patternName;
+    const std::string kind = pattern->kind == NodeKind::classDecl ? "classes" : pattern->kind == NodeKind::recordDecl ? "records" : "enums";
     diagnostics_.error(at, "sema.genericTooDeep",
-          "'" + generic + "' never stops needing more classes: '" + chain.back()->classInfo->name + "' needs '" + chain[chain.size() - 2]->classInfo->name +
+          "'" + generic + "' never stops needing more " + kind + ": '" + chain.back()->name() + "' needs '" + chain[chain.size() - 2]->name() +
               "', and so on; use '" + generic + "' with the same blanks inside itself");
 }
 
@@ -821,16 +861,16 @@ void reportCopiesAtUses(const SemanticModel& model, DiagnosticEngine& diagnostic
         while (asked->neededBy != nullptr) {
             asked = asked->neededBy;
         }
-        std::string message = asked->classInfo != nullptr ? "'" + asked->classInfo->name + "' can't be made: "
+        std::string message = asked->pattern != nullptr ? "'" + asked->name() + "' can't be made: "
                                                           : "'" + typeName(asked->extended) + "' can't have '" + asked->selector + "': ";
-        if (asked != copy && copy->classInfo != nullptr) {
-            const std::string& needed = copy->classInfo->name;
-            message += "it needs " + (needed.size() > 200 ? "another '" + copy->pattern->name + "'" : "'" + needed + "'") + ", and there ";
+        if (asked != copy && copy->pattern != nullptr) {
+            const std::string& needed = copy->name();
+            message += "it needs " + (needed.size() > 200 ? "another '" + copy->patternName + "'" : "'" + needed + "'") + ", and there ";
         }
         else if (asked != copy) {
             message += "it needs '" + copy->selector + "' for '" + typeName(copy->extended) + "', and there ";
         }
-        const std::string where = copy->pattern != nullptr ? "'" + copy->pattern->name + "'" : "the extension of '" + typeName(copy->extended) + "'";
+        const std::string where = copy->pattern != nullptr ? "'" + copy->patternName + "'" : "the extension of '" + typeName(copy->extended) + "'";
         message += each.message;
         if (copy->home != nullptr) {
             // Its source isn't the file diagnostics are shown in.

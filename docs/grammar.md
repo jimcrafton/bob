@@ -50,7 +50,7 @@ class       = 'class' identifier ['inherits' typeName [typeArguments]] ['impleme
 classMember = [attributes] ( ('public' | 'readable') '{' {field} '}' | 'private' '{' {field | [attributes] message} '}' | message )
               # a message in 'public { }' or 'readable { }' is parse.messageInPublic: messages are public already
 typeArguments = keywordSelector typeTerm { keywordSelector typeTerm }   # `inherits Vector of: int32`: a TypeMessage
-record      = 'record' identifier ['inherits' typeName] '{' {field} '}'
+record      = 'record' identifier ['inherits' typeName [typeArguments]] '{' {field} '}'
 extends     = 'extends' typeName ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 enum        = 'enum' declName '{' {enumMember} '}'
 enumMember  = identifier [':=' expression] ';' | keywordPart type ';'   # `red := 1;` or a payload member `number: int64;`
@@ -65,7 +65,7 @@ A `msg` at unit level is the unit's own message (design §3.6, D6), a `MessageDe
 ```
 generic     = 'generic' '[' genericParam {',' genericParam} ']' '{' {genericItem} '}'
 genericParam = keywordPart ( 'type' | typeName )                # `T: type`, or a value of a stated type: `size: int32`
-genericItem = [attributes] ( requires | class | genericExtends )
+genericItem = [attributes] ( requires | class | record | enum | genericExtends )
 requires    = 'requires' identifier '{' {[attributes] message} '}'
 genericExtends = 'extends' type ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 ```

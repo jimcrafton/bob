@@ -192,6 +192,11 @@ struct Target {
     std::optional<SourceRange> declName;
 };
 
+const char* kindOf(const Node* decl)
+{
+    return decl->kind == NodeKind::recordDecl ? "record" : decl->kind == NodeKind::enumDecl ? "enum" : hasAttribute(decl, "protocol") ? "protocol" : "class";
+}
+
 class Resolver {
 public:
     Resolver(const query::Session& session) : session_(session), model_(&session.model()) {}
@@ -288,26 +293,26 @@ private:
         return std::nullopt;
     }
 
-    // A generic class, or a blank of the generic block around the name.
+    // A generic type, or a blank of the generic block around the name.
     std::optional<Target> genericName(const Node* node) const
     {
         const Node* decl = lookup(model_->nameDeclarations, node->id);
         if (auto param = nodeCast<GenericParam>(decl)) {
             return blankTarget(param, node->range);
         }
-        if (decl != nullptr && decl->kind == NodeKind::classDecl && decl->parent != nullptr && decl->parent->kind == NodeKind::genericDecl) {
-            return genericTarget(static_cast<const ClassDecl*>(decl), node->range);
+        if (decl != nullptr && !typeNameOf(decl).empty() && decl->parent != nullptr && decl->parent->kind == NodeKind::genericDecl) {
+            return genericTarget(decl, node->range);
         }
         return std::nullopt;
     }
 
     std::string written(const Node* node) const { return textOf(unitText(session_, node), node); }
 
-    Target genericTarget(const ClassDecl* decl, SourceRange at) const
+    Target genericTarget(const Node* decl, SourceRange at) const
     {
         const Node* block = decl->parent;
         const SourceRange blanks = nameRangeOf(block);
-        std::string text = std::string("generic ") + (hasAttribute(decl, "protocol") ? "protocol " : "class ") + decl->name + " [" +
+        std::string text = std::string("generic ") + kindOf(decl) + " " + std::string(typeNameOf(decl)) + " [" +
                            std::string(unitText(session_, block).substr(blanks.begin, blanks.end - blanks.begin)) + "]";
         const auto copy = std::find_if(model_->classes.begin(), model_->classes.end(), [&](const auto& info) { return writtenClass(info.get()) == decl; });
         if (copy != model_->classes.end() && (*copy)->executor != nullptr) {
@@ -502,6 +507,11 @@ private:
         }
         if (auto import = nodeCast<Import>(node)) {
             return Target{node, at, "import " + import->name + (import->version.empty() ? "" : ", " + import->version)};
+        }
+        for (const auto& copy : model_->genericCopies) {
+            if (copy->tree == node && copy->pattern != nullptr) {
+                return genericTarget(copy->pattern, at);
+            }
         }
         if (nodeCast<RecordDecl>(node) || nodeCast<EnumDecl>(node) || nodeCast<TypeAliasDecl>(node)) {
             return namedType(declName(node), at);
@@ -1860,10 +1870,10 @@ Completions Workspace::complete(const std::string& path, Position position)
                 else if (auto block = nodeCast<GenericDecl>(node)) {
                     addGenerics(block->items, true);
                 }
-                else if (auto cls = nodeCast<ClassDecl>(node); cls != nullptr && isGeneric) {
-                    const SourceRange blanks = nameRangeOf(cls->parent);
-                    add(cls->name, hasAttribute(cls, "protocol") ? "protocol" : "class",
-                        "generic [" + std::string(unitText(session, cls).substr(blanks.begin, blanks.end - blanks.begin)) + "]");
+                else if (const std::string_view name = typeNameOf(node); !name.empty() && isGeneric) {
+                    const SourceRange blanks = nameRangeOf(node->parent);
+                    add(std::string(name), kindOf(node),
+                        "generic [" + std::string(unitText(session, node).substr(blanks.begin, blanks.end - blanks.begin)) + "]");
                 }
             }
         };
@@ -1879,12 +1889,12 @@ Completions Workspace::complete(const std::string& path, Position position)
             }
         }
         for (const auto& record : model.records) {
-            if (!record->name.empty()) {
+            if (!record->name.empty() && writtenType(record->origin, record->decl) == record->decl) {
                 add(record->name, "record", "");
             }
         }
         for (const auto& e : model.enums) {
-            if (e->decl != nullptr) {
+            if (e->decl != nullptr && writtenType(e->origin, e->decl) == e->decl) {
                 add(e->name, "enum", "");
             }
         }

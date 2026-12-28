@@ -576,6 +576,29 @@ const ModuleInfo* homeOf(const Origin& origin)
     return origin.module == nullptr && origin.copy != nullptr ? origin.copy->home : origin.module;
 }
 
+const std::string& GenericCopy::name() const
+{
+    return classInfo != nullptr ? classInfo->name : record != nullptr ? record->name : enumInfo != nullptr ? enumInfo->name : selector;
+}
+
+const Type* GenericCopy::type() const
+{
+    return classInfo != nullptr ? classInfo->type : record != nullptr ? record->type : enumInfo != nullptr ? enumInfo->type : nullptr;
+}
+
+const GenericCopy* copyOf(const Type* type)
+{
+    type = canonical(type);
+    const Origin* origin = type == nullptr               ? nullptr
+                           : type->classInfo != nullptr ? &type->classInfo->origin
+                           : type->record != nullptr    ? &type->record->origin
+                           : type->enumInfo != nullptr  ? &type->enumInfo->origin
+                                                        : nullptr;
+    const GenericCopy* copy = origin != nullptr ? origin->copy : nullptr;
+    // What the compiler makes for a copy's code comes from there too, and isn't it.
+    return copy != nullptr && copy->type() == type ? copy : nullptr;
+}
+
 std::set<std::string> modulesIn(const Type* type, const SemanticModel& model)
 {
     std::set<std::string> names;
@@ -600,13 +623,14 @@ std::set<std::string> modulesIn(const Type* type, const SemanticModel& model)
                 }
             }
         }
+        if (const GenericCopy* copy = copyOf(next)) {
+            for (const GenericArgument& argument : copy->arguments) {
+                pending.push_back(argument.type);
+            }
+        }
         if (next->kind == TypeKind::classType) {
-            const GenericCopy* copy = next->classInfo->origin.copy;
             if (next->classInfo->decl != nullptr) {
                 from(next->classInfo->origin);
-            }
-            for (const GenericArgument& argument : copy != nullptr ? copy->arguments : std::vector<GenericArgument>{}) {
-                pending.push_back(argument.type);
             }
         }
         else if (next->kind == TypeKind::record && next->record->isTuple) {

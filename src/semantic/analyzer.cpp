@@ -390,7 +390,8 @@ void Analyzer::collect(const Unit* unit)
 
 void Analyzer::declareRecord(const RecordDecl* decl)
 {
-    if (declaredHere(decl->name)) {
+    // A filled-in generic's name can't be written as a declaration's; copyType keeps them apart.
+    if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
     }
@@ -666,7 +667,6 @@ bool Analyzer::alignAttribute(const Attribute* attribute, uint64_t& align)
 
 void Analyzer::declareClass(const ClassDecl* decl)
 {
-    // A filled-in generic's name can't be written as a declaration's; copyClass keeps them apart.
     if (lookupCopy_ == nullptr && declaredHere(decl->name)) {
         error(decl->nameRange, "sema.redeclared", "'" + decl->name + "' is already declared");
         return;
@@ -2337,6 +2337,9 @@ const Type* Analyzer::resolveType(const Node* node)
 const Type* Analyzer::resolveTypeNode(const Node* node)
 {
     if (auto name = nodeCast<TypeName>(node)) {
+        if (const GenericType* generic = sameBlock(name->name)) {
+            copyType(name, *generic, lookupCopy_->arguments);   // may be needed before fillInUses gets here
+        }
         Declaration declared = lookupName(name->name, name->range);
         if (const Type* builtin = declared ? nullptr : types_.builtin(name->name)) {
             // The bare container names infer their element types from first use.

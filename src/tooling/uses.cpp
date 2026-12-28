@@ -62,9 +62,26 @@ AnalyzedCode codeAt(const query::Session& session, uint32_t offset)
     return {&session.model(), session.unit()};
 }
 
-const ClassDecl* writtenClass(const sema::ClassInfo* info)
+const Node* writtenType(const sema::Origin& origin, const Node* decl)
 {
-    return info->origin.copy != nullptr && info->origin.copy->pattern != nullptr && info->origin.copy->classInfo == info ? info->origin.copy->pattern : info->decl;
+    return origin.copy != nullptr && origin.copy->tree == decl && origin.copy->pattern != nullptr ? origin.copy->pattern : decl;
+}
+
+const Node* writtenClass(const sema::ClassInfo* info)
+{
+    return writtenType(info->origin, info->decl);
+}
+
+std::string_view typeNameOf(const Node* decl)
+{
+    if (auto cls = nodeCast<ClassDecl>(decl)) {
+        return cls->name;
+    }
+    if (auto record = nodeCast<RecordDecl>(decl)) {
+        return record->name;
+    }
+    auto enumeration = nodeCast<EnumDecl>(decl);
+    return enumeration != nullptr ? std::string_view(enumeration->name) : std::string_view{};
 }
 
 class UseCollector {
@@ -467,8 +484,8 @@ private:
     {
         std::string first;
         for (const Node* item : block->items) {
-            if (auto cls = nodeCast<ClassDecl>(item)) {
-                first = cls->name;
+            if (const std::string_view name = typeNameOf(item); !name.empty()) {
+                first = name;
                 break;
             }
             if (auto extends = nodeCast<ExtendsDecl>(item)) {
@@ -483,21 +500,15 @@ private:
     // A type's or constant's path in its unit.
     std::string pathOf(const Node* decl) const
     {
-        if (auto n = nodeCast<ClassDecl>(decl)) {
+        if (const std::string_view name = typeNameOf(decl); !name.empty()) {
             const auto pattern = patterns_.find(decl);
-            return inNamespace(decl, pattern != patterns_.end() ? pattern->second->name : n->name);
+            return inNamespace(decl, std::string(pattern != patterns_.end() ? typeNameOf(pattern->second) : name));
         }
         if (auto n = nodeCast<GenericParam>(decl)) {
             return blankPath(static_cast<const GenericDecl*>(decl->parent), n->name);
         }
         if (auto n = nodeCast<RequiresDecl>(decl)) {
             return blankPath(static_cast<const GenericDecl*>(decl->parent), n->param);
-        }
-        if (auto n = nodeCast<RecordDecl>(decl)) {
-            return inNamespace(decl, n->name);
-        }
-        if (auto n = nodeCast<EnumDecl>(decl)) {
-            return inNamespace(decl, n->name);
         }
         if (auto n = nodeCast<TypeAliasDecl>(decl)) {
             return inNamespace(decl, n->name);
@@ -1234,7 +1245,7 @@ private:
         std::string_view text;
     };
     std::unordered_map<const Unit*, Source> units_;   // this one and the interfaces it read, with the module's name
-    std::unordered_map<const Node*, const ClassDecl*> patterns_;   // a filled-in class's tree -> the class in the block
+    std::unordered_map<const Node*, const Node*> patterns_;   // a filled-in class's tree -> the class in the block
     std::unordered_map<const Node*, std::optional<uint32_t>> symbols_;
     std::unordered_map<const Node*, ReferenceKind> relations_;
     std::set<const Node*> abstract_;   // messages without a body and the classes that don't define one

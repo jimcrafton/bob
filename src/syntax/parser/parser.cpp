@@ -938,7 +938,12 @@ Node* Parser::parseRecord()
     decl->nameRange = name.range;
     if (atWord("inherits")) {
         advance();
+        const uint32_t baseBegin = current().range.begin;
         decl->base = parseTypeNameNode();
+        if (at(TokenKind::keywordSelector)) {
+            ValueRestorer<bool> header(headerType_, true);
+            decl->base = parseTypeArguments(decl->base, baseBegin);
+        }
     }
     expect(TokenKind::leftBrace, "'{' to open the record body");
     parseList(decl->fields, [this]() { return parseField(); });
@@ -1005,6 +1010,12 @@ Node* Parser::parseGenericItem()
     else if (atWord("class") && at(TokenKind::identifier, 1)) {
         item = parseClass();
     }
+    else if (atWord("record") && at(TokenKind::identifier, 1)) {
+        item = parseRecord();
+    }
+    else if (atWord("enum") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1))) {
+        item = parseEnum();
+    }
     else if (atWord("extends") && at(TokenKind::identifier, 1)) {
         item = parseExtends(true);
     }
@@ -1014,7 +1025,7 @@ Node* Parser::parseGenericItem()
                            "a message can't stand alone in a 'generic' block; put it in a class or an 'extends' block");
     }
     else {
-        failExpected("'requires', 'class' or 'extends' in the generic block");
+        failExpected("'requires', 'class', 'record', 'enum' or 'extends' in the generic block");
     }
     item->attributes = std::move(attributes);
     item->range.begin = begin;

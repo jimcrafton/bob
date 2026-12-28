@@ -77,11 +77,11 @@ void Analyzer::declareGenericExtension(const GenericDecl* block, const ExtendsDe
     }
 }
 
-// The generic class `name` is in the block's code: one of its own, or what the name means there.
-const Analyzer::GenericClass* Analyzer::genericIn(const std::string& name, const GenericItem& item)
+// The generic type `name` is in the block's code: one of its own, or what the name means there.
+const Analyzer::GenericType* Analyzer::genericIn(const std::string& name, const GenericItem& item)
 {
     for (const auto& generic : generics_) {
-        if (generic->block == item.block && generic->decl->name == name) {
+        if (generic->block == item.block && generic->name == name) {
             return generic.get();
         }
     }
@@ -99,7 +99,7 @@ void Analyzer::findFilledBlanks(const Node* target, const GenericItem& item, std
         return;
     }
     if (auto name = nodeCast<TypeName>(target)) {
-        const GenericClass* generic = genericIn(name->name, item);
+        const GenericType* generic = genericIn(name->name, item);
         if (generic != nullptr && generic->block == item.block) {
             for (const Node* param : item.block->params) {
                 found.insert(static_cast<const GenericParam*>(param)->name);
@@ -132,15 +132,15 @@ bool Analyzer::checkExtensionTarget(const GenericExtension& extension)
     const Node* target = extension.decl->target;
     auto message = nodeCast<TypeMessage>(target);
     auto name = nodeCast<TypeName>(message != nullptr ? message->receiver : target);
-    const GenericClass* generic = name != nullptr ? genericIn(name->name, extension) : nullptr;
-    const bool isClass = generic != nullptr && (message != nullptr ? message->selector == "of:" : generic->block == extension.block);
+    const GenericType* generic = name != nullptr ? genericIn(name->name, extension) : nullptr;
+    const bool isGeneric = generic != nullptr && (message != nullptr ? message->selector == "of:" : generic->block == extension.block);
     if (const GenericParam* param = paramNamed(extension.block, target)) {
         error(target, "sema.cannotExtend", "'" + param->name + "' can be any type, and an extension is for one kind of type, such as 'array of: " + param->name + "'");
         return false;
     }
-    if (!isClass && (message == nullptr || !canBeExtended(message))) {
+    if (!isGeneric && (message == nullptr || !canBeExtended(message))) {
         error(target, "sema.cannotExtend",
-              "an 'extends' in a generic block is for a container ('array of: T', 'dictionary of: T', 'hashtable keys: string values: T') or a generic class "
+              "an 'extends' in a generic block is for a container ('array of: T', 'dictionary of: T', 'hashtable keys: string values: T') or a generic class, record or enum "
               "filled in with its blanks; one for another type goes outside the block");
         return false;
     }
@@ -283,9 +283,9 @@ bool Analyzer::matchTarget(const Node* target, const Type* type, const GenericIt
         return contained.size() == 1 ? matchTarget(contained[0], plain->inner, item, arguments)
                                      : matchTarget(contained[0], plain->key, item, arguments) && matchTarget(contained[1], plain->inner, item, arguments);
     }
-    const GenericClass* generic = name != nullptr ? genericIn(name->name, item) : nullptr;
+    const GenericType* generic = name != nullptr ? genericIn(name->name, item) : nullptr;
     if (generic != nullptr && (message == nullptr ? generic->block == item.block : message->selector == "of:")) {
-        const GenericCopy* copy = plain->kind == TypeKind::classType ? plain->classInfo->origin.copy : nullptr;
+        const GenericCopy* copy = copyOf(plain);
         if (copy == nullptr || copy->pattern != generic->decl) {
             return false;
         }
@@ -620,11 +620,24 @@ void Analyzer::finishLateClasses()
 {
     fillInCopies();
     std::vector<const GenericCopy*> copies;
+    bool hasValues = false;
     for (; finishedCopies_ < model_.genericCopies.size(); ++finishedCopies_) {
-        if (const GenericCopy* copy = model_.genericCopies[finishedCopies_].get(); copy->classInfo != nullptr) {
+        const GenericCopy* copy = model_.genericCopies[finishedCopies_].get();
+        shareCopy(copy);
+        hasValues = hasValues || copy->record != nullptr || copy->enumInfo != nullptr;
+        if (copy->enumInfo != nullptr) {
+            resolveEnum(copy->enumInfo);
+        }
+        if (copy->record != nullptr) {
+            resolveRecord(copy->record);
+        }
+        if (copy->classInfo != nullptr) {
             copies.push_back(copy);
             lateClasses_.insert(copy->classInfo);
         }
+    }
+    if (hasValues) {
+        checkValueTypes(true);
     }
     for (const GenericCopy* copy : copies) {
         resolveClass(copy->classInfo);
@@ -656,7 +669,6 @@ void Analyzer::finishLateClasses()
     }
     for (ClassInfo* info : ordered) {
         resolveDefaultable(info);
-        shareCopy(info->origin.copy);
     }
     for (ClassInfo* info : ordered) {
         CheckingApart apart(*this);

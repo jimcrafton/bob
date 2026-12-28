@@ -69,7 +69,11 @@ AnalyzedCode codeAt(const query::Session& session, uint32_t offset);
 // The trees codeAt chooses from, besides the unit. Each has a class, an `extends` or a `requires` of a generic block.
 std::vector<const ast::Node*> blockCode(const query::Session& session);
 // The class in the generic block that `info` was made from, or its own declaration.
-const ast::ClassDecl* writtenClass(const sema::ClassInfo* info);
+const ast::Node* writtenClass(const sema::ClassInfo* info);
+// The same of any type's origin and declaration.
+const ast::Node* writtenType(const sema::Origin& origin, const ast::Node* decl);
+// What a class, record or enum is called where it's declared; empty for anything else.
+std::string_view typeNameOf(const ast::Node* decl);
 
 // The symbols of any declaration a session knows, used or not.
 class SymbolNames {

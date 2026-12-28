@@ -145,7 +145,7 @@ of its own, in `SemanticModel::blockModel`, and every answer about a place in th
 - A message that a block requires is in one family with what each type that fills in the blank has for it, as a
   protocol's is: renaming `Job rank` renames the `rank` in `requires T { … }` and the sends to a `T`.
 - Only declarations are found in a block that has errors that keep it from being analyzed.
-- Hover says `generic class Vector [T: type]`, and `blank T: type` with what's required of it.
+- Hover says `generic class Vector [T: type]` (or `record`, `enum`), and `blank T: type` with what's required of it.
 - Completion on a `T` offers what `requires` lists. Elsewhere it also offers the messages generic blocks add to the
   receiver's type, sent already or not, with the result as written (`map: -> array of: R`). It doesn't look whether the
   elements meet `requires`: a send that doesn't fit is an error that says why.

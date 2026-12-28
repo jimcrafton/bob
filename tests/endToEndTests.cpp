@@ -348,6 +348,16 @@ TEST_F(EndToEnd, ExplainGenericsReportsSizes)
     EXPECT_NE(output.find("; needed by 'Outer of: [Box of: int32]'"), std::string::npos) << output;
     EXPECT_NE(output.find("'Box of: int32' -> "), std::string::npos) << output;
 
+    // Two blocks that extend one type: each has its own messages.
+    const std::string twice = workPath("twice.bob");
+    std::ofstream(twice) << "program twice, 1.0.0\n{\n    generic [T: type] { record Box { v: T; } extends Box { msg one -> T { return v; } } }\n"
+                            "    generic [T: type] { extends Box of: T { msg two -> T { return v; } } }\n    @[alias] type Ints := Box of: int32;\n"
+                            "    msg main: (args: array) -> int32 { b := Ints v: 0; return b one + b two; }\n}\n";
+    explain(twice, 0);
+    EXPECT_GT(bytesOf("'Box of: int32>>one' -> "), 0);
+    EXPECT_GT(bytesOf("'Box of: int32>>two' -> "), 0);
+    EXPECT_NE(output.find("2 filled-in generics, "), std::string::npos) << output;
+
     explain(std::string(BOB_TEST_PROGRAMS_DIR) + "/run/blocks.bob", 0);
     EXPECT_NE(output.find("0 filled-in generics, 0 of this unit's "), std::string::npos) << output;
 }
@@ -3311,6 +3321,20 @@ TEST_F(Modules, GenericClassesOnAnExecutor)
     }
     EXPECT_NE(build("paneOff.bob", output), 0);
     EXPECT_NE(output.find("'Pane of: string' is @[runsOn: ui]"), std::string::npos) << output;
+}
+
+TEST_F(Modules, GenericRecordsAndEnums)
+{
+    for (const char* name : {"spans.bob", "spansApp.bob"}) {
+        write(name, readProgramFile(name));
+    }
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        ASSERT_EQ(make("spansApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("spansApp.exe"), true);
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdErr, "");
+    }
 }
 
 // Generic blocks with what `main` got while they were built.

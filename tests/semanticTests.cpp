@@ -5347,6 +5347,56 @@ TEST(Semantic, GenericExtensions)
     EXPECT_EQ(named->diagnostics.errorCount(), 0u) << named->text();
 }
 
+// Generic records and enums: from filling in on, each is an ordinary one.
+TEST(Semantic, GenericRecordsAndEnums)
+{
+    const std::string both = "generic [T: type] { record Span { from: T; to: T; } enum Found { at: T; nothing; } }\n";
+    struct Case {
+        const char* items;   // after `both`, or alone when it has a generic block
+        const char* body;
+        const char* code;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        {"", "s: Span of: string;", "sema.referenceInRecord", "'Span of: string' can't be made: records hold plain data; a 'string'"},
+        {"class C { } record D { s: Span of: C; }", "", "sema.referenceInRecord", "'Span of: C' can't be made: records hold plain data; a 'C'"},
+        {"record D { f: Found of: string; }", "", "sema.referenceInRecord", "'Found of: string' can hold a reference: its member 'at' carries a 'string'"},
+        {"", "s: Span of: [pointer to: int32];", "sema.invalidElementType", "a record's pointer field must be optional"},
+        {"", "s: Span;", "sema.genericArguments", "'Span' is generic, so say what fills in T: 'Span of: …'"},
+        {"", "f := Found at: 5;", "sema.genericArguments", "give the one you mean a name, as in '@[alias] type Filled := Found of: …;'"},
+        {"", "f := (Found of: int32) nothing;", "sema.genericArguments", "an expression can't spell one out"},
+        {"record Span { x: int32; }", "", "sema.redeclared", "'Span' is already declared"},
+        // Found in the block, filled in or not.
+        {"generic [T: type] { record R { x: T; r: R of: T; } }", "", "sema.recursiveRecord", "record 'R of: T' contains itself"},
+        {"generic [T: type] { enum E { a: T; b: E; } }", "", "sema.recursiveEnum", "such as 'array of: [E of: T]'"},
+        {"generic [T: type] { enum E { a: T; } class C { msg f { x: E; } } }", "", "sema.missingInitializer", "its first member 'a' carries a 'T', which has none"},
+        {"generic [T: type] { record R { a: T; } extends R { msg big -> bool { return a < a; } } }", "", "sema.notRequired", "not every type has '<'"},
+        {"generic [T: type] { record R { @[bits: 3] a: T; } }", "", "sema.invalidAttribute", "a bit-field holds an integer"},
+        {"generic [T: type] { record R { a: T; } extends R of: T { msg a -> T { return a; } } }", "", "sema.extensionClash", "'R of: T' already understands 'a'"},
+        {"generic [T: type] { enum E { a: T; b: array of: [E of: [array of: T]]; } }", "e: E of: int32;", "sema.genericTooDeep",
+         "'E' never stops needing more enums: 'E of: int32' needs 'E of: [array of: int32]'"},
+        {"generic [T: type] { record R { a: T; } extends array of: T { msg foo { r: R of: T; } } }", "a := [\"x\"]; a foo;", "sema.referenceInRecord",
+         "'array of: string' can't have 'foo': it needs 'R of: string', and there records hold plain data"},
+        {"generic [T: type] { requires T { msg rank -> int32; } record R { a: T; } }", "r: R of: bool;", "sema.genericRequirement", "'R' needs 'rank', and 'bool' doesn't have it"},
+    };
+    for (const Case& c : cases) {
+        const std::string items = c.items;
+        auto a = analyzeMain(std::string(c.body) + " return 0;", "", (items.rfind("generic", 0) == 0 ? "" : both) + items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.items << c.body << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.expected << "\n" << a->text();
+    }
+
+    // One type for the same blanks, whichever way it's named; types of a block that need one another, in any order.
+    auto a = analyzeMain("a: Span of: int32; b: S; b := a; e := E y; return 0;", "",
+                         both + "@[alias] type S := Span of: int32; @[alias] type E := One of: int32;\n"
+                                "generic [T: type] { enum Two { b: array of: One; x; } enum One { a: array of: Two; r: Rec; y; } record Rec { t: T; } }");
+    ASSERT_EQ(a->diagnostics.errorCount(), 0u) << a->text();
+    EXPECT_EQ(a->model.genericCopies.size(), 4u);
+    EXPECT_EQ(bob::sema::canonical(localNamed(*a, "a")->type), bob::sema::canonical(localNamed(*a, "b")->type));
+    EXPECT_EQ(bob::sema::typeName(localNamed(*a, "e")->type), "One of: int32");
+}
+
 // Step 9: an argument fills in the blanks the receiver doesn't.
 TEST(Semantic, GenericBlanksFromArguments)
 {
@@ -5745,7 +5795,7 @@ TEST(Semantic, GenericClassesHaveALimit)
     EXPECT_EQ(most->diagnostics.errorCount(), 0u) << most->text();
     auto more = analyzeMain("return 0;", "", uses(1003));
     ASSERT_EQ(more->diagnostics.errorCount(), 1u) << more->text();
-    EXPECT_NE(more->text().find("error: filling in this unit's generic classes makes too many classes; 'Box of: [array of: int32 by: [0 to: 1000]]' is one more than it may "
+    EXPECT_NE(more->text().find("error: filling in this unit's generic blocks makes too many types; 'Box of: [array of: int32 by: [0 to: 1000]]' is one more than it may "
                                 "[sema.genericTooDeep]"), std::string::npos) << more->text();
 }
 

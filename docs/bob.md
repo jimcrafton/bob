@@ -1561,6 +1561,29 @@ ring: RingBuffer of: [int32, 64];
 ```
 In the block, `size` is a constant. It can be a whole number, a `bool` or an enum, and what you fill in must be a constant too: `64`, `SIZE` or `SIZE * 2`. Here the slots are stored inside the object, so the buffer needs no memory of its own.
 
+### Can a record or an enum be generic?
+Yes, in the same kind of block:
+```
+generic [T: type] {
+    record Span { from: T; to: T; }
+    enum Found { at: T; nothing; }
+
+    extends Span of: T {
+        msg swapped -> Span of: T { return Span from: to to: from; }
+    }
+}
+
+@[alias] type Days := Span of: int32;
+…
+week := Days from: 1 to: 7;
+back := week swapped;                # a Span of: int32
+log: array of: [Span of: int32];
+```
+Filled in, `Span of: int32` is an ordinary record: a plain value, copied when it's passed.
+- **Give it a name to make values.** `of:` is only for types, so outside the block `Span from: 1 to: 7` doesn't say what `T` is. Name the one you mean with `@[alias]` at unit level, as `Days` does, for a record or an enum. Inside its own block, `Span` alone is enough.
+- **A record still holds only plain data.** `Span of: string` is an error where you write it. An enum can carry a string or an object, so `Found of: string` is fine.
+- `T` in a record or as an enum's payload needs no `requires`; only code that sends to it does.
+
 ### How do I add a message to every array?
 Put an `extends` in a generic block. The array you send to fills in the blank:
 ```
@@ -1596,7 +1619,7 @@ titles := jobs map: { [job] return job title; };     # R is string, from the blo
 ```
 bob looks only at the receiver and the arguments, never at how you use the answer. An argument that doesn't say (`nil` or `[]`) is an error.
 
-You can extend arrays, dictionaries, hashtables with string keys (or another key type you name) and generic classes this way. As with any extension, you can't replace a message the type already has. A message can't stand alone in a generic block: it belongs to a class or an `extends`.
+You can extend arrays, dictionaries, hashtables with string keys (or another key type you name) and generic classes, records and enums this way. As with any extension, you can't replace a message the type already has. A message can't stand alone in a generic block: it belongs to a class or an `extends`.
 
 ### Can a module export a generic class?
 Yes. Put the block in its `interface` section, and importers fill it in:
@@ -1619,7 +1642,8 @@ words: Stack of: string;       # or lists.Stack of: string
 - **It can use only what importers can see.** Names in the block mean what they mean in its module, and using something private is an error when you compile the module.
 - **`Stack of: string` is one class** in the whole program, however many modules use it. The linker keeps one copy.
 - **No inheriting.** A generic class exported by a module can't inherit a class or be inherited from. It can implement protocols. Within one unit, `class Scores inherits Stack of: int32` works.
-- **DLLs.** A bob DLL can export the block, but its interface can't mention a filled-in class.
+- **Records and enums** in the block are exported too. A constant in the `interface` section can't hold one yet; answer it from a message.
+- **DLLs.** A bob DLL can export the block, but its interface can't mention a filled-in class. Filled-in records and enums are fine.
 
 ### What do generics cost, and what can't they do?
 At run time, nothing: a filled-in class runs like one written by hand. Each different set of types adds its own code to the program and its own time to compiling. `bobc --explain-generics` says how much:
@@ -1633,7 +1657,7 @@ Build with `-O2` to see what a finished program has.
 
 They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
 
-**Not yet:** generic records and enums; protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
+**Not yet:** protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -2523,7 +2547,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | block | `{ [a, b: T] statements }`, with `return e;` for its value; run with `b run`, `b run: x`, `b run: [x, y]` |
 | block type | `{ T, U -> R }`, or labelled, `{ a: T, b: U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
-| generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } extends array of: T { … } }`, filled in with `C of: [string, 4]` |
+| generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } record R { … } enum E { … } extends array of: T { … } }`, filled in with `C of: [string, 4]` |
 | conditional value | `x := if c { a } else { b };`, `x := case y of { lbl: { a } } else { b };` |
 | failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
@@ -2554,7 +2578,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
-| `sema.genericArguments` | what fills in a generic class's blanks is missing, wrong or can't be worked out |
+| `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out |
 | `sema.genericRequirement` | the type lacks a message that the generic block `requires` |
 | `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
@@ -2698,7 +2722,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 ### G. What's not built yet
 As of 2026-12-28, after phase 27 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic records and enums; block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; block types written with the word in front (`block { int32 -> bool }`, decided); mutable globals (by design, maybe never).
 - **Classes (decided or proposed, Part 8):** user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
