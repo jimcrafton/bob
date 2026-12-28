@@ -1067,6 +1067,11 @@ void Analyzer::checkExports(const Unit* unit)
         for (const ClassInfo* protocol : info->protocols) {
             require(protocol->type, info->decl->nameRange, "'" + info->name + "'");
         }
+        if (const ExecutorInfo* executor = info->executor; executor != nullptr && executor->origin.module == nullptr && !executor->origin.exported) {
+            error(info->decl->nameRange, "sema.privateInInterface",
+                  "'" + info->name + "' runs on '" + executor->name + "', which isn't in the interface section; declare it there");
+            continue;
+        }
         for (const FieldInfo& field : info->fields) {
             if (field.owner == info.get()) {
                 // Importers need the whole layout, private fields included.

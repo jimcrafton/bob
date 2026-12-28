@@ -5,7 +5,7 @@ Three libraries without LLVM, each built on the one before:
 |---|---|
 | `bob::syntax` (`src/syntax`) | lexer, parser, syntax tree, lint: formatters, highlighters, anything that needs no types |
 | `bob::semantic` (`src/semantic`) | names, types and sends on top of the tree: linters, documentation generators, refactoring |
-| `bob::tooling` (`src/tooling`) | the documents an editor has open and what the front end says about them: problems, outline, classes, definition, hover, completion |
+| `bob::tooling` (`src/tooling`) | the documents an editor has open and what the front end says about them: problems, outline, classes, semantic tokens, definition, hover, completion |
 
 An editor or IDE wants [`bob::tooling`](#editors-and-ides-bobtooling). `bobc --serve` ([serve.md](serve.md)) is the same
 thing as a process that speaks JSON. The rest of this page is about the two libraries below it.
@@ -44,14 +44,14 @@ for (const std::string& other : workspace.change("D:/project/shapes.bob", newTex
 }
 ```
 What each question answers is described in [serve.md](serve.md#methods), which has the same ones.
-[References](#references-and-the-symbols-behind-them) and [rename](#rename) are described below.
+[References](#references-and-the-symbols-behind-them), [rename](#rename) and [semantic tokens](#semantic-tokens) are described below.
 
 ## The contract
 - **Text and paths** are UTF-8, in and out. Lines and columns are 1-based and columns count code points; offsets are UTF-8
   bytes. Ranges are end-exclusive. Two paths are the same document whatever the case of their ASCII letters or their
   slashes (`Workspace::keyOf`).
 - **Order doesn't matter.** The same open documents give the same answers, in whatever order they were opened, changed or
-  asked about.
+  asked about. One answer also depends on a document's own earlier texts: `semanticTokens` while it has a syntax error.
 - **Analysis is lazy.** `open` and `change` analyze nothing; the first question does, for that document and the open
   modules it imports. An open module is imported as its text is now, not as its last built `.bobi`.
 - **Threads.** One thread at a time uses a `Workspace`; several threads can each have their own. The libraries have no
@@ -205,6 +205,56 @@ message other modules can use (20 uses in 5 files):
 | of that, recording the uses of all of them | 10 ms |
 | `references` again | 0.12 ms |
 | `rename` | 23 ms |
+
+## Semantic tokens
+```cpp
+for (const bob::tooling::SemanticToken& token : workspace.semanticTokens(path)) {
+    // token.range, token.kind, token.isDeclaration, token.isReadonly, token.isMutating, token.isAbstract
+}
+```
+What each identifier in a document is, for colouring it: in order, never overlapping, each on one line. A keyword message has
+a token for each keyword, with its colon (`at:` and `put:`). They come from the uses recorded with the analysis, so a name is
+what `references` says it stands for. The same walk notes the names that have no symbol: built-in messages and types, tuple
+labels, modules and namespaces.
+
+| Kind (`SemanticKind`; its name in JSON when that's different) | What |
+|---|---|
+| `classType` (`class`), `protocol`, `record`, `enumType` (`enum`) | types, also generic classes and built-in ones with a capital letter (`File`, `Console`, `Semaphore`) |
+| `enumCase` | an enum's member |
+| `alias`, `distinctType` | `@[alias] type A := …`, `type B := …`; a generic block's blank `T` is an alias of what fills it in |
+| `message` | sent to an object or a value, or one of the unit's own |
+| `classMessage` | `@[static]`, sent to a type |
+| `field` | of a class, record or tuple, also where a message reads or sets it (`p title`, `title:` in `Page title: "a"`); a `@[threadLocal]` variable |
+| `local`, `parameter`, `blockParameter` | the variable of a `for` is a `local`, the `[e]` of an `error` section a `blockParameter` |
+| `constant` | also an executor, and a blank that is a value (`size: int32`) |
+| `module`, `nameSpace` (`namespace`) | also a program's own name; in `kit.net.Socket` each piece is a token |
+
+| Modifier | Where |
+|---|---|
+| `declaration` | an override and an implementation too |
+| `readonly` | constants, `readable` fields (also in the class, which may change them), and variables that can't be assigned, such as parameters |
+| `mutating` | a `@[mutating]` message, or a built-in one that changes what it's sent to (`list add: x`) |
+| `abstract` | a message without a body, and a class that has one it doesn't define |
+
+bob has nothing for deprecated declarations, so there's no such modifier.
+
+**No token:** keywords, `self`, `super`, literals, operators, the names of attributes, and what bob spells in small letters:
+`int32`, `string`, `array of:`, `check`. A name that couldn't be resolved has none either.
+
+**With a syntax error** nothing is analyzed. The answer then comes from the document's last text that had none, for the lines
+that are still the same, wherever they are now. Lines that were changed have no tokens, and there are none at all if no text
+since `open` was free of syntax errors. `hasSyntaxError` tells which it is. Only the document's texts count, not whether anything was
+asked in between, and names mean what they do with the other open documents as they are now. While there's such an error the
+workspace keeps one more analysis of that document.
+
+**Time.** Measured 2026-12-28 in Release with every program under `tests/programs` open (243 files, 550 KB):
+
+| | Time |
+|---|---|
+| analyzing all of them | 199 ms |
+| of that, recording the uses | 20 ms (17.5 ms before there were tokens) |
+| `semanticTokens` of all of them, 31,059 tokens | 3.9 ms |
+| of the largest (12.7 KB) with a syntax error | 0.13 ms |
 
 ## The analysis behind the answers
 `Workspace::session(path)` gives the `bob::query::Session`: the syntax tree and semantic model described below. To use it,

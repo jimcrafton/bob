@@ -323,7 +323,7 @@ std::pair<llvm::Constant*, uint32_t> Generator::emitConformances(const sema::Cla
             if (function == functions_.end()) {
                 slots.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
             }
-            else if (info->isShareable) {
+            else if (info->isShareable || info->executor != nullptr) {
                 slots.push_back(turnTakingThunk(implementation, info));
             }
             else {
@@ -371,7 +371,7 @@ llvm::Function* Generator::reflectionThunk(const sema::MessageInfo* message)
         return it->second;
     }
     llvm::Function* target = functions_.at(message);
-    if (message->owner != nullptr && message->owner->isShareable) {
+    if (message->owner != nullptr && (message->owner->isShareable || message->owner->executor != nullptr)) {
         target = turnTakingThunk(message, message->owner);
     }
     llvm::FunctionType* targetType = target->getFunctionType();
@@ -553,7 +553,13 @@ void Generator::emitClass(const sema::ClassInfo* info)
             value = emitOwnedAs(field.initializer, field.type);
         }
         else if (field.constructsDefault) {
-            value = builder_.CreateCall(newFunctions_.at(field.type->classInfo), {}, field.name);
+            const sema::ClassInfo* held = field.type->classInfo;
+            llvm::Function* create = newFunctions_.at(held);
+            // Reflection, or a class value, may be making `info` anywhere.
+            if (held->executor != nullptr && held->executor != info->executor) {
+                create = executorThunk(create, held->executor, held->name);
+            }
+            value = builder_.CreateCall(create, {}, field.name);
         }
         initializeHeld(fieldAddress(object, &field), value, field.type, field.ownership);
         flushTemporaries(mark);
@@ -601,10 +607,22 @@ void Generator::emitClass(const sema::ClassInfo* info)
     std::vector<llvm::Constant*> vtable;
     const bool linksLater = inheritsFromDll(info);
     // An @[async] message's slot holds its `.start`: every send to it is queued.
+    // Sent to an object seen as a superclass that runs anywhere, a message checks where it is.
+    const sema::ClassInfo* anywhere = info->executor != nullptr ? info->superclass : nullptr;
+    while (anywhere != nullptr && anywhere->executor != nullptr) {
+        anywhere = anywhere->superclass;
+    }
     for (const sema::MessageInfo* method : info->vtable) {
         auto function = method != nullptr && !changesInDll(info, method) ? functions_.find(method) : functions_.end();
-        vtable.push_back(function != functions_.end() ? static_cast<llvm::Constant*>(callee(method))
-                                                      : llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        if (function == functions_.end()) {
+            vtable.push_back(llvm::ConstantPointerNull::get(builder_.getPtrTy()));
+        }
+        else if (anywhere != nullptr && method->executor != nullptr && !method->isAsync && anywhere->slotOf(method->selector) >= 0) {
+            vtable.push_back(executorThunk(function->second, info->executor, info->name + " " + method->selector));
+        }
+        else {
+            vtable.push_back(callee(method));
+        }
     }
     llvm::StructType* type = classInfoType(info->vtable.size());
     llvm::Constant* name = named ? heapStringLiteral(info->name) : llvm::ConstantPointerNull::get(builder_.getPtrTy());
@@ -616,7 +634,7 @@ void Generator::emitClass(const sema::ClassInfo* info)
     }
     auto [conformances, conformanceCount] = emitConformances(info);
     classGlobals_.at(info)->setInitializer(llvm::ConstantStruct::get(
-        type, {superclass, name, builder_.getInt64(size), destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
+        type, {superclass, name, builder_.getInt64(size), info->executor != nullptr ? destroyOnExecutor(info) : destroyFunctions_.at(info), table, builder_.getInt32(static_cast<uint32_t>(entries.size())),
                builder_.getInt32(conformanceCount), llvm::ConstantPointerNull::get(builder_.getPtrTy()), conformances, emitClassMeta(info),
                classIdentity(info), emitClassTable(info), llvm::ConstantArray::get(llvm::ArrayType::get(ptr, vtable.size()), vtable)}));
 }
@@ -809,7 +827,10 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
         return none;
     }
     const bool linksLater = inheritsFromDll(info);
-    std::vector<llvm::Constant*> slots{initFunctions_.at(info), initsFunctions_.at(info)};
+    // Reached through a class value of a superclass that runs anywhere, which says nothing of this class's executor.
+    const auto isGuarded = [&](const sema::ClassInfo* above) { return info->executor != nullptr && above != nullptr && above->executor == nullptr; };
+    llvm::Function* fields = initFunctions_.at(info);
+    std::vector<llvm::Constant*> slots{isGuarded(info->superclass) ? executorThunk(fields, info->executor, info->name) : fields, initsFunctions_.at(info)};
     for (const std::string& selector : info->classSlots) {
         const sema::ClassInfo* first = info;
         while (first->superclass != nullptr && first->superclass->classSlotOf(selector) >= 0) {
@@ -825,7 +846,15 @@ llvm::Constant* Generator::emitClassTable(const sema::ClassInfo* info)
             return answer != nullptr && answer->isOpen;
         });
         const bool isLinked = changesInDll(info, message);
-        slots.push_back((implementations > 1 || isOpen || isShared) && !isLinked && functions_.count(message) != 0 ? static_cast<llvm::Constant*>(callee(message)) : none);
+        if ((implementations == 1 && !isOpen && !isShared) || isLinked || functions_.count(message) == 0) {
+            slots.push_back(none);
+        }
+        else if (isGuarded(first) && message->executor != nullptr) {
+            slots.push_back(executorThunk(functions_.at(message), info->executor, info->name + " " + selector));
+        }
+        else {
+            slots.push_back(callee(message));
+        }
     }
     llvm::ArrayType* type = llvm::ArrayType::get(ptr, slots.size());
     auto table = new llvm::GlobalVariable(*module_, type, !linksLater, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, slots),
@@ -1641,7 +1670,8 @@ void Generator::leaveTurn(llvm::Value* object)
 }
 
 // What a protocol send or `perform:` reaches on a @[shareable] class: the message
-// in the object's turn, since the sender's static type couldn't say it's shareable.
+// in the object's turn, since the sender's static type couldn't say it's shareable. On a
+// `@[runsOn:]` class: the message, once it's known to be on that thread.
 llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, const sema::ClassInfo* info)
 {
     auto key = std::make_pair(message, info);
@@ -1659,10 +1689,17 @@ llvm::Function* Generator::turnTakingThunk(const sema::MessageInfo* message, con
     for (llvm::Argument& argument : thunk->args()) {
         args.push_back(&argument);
     }
-    enterTurn(thunk->getArg(0), info, message->selector);
+    if (info->executor != nullptr) {
+        requireExecutor(info->executor, info->name + " " + message->selector);
+    }
+    else {
+        enterTurn(thunk->getArg(0), info, message->selector);
+    }
     llvm::Value* imp = changesInDll(info, message) ? slotOf(classGlobals_.at(info), info, message) : target;
     llvm::Value* result = builder_.CreateCall(target->getFunctionType(), imp, args);
-    leaveTurn(thunk->getArg(0));
+    if (info->executor == nullptr) {
+        leaveTurn(thunk->getArg(0));
+    }
     if (target->getReturnType()->isVoidTy()) {
         builder_.CreateRetVoid();
     }
@@ -2721,9 +2758,6 @@ llvm::Value* Generator::answerReceiver(const Node* node)
 llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
 {
     const Type* type = send.operandType;
-    if (send.target != nullptr && send.target->executor != nullptr && !send.target->isAsync) {
-        requireExecutor(*send.target);
-    }
     switch (send.kind) {
     case SendKind::arithmetic:
     case SendKind::wrapArithmetic:
@@ -3182,6 +3216,11 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
     createSlots(info->locals);
     for (size_t i = 0; i < info->params.size(); ++i) {
         builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.lookup(info->params[i]));
+    }
+    if (const auto needs = model_.blockExecutors.find(info); needs != model_.blockExecutors.end()) {
+        for (const auto& [executor, name] : needs->second) {
+            requireExecutor(executor, name);
+        }
     }
     allocateStackObjects(message_, info);
     for (const sema::LocalInfo* local : info->captures) {

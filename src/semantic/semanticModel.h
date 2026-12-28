@@ -369,6 +369,8 @@ struct ClassInfo {
     // extensions run inside that turn too.
     bool isShareable = false;
     bool extensionsInside = false;
+    // `@[runsOn: ui]`, written or inherited: only that executor's thread uses its objects.
+    const struct ExecutorInfo* executor = nullptr;
     // Every field, inherited ones too, is @[atomic] or @[mutex] (at least one): shareable
     // without turns, its messages run on many tasks at once (design §10.4 decision 7).
     bool isSynchronized = false;
@@ -1151,6 +1153,9 @@ public:
     std::vector<std::unique_ptr<ExecutorInfo>> executors;
     // Names of executors used as receivers.
     std::unordered_map<ast::NodeId, const ExecutorInfo*> executorRefs;
+    // Blocks that count on running inside a `run:` around them, which may have ended when they're run: they check
+    // as they start. Each executor with what needs it, for the trap's text.
+    std::unordered_map<const BlockInfo*, std::vector<std::pair<const ExecutorInfo*, std::string>>> blockExecutors;
     // Stands in for the object their `field`s belong to; not among `classes`.
     std::unique_ptr<ClassInfo> threadLocalOwner;
     // Imported modules, in load order (dependencies first).

@@ -769,6 +769,9 @@ private:
             return;
         }
         case SendKind::executorOperation:
+            if (send.op == "assume:") {
+                return;
+            }
             note({node, "sends '" + send.op + "' to the executor '" + send.executor->name + "', which " + (send.op == "stop" ? "runs its 'wakeWith:' block" : "may run any task"),
                   unknownTargetCode});
             return;

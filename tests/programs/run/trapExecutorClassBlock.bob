@@ -1,0 +1,22 @@
+# expect-exit: 101
+# expect-stderr: 'title' needs the executor 'ui', whose 'run:' has ended
+# A block made inside `run:` and run after it.
+program trapExecutorClassBlock
+{
+    @[executor] ui;
+    @[runsOn: ui] class Label { public { title: string; } }
+
+    msg main -> int32
+    {
+        read: { -> string }?;
+        ui run: {
+            label := Label title: "a";
+            read := { return label title; };
+            check that: read run = "a";
+        };
+        if read <> nil {
+            check that: read run = "a";
+        }
+        return 0;
+    }
+}

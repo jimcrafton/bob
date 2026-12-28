@@ -198,6 +198,13 @@ check(len(found) == 3 and found[0].escapes and found[0].escape_reason == "return
 check(len(found) == 3 and not found[1].escapes and found[1].context == [("n", "reference")], "a stack block reads n in place")
 check(len(found) == 3 and found[2].context == [] and found[2].type.name == "{ int32 -> int32 }" and found[2].line == 1, "a plain block")
 
+# Where code runs.
+panes = bob.analyze_source('program p, 1.0.0 { @[executor] ui; @[runsOn: ui] class Pane { msg paint { } } class Wide inherits Pane { } class Note { msg f { } } '
+                           '@[runsOn: ui] msg g { } msg main: (args: array) -> int32 { return 0; } }')
+check(panes.ok and [c.executor for c in panes.classes] == ["ui", "ui", None], "the executor of a class")
+check([c.messages[0].executor for c in (panes.class_named("Pane"), panes.class_named("Note"))] == ["ui", None], "the executor of its messages")
+check([m.executor for m in panes.messages] == ["ui", None], "the executor of the program's messages")
+
 # A module and the program that imports it: imports are found next to the source.
 shapes = bob.analyze(programs + "/modules/geometry.bob")
 check(shapes.kind == "module" and shapes.ok, "a module: " + "; ".join(str(d) for d in shapes.diagnostics))

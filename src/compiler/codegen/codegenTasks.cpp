@@ -143,18 +143,41 @@ llvm::Value* Generator::executorAddress(const sema::ExecutorInfo* executor)
     return new llvm::GlobalVariable(*module_, layout, false, llvm::GlobalValue::ExternalLinkage, value, executor->symbolName);
 }
 
-// For a plain send from a block that may outlive the `run:` around it.
-void Generator::requireExecutor(const sema::MessageInfo& target)
+// Traps unless the running thread is in the executor's `run:`.
+void Generator::requireExecutor(const sema::ExecutorInfo* executor, const std::string& what)
 {
-    bool kept = false;
-    for (const sema::BlockInfo* block = block_; block != nullptr && !kept; block = block->parent) {
-        kept = !block->inlined;
+    llvm::Type* ptr = builder_.getPtrTy();
+    builder_.CreateCall(runtimeFunction("bobExecutorRequire", builder_.getVoidTy(), {ptr, ptr}),
+                        {executorAddress(executor), builder_.CreateGlobalString(what, "executor.needed")});
+}
+
+llvm::Function* Generator::executorThunk(llvm::Function* target, const sema::ExecutorInfo* executor, const std::string& what)
+{
+    const std::string name = target->getName().str() + ".on." + executor->name;
+    if (llvm::Function* known = module_->getFunction(name)) {
+        return known;
     }
-    if (kept) {
-        llvm::Type* ptr = builder_.getPtrTy();
-        builder_.CreateCall(runtimeFunction("bobExecutorRequire", builder_.getVoidTy(), {ptr, ptr}),
-                            {executorAddress(target.executor), executorMessageName(target)});
-    }
+    llvm::Function* thunk = llvm::Function::Create(target->getFunctionType(), llvm::GlobalValue::InternalLinkage, name, module_.get());
+    llvm::IRBuilderBase::InsertPointGuard keep(builder_);
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
+    builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+    requireExecutor(executor, what);
+    forwardTo(target, thunk);
+    return thunk;
+}
+
+llvm::Function* Generator::destroyOnExecutor(const sema::ClassInfo* info)
+{
+    llvm::Function* destroy = destroyFunctions_.at(info);
+    llvm::Function* function = llvm::Function::Create(destroy->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+                                                      destroy->getName().str() + ".on." + info->executor->name, module_.get());
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::IRBuilderBase::InsertPointGuard keep(builder_);
+    builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function));
+    builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+    builder_.CreateCall(runtimeFunction("bobExecutorDestroy", builder_.getVoidTy(), {ptr, ptr, ptr}), {executorAddress(info->executor), function->getArg(0), destroy});
+    builder_.CreateRetVoid();
+    return function;
 }
 
 // What a trap calls the message: `Screen note:`.
@@ -176,6 +199,10 @@ llvm::Value* Generator::emitExecutorSend(const Node* node, const sema::SendInfo&
         return nullptr;
     }
     auto keyword = static_cast<const KeywordSend*>(node);
+    if (send.op == "assume:") {
+        requireExecutor(send.executor, "assume:");
+        return emitInlinedBlock(static_cast<const BlockLiteral*>(keyword->arguments[0]), sema::canonical(send.resultType));
+    }
     llvm::Value* wake = llvm::ConstantPointerNull::get(builder_.getPtrTy());
     llvm::Value* environment = wake;
     size_t mark = temporaries_.size();

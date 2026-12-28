@@ -204,6 +204,11 @@ sema::AnalyzeOptions optionsFrom(std::vector<std::string> modulePaths, bool free
     return options;
 }
 
+std::optional<std::string> executorName(const sema::ExecutorInfo* executor)
+{
+    return executor != nullptr ? std::optional<std::string>(executor->name) : std::nullopt;
+}
+
 }
 
 PYBIND11_MODULE(bob, m)
@@ -328,6 +333,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("is_mutating", [](const Message& x) { return x.info->isMutating; },
                                "@[mutating]: it changes the variable or field it's sent to")
         .def_property_readonly("is_async", [](const Message& x) { return x.info->isAsync; })
+        .def_property_readonly("executor", [](const Message& x) { return executorName(x.info->executor); },
+                               "The executor whose thread it runs on, from @[runsOn:] on it or its class, or None")
         .def_property_readonly("is_interrupt", [](const Message& x) { return x.info->isInterrupt; })
         .def_property_readonly("is_deferred", [](const Message& x) { return x.info->isDeferred; })
         .def_property_readonly("is_init", [](const Message& x) { return x.info->isInit; }, "Its class's 'init': runs once when an object is made")
@@ -390,6 +397,8 @@ PYBIND11_MODULE(bob, m)
         .def_property_readonly("is_abstract", [](const Class& c) { return c.info->isAbstract(); },
                                "A class with abstract messages it doesn't define: it can't be constructed")
         .def_property_readonly("is_shareable", [](const Class& c) { return c.info->isShareable; }, "@[shareable], written or inherited")
+        .def_property_readonly("executor", [](const Class& c) { return executorName(c.info->executor); },
+                               "The executor whose thread uses its objects (@[runsOn:], written or inherited), or None")
         .def_property_readonly("is_synchronized", [](const Class& c) { return c.info->isSynchronized; },
                                "Shareable because every field is @[atomic], @[mutex] or @[spinLock]")
         .def_property_readonly("superclass", [](const Class& c) { return classOf(c.session, c.info->superclass); })

@@ -118,7 +118,7 @@ TEST(Completion, WithAndWithoutTheSemicolon)
 TEST(Completion, Executors)
 {
     const std::string executors = "    @[executor] ui;\n    namespace deep { @[executor] files; }\n";
-    const Names messages{"run:", "run:wakeWith:", "runPending", "runUntilStopped", "stop"};
+    const Names messages{"assume:", "run:", "run:wakeWith:", "runPending", "runUntilStopped", "stop"};
     EXPECT_EQ(namesOf(completionsAt(demo("ui |", executors))), messages);
     EXPECT_EQ(namesOf(completionsAt(demo("deep.files |;", executors))), messages);
     EXPECT_EQ(completionsAt(demo("ui |", executors)).receiver, "executor");

@@ -373,6 +373,9 @@ std::string explainEffects(const SemanticModel& model, const SourceFile& file)
                 text += ", borrows its references (no retain or release)";
             }
         }
+        if (message->executor != nullptr) {
+            text += "; runs on '" + message->executor->name + "'";
+        }
         lines.push_back({decl->selectorRange.begin, text});
     }
     std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.offset < b.offset; });

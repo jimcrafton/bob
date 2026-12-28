@@ -35,6 +35,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
+    message->executor = info->executor;
     message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
@@ -85,6 +86,7 @@ MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, 
     message->owner = info;
     message->isInstance = true;
     message->isDestroy = true;
+    message->executor = info->executor;
     message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "open", "override", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
     message->origin = info->origin;

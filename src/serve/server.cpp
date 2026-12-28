@@ -246,7 +246,7 @@ json::Value notification(const char* method, json::Value params)
     return result;
 }
 
-const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "definition", "source", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
+const char* const kMethods[] = {"initialize", "open", "change", "close", "diagnostics", "outline", "classes", "semanticTokens", "definition", "source", "hover", "complete", "references", "prepareRename", "rename", "shutdown", "exit"};
 
 const char* kindName(ReferenceKind kind)
 {
@@ -269,6 +269,61 @@ const char* kindName(ReferenceKind kind)
         return "import";
     }
     return "";
+}
+
+const char* kindName(SemanticKind kind)
+{
+    switch (kind) {
+    case SemanticKind::classType:
+        return "class";
+    case SemanticKind::protocol:
+        return "protocol";
+    case SemanticKind::record:
+        return "record";
+    case SemanticKind::enumType:
+        return "enum";
+    case SemanticKind::enumCase:
+        return "enumCase";
+    case SemanticKind::alias:
+        return "alias";
+    case SemanticKind::distinctType:
+        return "distinctType";
+    case SemanticKind::message:
+        return "message";
+    case SemanticKind::classMessage:
+        return "classMessage";
+    case SemanticKind::field:
+        return "field";
+    case SemanticKind::local:
+        return "local";
+    case SemanticKind::parameter:
+        return "parameter";
+    case SemanticKind::blockParameter:
+        return "blockParameter";
+    case SemanticKind::constant:
+        return "constant";
+    case SemanticKind::module:
+        return "module";
+    case SemanticKind::nameSpace:
+        return "namespace";
+    }
+    return "";
+}
+
+json::Value toJson(const SemanticToken& token)
+{
+    json::Value result = json::Value::object();
+    result.set("range", toJson(token.range));
+    result.set("kind", kindName(token.kind));
+    json::Value& modifiers = result.set("modifiers", json::Value::array());
+    const std::pair<bool, const char*> all[] = {
+        {token.isDeclaration, "declaration"}, {token.isReadonly, "readonly"}, {token.isMutating, "mutating"}, {token.isAbstract, "abstract"}};
+    for (const auto& [isSet, name] : all) {
+        if (isSet) {
+            modifiers.push(name);
+        }
+    }
+    return result;
 }
 
 json::Value toJson(const RenameRefusal& refusal)
@@ -505,6 +560,15 @@ json::Value Server::dispatch(const std::string& method, const json::Value& param
         json::Value& types = result.set("types", json::Value::array());
         for (const TypeItem& item : workspace_.classes(path)) {
             types.push(toJson(item));
+        }
+        return result;
+    }
+    if (method == "semanticTokens") {
+        json::Value result = json::Value::object();
+        result.set("version", workspace_.version(path));
+        json::Value& tokens = result.set("tokens", json::Value::array());
+        for (const SemanticToken& token : workspace_.semanticTokens(path)) {
+            tokens.push(toJson(token));
         }
         return result;
     }

@@ -692,6 +692,9 @@ void Analyzer::declareClass(const ClassDecl* decl)
         else if (attribute->name == "shareable" && attribute->value == nullptr) {
             info->isShareable = true;
         }
+        else if (attribute->name == "runsOn") {
+            // resolveExecutor
+        }
         else if (attribute->name == "open") {
             applyOpen(info.get(), attribute);
         }
@@ -808,6 +811,7 @@ void Analyzer::resolveClass(ClassInfo* info)
     }
     addProtocols(info, decl->protocols);
     resolveShareable(info);
+    resolveExecutor(info);
 
     for (const Node* member : decl->members) {
         auto group = nodeCast<FieldGroup>(member);
@@ -1225,7 +1229,8 @@ void Analyzer::checkOverride(const MessageInfo* message, const MessageInfo* inhe
               overrides + (inherited->isAsync ? "an @[async]" : "a plain") + " message of '" + inherited->owner->name + "', so it must " +
                   (inherited->isAsync ? "be @[async] too" : "not be @[async]"));
     }
-    else if (inherited->executor != message->executor) {
+    // A `@[runsOn:]` class may inherit one that runs anywhere.
+    else if (inherited->executor != message->executor && (inherited->executor != nullptr || message->owner->executor != message->executor)) {
         error(message->decl->selectorRange, "sema.overrideMismatch",
               overrides + "a message of '" + inherited->owner->name + "' that " +
                   (inherited->executor != nullptr ? "is '@[runsOn: " + inherited->executor->name + "]', so it must be too" : "runs on any thread, so it can't be '@[runsOn:]'"));
@@ -2138,6 +2143,8 @@ const Type* Analyzer::checkInlinedIfNil(const KeywordSend* send, const Type* rec
         }
         else if (const Type* common = commonType(values[0], values[1])) {
             result = common;
+            noteExecutorLoss(send, values[0], common);
+            noteExecutorLoss(send, values[1], common);
         }
         else {
             error(send, "sema.typeMismatch",
@@ -3459,6 +3466,9 @@ const Type* Analyzer::finishBlockResult(const BlockLiteral* block, const Type* d
         }
         if (common != nullptr) {
             result = common;
+            for (const auto& [node, type] : returns) {
+                noteExecutorLoss(node, decay(type), common);
+            }
         }
     }
     if (result == types_.error()) {
@@ -4125,6 +4135,7 @@ bool Analyzer::requireAssignable(const Node* node, const Type* from, const Type*
         return source->pending ? unifyContainer(source, target, node) : unifyContainer(target, source, node);
     }
     if (canWiden(from, to) && (isValueType(from) || from->kind == TypeKind::nilType)) {
+        noteExecutorLoss(node, from, to);
         return true;
     }
     if (isCheckedConversion(from, to)) {
@@ -5713,6 +5724,8 @@ const Type* Analyzer::checkInlinedIf(const KeywordSend* send, const Type* expect
         const Type* common = commonType(values[0], values[1]);
         if (common != nullptr) {
             result = common;
+            noteExecutorLoss(send, values[0], common);
+            noteExecutorLoss(send, values[1], common);
         }
     }
     addSend(send, SendKind::inlineIf, send->selector, types_.boolType(), result);

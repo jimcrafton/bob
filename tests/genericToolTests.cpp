@@ -183,6 +183,23 @@ TEST(GenericTools, HoverInsideABlock)
     EXPECT_EQ(two.hover("boxes", "(change run: e); } return "), "local r: array of: R");
 }
 
+TEST(GenericTools, ExecutorsInABlock)
+{
+    Two two;
+    two.texts = {{"panes", "module panes, 1.0.0\n{\n    interface {\n        @[executor] ui;\n        generic [T: type] {\n"
+                           "            @[runsOn: ui] class Pane { public { v: T; } @[async] msg paint { } }\n        }\n    }\n}\n"},
+                 {"wall", "program wall\nimport panes;\n{\n    msg f: (p: Pane of: int64) { async p paint; }\n"
+                          "    @[runsOn: panes.ui] msg g { }\n    msg main -> int32 { return 0; }\n}\n"}};
+    for (const auto& [name, text] : two.texts) {
+        two.workspace.open(at(name), text, 1);
+    }
+    EXPECT_EQ(two.hover("panes", "class Pa"), "generic class Pane [T: type]\nruns on ui");
+    EXPECT_EQ(two.hover("wall", "(p: Pa"), "generic class Pane [T: type]\nruns on ui\nfrom panes");
+    EXPECT_EQ(two.definition("panes", "@[runsOn: u"), "panes:4");
+    EXPECT_EQ(two.references("panes", "[executor] u"), (Lines{"panes:4", "panes:6", "wall:5"}));
+    EXPECT_EQ(two.rename("panes", "[executor] u", "screen"), "3 edits");
+}
+
 TEST(GenericTools, HoverAndDefinitionWhereItsUsed)
 {
     Two two;

@@ -279,7 +279,7 @@ std::string calledAs(const MessageInfo* message)
 
 std::string fieldLayout(const ClassInfo* info)
 {
-    std::string text = info->isShareable ? "shareable;" : "";
+    std::string text = info->isShareable ? "shareable;" : info->executor != nullptr ? "@" + info->executor->symbolName + ";" : "";
     for (const FieldInfo& field : info->fields) {
         // One whose accessor is a message isn't read directly.
         const bool isReplaced = field.isPublic && (info->lookup(field.name) != nullptr || info->lookup(field.name + ":=") != nullptr);

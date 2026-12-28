@@ -1,0 +1,19 @@
+program paneApp
+import panes;
+{
+    @[runsOn: panes.ui] class Label { public { title: string; } }
+    msg main -> int32 {
+        panes.ui run: {
+            pane := panes numbers;
+            mine: Pane of: int64;
+            check that: (mine class) = (pane class);
+            pane push: 5;
+            labels: Pane of: Label;
+            labels push: (Label title: "a");
+            worker := { defer { panes.ui stop; } return (async pane later: 5) wait + (async labels later: 1) wait; } start;
+            panes.ui runUntilStopped;
+            check that: worker wait = 9;
+        };
+        return 0;
+    }
+}

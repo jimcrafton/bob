@@ -25,6 +25,7 @@ set(bobToolingTestSources
     genericToolTests.cpp
     referenceTests.cpp
     renameTests.cpp
+    semanticTokenTests.cpp
     toolingTests.cpp
     workspaceTests.cpp
 )

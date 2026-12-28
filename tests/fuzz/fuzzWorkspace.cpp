@@ -146,6 +146,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         workspace.diagnostics(paths[i]);
         workspace.classes(paths[i]);
         workspace.outline(paths[i]);
+        workspace.semanticTokens(paths[i]);
         for (int n = 0; n < kPositions; ++n) {
             random = random * 6364136223846793005ull + 1442695040888963407ull;
             const size_t offset = static_cast<size_t>((random >> 33) % (texts[i].size() + 1));
@@ -158,6 +159,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         // Typed up to there: the text ends at the caret.
         const std::string typed = texts[i].substr(0, static_cast<size_t>((random >> 20) % (texts[i].size() + 1)));
         workspace.change(paths[i], typed, 2);
+        workspace.semanticTokens(paths[i]);
         workspace.complete(paths[i], positionAt(typed, typed.size()));
         texts[i] = typed;
     }

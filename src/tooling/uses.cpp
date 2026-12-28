@@ -4,6 +4,7 @@
 #include "sourceText.h"
 
 #include <algorithm>
+#include <numeric>
 #include <optional>
 #include <set>
 
@@ -19,6 +20,13 @@ const Unit* rootOf(const Node* node)
         node = node->parent;
     }
     return nodeCast<Unit>(node);
+}
+
+SemanticToken meaningOf(SemanticKind kind)
+{
+    SemanticToken meaning;
+    meaning.kind = kind;
+    return meaning;
 }
 
 std::string fieldOf(const std::string& accessor)
@@ -92,6 +100,11 @@ public:
             return std::move(index_);
         }
         const sema::SemanticModel* const blocks = model_->blockModel.get();
+        findAbstract(*model_);
+        if (blocks != nullptr) {
+            findAbstract(*blocks);
+        }
+        nameUnit();
         linkMessages();
         linkRequirements();
         if (blocks != nullptr) {
@@ -155,6 +168,187 @@ private:
         }
     }
 
+    void findAbstract(const sema::SemanticModel& model)
+    {
+        for (const auto& message : model.messages) {
+            if (message->isRequired && message->decl != nullptr) {
+                abstract_.insert(message->decl);
+            }
+        }
+        for (const auto& info : model.classes) {
+            if (!info->isProtocol && info->decl != nullptr && info->isAbstract()) {
+                abstract_.insert({info->decl, writtenClass(info.get())});
+            }
+        }
+    }
+
+    SemanticToken meaningOfDeclaration(const Node* decl) const
+    {
+        SemanticToken meaning;
+        meaning.isAbstract = abstract_.count(decl) != 0;
+        switch (decl->kind) {
+        case NodeKind::classDecl:
+            meaning.kind = hasAttribute(decl, "protocol") ? SemanticKind::protocol : SemanticKind::classType;
+            break;
+        case NodeKind::recordDecl:
+            meaning.kind = SemanticKind::record;
+            break;
+        case NodeKind::enumDecl:
+            meaning.kind = SemanticKind::enumType;
+            break;
+        case NodeKind::enumMember:
+            meaning.kind = SemanticKind::enumCase;
+            break;
+        case NodeKind::typeAliasDecl:
+            meaning.kind = hasAttribute(decl, "alias") ? SemanticKind::alias : SemanticKind::distinctType;
+            break;
+        case NodeKind::messageDecl: {
+            const Node* around = ownerOf(decl);
+            meaning.kind = around != nullptr && isStatic(decl) ? SemanticKind::classMessage : SemanticKind::message;
+            meaning.isMutating = hasAttribute(decl, "mutating");
+            meaning.isAbstract = meaning.isAbstract || (around != nullptr && around->kind == NodeKind::requiresDecl);
+            break;
+        }
+        case NodeKind::fieldDecl: {
+            auto group = nodeCast<FieldGroup>(decl->parent);
+            meaning.kind = SemanticKind::field;
+            meaning.isReadonly = group != nullptr && group->visibility == Visibility::readableScope;
+            break;
+        }
+        default:
+            // In a generic block's code a blank is an alias of its type, or a constant.
+            if (decl->kind == NodeKind::genericParam && static_cast<const GenericParam*>(decl)->valueType == nullptr) {
+                meaning.kind = SemanticKind::alias;
+                break;
+            }
+            // Constants, executors and the unit's variables.
+            meaning.kind = hasAttribute(decl, "threadLocal") ? SemanticKind::field : SemanticKind::constant;
+            meaning.isReadonly = meaning.kind == SemanticKind::constant;
+            break;
+        }
+        return meaning;
+    }
+
+    void addPlain(SourceRange range, SemanticToken meaning)
+    {
+        if (range.begin < range.end) {
+            index_.names.push_back({range, meaning});
+        }
+    }
+
+    // `net.http`: a range for each of its pieces, or none when it isn't written in one go.
+    std::vector<SourceRange> segmentsOf(uint32_t begin, const std::string& path) const
+    {
+        std::vector<SourceRange> segments;
+        if (text_.substr(begin, path.size()) != path) {
+            return segments;
+        }
+        size_t start = 0;
+        for (size_t dot = path.find('.'); ; dot = path.find('.', start)) {
+            const size_t end = dot == std::string::npos ? path.size() : dot;
+            segments.push_back({begin + static_cast<uint32_t>(start), begin + static_cast<uint32_t>(end)});
+            if (dot == std::string::npos) {
+                return segments;
+            }
+            start = dot + 1;
+        }
+    }
+
+    // How many of a path's segments name a module; the others are namespaces. As Analyzer::resolveSpacePath looks them up.
+    size_t moduleSegments(const std::string& path, const Node* at) const
+    {
+        const Unit* const unit = session_.unit();
+        const std::string first = path.substr(0, path.find('.'));
+        for (const Use* use : unit->uses) {
+            if (use != at && !use->alias.empty() && use->alias == first) {
+                return namesModule(use->path) ? 1 : 0;
+            }
+        }
+        std::vector<std::string> around;
+        for (const Node* node = at->parent; node != nullptr; node = node->parent) {
+            if (auto space = nodeCast<NamespaceDecl>(node)) {
+                around.insert(around.begin(), space->name + ".");
+            }
+        }
+        for (;;) {
+            if (spaces_.count(std::accumulate(around.begin(), around.end(), std::string()) + first) != 0) {
+                return 0;
+            }
+            if (around.empty()) {
+                break;
+            }
+            around.pop_back();
+        }
+        size_t end = path.size();
+        while (end != std::string::npos) {
+            if (namesModule(path.substr(0, end))) {
+                return 1 + static_cast<size_t>(std::count(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(end), '.'));
+            }
+            end = end == 0 ? std::string::npos : path.rfind('.', end - 1);
+        }
+        return 0;
+    }
+
+    bool namesModule(const std::string& path) const { return session_.model().moduleNamed(path) != nullptr; }
+
+    void addPath(const std::vector<SourceRange>& segments, const std::string& path, const Node* at)
+    {
+        const size_t modules = moduleSegments(path, at);
+        for (size_t i = 0; i < segments.size(); ++i) {
+            addPlain(segments[i], meaningOf(i < modules ? SemanticKind::module : SemanticKind::nameSpace));
+        }
+    }
+
+    // `a.b` in front of the name that `access` ends with.
+    void addQualifier(const FieldAccess* access)
+    {
+        std::vector<SourceRange> segments;
+        std::string path;
+        const Node* node = access->receiver;
+        for (auto outer = nodeCast<FieldAccess>(node); outer != nullptr; outer = nodeCast<FieldAccess>(node)) {
+            segments.insert(segments.begin(), outer->fieldRange);
+            path = "." + outer->field + path;
+            node = outer->receiver;
+        }
+        if (auto first = nodeCast<Identifier>(node)) {
+            segments.insert(segments.begin(), first->range);
+            addPath(segments, first->name + path, access);
+        }
+    }
+
+    void nameUnit()
+    {
+        const Unit* const unit = session_.unit();
+        SemanticToken declared = meaningOf(SemanticKind::module);
+        declared.isDeclaration = true;
+        for (const SourceRange& segment : segmentsOf(unit->nameRange.begin, unit->name)) {
+            addPlain(segment, declared);
+        }
+        for (const Import* import : unit->imports) {
+            for (const SourceRange& segment : namesModule(import->name) ? segmentsOf(import->nameRange.begin, import->name) : std::vector<SourceRange>{}) {
+                addPlain(segment, meaningOf(SemanticKind::module));
+            }
+        }
+        std::vector<const std::vector<Node*>*> pending{&unit->items};
+        while (!pending.empty()) {
+            const std::vector<Node*>& items = *pending.back();
+            pending.pop_back();
+            for (const Node* item : items) {
+                if (auto section = nodeCast<UnitSection>(item)) {
+                    pending.push_back(&section->items);
+                }
+                if (auto space = nodeCast<NamespaceDecl>(item)) {
+                    const std::string path = inNamespace(space, space->name);
+                    for (size_t dot = path.find('.'); dot != std::string::npos; dot = path.find('.', dot + 1)) {
+                        spaces_.insert(path.substr(0, dot));
+                    }
+                    spaces_.insert(path);
+                    pending.push_back(&space->items);
+                }
+            }
+        }
+    }
+
     // `apart`: the generic items that are looked at in copies of their own.
     void visitAll(const Node* root, const std::set<std::pair<uint32_t, uint32_t>>& apart)
     {
@@ -189,7 +383,7 @@ private:
     {
         const auto [found, added] = index_.byKey.emplace(UseIndex::keyOf(module, name), static_cast<uint32_t>(index_.symbols.size()));
         if (added) {
-            index_.symbols.push_back(UseIndex::Symbol{module, std::move(name), shared || !module.empty(), decl});
+            index_.symbols.push_back(UseIndex::Symbol{module, std::move(name), shared || !module.empty(), decl, decl != nullptr ? meaningOfDeclaration(decl) : SemanticToken{}});
         }
         return found->second;
     }
@@ -583,7 +777,12 @@ private:
         const ReferenceKind kind = range.begin == local->nameRange.begin ? ReferenceKind::declaration
                                    : written                             ? ReferenceKind::write
                                                                          : ReferenceKind::read;
-        add(symbol("", "@" + std::to_string(local->nameRange.begin), false), kind, {startOf(range, sema::capturedName(local))});
+        const uint32_t id = symbol("", "@" + std::to_string(local->nameRange.begin), false);
+        SemanticToken& meaning = index_.symbols[id].meaning;
+        const bool ofBlock = local->decl != nullptr && local->decl->kind == NodeKind::blockParam;
+        meaning.kind = ofBlock ? SemanticKind::blockParameter : local->isParameter ? SemanticKind::parameter : SemanticKind::local;
+        meaning.isReadonly = local->readOnly;
+        add(id, kind, {startOf(range, sema::capturedName(local))});
     }
 
     template <typename Map>
@@ -604,8 +803,13 @@ private:
             node = node->parent;
         }
         const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_->sendOf(node->parent) : nullptr;
-        // `hits add: 1` and the others on an @[atomic] field.
-        return send != nullptr && (sema::changesReceiver(*send) || (send->kind == sema::SendKind::lockOperation && send->op.rfind("atomic ", 0) == 0));
+        return send != nullptr && writes(*send);
+    }
+
+    // `hits add: 1` and the others on an @[atomic] field too.
+    static bool writes(const sema::SendInfo& send)
+    {
+        return sema::changesReceiver(send) || (send.kind == sema::SendKind::lockOperation && send.op.rfind("atomic ", 0) == 0);
     }
 
     static bool isType(const Node* decl)
@@ -652,6 +856,66 @@ private:
         else if (const Node* decl = valueOf(model_->nameDeclarations, node)) {
             add(symbolOf(decl), isType(decl) ? ReferenceKind::typeUse : ReferenceKind::read, {range});
         }
+        else {
+            addBuiltin(node, range);
+            return;
+        }
+        if (auto access = nodeCast<FieldAccess>(node)) {
+            addQualifier(access);
+        }
+        else if (const size_t dot = name.rfind('.'); dot != std::string::npos) {
+            const std::string path = name.substr(0, dot);
+            addPath(segmentsOf(node->range.begin, path), path, node);
+        }
+    }
+
+    // A type that bob itself declares, or a module that something is sent to.
+    void addBuiltin(const Node* node, SourceRange range)
+    {
+        const sema::Type* type = model_->typeOf(node);
+        type = type != nullptr ? type : valueOf(model_->typeNodes, node);
+        auto extends = nodeCast<ExtendsDecl>(node->parent);
+        const bool isUnit = extends != nullptr && extends->target == node && node->kind == NodeKind::typeName &&
+                            static_cast<const TypeName*>(node)->name == session_.unit()->name;
+        if (isUnit || (type != nullptr && isModule(type))) {
+            addPlain(range, meaningOf(SemanticKind::module));
+            if (auto access = nodeCast<FieldAccess>(node)) {
+                addQualifier(access);
+            }
+            return;
+        }
+        // `Task of: int32`, whose first word has no type of its own.
+        auto message = nodeCast<TypeMessage>(node->parent);
+        const bool isContainer = type == nullptr && message != nullptr && message->receiver == node && model_->typeNodes.count(message->id) != 0;
+        if (!isContainer && (type == nullptr || type->kind == sema::TypeKind::error)) {
+            return;
+        }
+        const bool isCapital = text_[range.begin] >= 'A' && text_[range.begin] <= 'Z';
+        if (isContainer) {
+            addPlain(isCapital ? range : SourceRange{}, meaningOf(SemanticKind::classType));
+            return;
+        }
+        type = type->kind == sema::TypeKind::meta && type->instance != nullptr ? type->instance : type;
+        if (type->classInfo != nullptr) {
+            addPlain(range, meaningOf(type->classInfo->isProtocol ? SemanticKind::protocol : SemanticKind::classType));
+        }
+        else if (type->record != nullptr && !type->record->isTuple) {
+            addPlain(range, meaningOf(SemanticKind::record));
+        }
+        else if (type->enumInfo != nullptr) {
+            addPlain(range, meaningOf(SemanticKind::enumType));
+        }
+        else if (type->distinctOf != nullptr) {
+            addPlain(range, meaningOf(SemanticKind::distinctType));
+        }
+        else if (isCapital) {
+            addPlain(range, meaningOf(SemanticKind::classType));   // `Console`, `Semaphore`
+        }
+    }
+
+    bool isModule(const sema::Type* type) const
+    {
+        return type == model_->program.type || std::any_of(model_->modules.begin(), model_->modules.end(), [&](const auto& module) { return module->type == type; });
     }
 
     void visit(const Node* node)
@@ -667,6 +931,38 @@ private:
             auto requirement = static_cast<const RequiresDecl*>(node);
             if (const Node* blank = blankNamed(static_cast<const GenericDecl*>(node->parent), requirement->param)) {
                 add(symbolOf(blank), ReferenceKind::typeUse, {requirement->paramRange});
+            }
+            break;
+        }
+        case NodeKind::namespaceDecl: {
+            auto space = static_cast<const NamespaceDecl*>(node);
+            SemanticToken declared = meaningOf(SemanticKind::nameSpace);
+            declared.isDeclaration = true;
+            for (const SourceRange& segment : segmentsOf(space->nameRange.begin, space->name)) {
+                addPlain(segment, declared);
+            }
+            break;
+        }
+        case NodeKind::tupleTypeElement: {
+            auto element = static_cast<const TupleTypeElement*>(node);
+            SemanticToken declared = meaningOf(SemanticKind::field);
+            declared.isDeclaration = true;
+            addPlain(startOf(node->range, element->name), declared);
+            break;
+        }
+        case NodeKind::tupleLiteral: {
+            auto tuple = static_cast<const TupleLiteral*>(node);
+            for (size_t i = 0; i < tuple->labels.size(); ++i) {
+                addPlain(startOf(tuple->labelRanges[i], tuple->labels[i]), meaningOf(SemanticKind::field));
+            }
+            break;
+        }
+        case NodeKind::blockType: {
+            auto block = static_cast<const BlockType*>(node);
+            SemanticToken declared = meaningOf(SemanticKind::blockParameter);
+            declared.isDeclaration = declared.isReadonly = true;
+            for (size_t i = 0; i < block->labels.size(); ++i) {
+                addPlain(startOf(block->labelRanges[i], block->labels[i]), declared);
             }
             break;
         }
@@ -717,12 +1013,22 @@ private:
             break;
         case NodeKind::patternElement:
             addLocal(valueOf(model_->localRefs, node), static_cast<const PatternElement*>(node)->nameRange, true);
+            addPlain(startOf(static_cast<const PatternElement*>(node)->labelRange, static_cast<const PatternElement*>(node)->label), meaningOf(SemanticKind::field));
             break;
         case NodeKind::use: {
             auto use = static_cast<const Use*>(node);
             const std::vector<const Node*> declarations = valueOf(model_->useDeclarations, node);
             for (size_t i = 0; i < declarations.size(); ++i) {
                 add(symbolOf(declarations[i]), ReferenceKind::import, {use->nameRanges[i]});
+            }
+            if (model_->useDeclarations.count(node->id) == 0) {
+                break;   // it names nothing
+            }
+            addPath(segmentsOf(use->pathRange.begin, use->path), use->path, use);
+            if (!use->alias.empty()) {
+                SemanticToken declared = meaningOf(namesModule(use->path) ? SemanticKind::module : SemanticKind::nameSpace);
+                declared.isDeclaration = true;
+                addPlain(use->aliasRange, declared);
             }
             break;
         }
@@ -736,6 +1042,7 @@ private:
             auto access = static_cast<const FieldAccess*>(node);
             if (const sema::FieldInfo* field = valueOf(model_->fieldRefs, node)) {
                 add(symbolOf(field->decl), isWritten(node) ? ReferenceKind::write : ReferenceKind::read, {access->fieldRange});
+                addPlain(access->fieldRange, meaningOf(SemanticKind::field));
             }
             else {
                 addName(node, access->field);
@@ -805,6 +1112,7 @@ private:
             return;
         }
         const sema::SendInfo& send = found->second;
+        nameParts(node, receiver, send, parts);
         if (const KeywordSend* stores = model_->writeBackOf(node)) {
             const sema::SendInfo& stored = *model_->sendOf(stores);
             const std::optional<uint32_t> setterSymbol = stored.target != nullptr ? symbolOf(stored.target) : symbolOf(stored.field->decl);
@@ -867,6 +1175,40 @@ private:
         }
     }
 
+    // What a send's words are when nothing in bob source declares them.
+    void nameParts(const Node* node, const Node* receiver, const sema::SendInfo& send, const std::vector<SourceRange>& parts)
+    {
+        if (node->id >= model_->syntheticNodes.firstId() && node->id < model_->copiedNodes.firstId()) {
+            return;
+        }
+        SemanticToken meaning = meaningOf(SemanticKind::message);
+        const sema::Type* type = model_->typeOf(receiver);
+        switch (send.kind) {
+        case sema::SendKind::fieldGet:
+        case sema::SendKind::fieldSet:
+        case sema::SendKind::constructObject:
+        case sema::SendKind::recordConstructor:
+            meaning.kind = SemanticKind::field;
+            break;
+        case sema::SendKind::enumConstruct:
+        case sema::SendKind::enumMember:
+            meaning.kind = SemanticKind::enumCase;
+            break;
+        default:
+            if (type != nullptr && type->kind == sema::TypeKind::meta && send.executor == nullptr) {
+                meaning.kind = SemanticKind::classMessage;
+            }
+            meaning.isMutating = writes(send);
+            break;
+        }
+        for (const SourceRange& part : parts) {
+            // `count :=`
+            const std::string_view word = text_.substr(part.begin, part.end - part.begin);
+            const bool setter = word.find(":=") != std::string_view::npos;
+            addPlain({part.begin, setter ? part.begin + static_cast<uint32_t>(word.find_first_of(" \t:")) : part.end}, meaning);
+        }
+    }
+
     // `Day mon` as a bound in a type isn't a send.
     void addMemberOfNamed(const Node* receiver, const std::string& selector, const std::vector<SourceRange>& parts)
     {
@@ -895,6 +1237,8 @@ private:
     std::unordered_map<const Node*, const ClassDecl*> patterns_;   // a filled-in class's tree -> the class in the block
     std::unordered_map<const Node*, std::optional<uint32_t>> symbols_;
     std::unordered_map<const Node*, ReferenceKind> relations_;
+    std::set<const Node*> abstract_;   // messages without a body and the classes that don't define one
+    std::set<std::string> spaces_;     // the unit's own namespaces, by path
 };
 
 const UseIndex::Use* UseIndex::at(uint32_t offset) const

@@ -294,6 +294,9 @@ void Analyzer::finishBlockCheck()
     resolvePendingDefers(nullptr, false);
     checkFailingMessages();
     checkUnbuildable();
+    if (diagnostics_.errorCount() == 0) {
+        checkExecutors();
+    }
 }
 
 // ---------------------------------------------------------------------------

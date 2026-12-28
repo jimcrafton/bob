@@ -309,6 +309,10 @@ private:
         const SourceRange blanks = nameRangeOf(block);
         std::string text = std::string("generic ") + (hasAttribute(decl, "protocol") ? "protocol " : "class ") + decl->name + " [" +
                            std::string(unitText(session_, block).substr(blanks.begin, blanks.end - blanks.begin)) + "]";
+        const auto copy = std::find_if(model_->classes.begin(), model_->classes.end(), [&](const auto& info) { return writtenClass(info.get()) == decl; });
+        if (copy != model_->classes.end() && (*copy)->executor != nullptr) {
+            text += "\nruns on " + (*copy)->executor->name;
+        }
         for (const auto& module : model_->modules) {
             if (module->parsed != nullptr && module->parsed->unit == rootOf(decl)) {
                 text += "\nfrom " + module->name;
@@ -578,6 +582,9 @@ private:
         if (message->returnType != nullptr) {
             text += " -> " + sema::typeName(message->returnType);
         }
+        if (message->executor != nullptr) {
+            text += "\nruns on " + message->executor->name;
+        }
         if (const sema::ModuleInfo* home = sema::homeOf(message->origin)) {
             text += "\nfrom " + home->name;
         }
@@ -589,6 +596,9 @@ private:
         std::string text = (info->isProtocol ? "protocol " : "class ") + info->name;
         if (info->superclass != nullptr) {
             text += " : " + info->superclass->name;
+        }
+        if (info->executor != nullptr) {
+            text += "\nruns on " + info->executor->name;
         }
         if (const sema::ModuleInfo* home = sema::homeOf(info->origin)) {
             text += "\nfrom " + home->name;
@@ -805,6 +815,7 @@ namespace {
 struct Header {
     std::string moduleName;
     std::set<std::string> imports;
+    bool parses = false;
 };
 
 Header headerOf(const std::string& text)
@@ -812,6 +823,7 @@ Header headerOf(const std::string& text)
     Header header;
     DiagnosticEngine diagnostics;
     const parser::ParsedUnit parsed = parser::parseSource(text, diagnostics);
+    header.parses = diagnostics.errorCount() == 0;
     if (parsed.unit == nullptr) {
         return header;
     }
@@ -833,7 +845,7 @@ std::vector<std::string> Workspace::open(const std::string& path, std::string te
     const std::string oldName = document.moduleName;
     document.path = path;
     document.options = options ? std::move(*options) : impl_->defaults_;
-    impl_->dropDraft(document);
+    impl_->dropEarlier(document);
     impl_->setText(document, std::move(text), version);
     return impl_->dropImporters(key, {oldName, document.moduleName});
 }
@@ -861,7 +873,8 @@ void Workspace::Impl::addNames(const std::string& key, const Document& document)
     if (!document.moduleName.empty()) {
         modules_[document.moduleName].insert(key);
     }
-    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr}) {
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr,
+                                               document.clean ? &document.clean->loaded : nullptr}) {
         if (names == nullptr) {
             continue;
         }
@@ -883,7 +896,8 @@ void Workspace::Impl::removeNames(const std::string& key, const Document& docume
         }
     };
     remove(modules_, document.moduleName);
-    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr}) {
+    for (const std::set<std::string>* names : {&document.imports, &document.loaded, document.draft ? &document.draft->loaded : nullptr,
+                                               document.clean ? &document.clean->loaded : nullptr}) {
         if (names == nullptr) {
             continue;
         }
@@ -893,11 +907,13 @@ void Workspace::Impl::removeNames(const std::string& key, const Document& docume
     }
 }
 
-void Workspace::Impl::dropDraft(Document& document)
+void Workspace::Impl::dropEarlier(Document& document)
 {
     const std::string key = keyOf(document.path);
     removeNames(key, document);
     document.draft.reset();
+    document.clean.reset();
+    document.parses = false;
     addNames(key, document);
 }
 
@@ -906,6 +922,13 @@ void Workspace::Impl::setText(Document& document, std::string text, int64_t vers
     Header header = headerOf(text);
     const std::string key = keyOf(document.path);
     removeNames(key, document);
+    if (header.parses) {
+        document.clean.reset();
+    }
+    else if (document.parses) {
+        document.clean = Clean{std::move(document.text), std::move(document.session), std::move(document.uses), std::move(document.loaded)};
+    }
+    document.parses = header.parses;
     document.text = std::move(text);
     document.version = version;
     document.moduleName = std::move(header.moduleName);
@@ -953,6 +976,10 @@ std::vector<std::string> Workspace::Impl::dropImporters(const std::string& key, 
         if (importer.draft) {
             importer.draft->source.clear();   // `loaded` stays, as the document's own does
             importer.draft->session.reset();
+        }
+        if (importer.clean) {
+            importer.clean->session.reset();
+            importer.clean->uses.reset();
         }
         if (!importer.moduleName.empty() && names.insert(importer.moduleName).second) {
             addImportersOf(importer.moduleName);   // its importers see it change too
@@ -1157,6 +1184,62 @@ bool Workspace::Impl::analyze(Document& document, const Plan& plan)
     return false;
 }
 
+std::shared_ptr<query::Session> Workspace::Impl::analyzeCopy(Document& document, const std::string& text, std::set<std::string>& loaded)
+{
+    // The document's own analysis stopped at the syntax error, so it doesn't know which further modules its imports
+    // read: `extraImports` has them while the plans for the copy are made.
+    const std::set<std::string> own = document.extraImports;
+    std::shared_ptr<query::Session> result;
+    try {
+        while (result == nullptr) {
+            const Plan plan = planFor(document);
+            for (Document* next : plan.order) {
+                if (next != &document && next->session == nullptr) {
+                    try {
+                        analyzed(*next);
+                    }
+                    catch (const std::bad_alloc&) {
+                        throw;
+                    }
+                    catch (const std::exception&) {
+                        continue;   // its own requests report it
+                    }
+                }
+            }
+            std::set<const Document*> reached;
+            std::shared_ptr<query::Session> session = analyzeText(document, text, plan, reached);
+            std::set<std::string> missed;
+            loaded = modulesOf(*session, reached, missed);
+            const size_t known = document.extraImports.size();
+            document.extraImports.insert(missed.begin(), missed.end());
+            if (document.extraImports.size() == known) {
+                result = std::move(session);
+            }
+        }
+    }
+    catch (...) {
+        document.extraImports = own;
+        throw;
+    }
+    document.extraImports = own;
+    return result;
+}
+
+const Workspace::Impl::Clean* Workspace::Impl::cleanAnalysis(Document& document)
+{
+    if (document.clean && document.clean->session == nullptr) {
+        std::set<std::string> loaded;
+        std::shared_ptr<query::Session> session = analyzeCopy(document, document.clean->text, loaded);
+        const std::string key = keyOf(document.path);
+        removeNames(key, document);
+        document.clean->uses = usesOf(*session);
+        document.clean->session = std::move(session);
+        document.clean->loaded = std::move(loaded);
+        addNames(key, document);
+    }
+    return document.clean ? &*document.clean : nullptr;
+}
+
 std::shared_ptr<query::Session> Workspace::Impl::forCompletion(Document& document, uint32_t wordBegin, uint32_t wordEnd)
 {
     if (!analyzed(document).hasSyntaxError()) {
@@ -1169,41 +1252,7 @@ std::shared_ptr<query::Session> Workspace::Impl::forCompletion(Document& documen
     Draft draft;
     draft.source = source;
     if (const std::optional<std::string> copy = repairedCopy(document.text, wordBegin, wordEnd)) {
-        // The document's own analysis stopped at the syntax error, so it doesn't know which further modules its imports
-        // read: `extraImports` has them while the plans for the copy are made.
-        const std::set<std::string> own = document.extraImports;
-        try {
-            while (draft.session == nullptr) {
-                const Plan plan = planFor(document);
-                for (Document* next : plan.order) {
-                    if (next != &document && next->session == nullptr) {
-                        try {
-                            analyzed(*next);
-                        }
-                        catch (const std::bad_alloc&) {
-                            throw;
-                        }
-                        catch (const std::exception&) {
-                            continue;   // its own requests report it
-                        }
-                    }
-                }
-                std::set<const Document*> reached;
-                std::shared_ptr<query::Session> session = analyzeText(document, *copy, plan, reached);
-                std::set<std::string> missed;
-                draft.loaded = modulesOf(*session, reached, missed);
-                const size_t known = document.extraImports.size();
-                document.extraImports.insert(missed.begin(), missed.end());
-                if (document.extraImports.size() == known) {
-                    draft.session = std::move(session);
-                }
-            }
-        }
-        catch (...) {
-            document.extraImports = own;
-            throw;
-        }
-        document.extraImports = own;
+        draft.session = analyzeCopy(document, *copy, draft.loaded);
     }
     const std::string key = keyOf(document.path);
     removeNames(key, document);

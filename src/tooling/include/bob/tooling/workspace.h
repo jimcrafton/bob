@@ -48,6 +48,10 @@ public:
     std::vector<OutlineItem> outline(const std::string& path);
     // Every class, protocol, record and enum the document declares, in source order, for a class view.
     std::vector<TypeItem> classes(const std::string& path);
+    // What each identifier in the text is, for colouring it, in order and apart. Keywords, `self`, operators, literals and
+    // the built-in types that aren't classes, records or enums (`int32`, `string`, `array`) have none. With a syntax error, the
+    // lines that are still as in the document's last text without one, as they were there; none if it never had one.
+    std::vector<SemanticToken> semanticTokens(const std::string& path);
     // The messages of `int32` and the other scalar types are declared in bob's core, which is no file: their path is
     // `bob:core/scalar.bob`, and `builtinSource` has its text.
     std::vector<Location> definition(const std::string& path, Position position);

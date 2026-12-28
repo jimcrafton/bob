@@ -1779,6 +1779,135 @@ TEST(Semantic, ThreadLocals)
     }
 }
 
+TEST(Semantic, ExecutorClasses)
+{
+    const std::string shared = "@[executor] ui;\n@[executor] files;\n@[protocol] class Named { msg name -> string; }\n"
+                               "class Widget { public { width: int64; } msg area -> int64 { return width; } @[static] msg kind -> int64 { return 1; } }\n"
+                               "@[runsOn: ui] class Window inherits Widget implements Named {\n"
+                               "    public { title: string; peer: Window?; }\n    msg name -> string { return title; }\n    msg show { }\n"
+                               "    @[async] msg rename: (t: string) { title := t; }\n    @[static] msg make -> Window { return Window title: \"a\"; }\n}\n"
+                               "class App { public { win: Window; n: int64; } }\nmsg see: (n: Named) { }\nmsg wide: (n: Widget) { }\n";
+    const auto analyzed = [&](const std::string& inWindow, const std::string& inMain, const std::string& items) {
+        return analyzeMain(inMain + "\nreturn 0;", "", shared + "msg with: (w: Window) { " + inWindow + " }\n" + items);
+    };
+    struct Case {
+        const char* with;
+        const char* body;
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        // `w` is a Window that code of any thread holds.
+        {"w show;", "", "", "sema.wrongExecutor", "make 'show' @[async] and send it with 'async'"},
+        {"x := w title;", "", "", "sema.wrongExecutor", "use its field 'title'"},
+        {"w title := \"b\";", "", "", "sema.wrongExecutor", "use its field 'title'"},
+        {"x := w width;", "", "", "sema.wrongExecutor", "use its field 'width'"},
+        {"x := w area;", "", "", "sema.wrongExecutor", "send it 'area' plainly"},
+        {"x := w copy;", "", "", "sema.wrongExecutor", "send it 'copy' plainly"},
+        {"{ w show; } start;", "", "", "sema.wrongExecutor", "send it 'show'"},
+        {"self see: w;", "", "", "sema.wrongExecutor", "use it as a 'Named'"},
+        {"self wide: w;", "", "", "sema.wrongExecutor", "use it as a 'Widget'"},
+        {"n: Named := w;", "", "", "sema.wrongExecutor", "use it as a 'Named'"},
+        {"n: Named? := w;", "", "", "sema.wrongExecutor", "use it as a 'Named'"},
+        {"xs: array of: Widget; xs add: w;", "", "", "sema.wrongExecutor", "use it as a 'Widget'"},
+        {"b: Widget; xs := [w, b];", "", "", "sema.wrongExecutor", "use it as a 'Widget'"},
+        {"b: Widget; x := if b width = 1 { w } else { b };", "", "", "sema.wrongExecutor", "use it as a 'Widget'"},
+        {"b: Widget; f := { if b width = 1 { return w; } return b; };", "", "", "sema.wrongExecutor", "use it as a 'Widget'"},
+        // Making one, a field's own included.
+        {"", "x: Window;", "", "sema.wrongExecutor", "can't make one"},
+        {"", "x := Window title: \"a\";", "", "sema.wrongExecutor", "can't make one"},
+        {"", "x := Window make;", "", "sema.wrongExecutor", "send it 'make' plainly"},
+        {"", "x := Window kind;", "", "sema.wrongExecutor", "send it 'kind' plainly"},
+        {"", "c := Window; x := c make;", "", "sema.wrongExecutor", "send it 'make' plainly"},
+        {"", "a: App;", "", "sema.wrongExecutor", "can't make one"},
+        {"", "", "@[threadLocal] first: Window;", "sema.wrongExecutor", "can't make one"},
+        {"", "a := App n: 1;", "", "sema.wrongExecutor", "can't make one"},
+        {"", "ui run: { x: Window; { x show; } start; };", "", "sema.wrongExecutor", "send it 'show' plainly"},
+        {"", "files run: { x: Window; };", "", "sema.wrongExecutor", "can't make one"},
+        {"", "ui run: { x: Window; (async x rename: \"a\") wait; };", "", "sema.waitOnOwnQueue", "could never start"},
+        {"", "", "@[runsOn: ui] class V { msg f { { self g; } start; } msg g { } }", "sema.wrongExecutor", "send it 'g' plainly"},
+        {"", "", "@[runsOn: ui] class V { public { n: int64; } msg f { { x := n; } start; } }", "sema.wrongExecutor", "use its field 'n'"},
+        {"", "", "extends Window { msg big { self show; } }\nmsg h: (w: Window) { w big; }", "sema.wrongExecutor", "send it 'big' plainly"},
+        {"", "", "@[runsOn: ui] class L { msg do: (b: { int64 -> bool }) { b run: 1; } }\nmsg h: (l: L) { for x in l { } }", "sema.wrongExecutor",
+         "send it 'do:' plainly"},
+        // Declarations.
+        {"", "", "@[runsOn: files] class V inherits Window { }", "sema.invalidRunsOn", "'V' runs on 'ui', as 'Window' does, so not on 'files'"},
+        {"", "", "@[runsOn: ui, shareable] class V { }", "sema.invalidRunsOn", "it's @[shareable] too"},
+        {"", "", "@[runsOn: ui, protocol] class V { msg f; }", "sema.invalidRunsOn", "a protocol has no objects of its own"},
+        {"", "", "@[runsOn: nope] class V { }", "sema.unknownExecutor", "'nope'"},
+        {"", "", "@[runsOn] class V { }", "sema.invalidAttribute", "takes the name of an executor"},
+        {"", "", "@[runsOn: ui] class V { @[runsOn: files] msg f { } }", "sema.invalidRunsOn", "'V' runs on 'ui'"},
+        {"", "", "@[runsOn: ui] class V { @[async] msg f: (b: Widget) { } }", "sema.notShareable", "can't be a 'Widget'"},
+        {"", "ui assume: 3;", "", "sema.inlinedNeedsBlock", "'ui assume: { … }'"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzed(c.with, c.body, c.items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.with << c.body << c.items << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.with << c.body << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.with << c.body << c.items << "\n" << a->text();
+    }
+    const Case allowed[] = {
+        {"async w rename: \"b\";", "", ""},
+        {"{ x := w; async x rename: \"c\"; } start;", "", ""},
+        {"xs := [w]; check that: xs count = 1 and w = w;", "", ""},
+        {"a := App win: w;", "", ""},
+        {"ui assume: { w show; self see: w; x := w copy; };", "", ""},
+        {"", "ui run: { x: Window; x show; self see: x; self wide: x; a: App; f := { x show; }; f run; ui assume: { x show; }; };", ""},
+        {"", "", "class V inherits Window { msg f { title := \"x\"; self show; } }"},
+        {"", "", "@[runsOn: ui] class V inherits Window { @[runsOn: ui] msg f { } msg init { self f; } msg destroy { self f; } }"},
+        {"", "", "@[runsOn: ui] class V inherits Widget { @[override] msg area -> int64 { return 2; } }"},
+        {"", "", "@[runsOn: ui] class V { @[async] msg f: (w: Window) -> Window { return w; } }"},
+    };
+    for (const Case& c : allowed) {
+        auto a = analyzed(c.with, c.body, c.items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << c.with << c.body << c.items << "\n" << a->text();
+    }
+}
+
+// A generic class's code is checked in its block, used or not, and again with the types that fill it in.
+TEST(Semantic, ExecutorsInGenericBlocks)
+{
+    const std::string shared = "@[executor] ui;\n@[runsOn: ui] class Label { public { title: string; } msg show { } msg rank -> int64 { return 1; } }\n"
+                               "generic [T: type] { requires T { msg rank -> int64; }\n"
+                               "    class Best { public { v: T; } msg go -> int64 { return v rank; } }\n"
+                               "    @[runsOn: ui] class Top { public { v: T; } msg go -> int64 { return v rank; } }\n"
+                               "    extends array of: T { msg total -> int64 { sum: int64 := 0; for each in self { sum := sum + each rank; } return sum; } } }\n"
+                               "generic [T: type] { @[runsOn: ui] class Pane { public { items: array of: T; } msg push: (v: T) { items add: v; } @[async] msg size -> int64 { return items count; } }\n"
+                               "    class Holder { public { v: T; } } }\n";
+    struct Case {
+        const char* items;
+        const char* code;
+        const char* expected;
+    };
+    const Case cases[] = {
+        // Nobody uses these.
+        {"generic [T: type] { class G { public { v: T; } msg f: (l: Label) { l show; } } }", "sema.wrongExecutor", "send it 'show' plainly"},
+        {"generic [T: type] { extends array of: T { msg f: (l: Label) { l show; } } }", "sema.wrongExecutor", "send it 'show' plainly"},
+        {"generic [T: type] { @[runsOn: ui] class G { public { v: T; } msg f: (l: Label) { { l show; } start; } } }", "sema.wrongExecutor", "send it 'show' plainly"},
+        {"generic [T: type] { @[runsOn: nope] class G { public { v: T; } } }", "sema.unknownExecutor", "'nope'"},
+        {"generic [T: type] { @[runsOn: ui, shareable] class G { public { v: int64; } } }", "sema.invalidRunsOn", "it's @[shareable] too"},
+        // Only the types that fill it in make it wrong.
+        {"msg f: (b: Best of: Label) { }", "sema.wrongExecutor", "'Best of: Label' can't be made: 'Label' is @[runsOn: ui]"},
+        {"msg f: (l: array of: Label) -> int64 { return l total; }", "sema.wrongExecutor", "'array of: Label' can't have 'total'"},
+        {"msg f { pane: Pane of: int64; }", "sema.wrongExecutor", "'Pane of: int64' is @[runsOn: ui]"},
+        {"msg f: (p: Pane of: int64) { p push: 1; }", "sema.wrongExecutor", "send it 'push:' plainly"},
+        {"msg f { h: Holder of: Label; }", "sema.wrongExecutor", "'Label' is @[runsOn: ui]"},
+    };
+    for (const Case& c : cases) {
+        auto a = analyzeMain("return 0;", "", shared + c.items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << c.items << "\n" << a->text();
+        EXPECT_TRUE(a->hasCode(c.code)) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(c.expected), std::string::npos) << c.items << "\n" << a->text();
+    }
+    for (const char* items : {"msg f: (t: Top of: Label) { ui run: { t go; }; }", "msg f: (p: Pane of: Label) -> int64 { return (async p size) wait; }",
+                              "msg f: (l: Label) { h: Holder of: Label := (Held v: l); { x := h v; } run; }\n@[alias] type Held := Holder of: Label;",
+                              "msg f { ui run: { pane: Pane of: Label; pane push: (Label title: \"a\"); }; }"}) {
+        auto a = analyzeMain("return 0;", "", shared + items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << items << "\n" << a->text();
+    }
+}
+
 TEST(Semantic, Executors)
 {
     const std::string shared = "@[executor] ui;\n@[executor] files;\n"
@@ -1821,7 +1950,7 @@ TEST(Semantic, Executors)
         {"", "class Box { }\n@[runsOn: Box] msg f { }", "sema.unknownExecutor", "'Box' isn't an executor;"},
         {"", "@[runsOn] msg f { }", "sema.invalidAttribute", "takes the name of an executor"},
         {"", "@[runsOn: 3] msg f { }", "sema.invalidAttribute", "takes the name of an executor"},
-        {"", "class Box { @[runsOn: ui] msg f { } }", "sema.invalidRunsOn", "not on an object's"},
+        {"", "class Box { @[runsOn: ui] msg f { } }", "sema.invalidRunsOn", "mark the whole class"},
         {"", "@[extern: \"C\", runsOn: ui] msg f: (n: int32) { }", "sema.invalidRunsOn", "C calls it"},
         {"", "@[compiletime, runsOn: ui] msg f { }", "sema.invalidRunsOn", "inside the compiler"},
         {"", "class A { @[static, runsOn: ui] msg f { } }\nclass B inherits A { @[static, override] msg f { } }", "sema.overrideMismatch",

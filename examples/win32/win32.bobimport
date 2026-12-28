@@ -1,4 +1,4 @@
-# What hello.bob needs from Windows: a window class, a window, a message loop and
+# What hello.bob and worker.bob need from Windows: a window class, a window, a message loop and
 # some GDI text. `bobimport win32.bobimport` writes win32.bob and one .def per DLL
 # (docs/bobimport.md).
 module win32, 1.0.0
@@ -18,6 +18,9 @@ library user32
     function PostQuitMessage
     function BeginPaint
     function EndPaint
+    function InvalidateRect
+    function PostMessageW
+    function SetWindowTextW
 library gdi32
     function TextOutW
     function SetBkMode
