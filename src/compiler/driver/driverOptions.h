@@ -54,6 +54,7 @@ struct DriverOptions {
     bool dumpLlvm = false;
     bool explainDispatch = false;
     bool explainEffects = false;
+    bool explainGenerics = false;
     bool syntaxOnly = false;
     // `--lint` reports style findings as warnings and compiles on; `--lint=fix` rewrites
     // the source with their fixes and stops (docs/tooling.md "Lint").

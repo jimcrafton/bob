@@ -19,6 +19,7 @@
 #include <atomic>
 
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <set>
@@ -289,6 +290,66 @@ TEST_F(EndToEnd, ExplainDispatchReportsItablesAndClosures)
     EXPECT_NE(itables.find("'bounds' -> tier 2, itable 'Shape' slot 1"), std::string::npos) << itables;
     std::string closures = explain("closures");
     EXPECT_NE(closures.find("captures count (boxed) -> heap closure (returned)"), std::string::npos) << closures;
+}
+
+TEST_F(EndToEnd, ExplainGenericsReportsSizes)
+{
+    std::string output;
+    const auto explain = [&](const std::string& path, int optLevel) {
+        bob::driver::DriverOptions options;
+        options.inputPath = path;
+        options.outputPath = workPath("sizes.exe");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.optLevel = optLevel;
+        options.explainGenerics = true;
+        output.clear();
+        std::string diagnostics;
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(diagnostics);
+        bob::driver::Driver driver(out, err);
+        EXPECT_EQ(driver.run(options), 0) << diagnostics;
+    };
+    // The number after `before`.
+    const auto bytesOf = [&](const std::string& before) {
+        const size_t at = output.find(before);
+        EXPECT_NE(at, std::string::npos) << before << "\n" << output;
+        return at == std::string::npos ? 0 : std::atoi(output.c_str() + at + before.size());
+    };
+    const std::string book = std::string(BOB_TEST_PROGRAMS_DIR) + "/run/bookGenerics.bob";
+    explain(book, 0);
+    const int plain = bytesOf("8 filled-in generics, ");
+    EXPECT_GT(bytesOf("bookGenerics.bob:100:18: 'Stack of: int32' -> "), 100);
+    EXPECT_GT(bytesOf("'array of: Job>>map:' (T: Job, R: string) -> "), 50);
+    // Largest first, and together they are what the last line says.
+    int sum = 0;
+    int before = plain;
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+        if (const size_t arrow = line.find(" -> "); arrow != std::string::npos) {
+            const int bytes = std::atoi(line.c_str() + arrow + 4);
+            EXPECT_LE(bytes, before) << line;
+            before = bytes;
+            sum += bytes;
+        }
+    }
+    EXPECT_EQ(sum, plain) << output;
+    EXPECT_GT(bytesOf("of this unit's "), plain);
+    explain(book, 2);
+    EXPECT_LT(bytesOf("8 filled-in generics, "), plain);
+    EXPECT_NE(output.find("'Node of: int32' -> no code of its own"), std::string::npos) << output;
+
+    // A class that only another one needs, whose name starts with the same words.
+    const std::string nested = workPath("nested.bob");
+    std::ofstream(nested) << "program nested, 1.0.0\n{\n    generic [T: type] {\n        class Box { public { v: T; } msg get -> T { return v; } }\n"
+                             "        class Outer { public { box: Box; } msg get -> T { return box get; } }\n    }\n"
+                             "    msg main: (args: array) -> int32 { o: [Outer of: [Box of: int32]]? := nil; if o = nil { return 0; } return 1; }\n}\n";
+    explain(nested, 0);
+    EXPECT_GT(bytesOf("nested.bob:7:44: 'Box of: [Box of: int32]' -> "), 0);
+    EXPECT_NE(output.find("; needed by 'Outer of: [Box of: int32]'"), std::string::npos) << output;
+    EXPECT_NE(output.find("'Box of: int32' -> "), std::string::npos) << output;
+
+    explain(std::string(BOB_TEST_PROGRAMS_DIR) + "/run/blocks.bob", 0);
+    EXPECT_NE(output.find("0 filled-in generics, 0 of this unit's "), std::string::npos) << output;
 }
 
 TEST_F(EndToEnd, DumpLlvmPrintsTheModule)

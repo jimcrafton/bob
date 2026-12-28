@@ -42,6 +42,7 @@ add_library(bobCompiler STATIC
     compiletime/evaluator.cpp
     driver/driver.cpp
     driver/driverOptions.cpp
+    driver/explainGenerics.cpp
     driver/importLibrary.cpp
     driver/linker.cpp
     driver/natvisFile.cpp
