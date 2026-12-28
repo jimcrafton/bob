@@ -92,6 +92,7 @@ bobc -c prog.bob                   # object file only
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --explain-effects prog.bob    # also report which messages may allocate, and why
+bobc --explain-generics prog.bob   # also report how much code each filled-in generic class adds
 bobc --reflect-max=none prog.bob   # emit no reflection metadata (none, identity, introspect, invoke)
 bobc --contracts=off prog.bob      # remove plain pre/post checks (guards stay)
 bobimport win32.bobimport          # C headers to a bob module + .def files (docs/bobimport.md)

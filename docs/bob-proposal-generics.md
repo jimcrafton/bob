@@ -1,6 +1,6 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **All 11 steps are built** on branch `generics`, and the user decided on 2026-12-28 to keep generics. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. One thing in here isn't built: the list of filled-in classes with their sizes (§3.5 rule 3). This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work.
+Written 2026-12-26 against `a1969e4`. **All 11 steps are built** on branch `generics`, and the user decided on 2026-12-28 to keep generics. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. The list of filled-in classes with their sizes (§3.5 rule 3) is `bobc --explain-generics`. This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work.
 
 Block types are written `block { … }` here, as decided in `bob-proposal-block-types.md`. Bob doesn't accept that spelling yet.
 
@@ -97,7 +97,7 @@ names := dates map: { [d] return d printString; };      # R from the block
 ### 3.5 Compile time only
 1. Each different set of values makes one ordinary class: `Vector of: Date` and `Vector of: int32` are unrelated types.
 2. A running program can use the ones that were compiled in. It can't make new ones, through reflection or otherwise.
-3. Each one adds code. The compiler can list them with their sizes. **(Not built.)**
+3. Each one adds code. The compiler can list them with their sizes.
 
 ## 4. What bob needs first
 | Need | Today (checked) | For |

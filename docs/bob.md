@@ -1622,11 +1622,18 @@ words: Stack of: string;       # or lists.Stack of: string
 - **DLLs.** A bob DLL can export the block, but its interface can't mention a filled-in class.
 
 ### What do generics cost, and what can't they do?
-At run time, nothing: a filled-in class runs like one written by hand. Each different set of types adds its own code to the program and its own time to compiling.
+At run time, nothing: a filled-in class runs like one written by hand. Each different set of types adds its own code to the program and its own time to compiling. `bobc --explain-generics` says how much:
+```
+prog.bob:12:16: 'Stack of: string' -> 768 bytes in 7 functions
+prog.bob:9:14: 'Stack of: int32' -> 512 bytes in 7 functions
+prog.bob:20:14: 'array of: Job>>map:' (T: Job, R: string) -> 256 bytes in 1 function
+prog.bob:31:12: 'Node of: int32' -> no code of its own (inlined where it's used, or never sent)
+```
+Build with `-O2` to see what a finished program has.
 
 They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
 
-**Not yet:** generic records and enums; protocols that require a generic message; default blanks; naming a `requires` list to use it again; a report of how much code each filled-in class adds. `semantics.md` § Generics has the exact rules.
+**Not yet:** generic records and enums; protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -2454,6 +2461,7 @@ What bob gives you without one:
 - **The leak report.** A hosted program that ends with objects still allocated prints `bob: leak: N object(s), M bytes still allocated at exit`, usually the sign of a reference cycle (Part 9).
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
 - **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
+- **`--explain-generics`** prints how much code each filled-in generic class and extension adds (Part 8).
 - **`obj isOnStack`** answers whether escape analysis put an object on the stack, without making it escape.
 - **The dumps:** `--dump-tokens`, `--dump-ast` (or `=json`), and `--dump-llvm` for the generated IR. `-v` prints the link command.
 

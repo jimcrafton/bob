@@ -6,6 +6,7 @@
 #include "bob/tooling/version.h"
 #include "codegen/codeGenerator.h"
 #include "compiletime/evaluator.h"
+#include "driver/explainGenerics.h"
 #include "explainDispatch.h"
 #include "lint/lint.h"
 #include "driver/importLibrary.h"
@@ -300,8 +301,8 @@ int Driver::runIrInput(const DriverOptions& options)
 {
     primaryOutput_ = defaultOutputPath(options);
     if (options.dumpAst != AstDumpFormat::none || options.dumpTokens || options.syntaxOnly || options.dumpLlvm || options.explainDispatch ||
-        options.explainEffects) {
-        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch, --explain-effects and --syntax-only apply to .bob input only");
+        options.explainEffects || options.explainGenerics) {
+        return fail("--dump-ast, --dump-tokens, --dump-llvm, --explain-dispatch, --explain-effects, --explain-generics and --syntax-only apply to .bob input only");
     }
     std::vector<std::string> libraries;
     if (!options.compileOnly) {
@@ -515,7 +516,17 @@ int Driver::runBobSource(const DriverOptions& options)
         module->print(out_, nullptr);
         return 0;
     }
-    auto emit = [&](const std::string& objectPath) { return emitObjectFile(*module, objectPath, options.optLevel, options.cpu, options.debugInfo); };
+    auto emit = [&](const std::string& objectPath) -> std::optional<std::string> {
+        std::optional<std::string> error = emitObjectFile(*module, objectPath, options.optLevel, options.cpu, options.debugInfo);
+        if (!error && options.explainGenerics) {
+            std::string report;
+            if (!explainGenerics(model, file, objectPath, report)) {
+                return report;
+            }
+            out_ << report;
+        }
+        return error;
+    };
     if (isModule && !options.dll) {
         return buildModule(options, parsed.unit, model, emit);
     }
