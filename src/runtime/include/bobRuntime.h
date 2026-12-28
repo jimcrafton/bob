@@ -110,6 +110,12 @@ int64_t bobClockWallNanoseconds();
 // even one's that has ended. Threads bob didn't start have one too.
 uint64_t bobThreadCurrent();
 
+// The calling thread is the program's main one: before any bob code runs.
+void bobThreadMain();
+// First in every function that C calls (exports, C function blocks): a thread that bob didn't start
+// gets its own heap, @[threadLocal] values and failure trace, until it ends.
+void bobThreadEnter();
+
 // Where the calling thread's value of a `@[threadLocal]` variable is, made if it has none; it
 // stays there until released. Release: all of the thread's. Forget: without releasing them,
 // when the code that made them stopped halfway (compile-time code).

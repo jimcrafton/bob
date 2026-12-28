@@ -35,6 +35,16 @@ constexpr uint64_t cacheCapacity = 64;
 
 bob::runtime::SpinLock cacheLock;
 
+}
+
+// The flush looks at `multithreaded` with the lock held, so none starts after this.
+void bob::runtime::settleMethodCaches()
+{
+    LockScope scope(cacheLock);
+}
+
+namespace {
+
 void writeError(const char* text)
 {
     uint64_t length = 0;

@@ -2,6 +2,8 @@
 
 First written 2026-12-26 against `4678a92`. **Redone 2026-12-27 against `main` at `89dc276`.** Every example that stands alone (34) was run through bob's analyzer and **all of them pass**. I supplied the missing context for the main fragments, the new ones on `case` over classes, thread options and `@[threadLocal]` included. Fragments that need a lot of outside context (COM, ports, DLLs) were read, not run. Nothing was executed.
 
+> **Applied 2026-12-27 (`07908ec`).** Every correction below is in the book, merged with P27-03's changes, and `bob-book.patch` is finished with. Rechecked there: the stand-alone examples still pass, and the trap and code lists match the source. One name is missing from Appendix C's list of attributes the compiler writes into interface files: `abstract`.
+
 ## Verdict
 The book is in good shape. Each phase updates its own section, so phases 25–27 are already in it. What goes stale is the text around them: the generics answer, the reference lists and the "not built" appendix.
 

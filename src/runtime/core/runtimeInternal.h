@@ -61,6 +61,8 @@ private:
 // waits), and how many tasks are started and not finished.
 bool waitForEvent(int64_t event, int64_t timeoutNanoseconds);
 uint32_t runningTasks();
+// objects.cpp: returns once no thread is flushing a method cache, as a program with one thread may.
+void settleMethodCaches();
 
 // The error-return trace (design §5.6 item 4, traces.cpp): the steps of the current
 // thread's latest failure, oldest first. A step is a compiler-made constant laid out as
@@ -96,6 +98,7 @@ struct ThreadState {
     uint32_t localsRemade;
     bool releasingLocals;
     bool ownThread;       // runs one task and ends with it
+    bool attached;        // started by C (tasks.cpp attachThread)
     BobTrace trace;
 };
 
@@ -110,7 +113,7 @@ inline ThreadState* currentThreadState()
 // gives its counts to the registry and its heap back for the next thread.
 void beginThreadState(ThreadState* state);
 // threadLocals.cpp: releases the calling thread's @[threadLocal] values (`state` is its own), and
-// how many threads besides the main one hold any.
+// how many threads that bob started hold any.
 void releaseThreadLocals(ThreadState* state);
 uint32_t threadLocalHolders();
 void endThreadState(ThreadState* state);

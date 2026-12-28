@@ -11,7 +11,7 @@ extern "C" BOOL WINAPI bobRuntimeDllMain(HINSTANCE, DWORD reason, LPVOID ending)
         bob::runtime::win64::consoleInit();
     }
     if (reason == DLL_PROCESS_DETACH && ending == nullptr) {
-        bob::runtime::win64::forgetThreadHandles();
+        bob::runtime::win64::forgetThreads();
     }
     return TRUE;
 }

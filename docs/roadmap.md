@@ -194,7 +194,7 @@ To settle at the start: whether the core is a readable file in the repo; how ove
 | ID | Task |
 |---|---|
 | P30-01 | `Executor` protocol and `@[runsOn:]`, enforced like `@[shareable]` |
-| P30-02 | Attaching foreign threads |
+| P30-02 ✅ | **Done 2026-12-27**, before P30-01, as it was a crash (semantics.md, "Threads that C started"). Attaching foreign threads: automatic in every function C calls, until the thread ends |
 | P30-03 | `@[threadLocal]` in freestanding profiles (per-CPU data) |
 
 ### Tooling: `bobc --serve` (unscheduled)

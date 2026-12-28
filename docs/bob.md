@@ -2107,7 +2107,7 @@ Declare the C function as a message without a body:
 - With a body, the same declaration exports a bob message to C under that name.
 - **C and C++ code must not throw through bob.** bob never unwinds, so its frames have no landing pads. A C++ exception, a Windows SEH exception or a `longjmp` that passes up through them skips their cleanup: references leak, and a `@[mutex]` lock or a shareable object's turn stays held. Catch exceptions on the C side before returning to bob, as you would for C. COM is fine: it returns HRESULTs.
 
-A C function pointer is `cFunction { int32 -> int32 }`. A block literal can be one if it captures nothing; the compiler wraps it in a C-ABI thunk. This is how the Win32 example writes its window procedure in bob.
+A C function pointer is `cFunction { int32 -> int32 }`. A block literal can be one if it captures nothing; the compiler wraps it in a C-ABI thunk. C may call it, or an `@[extern: "C"]` export, on a thread of its own: bob gives that thread its own heap and `@[threadLocal]` values the first time. This is how the Win32 example writes its window procedure in bob.
 
 Opaque handles, `type HWND := opaque;`, are one-word values C hands out and bob only passes back. Each is its own type, so passing an `HDC` where an `HWND` belongs is a type error.
 

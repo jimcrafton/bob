@@ -28,6 +28,7 @@ struct ThreadStart {
 DWORD WINAPI runThread(LPVOID parameter)
 {
     auto* start = static_cast<ThreadStart*>(parameter);
+    bobThreadMain();
     start->entry(start->argument);
     bobThreadLocalsRelease();
     return 0;

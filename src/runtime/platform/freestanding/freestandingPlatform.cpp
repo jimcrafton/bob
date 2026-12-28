@@ -197,6 +197,18 @@ void platformSetThreadValue(void* value)
     threadValue = value;
 }
 
+bool platformThreadHasValue()
+{
+    return true;
+}
+
+const bool platformHasThreads = false;
+
+void* platformThreadRoom(uint64_t, bool (*)(void*))
+{
+    return nullptr;
+}
+
 uint64_t platformCurrentThread()
 {
     return 1;

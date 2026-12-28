@@ -7,7 +7,7 @@ One document for the design discussion of 2026-12-09. It merges and replaces:
 
 Written against `main` at `1ac0fe8`. Findings come from reading the code; nothing was compiled, so items marked "likely bug" need a test to confirm. "User" marks the language designer's decisions.
 
-> **Status 2026-12-27 (`89dc276`).** The repo's `docs/proposals-classes.md` is the maintained version of this document. The table below is brought up to date; the text under it is as written on 2026-12-09, so its "Today" paragraphs describe bob before phases 14–27.
+> **Status 2026-12-27 (`07908ec`, phase 27 complete).** The repo's `docs/proposals-classes.md` is the maintained version of this document. The table below is brought up to date; the text under it is as written on 2026-12-09, so its "Today" paragraphs describe bob before phases 14–27.
 
 ## Decisions and status
 
@@ -19,7 +19,7 @@ Written against `main` at `1ac0fe8`. Findings come from reading the code; nothin
 | 1.4 | `@[final]` | **Dropped (user, 2026-12-27, D12).** `sema.unknownAttribute` is built |
 | 1.5 | `deinit` | **Built** in phase 18 as `destroy`, with the copy rule |
 | 1.6 | Two protocols with the same default | **Fixed** (P14-08): the class must define the message |
-| 1.9 | Abstract messages in a concrete class | **Decided (user, 2026-12-27, D12):** a message without a body; defining it takes no `@[override]`. P27-03, not built |
+| 1.9 | Abstract messages in a concrete class | **Decided (user, 2026-12-27, D12):** a message without a body; defining it takes no `@[override]`. **Built** (P27-03) |
 | 1.7, 1.8, 1.10, 1.11 | `super` to protocol defaults, overrides during `init`, covariant results, interface diffing | Open |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Built** (P27-01) |

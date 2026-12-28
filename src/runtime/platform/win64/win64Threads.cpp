@@ -4,6 +4,8 @@
 
 #include <Windows.h>
 
+#include <initializer_list>
+
 namespace {
 
 struct StartRecord {
@@ -176,13 +178,6 @@ void platformThreadHandleClose(int64_t handle)
     }
 }
 
-void win64::forgetThreadHandles()
-{
-    if (const LONG slot = InterlockedExchange(&threadHandleSlot, 0)) {
-        FlsFree(static_cast<DWORD>(slot - 1));
-    }
-}
-
 // ole32 is loaded only here, so a program without COM doesn't depend on it.
 bool platformApartmentOpen(int32_t apartment)
 {
@@ -261,21 +256,127 @@ void platformSemaphoreClose(int64_t semaphore)
 
 namespace {
 
-DWORD threadValueSlot = TLS_OUT_OF_INDEXES;
+// Slots are kept + 1, so 0 is "none yet". Any thread may be the first to need one, so the first stored wins.
+volatile LONG threadValueSlot = 0;
+volatile LONG threadNumberSlot = 0;
+volatile LONG64 threadsNumbered = 0;
+
+LONG tlsSlot(volatile LONG* where)
+{
+    LONG slot = InterlockedCompareExchange(where, 0, 0);
+    if (slot == 0) {
+        const DWORD made = TlsAlloc();
+        if (made == TLS_OUT_OF_INDEXES) {
+            return 0;
+        }
+        slot = InterlockedCompareExchange(where, static_cast<LONG>(made) + 1, 0);
+        if (slot == 0) {
+            slot = static_cast<LONG>(made) + 1;
+        }
+        else {
+            TlsFree(made);
+        }
+    }
+    return slot;
+}
+
+// Fiber-local storage, for its callback when a thread ends.
+volatile LONG threadRoomSlot = 0;
+volatile bool unloading = false;
+
+struct ThreadRoom {
+    bool (*ended)(void* room);
+    void* padding;
+};
+static_assert(sizeof(ThreadRoom) == 16);   // the room follows, 16-byte aligned
+
+// A process that ends calls this too, after it has stopped its other threads: they may have held locks.
+bool isProcessEnding()
+{
+    using Ending = BOOLEAN(WINAPI*)();
+    auto ending = reinterpret_cast<Ending>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
+    return ending != nullptr && ending();
+}
+
+void WINAPI endThreadRoom(void* value)
+{
+    auto* room = static_cast<ThreadRoom*>(value);
+    if (room == nullptr || (!unloading && (isProcessEnding() || !room->ended(room + 1)))) {
+        return;
+    }
+    HeapFree(GetProcessHeap(), 0, room);
+}
 
 }
 
 void* platformThreadValue()
 {
-    return threadValueSlot == TLS_OUT_OF_INDEXES ? nullptr : TlsGetValue(threadValueSlot);
+    const LONG slot = threadValueSlot;
+    return slot == 0 ? nullptr : TlsGetValue(static_cast<DWORD>(slot - 1));
 }
 
 void platformSetThreadValue(void* value)
 {
-    if (threadValueSlot == TLS_OUT_OF_INDEXES) {
-        threadValueSlot = TlsAlloc();
+    if (const LONG slot = tlsSlot(&threadValueSlot)) {
+        TlsSetValue(static_cast<DWORD>(slot - 1), value);
     }
-    TlsSetValue(threadValueSlot, value);
+}
+
+bool platformThreadHasValue()
+{
+    const DWORD error = GetLastError();
+    const bool hasValue = platformThreadValue() != nullptr;
+    SetLastError(error);
+    return hasValue;
+}
+
+const bool platformHasThreads = true;
+
+void* platformThreadRoom(uint64_t size, bool (*ended)(void* room))
+{
+    const DWORD error = GetLastError();
+    LONG slot = InterlockedCompareExchange(&threadRoomSlot, 0, 0);
+    if (slot == 0) {
+        const DWORD made = FlsAlloc(endThreadRoom);
+        if (made == FLS_OUT_OF_INDEXES) {
+            return nullptr;
+        }
+        slot = InterlockedCompareExchange(&threadRoomSlot, static_cast<LONG>(made) + 1, 0);
+        if (slot == 0) {
+            slot = static_cast<LONG>(made) + 1;
+        }
+        else {
+            FlsFree(made);
+        }
+    }
+    auto* room = static_cast<ThreadRoom*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ThreadRoom) + size));
+    if (room == nullptr) {
+        return nullptr;
+    }
+    room->ended = ended;
+    platformSetThreadValue(room + 1);
+    if (platformThreadValue() != room + 1 || !FlsSetValue(static_cast<DWORD>(slot - 1), room)) {
+        platformSetThreadValue(nullptr);
+        HeapFree(GetProcessHeap(), 0, room);
+        return nullptr;
+    }
+    SetLastError(error);
+    return room + 1;
+}
+
+void win64::forgetThreads()
+{
+    unloading = true;
+    for (volatile LONG* where : {&threadHandleSlot, &threadRoomSlot}) {
+        if (const LONG slot = InterlockedExchange(where, 0)) {
+            FlsFree(static_cast<DWORD>(slot - 1));
+        }
+    }
+    for (volatile LONG* where : {&threadValueSlot, &threadNumberSlot}) {
+        if (const LONG slot = InterlockedExchange(where, 0)) {
+            TlsFree(static_cast<DWORD>(slot - 1));
+        }
+    }
 }
 
 uint64_t platformCurrentThread()
@@ -283,29 +384,11 @@ uint64_t platformCurrentThread()
     return static_cast<uint64_t>(GetCurrentThreadId()) + 1;
 }
 
-namespace {
-
-// Slot + 1, so 0 is "none yet". Any thread may be the first to ask, so the first slot stored wins.
-volatile LONG threadNumberSlot = 0;
-volatile LONG64 threadsNumbered = 0;
-
-}
-
 uint64_t platformThreadNumber()
 {
-    LONG slot = InterlockedCompareExchange(&threadNumberSlot, 0, 0);
+    const LONG slot = tlsSlot(&threadNumberSlot);
     if (slot == 0) {
-        const DWORD made = TlsAlloc();
-        if (made == TLS_OUT_OF_INDEXES) {
-            return platformCurrentThread();
-        }
-        slot = InterlockedCompareExchange(&threadNumberSlot, static_cast<LONG>(made) + 1, 0);
-        if (slot == 0) {
-            slot = static_cast<LONG>(made) + 1;
-        }
-        else {
-            TlsFree(made);
-        }
+        return platformCurrentThread();
     }
     const DWORD error = GetLastError();   // TlsGetValue clears it, and C code's may still be wanted
     auto number = reinterpret_cast<uint64_t>(TlsGetValue(static_cast<DWORD>(slot - 1)));

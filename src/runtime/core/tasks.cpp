@@ -24,7 +24,8 @@ volatile bool multithreaded = false;
 
 void SpinLock::lock()
 {
-    if (!multithreaded) {
+    // Hosted, C may call in on a thread of its own while a lock is held.
+    if (!multithreaded && !platformHasThreads) {
         return;
     }
     while (atomic::exchange(&word_, 1) != 0) {
@@ -151,14 +152,14 @@ struct Pool {
 Pool defaultPool;
 volatile bool defaultReady = false;
 bool defaultFailed = false;
-bool threadsBegun = false;
 
-// The first task or pool is made on the main thread, before any other exists.
+// Before the program's first task or pool, or a thread that C started (attachThread), whichever is first.
 void beginThreads()
 {
-    if (!threadsBegun) {
-        platformSetThreadValue(&mainThreadState);
-        threadsBegun = true;
+    if (!multithreaded) {
+        if (platformThreadValue() == nullptr) {
+            platformSetThreadValue(&mainThreadState);
+        }
         multithreaded = true;
     }
 }
@@ -382,17 +383,59 @@ bool waitForEvent(int64_t event, int64_t timeoutNanoseconds)
     return waitBlocking(event, timeoutNanoseconds);
 }
 
+ThreadState mainThreadState;
+
+namespace {
+
+volatile uint32_t attachedThreads = 0;
+
+// On the thread itself, as it ends. False when that isn't so: a fiber was deleted from elsewhere, and the
+// thread may go on.
+bool detachThread(void* room)
+{
+    if (platformThreadValue() != room) {
+        return false;
+    }
+    auto* state = static_cast<ThreadState*>(room);
+    releaseThreadLocals(state);
+    endThreadState(state);
+    platformSetThreadValue(nullptr);
+    atomic::fetchAdd(&attachedThreads, static_cast<uint32_t>(-1));
+    return true;
+}
+
+// A thread bob didn't start gets a state of its own (docs/semantics.md "Threads that C started").
+ThreadState* attachThread()
+{
+    auto* state = static_cast<ThreadState*>(platformThreadRoom(sizeof(ThreadState), detachThread));
+    if (state == nullptr) {
+        writeError("bob: the system had no room to register a thread that C started\n");
+        bobRuntimeTrap(static_cast<int32_t>(bob::abi::TrapReason::outOfMemory));
+    }
+    if (!multithreaded) {
+        multithreaded = true;
+        settleMethodCaches();
+    }
+    state->attached = true;
+    atomic::fetchAdd(&attachedThreads, 1);
+    beginThreadState(state);
+    return state;
+}
+
+}
+
 uint32_t runningTasks()
 {
     return tasksRunning;
 }
 
-ThreadState mainThreadState;
-
 ThreadState* lookupThreadState()
 {
     auto* state = static_cast<ThreadState*>(platformThreadValue());
-    return state != nullptr ? state : &mainThreadState;
+    if (state != nullptr) {
+        return state;
+    }
+    return platformHasThreads ? attachThread() : &mainThreadState;
 }
 
 void beginThreadState(ThreadState* state)
@@ -933,7 +976,20 @@ bool bobTasksQuiesce()
     if (pause != 0) {
         platformEventClose(pause);
     }
-    return tasksRunning == 0;
+    // A thread of C's that's still there may hold values, or be running bob code.
+    return tasksRunning == 0 && attachedThreads == 0;
+}
+
+void bobThreadMain()
+{
+    platformSetThreadValue(&mainThreadState);
+}
+
+void bobThreadEnter()
+{
+    if (!platformThreadHasValue()) {
+        lookupThreadState();
+    }
 }
 
 }

@@ -4,6 +4,26 @@
 > - **§1 is fixed** (P25-04). All the bad cases below are now refused, and tests were added. **Don't use `bob-defer-narrowing-fix.patch`:** it's obsolete and doesn't apply.
 > - **§2 is fixed** (P12-43, P12-44): interfaces record which compiler built them, and bob DLLs stay DLLs.
 > - **§4:** the `generics` branch now has steps 1–5. `block { … }` types still aren't built.
+> - **Phase 27 is complete** (`07908ec`). Abstract messages did what the book says in 17 small test programs run through the analyzer.
+> - **New bug, older than phase 27: fixed arrays and tuples of objects start as nil** (below).
+
+## 0. Bug found 2026-12-27: object slots that start as nil
+Safe code, accepted with no error at `07908ec`:
+```
+class Car { public { n: int64; } msg hi -> int64 { return n; } }
+
+xs: array of: Car by: [0 to: 3];
+(xs at: 0) hi;                       # the slot is nil, though its type is Car, not Car?
+
+r: [Car, int32];
+[c, n] := r;
+c hi;                                # the same
+```
+- **Cause.** With no initial value, codegen fills both with `defaultValue`, which is a null pointer for a class. The analyzer refuses elements with no default for blocks, pointers and `Class`, but not for objects. Payload enums already get this right ("carries a 'Car', which has none").
+- **Also affected:** a class field of such a type, arrays of arrays, protocols as the element, and abstract classes. Not records, which can't hold objects.
+- **Suggested fix.** Without an initial value, a fixed array or tuple that holds an object, protocol or abstract class directly is an error, naming the optional form: `array of: Car? by: [0 to: 3]`, which already works. A class field of such a type must be given when constructing. The alternative, building an object for every slot, hides allocations and can't work for protocols, abstract classes or classes with required fields.
+- **For generics:** the table in `bob-generics-branch-review-2026-12-27.md` §3 lists `array of: T by: [0 to: 3]` as failing only for blocks. It should fail for classes too.
+- **How checked:** the analyzer was run; the null value was read in `codegenValues.cpp` and `codeGenerator.cpp`, not run.
 
 Covers the tooling library (P12-31 to P12-37), debug info and Natvis (P12-38 to P12-40), references and rename (P12-41, P12-42), the end of phase 22, all of phases 23 and 24, and the first step of 25. 32 commits, about 20,500 lines added.
 

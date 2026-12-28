@@ -93,6 +93,14 @@ void platformSemaphoreWait(int64_t semaphore);
 void platformSemaphoreClose(int64_t semaphore);
 void* platformThreadValue();
 void platformSetThreadValue(void* value);
+// Whether the calling thread's value is set, keeping the OS's error value for C code around the call.
+bool platformThreadHasValue();
+// Whether there can be more than one thread. If so, C may start some: `platformThreadRoom` sets the calling
+// thread's value to `size` zeroed bytes that don't come from bob's heap (nullptr when there are none), and
+// `ended` is called with them on that thread as it ends; they're freed if it answers true. It isn't called
+// when the process ends or this code is unloaded.
+extern const bool platformHasThreads;
+void* platformThreadRoom(uint64_t size, bool (*ended)(void* room));
 // A nonzero number identifying the calling thread while it runs: which thread is
 // inside a @[shareable] object (design §10.4 decision 6).
 uint64_t platformCurrentThread();

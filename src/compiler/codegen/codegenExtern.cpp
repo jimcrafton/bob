@@ -191,6 +191,9 @@ llvm::Function* Generator::emitCThunk(const std::string& name, llvm::GlobalValue
     function_ = thunk;
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", thunk));
 
+    if (!model_.freestanding) {
+        builder_.CreateCall(runtimeFunction("bobThreadEnter", builder_.getVoidTy(), {}));
+    }
     unsigned offset = signature.sret ? 1 : 0;
     std::vector<llvm::Value*> args;
     if (withEnvironment) {

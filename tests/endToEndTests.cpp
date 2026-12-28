@@ -16,12 +16,14 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <atomic>
 
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -2540,6 +2542,76 @@ TEST_F(Modules, NativeHandlesOfAnUnloadedDll)
     }
     ASSERT_EQ(build("host.bob", output), 0) << output;
     EXPECT_EQ(runExe(workPath("host.exe")).exitCode, 0);
+}
+
+// A C program may call a bob DLL from threads of its own (P30-02): each has its own heap and @[threadLocal]
+// values, given back when it ends. Unloading gives everything else back, so it can be done over and over.
+TEST_F(Modules, DllCalledFromManyThreads)
+{
+    write("many.bob", "module many, 1.0.0\n"
+                      "{\n"
+                      "    @[threadLocal] calls := 0;\n"
+                      "    @[threadLocal] names: array of: string;\n"
+                      "    interface {\n"
+                      "        @[extern: \"C\"] msg manyWork: (n: int32) -> int32 {\n"
+                      "            calls := calls + 1;\n"
+                      "            names add: \"call \" + calls printString;\n"
+                      "            total := 0;\n"
+                      "            for i in 1 to: n {\n"
+                      "                words: array of: string;\n"
+                      "                for j in 1 to: 20 { words add: j printString + \"-\" + i printString; }\n"
+                      "                total := total + words count asInt32;\n"
+                      "            }\n"
+                      "            return if total = n * 20 and names count = calls { calls asInt32 } else { -1 };\n"
+                      "        }\n"
+                      "    }\n"
+                      "}\n");
+    bob::driver::DriverOptions options;
+    options.inputPath = workPath("many.bob");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.dll = true;
+    std::string output;
+    {
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+    }
+    const std::string path = workPath("many.dll");
+    using Work = int32_t (*)(int32_t);
+    for (int round = 0; round < 3; ++round) {
+        HMODULE library = LoadLibraryA(path.c_str());
+        ASSERT_NE(library, nullptr);
+        auto work = reinterpret_cast<Work>(GetProcAddress(library, "manyWork"));
+        ASSERT_NE(work, nullptr);
+        std::atomic<int> wrong = 0;
+        // The later threads take over what the earlier ones left.
+        for (int wave = 0; wave < 3; ++wave) {
+            std::vector<std::thread> threads;
+            for (int i = 0; i < 8; ++i) {
+                threads.emplace_back([&] {
+                    for (int call = 1; call <= 5; ++call) {
+                        if (work(200) != call) {
+                            ++wrong;
+                        }
+                    }
+                });
+            }
+            for (std::thread& thread : threads) {
+                thread.join();
+            }
+        }
+        EXPECT_EQ(wrong, 0);
+        EXPECT_EQ(work(1), 1);
+        EXPECT_NE(FreeLibrary(library), 0);
+        ASSERT_EQ(GetModuleHandleA("many.dll"), nullptr);
+    }
+    // More often than a process has thread-local slots (1,088).
+    for (int round = 0; round < 1200; ++round) {
+        HMODULE library = LoadLibraryA(path.c_str());
+        ASSERT_NE(library, nullptr);
+        ASSERT_EQ(reinterpret_cast<Work>(GetProcAddress(library, "manyWork"))(1), 1) << round;
+        FreeLibrary(library);
+    }
 }
 
 TEST_F(Modules, DllWithCExports)

@@ -1700,10 +1700,21 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
   - A `destroy` that uses a variable already released makes it again, and it's released after. One that goes on without end traps after 1000 (`threadLocalCycle`).
 - **`@[noalloc]` code can't use one** (`sema.noalloc.allocates`), since any use may be the thread's first.
 - **Compile-time code** can't name one (`sema.invalidThreadLocal`). A message it calls can use one: each compile-time run starts afresh.
-- **Threads bob didn't start**, such as a C callback's or those of a host that loads a bob DLL, all use the main thread's values, as they use its heap (phase 30). When such a host unloads the DLL, the values are dropped without being released.
+- **Threads that C started** have their own values too, released when the thread ends ("Threads that C started" below).
 - **Hosted only** (`sema.platformHosted`).
 - **Inside:** each variable has a hidden message, its maker, whose body is the declaration and a `return` of it (`ThreadLocalInfo`). Uses are in `SemanticModel::selfFieldRefs`.
 - **Runtime:** `bobThreadLocalValue` (`core/threadLocals.cpp`) looks the variable's slot up in the thread's table.
+
+**Threads that C started** (P30-02, 2026-12-27) may call bob: a `CreateThread` body, a callback on a system thread pool, or a host that uses a bob DLL from several threads. There's nothing to write.
+- **Every way in from C registers the thread:** `@[extern: "C"]` exports and blocks that became a `cFunction`. The thread gets its own heap, `@[threadLocal]` values and failure trace. On a thread that's already known this is one look-up, and it leaves the C error (`GetLastError`) alone.
+- **It stays registered until it ends**, not just for the call, so its `@[threadLocal]` values are there in the next one. At its end they're released and its heap goes to the next thread that needs one.
+  - Windows ends the thread meanwhile, so a `destroy` that runs then shouldn't wait for another thread.
+- **What it may do** is what any thread may: start and wait for tasks, and send to `@[shareable]` objects.
+- **Nothing waits for it.** If it's still there when `main` returns, its values aren't released, and there's no leak report.
+- **When a host unloads a bob DLL,** all threads' values are dropped without being released, as no code of the DLL may run on them any more.
+- **Before P30-02** such a thread used the main thread's heap and values without a lock, which corrupted memory when both ran.
+- **Hosted only.** A freestanding program has one thread.
+- **Runtime:** `emitCThunk` starts each entry with `bobThreadEnter`; `attachThread` and `detachThread` are in `core/tasks.cpp`. `bobThreadMain` marks the main thread. The end is noticed through fiber-local storage (`platformThreadRoom`).
 
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
 - `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any plain integer (not a subrange or a distinct type) and trap on overflow.

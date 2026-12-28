@@ -45,6 +45,12 @@ void* allocate(uint64_t size)
     return block;
 }
 
+// The program's end waits for the holders that are counted, and can't for a thread of C's.
+bool isCounted(const ThreadState* state)
+{
+    return state != &mainThreadState && !state->attached;
+}
+
 void giveSlot(BobThreadLocal* variable)
 {
     LockScope scope(slotLock);
@@ -84,7 +90,7 @@ void* makeValue(ThreadState* state, BobThreadLocal* variable)
     auto* local = static_cast<ThreadLocalValue*>(allocate(sizeof(ThreadLocalValue) + variable->type->size));
     local->variable = variable;
     variable->make(local + 1);
-    if (state->newestLocal == nullptr && !state->releasingLocals && state != &mainThreadState) {
+    if (state->newestLocal == nullptr && !state->releasingLocals && isCounted(state)) {
         atomic::fetchAdd(&holders, 1);
     }
     local->older = state->newestLocal;
@@ -121,7 +127,7 @@ void releaseThreadLocals(ThreadState* state)
     state->locals = nullptr;
     state->localCount = 0;
     state->releasingLocals = false;
-    if (state != &mainThreadState) {
+    if (isCounted(state)) {
         atomic::fetchAdd(&holders, static_cast<uint32_t>(-1));
     }
 }
