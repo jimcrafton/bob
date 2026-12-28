@@ -60,6 +60,9 @@ std::string Generator::debugClassName(const sema::ClassInfo* info) const
         }
         name += ">";
     }
+    if (const sema::ModuleInfo* home = sema::homeOf(info->origin)) {
+        return debugQualified(sema::Origin{home, false, info->origin.space}, info->decl, name);
+    }
     return debugQualified(info->origin, info->decl, name);
 }
 
@@ -238,14 +241,15 @@ void Generator::setDebugFields(llvm::DICompositeType*& type, const std::vector<D
     }
     for (const DebugField& field : fields) {
         std::string name = debugFieldName(field.name);
-        uint32_t line = field.decl != nullptr ? debug_->line(field.decl->range.begin) : 0;
+        uint32_t line = field.decl != nullptr ? debug_->line(field.decl->range) : 0;
+        llvm::DIFile* file = field.decl != nullptr ? debug_->file(field.decl->range) : debug_->file();
         if (field.bits != nullptr) {
             uint64_t unit = field.offset * 8;
-            members.push_back(dib.createBitFieldMemberType(type, name, debug_->file(), line, field.bits->bitWidth, unit + field.bits->bitOffset, unit,
+            members.push_back(dib.createBitFieldMemberType(type, name, file, line, field.bits->bitWidth, unit + field.bits->bitOffset, unit,
                                                            llvm::DINode::FlagZero, field.type));
             continue;
         }
-        members.push_back(dib.createMemberType(type, name, debug_->file(), line, field.size * 8, 0, field.offset * 8, llvm::DINode::FlagZero, field.type));
+        members.push_back(dib.createMemberType(type, name, file, line, field.size * 8, 0, field.offset * 8, llvm::DINode::FlagZero, field.type));
     }
     dib.replaceArrays(type, dib.getOrCreateArray(members));
 }
@@ -266,7 +270,7 @@ llvm::DIType* Generator::debugEnum(const sema::EnumInfo* info, const std::string
     }
     llvm::DIType* storage = debugInteger(bits, isSigned);
     bool own = info->origin.module == nullptr && info->decl != nullptr;
-    return dib.createEnumerationType(debug_->file(), name, debug_->file(), own ? debug_->line(info->decl->range.begin) : 0, bits, 0,
+    return dib.createEnumerationType(debug_->file(), name, debug_->file(), own ? debug_->line(info->decl->range) : 0, bits, 0,
                                      dib.getOrCreateArray(members), storage, 0, debugTypeId(info->origin, name), true);
 }
 
@@ -414,8 +418,8 @@ void Generator::describeClasses()
         }
         debugType(info->type);
         llvm::GlobalVariable* global = classGlobals_.at(info.get());
-        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(),
-                                                               debug_->line(info->decl->range.begin), debugClassInfo(), global->hasInternalLinkage()));
+        global->addDebugInfo(dib.createGlobalVariableExpression(debug_->file(), "class_" + debugClassKey(info.get()), global->getName(), debug_->file(info->decl->range),
+                                                               debug_->line(info->decl->range), debugClassInfo(), global->hasInternalLinkage()));
     }
 }
 

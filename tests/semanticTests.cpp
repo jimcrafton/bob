@@ -4088,7 +4088,6 @@ TEST(Semantic, GenericsNotBuiltYet)
         {"program p, 1.0.0 { generic [T: type] { extends array of: T { msg largest -> T? { return nil; } } }\n"
          "msg main: (args: array) -> int32 { return 0; } }",
          "'extends' in a generic block"},
-        {"module m, 1.0.0 { interface { generic [T: type] { requires T { msg a; } class Box { } } } }", "a generic block in a module's interface"},
     };
     for (const Case& c : cases) {
         Analyzed a;
@@ -4100,6 +4099,17 @@ TEST(Semantic, GenericsNotBuiltYet)
         EXPECT_EQ(a.diagnostics.diagnostics().front().code, "sema.unsupported") << a.text();
         EXPECT_EQ(a.diagnostics.diagnostics().front().message, std::string(c.expected) + tail) << a.text();
     }
+
+    // A message's types are read once the classes they name can be made.
+    auto messages = analyzeMain("r: Ring of: [int32, SIZE]; return (p cap: r) - 4;", "", "@[constant] SIZE := 4;\n"
+                                "generic [T: type, size: int32] { class Ring { private { a: array of: T? by: [0 to: size - 1]; } msg cap -> int32 { return size; } } }\n"
+                                "msg cap: (r: Ring of: [int32, SIZE]) -> int32 { return r cap; }");
+    EXPECT_EQ(messages->diagnostics.errorCount(), 0u) << messages->text();
+    // An implemented protocol may be a filled-in one.
+    auto implements = analyzeMain("s: Source of: int32 := (Three n: 3); return 0;", "", "generic [T: type] { @[protocol] class Source { msg next -> T?; } }\n"
+                                  "@[protocol] class Named { msg label -> string; }\n"
+                                  "class Three implements Source of: int32, Named { public { n: int32; } msg next -> int32? { return n; } msg label -> string { return \"3\"; } }");
+    EXPECT_EQ(implements->diagnostics.errorCount(), 0u) << implements->text();
 
     auto spaced = analyzeMain("return 0;", "", "namespace n { generic [T: type] { class Box { } } }");
     EXPECT_EQ(spaced->diagnostics.errorCount(), 1u) << spaced->text();

@@ -40,6 +40,8 @@ struct AnalyzeOptions {
     bool errorTraces = false;
     // The unit's source, for contract reports (the condition's text, file, line); optional.
     const SourceFile* source = nullptr;
+    // The unit is built as a bob DLL (design §6.9): its interface can't have a filled-in generic class.
+    bool bobDll = false;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
 };

@@ -71,7 +71,8 @@ bool Analyzer::contractsOn(const MessageInfo* message)
     // The innermost setting wins; the build flag only removes, never turning on what the source turned off.
     bool on = true;
     if (!contractsSetting(message->decl, on) && !(message->owner != nullptr && contractsSetting(message->owner->decl, on))) {
-        contractsSetting(unit_, on);
+        const GenericCopy* copy = message->origin.copy != nullptr ? message->origin.copy : message->owner != nullptr ? message->owner->origin.copy : nullptr;
+        on = copy != nullptr ? copy->settings.contracts : unitSettings().contracts;
     }
     return on && !options_.contractsOff;
 }
@@ -323,14 +324,13 @@ const Type* Analyzer::checkContractCheck(const KeywordSend* send)
         }
     }
     else if (options_.source != nullptr) {
-        SourceRange range = send->arguments[0]->range;
-        info.text = std::string(options_.source->text().substr(range.begin, range.end - range.begin));
+        info.text = std::string(placeOf(model_, options_.source, send->arguments[0]->range).text);
     }
     if (options_.source != nullptr) {
-        LineColumn where = options_.source->lineColumn(send->range.begin);
-        info.file = baseName(options_.source->path());
-        info.line = where.line;
-        info.column = where.column;
+        const SourcePlace place = placeOf(model_, options_.source, send->range);
+        info.file = baseName(place.file->path());
+        info.line = place.at.line;
+        info.column = place.at.column;
     }
     info.message = context_.message != nullptr ? contractMessageName(context_.message) : "";
     if (info.inBody) {

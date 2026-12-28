@@ -456,8 +456,8 @@ private:
         if (message->returnType != nullptr) {
             text += " -> " + sema::typeName(message->returnType);
         }
-        if (message->origin.module != nullptr) {
-            text += "\nfrom " + message->origin.module->name;
+        if (const sema::ModuleInfo* home = sema::homeOf(message->origin)) {
+            text += "\nfrom " + home->name;
         }
         return Target{message->decl, at, text};
     }
@@ -468,8 +468,8 @@ private:
         if (info->superclass != nullptr) {
             text += " : " + info->superclass->name;
         }
-        if (info->origin.module != nullptr) {
-            text += "\nfrom " + info->origin.module->name;
+        if (const sema::ModuleInfo* home = sema::homeOf(info->origin)) {
+            text += "\nfrom " + home->name;
         }
         return Target{info->decl, at, text};
     }

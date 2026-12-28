@@ -869,7 +869,7 @@ const Type* Analyzer::resolveTypeMessage(const TypeMessage* message, const std::
         }
         return types_.setOf(type);
     }
-    if (message->selector == "of:" && generics_.count(container) != 0) {
+    if (message->selector == "of:" && genericNamed(container) != nullptr) {
         return fillInGeneric(message);
     }
     error(message, "sema.expectedType",

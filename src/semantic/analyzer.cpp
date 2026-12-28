@@ -256,9 +256,7 @@ void Analyzer::run(const Unit* unit)
 void Analyzer::collect(const Unit* unit)
 {
     std::vector<UnitItem> items = unitItems(unit);
-    if (!importing()) {
-        resolveUses(unit);
-    }
+    resolveUses(unit);
     LookupScope scope(*this, Origin{unitModule_, false, ""});
     for (const UnitItem& unitItem : items) {
         const Node* item = unitItem.node;
@@ -280,6 +278,9 @@ void Analyzer::collect(const Unit* unit)
             declareGeneric(generic);
         }
     }
+    // A message's types are read as it's declared, so that waits until the generic classes they may name are made.
+    std::vector<std::function<void()>> messages;
+    std::vector<UnitItem> messageItems;
     for (const UnitItem& unitItem : items) {
         const Node* item = unitItem.node;
         exporting_ = unitItem.inInterface;
@@ -290,16 +291,17 @@ void Analyzer::collect(const Unit* unit)
         case NodeKind::genericDecl:
         case NodeKind::error:
             break;
-        case NodeKind::messageDecl: {
-            auto decl = static_cast<const MessageDecl*>(item);
-            if (!space_.empty()) {
-                error(decl->selectorRange, "sema.invalidNamespace",
-                      "'" + decl->selector + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
-                break;
-            }
-            declareMessage(decl);
+        case NodeKind::messageDecl:
+            messages.push_back([this, decl = static_cast<const MessageDecl*>(item)]() {
+                if (!space_.empty()) {
+                    error(decl->selectorRange, "sema.invalidNamespace",
+                          "'" + decl->selector + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
+                    return;
+                }
+                declareMessage(decl);
+            });
+            messageItems.push_back(unitItem);
             break;
-        }
         case NodeKind::extendsDecl: {
             auto decl = static_cast<const ExtendsDecl*>(item);
             auto target = nodeCast<TypeName>(decl->target);
@@ -311,11 +313,9 @@ void Analyzer::collect(const Unit* unit)
                       "'extends " + name + "' belongs at unit level: a namespace holds declarations, and isn't something messages are sent to");
                 break;
             }
-            if (unitMessages) {
-                declareProgramMessages(decl);
-            }
-            else if (platform) {
-                declarePlatformHooks(decl);
+            if (unitMessages || platform) {
+                messages.push_back([this, decl, unitMessages]() { unitMessages ? declareProgramMessages(decl) : declarePlatformHooks(decl); });
+                messageItems.push_back(unitItem);
             }
             else {
                 // Declared once every type is resolved.
@@ -348,8 +348,12 @@ void Analyzer::collect(const Unit* unit)
             break;
         }
     }
-    if (!importing()) {
-        fillInGenerics(items);
+    space_.clear();
+    fillInGenerics(items);
+    for (size_t i = 0; i < messages.size(); ++i) {
+        exporting_ = messageItems[i].inInterface;
+        space_ = messageItems[i].space;
+        messages[i]();
     }
 }
 
@@ -641,8 +645,8 @@ void Analyzer::declareClass(const ClassDecl* decl)
     info->origin = currentOrigin();
     info->unitName = space_.empty() ? unitProgram_->name : unitProgram_->name + "." + space_;
     info->decl = decl;
-    info->reflectLevel = unitReflect_;
-    info->noalloc = unitNoalloc_ && !importing();
+    info->reflectLevel = settings().reflect;
+    info->noalloc = settings().noalloc && !importing();
     const Attribute* reflect = nullptr;
     for (const Attribute* attribute : decl->attributes) {
         if (attribute->name == "protocol" && attribute->value == nullptr) {
@@ -747,12 +751,13 @@ void Analyzer::resolveClass(ClassInfo* info)
             else if (info->isProtocol) {
                 info->protocols.push_back(parent);
             }
-            else if (parent->origin.module != info->origin.module) {
+            else if (homeOf(parent->origin) != homeOf(info->origin)) {
                 error(decl->superclass, "sema.closedClass",
-                      "'" + parent->name + "' is a concrete class of module '" + (parent->origin.module != nullptr ? parent->origin.module->name : std::string("?")) +
+                      "'" + parent->name + "' is a concrete class of module '" + (homeOf(parent->origin) != nullptr ? homeOf(parent->origin)->name : std::string("?")) +
                           "', and classes are closed to their module; implement one of its protocols instead");
             }
             else {
+                refuseInherited(info, parent);
                 info->superclass = parent;
                 parent->subclasses.push_back(info);
                 info->fields = parent->fields;
@@ -978,7 +983,7 @@ MessageInfo* Analyzer::declareMethod(ClassInfo* info, const MessageDecl* decl)
     message->isRequired = info->isProtocol && !hasBody;
     message->contractOnly = contractOnly;
     message->overflow =
-        overflowFrom(decl, unitOverflow_,
+        overflowFrom(decl, settings().overflow,
                      {"overflow", "static", "override", "mutating", "compiletime", "keeps", "default", "extern", "symbol", "strings", "variadic", "interrupt", "async", "private", "deferred",
                       "fails", "abiFails", "contracts", "contract", "contractFrame", "noalloc", "allocates"});
     if (!importing() && hasAttribute(decl, "private")) {
@@ -1418,7 +1423,7 @@ void Analyzer::completeClass(ClassInfo* info)
         initializer->owner = info;
         initializer->returnType = info->type;
         initializer->symbolName = "bob." + info->name + ".init";
-        initializer->overflow = unitOverflow_;
+        initializer->overflow = settings().overflow;
         info->initializer = initializer.get();
         model_.messages.push_back(std::move(initializer));
     }
@@ -2096,6 +2101,10 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (declared.named != nullptr) {
             return resolveNamedType(declared.named);
         }
+        if (declared.generic != nullptr) {
+            reportBareGeneric(node, *declared.generic);
+            return types_.error();
+        }
         if (declared.constant != nullptr) {
             error(node, "sema.unknownType", "'" + name->name + "' is a constant, not a type");
             return types_.error();
@@ -2127,10 +2136,6 @@ const Type* Analyzer::resolveTypeNode(const Node* node)
         if (name->name == "TraceKind") {
             traceStepType();
             return model_.traceKindEnum->type;
-        }
-        if (generics_.count(name->name) != 0) {
-            reportBareGeneric(node, name->name);
-            return types_.error();
         }
         error(node, "sema.unknownType", "unknown type '" + name->name + "'");
         return types_.error();
@@ -4014,6 +4019,7 @@ const Type* Analyzer::checkLiteralConstant(const Identifier* identifier, Constan
 {
     checkConstant(constant);
     model_.constantRefs[identifier->id] = constant;
+    checkPrivateUse(identifier->range, Declaration{.constant = constant, .origin = &constant->origin});
     if (context_.message != nullptr) {
         context_.message->constantsUsed.push_back(constant);
     }
@@ -4075,10 +4081,10 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         checkMutexUse(identifier, field);
         return field->type;
     }
-    if (!model_.program.name.empty() && identifier->name == model_.program.name) {
+    if (!model_.program.name.empty() && identifier->name == model_.program.name && lookupModule_ == nullptr) {
         return model_.program.type;
     }
-    if (const ModuleInfo* module = model_.moduleNamed(identifier->name)) {
+    if (const ModuleInfo* module = visibleModule(identifier->name)) {
         return module->type;
     }
     Declaration declared = lookupName(identifier->name, identifier->range);
@@ -4106,10 +4112,6 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
         error(identifier, "sema.undeclared", "'" + identifier->name + "' is a namespace, not a value: name something in it, as in '" + identifier->name + ".Name'");
         return types_.error();
     }
-    if (generics_.count(identifier->name) != 0) {
-        reportBareGeneric(identifier, identifier->name);
-        return types_.error();
-    }
     error(identifier, "sema.undeclared", "undeclared identifier '" + identifier->name + "'");
     return types_.error();
 }
@@ -4119,6 +4121,10 @@ const Type* Analyzer::checkIdentifier(const Identifier* identifier)
 const Type* Analyzer::declarationValue(const Declaration& declared, const Node* node)
 {
     noteName(node, declared);
+    if (declared.generic != nullptr) {
+        reportBareGeneric(node, *declared.generic);
+        return types_.error();
+    }
     if (ConstantInfo* constant = declared.constant) {
         checkConstant(constant);
         model_.constantRefs[node->id] = constant;
@@ -4148,9 +4154,9 @@ const Type* Analyzer::checkFieldAccess(const FieldAccess* access)
     std::string prefix = dottedName(access->receiver);
     std::string root = prefix.substr(0, prefix.find('.'));
     if (!prefix.empty() && lookupLocal(root) == nullptr && selfField(root) == nullptr &&
-        (model_.program.name.empty() || root != model_.program.name)) {
+        (model_.program.name.empty() || root != model_.program.name || lookupModule_ != nullptr)) {
         std::string path = prefix + "." + access->field;
-        if (const ModuleInfo* module = model_.moduleNamed(path)) {
+        if (const ModuleInfo* module = visibleModule(path)) {
             return module->type;
         }
         if (std::optional<SpaceTarget> target = resolveSpacePath(prefix)) {
@@ -5293,7 +5299,7 @@ void Analyzer::reportOldValue(const Node* send, const Type* runnable)
             // The spaces around each `value:` go with it. Without the source text, a
             // parenthesised argument's range (which stops inside its parentheses) limits
             // what can be removed.
-            std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+            std::string_view text = sourceText();
             auto spaceAfter = [&](uint32_t at, const Node* next) {
                 if (text.empty()) {
                     return next->parenthesized ? at : next->range.begin;
@@ -5379,7 +5385,7 @@ void Analyzer::reportOldIfTrue(const KeywordSend* send, bool statementForm, bool
     if (importing() || !oldValueReported_.insert(send).second) {
         return;
     }
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     bool negated = send->selector.rfind("ifFalse:", 0) == 0;
     std::string message = std::string("'") + send->selector + "' is gone; write " +
                           (statementForm ? "an 'if' statement: 'if c { … }'" : "an 'if' expression: 'if c { a } else { b }'") +
@@ -5570,7 +5576,7 @@ void Analyzer::flushPendingLeaves(const KeywordSend* send)
 // narrows, so `x` must be a local that can.
 std::vector<FixIt> Analyzer::ifNilStatementFix(const KeywordSend* send)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     if (text.empty()) {
         return {};
     }
@@ -5650,7 +5656,7 @@ std::vector<FixIt> Analyzer::ifNilStatementFix(const KeywordSend* send)
 // `n timesRepeat: { … }` → `for _ in 1 to: n { … }`.
 std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     auto literal = nodeCast<BlockLiteral>(send->arguments.back());
     if (text.empty() || literal == nullptr || literal->range.end == 0 || text[literal->range.begin] != '{') {
         return {};
@@ -5681,7 +5687,7 @@ std::vector<FixIt> Analyzer::loopStatementFix(const KeywordSend* send)
 // `return …;` around a block's last expression.
 std::vector<FixIt> Analyzer::blockReturnFix(const BlockLiteral* block, const ExpressionStmt* last)
 {
-    std::string_view text = options_.source != nullptr ? options_.source->text() : std::string_view{};
+    std::string_view text = sourceText();
     std::vector<FixIt> fixes;
     if (!text.empty() && block->range.end != 0) {
         SourceRange value = withParentheses(text, last->expression);

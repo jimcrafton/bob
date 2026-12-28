@@ -33,10 +33,11 @@ void Analyzer::noteTraceSite(const Node* node, abi::TraceKind kind)
     if (!options_.errorTraces || options_.source == nullptr || context_.message == nullptr) {
         return;
     }
-    LineColumn where = options_.source->lineColumn(node->range.begin);
+    const SourcePlace place = placeOf(model_, options_.source, node->range);
+    const LineColumn where = place.at;
     TraceSite site;
     site.kind = static_cast<int32_t>(kind);
-    site.file = baseName(options_.source->path());
+    site.file = baseName(place.file->path());
     site.line = static_cast<int32_t>(where.line);
     site.column = static_cast<int32_t>(where.column);
     const MessageInfo* message = context_.message;

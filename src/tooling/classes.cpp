@@ -344,7 +344,7 @@ private:
         result.kind = kind;
         result.name = name;
         if (declared) {
-            result.module = origin.module != nullptr ? origin.module->name : session_.unit()->name;
+            result.module = sema::homeOf(origin) != nullptr ? sema::homeOf(origin)->name : session_.unit()->name;
             result.space = origin.space;
         }
     }

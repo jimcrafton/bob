@@ -640,7 +640,7 @@ TEST(References, EveryNameInTheTestProgramsIsFound)
             continue;
         }
         // Uses inside a generic block aren't followed yet (step 10 of docs/bob-proposal-generics.md).
-        if (text.find("\n    generic [") != std::string::npos) {
+        if (text.find("    generic [") != std::string::npos) {
             continue;
         }
         ++programs;

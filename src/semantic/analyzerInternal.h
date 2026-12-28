@@ -485,12 +485,34 @@ private:
         const GenericDecl* block = nullptr;
         const ClassDecl* decl = nullptr;
         bool isBuilt = false;
+        // Where the block is, how far its lines in an interface file are from those in the source, and what its unit says about it.
+        Origin origin;
+        int64_t lineShift = 0;
+        GenericSettings settings;
     };
     void declareGeneric(const GenericDecl* decl);
-    // Fills in every `Vector of: T` written in the unit, and in the copies that makes, before
-    // classes are resolved: from there on a copy is one more class.
+    // An `interface` section's block: its source, for the unit's own interface file; what one read from there says.
+    void exportGeneric(const GenericDecl* decl);
+    void readImportedGeneric(const GenericDecl* decl, GenericClass& generic);
+    // The text fix-its are made from; empty for another module's code, which this unit can't fix.
+    std::string_view sourceText() const { return options_.source != nullptr && lookupModule_ == nullptr ? options_.source->text() : std::string_view{}; }
+    GenericSettings unitSettings() const;
+    // The settings of the code being declared or checked: another module's generic class keeps its module's.
+    GenericSettings settings() const { return lookupCopy_ != nullptr ? lookupCopy_->settings : unitSettings(); }
+    // Fills in every `Vector of: T` written in the unit or interface being collected, and in the copies
+    // that makes, before classes are resolved: from there on a copy is one more class.
     void fillInGenerics(const std::vector<UnitItem>& items);
     void fillInUses(const Node* root);
+    // Which copies every unit that makes them makes alike (ClassInfo::isShared).
+    void shareCopies();
+    // `requires` is met by a message only this unit's code can see: the type and the message, or empty.
+    std::string privatelyMet(const GenericCopy* copy) const;
+    void findPrivateExtensions();
+    void refuseInherited(const ClassInfo* info, const ClassInfo* parent);
+    // A type an interface can mention: built in, imported, or in the interface section; containers of those.
+    bool isInterfaceType(const Type* type) const;
+    // A generic class filled in, in `type`; null when there's none.
+    const ClassInfo* filledInClass(const Type* type) const;
     const Type* fillInGeneric(const TypeMessage* use);
     // The types of the blocks' value parameters; a block with one that can't be is no longer built.
     void resolveValueParams(const std::vector<UnitItem>& items);
@@ -504,6 +526,8 @@ private:
     const GenericCopy* knownCopy(const ClassDecl* pattern, const std::vector<GenericArgument>& arguments) const;
     // Inside a copy, the bare name of a class of the same block: it has the same blanks.
     const GenericClass* sameBlock(const std::string& name) const;
+    // What `name` is before `of:`: the generic class, inside its own block too. Null when it's something else.
+    const GenericClass* genericNamed(const std::string& name, SourceRange range = {});
     // Whether `node` is just the name of one of the copy's blanks.
     bool namesBlank(const Node* node) const;
     // `use`, or if that's in a copy, the unit's own that led to it.
@@ -531,7 +555,7 @@ private:
     std::string whyUnfit(const GenericCopy* copy);
     std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
     // `Vector` without `of:`.
-    void reportBareGeneric(const Node* name, const std::string& generic);
+    void reportBareGeneric(const Node* name, const GenericClass& generic);
     // A declaration of `name` already in the unit and namespace being declared (imports don't count).
     bool declaredHere(const std::string& name) const;
     Origin currentOrigin() const { return Origin{unitModule_, unitModule_ == nullptr && exporting_, space_, lookupCopy_}; }
@@ -543,6 +567,7 @@ private:
         EnumInfo* enumInfo = nullptr;
         NamedTypeInfo* named = nullptr;
         ConstantInfo* constant = nullptr;
+        const GenericClass* generic = nullptr;
         const Origin* origin = nullptr;
         explicit operator bool() const { return origin != nullptr; }
     };
@@ -554,6 +579,8 @@ private:
     struct UseInfo {
         const Use* node = nullptr;
         SpaceTarget target;
+        // Whose `use` line it is; null for the unit's.
+        const ModuleInfo* module = nullptr;
     };
     // Reports an ambiguous name at `range` unless it's empty; null when nothing matches.
     Declaration lookupName(const std::string& name, SourceRange range);
@@ -561,6 +588,13 @@ private:
     std::vector<Declaration> declarationsNamed(const std::string& name) const;
     const Type* declarationValue(const Declaration& declared, const Node* node);
     static const Node* declarationNode(const Declaration& declared);
+    // An exported generic block's code is compiled in other modules, which don't see what this unit keeps to itself.
+    void checkPrivateUse(SourceRange range, const Declaration& declared);
+    void checkPrivateUse(SourceRange range, const MessageInfo* target);
+    void reportPrivateUse(SourceRange range, const std::string& name);
+    // Whether the code being looked up from can see `module`: a generic block sees those its own module does.
+    bool seesModule(const ModuleInfo* module) const;
+    const ModuleInfo* visibleModule(const std::string& name) const;
     // Records in `model_.nameDeclarations` what a name in the unit's own source means.
     void noteName(const Node* name, const Declaration& declared);
     // `a`, `a.b.c` written as an identifier or a chain of field accesses on one; else "".
@@ -577,7 +611,7 @@ private:
             : analyzer_(analyzer), module_(analyzer.lookupModule_), space_(std::move(analyzer.space_)), copy_(analyzer.lookupCopy_)
         {
             analyzer.lookupCopy_ = origin.copy;
-            analyzer.lookupModule_ = origin.module;
+            analyzer.lookupModule_ = homeOf(origin);
             analyzer.space_ = origin.space;
             analyzer.muteOutsideBlocks();
         }
@@ -974,7 +1008,12 @@ private:
     // imported module (then `unitModule_` is set).
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
-    std::unordered_map<std::string, GenericClass> generics_;
+    std::vector<std::unique_ptr<GenericClass>> generics_;
+    // The unit's `import` that is being read, directly or because another module needs it.
+    const Import* currentImport_ = nullptr;
+    size_t filledCopies_ = 0;
+    // The typeIdentity of each type the unit extends for itself alone, with the message.
+    std::set<std::pair<std::string, std::string>> privateExtensions_;
     std::unordered_map<const GenericParam*, const Type*> valueParams_;
     // The constants whose values are being folded, outermost first.
     std::vector<const ConstantInfo*> foldedConstants_;
@@ -988,7 +1027,12 @@ private:
     bool isBlockCheck_ = false;
     std::unordered_map<const Type*, std::vector<RequiredMessage>> blankMessages_;
     // The unit's and the blocks' own uses, and those of them whose types don't fit.
-    std::vector<std::pair<const TypeMessage*, const GenericCopy*>> usesToFit_;
+    struct UseToFit {
+        const TypeMessage* use = nullptr;
+        const GenericCopy* copy = nullptr;
+        const GenericCopy* from = nullptr;   // the copy whose code has it, null for the unit's
+    };
+    std::vector<UseToFit> usesToFit_;
     std::vector<ast::NodeId> unfitUses_;
     std::vector<std::unique_ptr<MessageInfo>> probes_;
     // The first error found by the checks of the whole unit.

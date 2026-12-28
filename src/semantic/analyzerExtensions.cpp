@@ -65,8 +65,9 @@ std::string Analyzer::extensionProblem(const Type* type) const
         return "";
     case TypeKind::classType:
         if (type->classInfo->isProtocol) {
-            return "'" + type->name + "' is a protocol of module '" + type->classInfo->origin.module->name +
-                   "'; a protocol's messages and defaults belong to its own module";
+            const ModuleInfo* home = homeOf(type->classInfo->origin);
+            return "'" + type->name + "' is a protocol of " + (home != nullptr ? "module '" + home->name + "'" : "this unit's generic code") +
+                   "; a protocol's messages and defaults belong to its own module";
         }
         return "";
     default:
@@ -90,8 +91,10 @@ void Analyzer::declareExtension(const ExtendsDecl* decl)
     for (const Node* protocol : decl->protocols) {
         if (isClass(type)) {
             error(protocol, "sema.cannotExtend",
-                  "'" + type->name + "' is a class of module '" + type->classInfo->origin.module->name +
-                      "'; only its own module can make it implement a protocol (the class's witness tables are built there)");
+                  homeOf(type->classInfo->origin) == nullptr
+                      ? "'" + type->name + "' is made from a generic class; say what it implements there"
+                      : "'" + type->name + "' is a class of module '" + homeOf(type->classInfo->origin)->name +
+                            "'; only its own module can make it implement a protocol (the class's witness tables are built there)");
         }
         else {
             error(protocol, "sema.cannotExtend", "only classes implement protocols; a '" + typeName(type) + "' is a value, not an object");
@@ -172,7 +175,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     message->isInstance = !isStatic;
     message->isMutating = mutating;
     message->overflow =
-        overflowFrom(decl, unitOverflow_, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
+        overflowFrom(decl, settings().overflow, {"overflow", "static", "override", "mutating", "keeps", "async", "fails", "abiFails", "contracts", "noalloc", "allocates"});
     std::string typePart = type->name;
     const Origin* typeOrigin = type->kind == TypeKind::classType ? &type->classInfo->origin
                                : type->kind == TypeKind::record  ? &type->record->origin
@@ -203,7 +206,7 @@ void Analyzer::declareExtensionMessage(ExtensionInfo* extension, const MessageDe
     }
     declareParams(message.get(), decl);
     applyAsync(message.get(), decl);
-    applyNoalloc(message.get(), decl, unitNoalloc_ && !importing());
+    applyNoalloc(message.get(), decl, settings().noalloc && !importing());
     if (importing()) {
         applyInterfaceAttributes(message.get(), decl);
     }

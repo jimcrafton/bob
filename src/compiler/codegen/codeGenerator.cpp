@@ -20,7 +20,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
         module_->setTargetTriple(llvm::Triple(triple_));
     }
     if (shared_.debugSource != nullptr) {
-        debug_ = std::make_unique<DebugInfo>(*module_, *shared_.debugSource, shared_.optimized);
+        debug_ = std::make_unique<DebugInfo>(*module_, model_, *shared_.debugSource, shared_.optimized);
         debugsModule_ = unit->unitKind == ast::UnitKind::module || unit->unitKind == ast::UnitKind::library;
     }
     llvm::Type* ptr = builder_.getPtrTy();
@@ -197,10 +197,19 @@ llvm::StructType* Generator::classInfoType(size_t vtableSize)
 
 llvm::Constant* Generator::classIdentity(const sema::ClassInfo* info)
 {
-    if (identitySuffix_.empty()) {
+    std::string suffix = identitySuffix_;
+    if (info->isShared) {
+        // The same whichever unit compiled it: the interfaces its code and what fills it in come from.
+        suffix = info->origin.copy->home != nullptr ? "#" + info->origin.copy->home->fingerprint : identitySuffix_;
+        for (const std::string& module : sema::modulesIn(info->type, model_)) {
+            const sema::ModuleInfo* imported = model_.moduleNamed(module);
+            suffix += imported != nullptr ? "#" + imported->fingerprint : identitySuffix_;
+        }
+    }
+    if (suffix.empty()) {
         return llvm::ConstantPointerNull::get(builder_.getPtrTy());
     }
-    llvm::Constant* text = llvm::ConstantDataArray::getString(context_, info->unitName + "." + info->name + identitySuffix_);
+    llvm::Constant* text = llvm::ConstantDataArray::getString(context_, info->unitName + "." + info->name + suffix);
     return new llvm::GlobalVariable(*module_, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text,
                                     "identity." + info->unitName + "." + info->name);
 }
@@ -415,7 +424,9 @@ void Generator::declareClass(const sema::ClassInfo* info)
     // An exported class is defined here for importers; an imported one is defined
     // by its module (design §11.5). Symbols carry the declaring unit's name.
     bool imported = info->origin.module != nullptr;
-    auto linkage = imported || info->origin.exported ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    auto linkage = info->isShared                          ? llvm::GlobalValue::LinkOnceODRLinkage
+                   : imported || info->origin.exported ? llvm::GlobalValue::ExternalLinkage
+                                                       : llvm::GlobalValue::InternalLinkage;
     std::string prefix = info->unitName + "." + info->name;
     classGlobals_[info] = new llvm::GlobalVariable(*module_, classInfoType(info->vtable.size()), false, linkage, nullptr, "class." + prefix);
     destroyFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), linkage,
@@ -425,6 +436,18 @@ void Generator::declareClass(const sema::ClassInfo* info)
     initsFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(builder_.getVoidTy(), {ptr}, false), linkage,
                                                    "bob." + prefix + ".inits", module_.get());
     newFunctions_[info] = llvm::Function::Create(llvm::FunctionType::get(ptr, {}, false), linkage, "bob." + prefix + ".new", module_.get());
+    for (llvm::GlobalObject* each : std::initializer_list<llvm::GlobalObject*>{classGlobals_[info], destroyFunctions_[info], initFunctions_[info], initsFunctions_[info],
+                                                                              newFunctions_[info]}) {
+        mergeCopies(each);
+    }
+}
+
+// Every unit that uses a shared generic class compiles it; the linker keeps one of each symbol (COFF needs a COMDAT for that).
+void Generator::mergeCopies(llvm::GlobalObject* global)
+{
+    if (global->hasLinkOnceODRLinkage()) {
+        global->setComdat(module_->getOrInsertComdat(global->getName()));
+    }
 }
 
 llvm::Value* Generator::fieldAddress(llvm::Value* object, const sema::FieldInfo* field)
@@ -1256,12 +1279,15 @@ void Generator::declareMessage(const sema::MessageInfo* message)
 {
     bool imported = message->imported || (message->owner != nullptr && message->owner->origin.module != nullptr);
     bool exported = message->origin.exported || (message->owner != nullptr && message->owner->origin.exported);
-    auto linkage = imported || exported ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+    auto linkage = message->owner != nullptr && message->owner->isShared ? llvm::GlobalValue::LinkOnceODRLinkage
+                   : imported || exported                                ? llvm::GlobalValue::ExternalLinkage
+                                                                         : llvm::GlobalValue::InternalLinkage;
     if (message->externImport) {
         // Every unit that sees a C import makes its own wrapper (codegenExtern.cpp).
         linkage = llvm::GlobalValue::InternalLinkage;
     }
     llvm::Function* function = llvm::Function::Create(methodType(message), linkage, message->symbolName, module_.get());
+    mergeCopies(function);
     unsigned offset = message->self != nullptr ? 1 : 0;
     if (message->self != nullptr) {
         function->getArg(0)->setName("self");
@@ -1276,6 +1302,7 @@ void Generator::declareMessage(const sema::MessageInfo* message)
     if (message->isAsync) {
         auto startType = llvm::FunctionType::get(builder_.getPtrTy(), function->getFunctionType()->params(), false);
         asyncStarts_[message] = llvm::Function::Create(startType, linkage, message->symbolName + ".start", module_.get());
+        mergeCopies(asyncStarts_[message]);
     }
 }
 

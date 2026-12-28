@@ -428,6 +428,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.contractsOff = options.contractsOff;
     analyzeOptions.errorTraces = options.errorTraces.value_or(options.optLevel == 0);
     analyzeOptions.source = &file;
+    analyzeOptions.bobDll = options.bobDll;
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     for (const auto& imported : model.modules) {
         readFiles_.push_back(imported->interfacePath);

@@ -713,7 +713,7 @@ The model is Object Pascal's units (design §11.5).
 **Units and sections**
 - `module name, 1.4.11` and `lib name, 2.0.0` units are compiled on their own.
 - Their unit-level declarations go in an `interface { … }` section, which is what importers see, or `implementation { … }` (or no section), which stays private.
-- An interface declaration can't use an implementation type (`sema.privateInInterface`). That includes the private fields of an exported class, because importers need its layout. It also rules out a dictionary or hashtable constant.
+- An interface declaration can't use an implementation type (`sema.privateInInterface`). That includes what an `@[alias]` stands for, and the private fields of an exported class, because importers need its layout. It also rules out a dictionary or hashtable constant.
 - A program has no sections (`sema.sectionInProgram`).
 
 **Building**
@@ -726,6 +726,7 @@ The model is Object Pascal's units (design §11.5).
   - escape summaries, as `@[keeps: "self p"]`;
   - field initializers marked `@[initialized]`;
   - protocol defaults marked `@[default]`;
+  - generic blocks as source (§ Generics, "In modules");
   - a header with its own fingerprint and those of the interfaces it was compiled against.
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
@@ -735,7 +736,7 @@ The model is Object Pascal's units (design §11.5).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
-- A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling.
+- A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
 **Names**
 - An imported module's top-level names are used unqualified.
@@ -1489,20 +1490,20 @@ c := t wait ifFailed { [e] Config defaults };     # or the message's error secti
   - Extensions in `implementation` are private to the module.
 
 ## Generics (docs/bob-proposal-generics.md)
-A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis, reference counting and code generation know nothing of generics.
+A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) isn't analyzed itself. Each `Vector of: int32` makes an ordinary class from a copy of its syntax tree; escape analysis and reference counting know nothing of generics, and code generation only that another module may make the same class (In modules, below).
 - **Filling in.** One parameter takes what follows `of:` whole, a tuple too. Several take a list in order, or by name (all or none). Mistakes, and a generic's name without `of:`, are `sema.genericArguments`.
 - **Names.** What fills in a blank is looked up where the `of:` is written. In the copy, `T` is an alias of that type (`GenericCopy::blanks`), found before any other name.
-- **When.** All uses in the unit, and in the copies they make, are filled in once declarations are collected and before classes are resolved, so a copy goes through every phase as other classes do (`Analyzer::fillInGenerics`).
+- **When.** All uses in the unit, and in the copies they make, are filled in once declarations are collected, before unit-level messages are declared and classes resolved, so a copy goes through every phase as other classes do (`Analyzer::fillInGenerics`).
 - **Node ids** (results are stored by them): the unit's start at 1, imported interfaces' at 2^24 one after another, the analyzer's own nodes at 2^30, copies at 2^31 (`SemanticModel::copiedNodes`).
-- **One class per set of types** in a unit, however they're written: `Pair of: [int32, string]` and `Pair of: [V: string, K: int32]` are one class, and an alias counts as what it stands for. The key is `typeIdentity`. Two modules that use the same types have a class each.
+- **One class per set of types** in a unit, however they're written: `Pair of: [int32, string]` and `Pair of: [V: string, K: int32]` are one class, and an alias counts as what it stands for. The key is `typeIdentity`. Two units share it if the block is in a module's interface (below).
 - **The class's name** is what a program would write: `Vector of: int32`, `Vector of: [Vector of: n.Date]`. Errors, reflection (`c name`) and the debugger's call stack show it; as a type in the debugger it's `Vector<int32>`, which Natvis and C++ expressions can read. Types of namespaces and imported modules are written with where they're from; the blanks are in the block's order, without names.
 - **A bare name in the block**, of the class itself or another class of the same block, means "with the same blanks": `class Node { public { value: T; next: Node?; } }`. Anywhere else it's `sema.genericArguments`.
-- **Inheriting.** `class Scores inherits Vector of: int32` and, in a generic block, `class Stack inherits Vector of: E`. The usual rules hold: a message that replaces an inherited one says `@[override]`, and the superclass is in the same module.
+- **Inheriting.** `class Scores inherits Vector of: int32` and, in a generic block, `class Stack inherits Vector of: E`. The usual rules hold: a message that replaces an inherited one says `@[override]`, and the superclass is in the same module. `implements` takes a filled-in protocol too: `class Three implements Source of: int32, Named`.
 - **`T?` is `T` when an optional fills in `T`**: `first -> T?` of a `Vector of: int32?` answers `int32?`. So a nil answer can't say whether there was no value or the value was nil; a class that needs the difference offers `count` or `isEmpty`. Only a blank's own name does this: `Maybe?`, where `Maybe` is an alias of `int32?`, is still `sema.invalidOptional`.
 - **Limits.** `sema.genericTooDeep`: classes that need one another more than 50 deep (`Loop of: T` holding a `Loop of: [array of: T]`), or more than 1000 in a unit. It's reported once.
 - **Requirements.** A type fits a blank if it has every message in the block's `requires T { … }` with those types; it declares nothing. "Has" is decided by checking a send of the message to a parameter of that type, so numbers, records with `extends`, enums and public fields fit too. The answer must be the same type (any, if the requirement has none). A message that can fail, is `@[mutating]`, `@[async]` or private doesn't fit. A type that doesn't fit is `sema.genericRequirement` at the use, once for each set of types.
 - **The declaration.** One `requires` for each blank, no attributes, bodies or repeated messages (`sema.invalidRequirement`, `sema.redeclared`).
-- **A block is checked once, on its own**, used or not (`Analyzer::checkBlocks`, analyzerRequirements.cpp). A separate analysis of the unit with its own `SemanticModel` fills each class in with its own blanks, as types of `TypeKind::blank`, and is then thrown away: code generation never sees one. If a block has errors its uses report none. It also finds the uses that don't fit. Units without generic blocks skip it; elsewhere it adds about 5% to compiling.
+- **A block is checked once, on its own**, used or not (`Analyzer::checkBlocks`, analyzerRequirements.cpp). A separate analysis of the unit with its own `SemanticModel` fills each class in with its own blanks, as types of `TypeKind::blank`, and is then thrown away: code generation never sees one. If a block has errors its uses report none. It also finds the uses that don't fit. Units that neither have generic blocks nor import any skip it; elsewhere it adds about 5% to compiling.
 - **What a block may do with a `T`:** send what `requires` lists, store, assign, pass and return it, and use `T?`, tuples and containers of it. Anything else is `sema.notRequired`, or the usual error for a type that can't do it. Since not every type has a default, `x: T;` and a private field without an initializer are `sema.missingInitializer`; a public field must be passed when constructing. A `T` can't be a hashtable key or a set element (`sema.invalidKeyType`), captured by a started block, `@[weak]` or `@[unowned]`.
 - **Errors are at the use, never inside a copy.** Some things a block can't promise for every type: a container of a type aligned too widely for it; `[x]` where `x` is a `T?` known to hold a value and `T` is optional; `@[noalloc]` and `@[stack]`, which depend on what the type holds and its messages do. They're reported where the unit fills the class in: "'Stack of: Wide' can't be made: it needs 'Vec of: Wide', and there …", with a note at the block's code. There's one for each class, the first problem found. Warnings about a block's code are given once, in the block.
 - **How an error finds its use:** every `SourceRange` in a copied tree has the copy's number (`SourceRange::copy`, set by `cloneTree`), so any phase can report as usual; `reportCopiesAtUses` turns those errors into ones at the use, after analysis and after running compile-time code.
@@ -1512,7 +1513,15 @@ A class in a `generic [T: type] { … }` block (grammar.md § Generic blocks) is
   - Equal values make one class, however they're written: `Ring of: [int32, 4]` and `Ring of: [int32, SIZE]`. The class's name has the value: `Ring of: [int32, 4]`, `Week of: [Day tue, true]`.
   - The value must be a constant in a type (see Arrays, "Constants in a type") that fits the parameter's type: else `sema.genericArguments`, or `sema.literalOutOfRange`.
   - **While its block is checked on its own, a value isn't known.** A subrange whose bounds use it then counts as wide as an array's index may be, and all unknown values count as equal. So what's wrong for some values only is an error at the use: a size of 0 (`sema.emptySubrange`), `a at: 4` when the size is 4.
-- **Not built yet** (`sema.unsupported`, once at each): `extends`, and a block in a module's `interface`. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
+- **In modules** (step 7). A block in `implementation` is the module's own. One in `interface` can be filled in by importers, by its plain name or `containers.Vector of: int32`, and what's filled in can be in other interfaces.
+  - **The interface file carries the block's source** as written, comments too, and the module's `use` lines, so the fingerprint covers them: a change inside a block recompiles importers. The module's `@[overflow:]`, `@[reflect:]`, `@[noalloc]` and `@[contracts:]` go with it as attributes of the block, and hold wherever it's compiled. The header's `lines:` has each block's line in the source, outside the fingerprint; failure reports, error traces and the debugger give places in the module's source (`placeOf`).
+  - **Names** in the block mean what they mean in its module (`homeOf`, `LookupScope`), whatever the importer declares or imports. So its code can use only what's in the interface section or imported: a private name or message is `sema.privateInInterface` when the module is compiled.
+  - **One class** (`ClassInfo::isShared`). Each unit that uses `Vector of: int32` compiles it, under symbols with the block's module in them (`bob.containers.Vector of: int32.push:`), and the linker keeps one (link-once, in a COMDAT). Compile the units with the same options, as `--make` does: which unit's code is kept isn't defined.
+  - **A class of the unit's own.** It isn't shared if it's filled in with a type the unit doesn't export, or if a type meets `requires` only by an `extends` the unit doesn't export. Another unit's class of the same name is then a different one. It can't be in an interface (`sema.privateInInterface`).
+  - **No inheriting there yet** (`sema.unsupported`): a class in an exported block can't inherit a class, and none can inherit it. Sends are compiled knowing every subclass, and another module could make one this unit never sees. Protocols are fine.
+  - **Errors** at an importer's use end with the place in the module's source instead of a note. Uses are checked against `requires` as the module's own are.
+  - **DLLs.** A bob DLL can export a block, but its interface can't have a filled-in class (`sema.privateInInterface`): each side of the DLL would have its own.
+- **Not built yet** (`sema.unsupported`, once at each): `extends` in a block. Uses of a class from such a block add no errors. A block in a namespace is `sema.invalidNamespace`.
 
 ## Messages that change a value (`@[mutating]`, phase 23)
 ```

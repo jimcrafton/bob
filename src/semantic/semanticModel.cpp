@@ -448,6 +448,76 @@ ModuleInfo* SemanticModel::moduleNamed(std::string_view name) const
     return found == modulesByName.end() ? nullptr : found->second;
 }
 
+const ModuleInfo* homeOf(const Origin& origin)
+{
+    return origin.module == nullptr && origin.copy != nullptr ? origin.copy->home : origin.module;
+}
+
+std::set<std::string> modulesIn(const Type* type, const SemanticModel& model)
+{
+    std::set<std::string> names;
+    std::unordered_set<const Type*> seen;
+    auto from = [&](const Origin& origin) {
+        const ModuleInfo* home = homeOf(origin);
+        names.insert(home != nullptr ? home->name : model.program.name);
+    };
+    std::vector<const Type*> pending{type};
+    while (!pending.empty()) {
+        const Type* next = pending.back();
+        pending.pop_back();
+        if (next == nullptr || !seen.insert(next).second) {
+            continue;
+        }
+        pending.insert(pending.end(), next->params.begin(), next->params.end());
+        pending.insert(pending.end(), {next->inner, next->key, next->result, next->distinctOf});
+        if (next->distinctOf != nullptr || isSubrange(next) || next->kind == TypeKind::opaque) {
+            for (const auto& named : model.namedTypes) {
+                if (named->type == next) {
+                    from(named->origin);
+                }
+            }
+        }
+        if (next->kind == TypeKind::classType) {
+            const GenericCopy* copy = next->classInfo->origin.copy;
+            if (next->classInfo->decl != nullptr) {
+                from(next->classInfo->origin);
+            }
+            for (const GenericArgument& argument : copy != nullptr ? copy->arguments : std::vector<GenericArgument>{}) {
+                pending.push_back(argument.type);
+            }
+        }
+        else if (next->kind == TypeKind::record && next->record->isTuple) {
+            for (const FieldInfo& field : next->record->fields) {
+                pending.push_back(field.type);
+            }
+        }
+        else if (next->kind == TypeKind::record && next->record->decl != nullptr) {
+            from(next->record->origin);
+        }
+        else if ((next->kind == TypeKind::enumType || next->kind == TypeKind::payloadEnum) && next->enumInfo->decl != nullptr) {
+            from(next->enumInfo->origin);
+        }
+    }
+    return names;
+}
+
+SourcePlace placeOf(const SemanticModel& model, const SourceFile* unit, SourceRange range)
+{
+    const GenericCopy* copy = range.copy != 0 ? model.genericCopies[range.copy - 1].get() : nullptr;
+    const bool isElsewhere = copy != nullptr && copy->home != nullptr;
+    SourcePlace place;
+    place.file = isElsewhere ? copy->home->file.get() : unit;
+    if (place.file == nullptr) {
+        return place;
+    }
+    place.at = place.file->lineColumn(range.begin);
+    place.text = place.file->text().substr(range.begin, range.end - range.begin);
+    if (isElsewhere) {
+        place.at.line = static_cast<uint32_t>(place.at.line + copy->lineShift);
+    }
+    return place;
+}
+
 BlockRepresentation blockRepresentation(const SemanticModel& model, const BlockInfo* block)
 {
     if (block->inlined) {

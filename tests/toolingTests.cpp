@@ -901,3 +901,39 @@ TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
         }
     }
 }
+
+// The same for modules whose interfaces have generic blocks, open and used by one another.
+TEST(Tooling, GenericBlocksOfOtherModules)
+{
+    Workspace workspace;
+    std::map<std::string, std::string> texts;
+    for (const char* name : {"containers.bob", "scores.bob", "genericApp.bob"}) {
+        const std::string path = std::string(BOB_TEST_PROGRAMS_DIR) + "/modules/" + name;
+        std::ifstream in(path, std::ios::binary);
+        std::stringstream read;
+        read << in.rdbuf();
+        texts[path] = read.str();
+        ASSERT_FALSE(texts[path].empty()) << path;
+        workspace.open(path, texts[path], 1);
+    }
+    for (const auto& [path, source] : texts) {
+        for (const auto& problem : workspace.diagnostics(path)) {
+            ADD_FAILURE() << path << ":" << problem.range.start.line << ": " << problem.message;
+        }
+        workspace.outline(path);
+        workspace.classes(path);
+        // Each word's start: every place would take much longer and ask the same things.
+        bob::tooling::Position at{1, 1};
+        char before = ' ';
+        for (char c : source) {
+            if (std::isalnum(static_cast<unsigned char>(c)) != 0 && std::isalnum(static_cast<unsigned char>(before)) == 0) {
+                workspace.hover(path, at);
+                workspace.definition(path, at);
+                workspace.complete(path, at);
+                workspace.references(path, at, true);
+            }
+            before = c;
+            at = c == '\n' ? bob::tooling::Position{at.line + 1, 1} : bob::tooling::Position{at.line, at.column + 1};
+        }
+    }
+}

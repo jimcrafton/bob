@@ -35,7 +35,7 @@ MessageInfo* Analyzer::declareInit(ClassInfo* info, const MessageDecl* decl, boo
     message->owner = info;
     message->isInstance = true;
     message->isInit = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "keeps", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "override", "keeps", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".init";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -85,7 +85,7 @@ MessageInfo* Analyzer::declareDestroy(ClassInfo* info, const MessageDecl* decl, 
     message->owner = info;
     message->isInstance = true;
     message->isDestroy = true;
-    message->overflow = overflowFrom(decl, unitOverflow_, {"overflow", "override", "noalloc", "allocates"});
+    message->overflow = overflowFrom(decl, settings().overflow, {"overflow", "override", "noalloc", "allocates"});
     message->symbolName = "bob." + info->unitName + "." + info->name + ".destroyBody";
     message->origin = info->origin;
     applyNoalloc(message.get(), decl, info->noalloc);
@@ -120,7 +120,7 @@ void Analyzer::addCopyMessage(ClassInfo* info)
     message->isInstance = true;
     message->isCopy = true;
     message->returnType = info->type;
-    message->overflow = unitOverflow_;
+    message->overflow = settings().overflow;
     message->symbolName = "bob." + info->unitName + "." + info->name + ".copy";
     message->origin = info->origin;
     message->imported = info->origin.module != nullptr;
@@ -217,7 +217,7 @@ void Analyzer::addFieldAccessor(ClassInfo* info, const std::string& selector, co
     message->owner = info;
     message->isInstance = true;
     message->accessorField = field;
-    message->overflow = unitOverflow_;
+    message->overflow = settings().overflow;
     message->symbolName = "bob." + info->unitName + "." + info->name + "." + selectorSymbol(selector);
     message->origin = info->origin;
     message->imported = info->origin.module != nullptr;

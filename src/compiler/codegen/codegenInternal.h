@@ -94,7 +94,7 @@ private:
     void locateEnd(const Node* node);
     // The closing brace of the statement list, when it has statements to find it by.
     void locateEnd(const std::vector<Node*>& statements);
-    void locateAt(uint32_t offset);
+    void locateAt(SourceRange at);
     // Puts the location back when it goes.
     struct KeepLocation {
         explicit KeepLocation(llvm::IRBuilderBase& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
@@ -171,6 +171,7 @@ private:
     // classes and objects
     llvm::StructType* objectType(const sema::ClassInfo* info);
     llvm::StructType* classInfoType(size_t vtableSize);
+    void mergeCopies(llvm::GlobalObject* global);
     llvm::Constant* classIdentity(const sema::ClassInfo* info);
     llvm::GlobalVariable* selectorGlobal(const std::string& selector);
     // Protocol dispatch through itables (docs/proposals.md §2).

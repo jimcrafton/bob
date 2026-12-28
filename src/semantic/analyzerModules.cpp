@@ -139,6 +139,9 @@ void Analyzer::linksAttribute(const Attribute* attribute, std::vector<std::strin
 void Analyzer::loadImports(const std::vector<Import*>& imports, const std::string& directory, const ModuleInfo* importer)
 {
     for (const Import* import : imports) {
+        if (importer == nullptr) {
+            currentImport_ = import;
+        }
         loadModule(import, directory, importer);
     }
 }
@@ -229,6 +232,10 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     if (module->sourcePath.empty()) {
         module->sourcePath = stringAttribute(unit, "source");
     }
+    std::stringstream lines(stringAttribute(unit, "lines"));
+    for (uint32_t line = 0; lines >> line;) {
+        module->genericLines.push_back(line);
+    }
     std::stringstream depends(stringAttribute(unit, "depends"));
     std::string entry;
     while (std::getline(depends, entry, ';')) {
@@ -253,6 +260,7 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
               importerName + " needs '" + import->name + "' " + import->version + ", but '" + module->interfacePath + "' is version " +
                   module->version);
     }
+    module->file = std::make_unique<SourceFile>(module->sourcePath.empty() ? module->interfacePath : module->sourcePath, module->text);
     module->program.name = module->name;
     module->type = types_.addProgram(&module->program);
     ModuleInfo* raw = module.get();
@@ -428,7 +436,27 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
             found.push_back({.constant = k.get(), .origin = &k->origin});
         }
     }
+    for (const auto& g : generics_) {
+        if (g->decl->name == name) {
+            found.push_back({.generic = g.get(), .origin = &g->origin});
+        }
+    }
     return found;
+}
+
+bool Analyzer::seesModule(const ModuleInfo* module) const
+{
+    if (lookupCopy_ == nullptr || lookupModule_ == nullptr || module == lookupModule_) {
+        return true;
+    }
+    const auto& seen = lookupModule_->dependencies;
+    return std::any_of(seen.begin(), seen.end(), [&](const auto& each) { return each.first == module->name; });
+}
+
+const ModuleInfo* Analyzer::visibleModule(const std::string& name) const
+{
+    const ModuleInfo* module = model_.moduleNamed(name);
+    return module != nullptr && seesModule(module) ? module : nullptr;
 }
 
 // The namespace a dotted prefix names, from where the code is: a `use` alias, one of
@@ -437,12 +465,10 @@ std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string
 std::optional<Analyzer::SpaceTarget> Analyzer::resolveSpacePath(const std::string& path) const
 {
     std::vector<std::string> parts = splitPath(path);
-    if (lookupModule_ == nullptr) {
-        for (const UseInfo& use : uses_) {
-            if (!use.node->alias.empty() && use.node->alias == parts.front()) {
-                SpaceTarget target{use.target.module, joinSpace(use.target.space, joinParts(parts, 1, parts.size()))};
-                return namespaceExists(target.module, target.space) ? std::optional(target) : std::nullopt;
-            }
+    for (const UseInfo& use : uses_) {
+        if (use.module == lookupModule_ && !use.node->alias.empty() && use.node->alias == parts.front()) {
+            SpaceTarget target{use.target.module, joinSpace(use.target.space, joinParts(parts, 1, parts.size()))};
+            return namespaceExists(target.module, target.space) ? std::optional(target) : std::nullopt;
         }
     }
     for (const std::string& outer : spaceChain(space_)) {
@@ -452,7 +478,7 @@ std::optional<Analyzer::SpaceTarget> Analyzer::resolveSpacePath(const std::strin
         }
     }
     for (size_t count = parts.size(); count > 0; --count) {
-        if (const ModuleInfo* module = model_.moduleNamed(joinParts(parts, 0, count))) {
+        if (const ModuleInfo* module = visibleModule(joinParts(parts, 0, count))) {
             SpaceTarget target{module, joinParts(parts, count, parts.size())};
             return namespaceExists(module, target.space) ? std::optional(target) : std::nullopt;
         }
@@ -467,12 +493,16 @@ const Node* Analyzer::declarationNode(const Declaration& declared)
            : declared.enumInfo != nullptr  ? static_cast<const Node*>(declared.enumInfo->decl)
            : declared.named != nullptr     ? static_cast<const Node*>(declared.named->decl)
            : declared.constant != nullptr  ? declared.constant->decl
+           : declared.generic != nullptr   ? static_cast<const Node*>(declared.generic->decl)
                                            : nullptr;
 }
 
 void Analyzer::noteName(const Node* name, const Declaration& declared)
 {
     const Node* declaration = declarationNode(declared);
+    if (declared) {
+        checkPrivateUse(name->range, declared);
+    }
     if (name->id != 0 && declaration != nullptr && lookupModule_ == nullptr && !importing()) {
         model_.nameDeclarations[name->id] = declaration;
     }
@@ -484,6 +514,7 @@ std::string Analyzer::qualifiedSpelling(const Declaration& declaration) const
                        : declaration.classInfo != nullptr ? declaration.classInfo->name
                        : declaration.enumInfo != nullptr  ? declaration.enumInfo->name
                        : declaration.named != nullptr     ? declaration.named->name
+                       : declaration.generic != nullptr   ? declaration.generic->decl->name
                                                           : declaration.constant->name;
     const Origin& origin = *declaration.origin;
     return joinSpace(joinSpace(origin.module != nullptr ? origin.module->name : std::string(), origin.space), name);
@@ -540,7 +571,10 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
     // where the built-in declarations made on first use (IoError, TraceStep …) live.
     if (lookupModule_ != nullptr) {
         for (const Declaration& declaration : all) {
-            if (declaration.origin->module == nullptr && declaration.origin->space.empty()) {
+            // Its generic blocks see only those: not what this unit happens to have by the name.
+            const Node* node = declarationNode(declaration);
+            const bool isMade = declaration.origin->copy == nullptr && (node == nullptr || node->id >= SemanticModel::kFirstModuleId);
+            if (declaration.origin->module == nullptr && declaration.origin->space.empty() && (lookupCopy_ == nullptr || isMade)) {
                 return declaration;
             }
         }
@@ -567,32 +601,31 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
     auto matches = [](const Declaration& declaration, const SpaceTarget& target) {
         return declaration.origin->module == target.module && declaration.origin->space == target.space;
     };
-    if (lookupModule_ == nullptr) {
-        for (const UseInfo& use : uses_) {
-            if (use.node->selective && std::find(use.node->names.begin(), use.node->names.end(), name) != use.node->names.end()) {
-                for (const Declaration& declaration : all) {
-                    if (matches(declaration, use.target)) {
-                        add(declaration);
-                    }
+    for (const UseInfo& use : uses_) {
+        const std::vector<std::string>& names = use.node->names;
+        if (use.module == lookupModule_ && use.node->selective && std::find(names.begin(), names.end(), name) != names.end()) {
+            for (const Declaration& declaration : all) {
+                if (matches(declaration, use.target)) {
+                    add(declaration);
                 }
             }
         }
-        if (!found.empty()) {
-            return pick();
-        }
-        for (const UseInfo& use : uses_) {
-            if (!use.node->selective && use.node->alias.empty()) {
-                for (const Declaration& declaration : all) {
-                    if (matches(declaration, use.target)) {
-                        add(declaration);
-                    }
+    }
+    if (!found.empty()) {
+        return pick();
+    }
+    for (const UseInfo& use : uses_) {
+        if (use.module == lookupModule_ && !use.node->selective && use.node->alias.empty()) {
+            for (const Declaration& declaration : all) {
+                if (matches(declaration, use.target)) {
+                    add(declaration);
                 }
             }
         }
     }
     for (const Declaration& declaration : all) {
         const ModuleInfo* module = declaration.origin->module;
-        if (module != nullptr && module != lookupModule_ && declaration.origin->space.empty()) {
+        if (module != nullptr && module != lookupModule_ && declaration.origin->space.empty() && seesModule(module)) {
             add(declaration);
         }
     }
@@ -600,13 +633,14 @@ Analyzer::Declaration Analyzer::lookupName(const std::string& name, SourceRange 
 }
 
 // The unit's `use` lines: each path must name a namespace. Runs once the namespaces are
-// known and before anything is declared, since declaring resolves types.
+// known and before anything is declared, since declaring resolves types. An interface file has its
+// module's when it has generic blocks; one that opens what the interface leaves out opens nothing.
 void Analyzer::resolveUses(const Unit* unit)
 {
     for (const Use* use : unit->uses) {
         std::optional<SpaceTarget> target;
-        if (namespaces_.count({nullptr, use->path}) != 0) {
-            target = SpaceTarget{nullptr, use->path};
+        if (namespaces_.count({unitModule_, use->path}) != 0) {
+            target = SpaceTarget{unitModule_, use->path};
         }
         std::vector<std::string> parts = splitPath(use->path);
         for (size_t count = parts.size(); !target && count > 0; --count) {
@@ -617,6 +651,9 @@ void Analyzer::resolveUses(const Unit* unit)
                 }
                 break;
             }
+        }
+        if (!target && importing()) {
+            continue;
         }
         if (!target) {
             bool fromModule = false;
@@ -631,12 +668,12 @@ void Analyzer::resolveUses(const Unit* unit)
         }
         if (!use->alias.empty()) {
             for (const UseInfo& other : uses_) {
-                if (other.node->alias == use->alias) {
+                if (other.module == unitModule_ && other.node->alias == use->alias) {
                     error(use->aliasRange, "sema.redeclared", "'" + use->alias + "' already names a namespace");
                 }
             }
         }
-        uses_.push_back({use, *target});
+        uses_.push_back({use, *target, unitModule_});
     }
 }
 
@@ -644,6 +681,9 @@ void Analyzer::resolveUses(const Unit* unit)
 void Analyzer::checkUseNames()
 {
     for (const UseInfo& use : uses_) {
+        if (use.module != nullptr) {
+            continue;
+        }
         std::vector<const Node*>& declarations = model_.useDeclarations[use.node->id];
         for (size_t i = 0; i < use.node->names.size(); ++i) {
             bool present = false;
@@ -664,8 +704,10 @@ void Analyzer::checkUseNames()
 bool Analyzer::declaredHere(const std::string& name) const
 {
     auto here = [&](const Origin& origin) { return origin.module == unitModule_ && origin.space == space_; };
-    if (unitModule_ == nullptr && space_.empty() && generics_.count(name) != 0) {
-        return true;
+    for (const auto& g : generics_) {
+        if (g->decl->name == name && here(g->origin)) {
+            return true;
+        }
     }
     for (const auto& r : model_.records) {
         if (r->name == name && here(r->origin)) {
@@ -743,65 +785,86 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
 // ---------------------------------------------------------------------------
 // exports
 
+bool Analyzer::isInterfaceType(const Type* type) const
+{
+    type = canonical(type);
+    if (type == nullptr || type->kind == TypeKind::error) {
+        return true;
+    }
+    if (isTuple(type)) {
+        for (const FieldInfo& field : type->record->fields) {
+            if (!isInterfaceType(field.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    switch (type->kind) {
+    case TypeKind::record:
+        return type->record->origin.module != nullptr || type->record->origin.exported ||
+               type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
+               type->record == model_.traceStepRecord.get();
+    case TypeKind::classType:
+        return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo->isShared || type->classInfo == model_.fieldMetaClass ||
+               type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
+    case TypeKind::enumType:
+    case TypeKind::payloadEnum:
+        return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
+               type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum;
+    case TypeKind::stringView:
+    case TypeKind::metaInfo:
+        return false;
+    case TypeKind::block:
+        for (const Type* param : type->params) {
+            if (!isInterfaceType(param)) {
+                return false;
+            }
+        }
+        return isInterfaceType(type->result);
+    default:
+        break;
+    }
+    if (type->distinctOf != nullptr || isSubrange(type) || isOpaque(type)) {
+        for (const auto& named : model_.namedTypes) {
+            if (named->type == type) {
+                return named->origin.module != nullptr || named->origin.exported;
+            }
+        }
+        if (isSubrange(type) && !isInterfaceType(type->inner)) {
+            return false;
+        }
+    }
+    return (type->inner == nullptr || isInterfaceType(type->inner)) && (type->key == nullptr || isInterfaceType(type->key));
+}
+
 void Analyzer::checkExports(const Unit* unit)
 {
     if (unit->unitKind != UnitKind::module && unit->unitKind != UnitKind::library) {
         return;
     }
-    // A type an interface can mention: built in, imported, or declared in the
-    // interface section; containers of those.
-    std::function<bool(const Type*)> visible = [&](const Type* type) -> bool {
-        type = canonical(type);
-        if (type == nullptr || type->kind == TypeKind::error) {
-            return true;
-        }
-        if (isTuple(type)) {
-            for (const FieldInfo& field : type->record->fields) {
-                if (!visible(field.type)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        switch (type->kind) {
-        case TypeKind::record:
-            return type->record->origin.module != nullptr || type->record->origin.exported ||
-                   type->record == model_.interruptFrameRecord.get() || type->record == model_.contractFailureRecord.get() ||
-                   type->record == model_.traceStepRecord.get();
-        case TypeKind::classType:
-            return type->classInfo->origin.module != nullptr || type->classInfo->origin.exported || type->classInfo == model_.fieldMetaClass ||
-                   type->classInfo == model_.messageMetaClass || type->classInfo == model_.fileClass;
-        case TypeKind::enumType:
-        case TypeKind::payloadEnum:
-            return type->enumInfo->origin.module != nullptr || type->enumInfo->origin.exported || type->enumInfo == model_.ioErrorEnum ||
-                   type->enumInfo == model_.fileModeEnum || type->enumInfo == model_.contractPartEnum || type->enumInfo == model_.traceKindEnum;
-        case TypeKind::stringView:
-        case TypeKind::metaInfo:
-            return false;
-        case TypeKind::block:
-            for (const Type* param : type->params) {
-                if (!visible(param)) {
-                    return false;
-                }
-            }
-            return visible(type->result);
-        default:
-            break;
-        }
-        if (type->distinctOf != nullptr || isSubrange(type) || isOpaque(type)) {
-            for (const auto& named : model_.namedTypes) {
-                if (named->type == type) {
-                    return named->origin.module != nullptr || named->origin.exported;
-                }
-            }
-            if (isSubrange(type) && !visible(type->inner)) {
-                return false;
-            }
-        }
-        return (type->inner == nullptr || visible(type->inner)) && (type->key == nullptr || visible(type->key));
-    };
     auto require = [&](const Type* type, SourceRange range, const std::string& what) {
-        if (!visible(type)) {
+        const ClassInfo* filledIn = filledInClass(type);
+        if (filledIn != nullptr && options_.bobDll) {
+            error(range, "sema.privateInInterface",
+                  what + " uses '" + filledIn->name + "', and a generic class that's filled in can't cross a DLL: each side would have a class of its own; "
+                         "use a protocol there, or build this module as a static library");
+            return;
+        }
+        if (filledIn != nullptr && !filledIn->isShared && filledIn->origin.copy->isExported) {
+            if (const std::string met = privatelyMet(filledIn->origin.copy); !met.empty()) {
+                error(range, "sema.privateInInterface",
+                      what + " uses '" + filledIn->name + "', which needs " + met + " from an 'extends' that isn't in the interface section; move it there, "
+                             "or keep this declaration in 'implementation'");
+                return;
+            }
+            for (const GenericArgument& argument : filledIn->origin.copy->arguments) {
+                if (!isInterfaceType(argument.type)) {
+                    type = argument.type;   // what's to be moved
+                    break;
+                }
+            }
+        }
+        if (!isInterfaceType(type)) {
             error(range, "sema.privateInInterface",
                   what + " uses '" + typeName(type) + "', which isn't in the interface section; move it there or keep this declaration in 'implementation'");
         }
@@ -862,8 +925,8 @@ void Analyzer::checkExports(const Unit* unit)
     for (const auto& named : model_.namedTypes) {
         if (named->origin.exported && named->type != nullptr) {
             const Type* base = isSubrange(named->type) ? named->type->inner : named->type->distinctOf;
-            if (base != nullptr) {
-                require(base, named->decl->nameRange, "the type '" + named->name + "'");
+            if (base != nullptr || named->isAlias) {
+                require(named->isAlias ? named->type : base, named->decl->nameRange, "the type '" + named->name + "'");
             }
         }
     }

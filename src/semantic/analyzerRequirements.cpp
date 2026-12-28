@@ -98,7 +98,9 @@ void Analyzer::checkBlocks()
             continue;
         }
         each.range.copy = 0;
-        const auto inBlock = std::find_if(generics_.begin(), generics_.end(), [&](const auto& generic) { return isInside(each.range, generic.second.block); });
+        const auto inBlock = std::find_if(generics_.begin(), generics_.end(), [&](const auto& generic) {
+            return generic->origin.module == nullptr && isInside(each.range, generic->block);
+        });
         // The last checks look at the whole unit; what they find outside a block is the real analysis's.
         if ((each.severity != Severity::error || i >= blocks.firstUnitWide_) && inBlock == generics_.end()) {
             continue;
@@ -109,9 +111,9 @@ void Analyzer::checkBlocks()
         }
         diagnostics_.error(each.range, each.code, each.message, each.fixIts);
         if (inBlock != generics_.end()) {
-            const GenericDecl* failed = inBlock->second.block;
+            const GenericDecl* failed = (*inBlock)->block;
             for (auto& generic : generics_) {
-                generic.second.isBuilt = generic.second.isBuilt && generic.second.block != failed;
+                generic->isBuilt = generic->isBuilt && generic->block != failed;
             }
         }
     }
@@ -154,11 +156,11 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
         bool first = true;
         for (const Node* node : block->items) {
             auto decl = nodeCast<ClassDecl>(node);
-            const auto generic = decl != nullptr ? generics_.find(decl->name) : generics_.end();
-            if (generic == generics_.end() || generic->second.decl != decl || !generic->second.isBuilt) {
+            const auto generic = std::find_if(generics_.begin(), generics_.end(), [&](const auto& each) { return each->decl == decl; });
+            if (decl == nullptr || generic == generics_.end() || !(*generic)->isBuilt) {
                 continue;
             }
-            if (copyClass(decl, generic->second, arguments, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
+            if (copyClass(decl, **generic, arguments, first ? CopyFor::firstOfBlock : CopyFor::block) == nullptr) {
                 return;
             }
             first = false;
@@ -296,7 +298,12 @@ const Type* Analyzer::checkBlankSend(const Type* receiver, const std::string& se
 void Analyzer::checkFits()
 {
     std::unordered_map<const GenericCopy*, bool> known;
-    for (const auto& [use, copy] : usesToFit_) {
+    for (const auto& [use, copy, from] : usesToFit_) {
+        // An exported block can't lean on what importers don't see, whoever fills it in.
+        if (const std::string met = from != nullptr && from->isExported ? privatelyMet(copy) : ""; !met.empty()) {
+            LookupScope scope(*this, from->classInfo->origin);
+            reportPrivateUse(use->range, met.substr(1, met.size() - 2));
+        }
         auto found = known.find(copy);
         if (found == known.end()) {
             const std::string why = whyUnfit(copy);

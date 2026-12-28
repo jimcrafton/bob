@@ -816,7 +816,15 @@ Node* Parser::parseClass()
     }
     if (atWord("implements")) {
         advance();
-        parseTypeNameList(decl->protocols);
+        do {
+            const uint32_t protocolBegin = current().range.begin;
+            Node* protocol = parseTypeNameNode();
+            if (at(TokenKind::keywordSelector)) {
+                ValueRestorer<bool> header(headerType_, true);
+                protocol = parseTypeArguments(protocol, protocolBegin);
+            }
+            decl->protocols.push_back(protocol);
+        } while (accept(TokenKind::comma));
     }
     expect(TokenKind::leftBrace, "'{' to open the class body");
     parseList(decl->members, [this]() { return parseClassMember(); });
