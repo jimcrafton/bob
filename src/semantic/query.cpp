@@ -74,6 +74,7 @@ void Session::analyze(sema::AnalyzeOptions options)
     syntaxError_ = diagnostics_.errorCount() > 0;
     if (!syntaxError_) {
         options.source = file_.get();
+        options.forTools = true;
         sema::analyze(parsed_.unit, model_, diagnostics_, options);
     }
 }

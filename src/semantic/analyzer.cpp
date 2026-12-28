@@ -4283,7 +4283,7 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
         return types_.error();
     }
     const std::string& selector = send->selector;
-    if (const Type* result = checkBlankSend(receiver, selector, {}, send->selectorRange)) {
+    if (const Type* result = checkBlankSend(send, receiver, selector, {}, send->selectorRange)) {
         return result;
     }
     if (selector == "meta") {
@@ -4569,7 +4569,7 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
             check(send->argument, nullptr);
             return types_.error();
         }
-        if (const Type* result = checkBlankSend(left, op, {send->argument}, send->selectorRange)) {
+        if (const Type* result = checkBlankSend(send, left, op, {send->argument}, send->selectorRange)) {
             return result;
         }
         if (canonical(left)->kind == TypeKind::classObject) {
@@ -4673,7 +4673,7 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         }
         return types_.error();
     }
-    if (const Type* result = checkBlankSend(receiver, selector, send->arguments, selectorRange)) {
+    if (const Type* result = checkBlankSend(send, receiver, selector, send->arguments, selectorRange)) {
         return result;
     }
     if (receiver->kind == TypeKind::compilerObject) {
@@ -5962,6 +5962,9 @@ void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diag
 {
     detail::Analyzer analyzer(model, diagnostics, options);
     analyzer.run(unit);
+    if (options.forTools) {
+        analyzer.describeForTools();
+    }
     reportCopiesAtUses(model, diagnostics);
 }
 

@@ -520,6 +520,7 @@ TEST(Rename, ToNamesThatAreTaken)
 TEST(Rename, EverySymbolOfTheTestPrograms)
 {
     std::map<std::string, int> refused;
+    std::map<std::string, std::string> why;
     int renamed = 0;
     int file = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(BOB_TEST_PROGRAMS_DIR)) {
@@ -530,10 +531,6 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
         std::stringstream read;
         read << in.rdbuf();
         const std::string text = read.str();
-        // Uses inside a generic block aren't followed yet (step 10 of docs/bob-proposal-generics.md).
-        if (text.find("    generic [") != std::string::npos) {
-            continue;
-        }
         const std::string path = entry.path().string();
         Workspace workspace;
         workspace.open(path, text, 1);
@@ -554,6 +551,7 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
             const PrepareRename prepared = workspace.prepareRename(path, position);
             if (prepared.refusal) {
                 ++refused[prepared.refusal->code];
+                why[prepared.refusal->code] = path + ": " + prepared.refusal->message;
                 continue;
             }
             std::string newName;
@@ -580,12 +578,12 @@ TEST(Rename, EverySymbolOfTheTestPrograms)
     EXPECT_GT(renamed, kAll ? 4000 : 300);
     if (kAll) {
         EXPECT_EQ(refused["in a string"], 20);
-        EXPECT_EQ(refused["rename.implicitUse"], 5);
+        EXPECT_EQ(refused["rename.implicitUse"], 10);
     }
     refused.erase("in a string");
     refused.erase("rename.implicitUse");
     refused.erase("rename.special");
-    EXPECT_TRUE(refused.empty()) << refused.begin()->first;
+    EXPECT_TRUE(refused.empty()) << (refused.empty() ? "" : refused.begin()->first + " " + why[refused.begin()->first]);
 }
 
 }

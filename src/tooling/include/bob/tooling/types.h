@@ -208,6 +208,7 @@ struct TypeItem {
     std::vector<TypeUse> protocols;
     std::vector<FieldItem> fields;
     std::vector<MessageItem> messages;
+    std::vector<std::string> blanks;   // of a class in a generic block, as written: "T: type", "size: int32"
 };
 
 }

@@ -88,6 +88,12 @@ SourceRange nameRangeOf(const Node* node)
     if (auto n = nodeCast<EnumMember>(node)) {
         return n->nameRange;
     }
+    if (auto n = nodeCast<GenericParam>(node)) {
+        return n->nameRange;
+    }
+    if (auto n = nodeCast<GenericDecl>(node); n != nullptr && !n->params.empty()) {
+        return {n->params.front()->range.begin, n->params.back()->range.end};
+    }
     if (auto n = nodeCast<TypeAliasDecl>(node)) {
         return n->nameRange;
     }
@@ -137,6 +143,7 @@ bool isDeclaration(const Node* node)
     case NodeKind::blockParam:
     case NodeKind::forStmt:
     case NodeKind::import:
+    case NodeKind::genericParam:
         return true;
     default:
         return false;
@@ -157,6 +164,23 @@ std::string lastSegment(const std::string& name)
     return dot == std::string::npos ? name : name.substr(dot + 1);
 }
 
+// The text of the unit, or the interface, that `node` is from.
+std::string_view unitText(const query::Session& session, const Node* node)
+{
+    const Unit* root = rootOf(node);
+    if (root == session.unit()) {
+        return session.file().text();
+    }
+    for (const sema::SemanticModel* model : {&session.model(), static_cast<const sema::SemanticModel*>(session.model().blockModel.get())}) {
+        for (size_t i = 0; model != nullptr && i < model->modules.size(); ++i) {
+            if (model->modules[i]->parsed != nullptr && model->modules[i]->parsed->unit == root) {
+                return model->modules[i]->text;
+            }
+        }
+    }
+    return {};
+}
+
 // What a name in the source stands for.
 struct Target {
     const Node* decl = nullptr;
@@ -169,15 +193,15 @@ struct Target {
 
 class Resolver {
 public:
-    Resolver(const query::Session& session) : session_(session), model_(session.model()) {}
+    Resolver(const query::Session& session) : session_(session), model_(&session.model()) {}
 
-    std::optional<Target> resolve(uint32_t offset) const
+    std::optional<Target> resolve(uint32_t offset)
     {
-        Node* root = const_cast<Unit*>(session_.unit());
-        if (root == nullptr) {
+        if (session_.unit() == nullptr) {
             return std::nullopt;
         }
         for (uint32_t at : {offset, offset > 0 ? offset - 1 : offset}) {
+            Node* root = enter(at);
             for (const Node* node = findInnermostNode(root, at); node != nullptr; node = node->parent) {
                 if (std::optional<Target> target = resolveNode(node, at)) {
                     return target;
@@ -191,12 +215,12 @@ public:
     }
 
     // The type of the innermost expression at the offset, for hover where nothing is named.
-    std::optional<Target> typeAt(uint32_t offset) const
+    std::optional<Target> typeAt(uint32_t offset)
     {
-        Node* root = const_cast<Unit*>(session_.unit());
+        Node* root = enter(offset);
         for (const Node* node = findInnermostNode(root, offset); node != nullptr; node = node->parent) {
-            auto found = model_.expressionTypes.find(node->id);
-            if (found != model_.expressionTypes.end() && found->second != nullptr) {
+            auto found = model_->expressionTypes.find(node->id);
+            if (found != model_->expressionTypes.end() && found->second != nullptr) {
                 return Target{nullptr, node->range, "type " + sema::typeName(found->second)};
             }
         }
@@ -204,6 +228,14 @@ public:
     }
 
 private:
+    // From here on names mean what they do in the code around `offset`.
+    Node* enter(uint32_t offset)
+    {
+        const AnalyzedCode code = codeAt(session_, offset);
+        model_ = code.model;
+        return const_cast<Node*>(code.root);
+    }
+
     template <typename Map>
     static auto lookup(const Map& map, NodeId id) -> std::remove_cvref_t<decltype(map.begin()->second)>
     {
@@ -217,11 +249,14 @@ private:
         case NodeKind::identifier:
             return resolveName(node, static_cast<const Identifier*>(node)->name);
         case NodeKind::typeName:
+            if (std::optional<Target> target = genericName(node)) {
+                return target;
+            }
             return namedType(lastSegment(static_cast<const TypeName*>(node)->name), node->range);
         case NodeKind::fieldAccess: {
             auto access = static_cast<const FieldAccess*>(node);
             if (contains(access->fieldRange, offset)) {
-                if (const sema::FieldInfo* field = lookup(model_.fieldRefs, node->id)) {
+                if (const sema::FieldInfo* field = lookup(model_->fieldRefs, node->id)) {
                     return fieldTarget(field, access->fieldRange);
                 }
             }
@@ -231,6 +266,15 @@ private:
         case NodeKind::binarySend:
         case NodeKind::keywordSend:
             return resolveSend(node, offset);
+        case NodeKind::requiresDecl: {
+            auto requirement = static_cast<const RequiresDecl*>(node);
+            for (const Node* param : static_cast<const GenericDecl*>(node->parent)->params) {
+                if (contains(requirement->paramRange, offset) && static_cast<const GenericParam*>(param)->name == requirement->param) {
+                    return blankTarget(static_cast<const GenericParam*>(param), requirement->paramRange);
+                }
+            }
+            return std::nullopt;
+        }
         default:
             break;
         }
@@ -238,6 +282,54 @@ private:
             return resolveDeclaration(node);
         }
         return std::nullopt;
+    }
+
+    // A generic class, or a blank of the generic block around the name.
+    std::optional<Target> genericName(const Node* node) const
+    {
+        const Node* decl = lookup(model_->nameDeclarations, node->id);
+        if (auto param = nodeCast<GenericParam>(decl)) {
+            return blankTarget(param, node->range);
+        }
+        if (decl != nullptr && decl->kind == NodeKind::classDecl && decl->parent != nullptr && decl->parent->kind == NodeKind::genericDecl) {
+            return genericTarget(static_cast<const ClassDecl*>(decl), node->range);
+        }
+        return std::nullopt;
+    }
+
+    std::string written(const Node* node) const { return textOf(unitText(session_, node), node); }
+
+    Target genericTarget(const ClassDecl* decl, SourceRange at) const
+    {
+        const Node* block = decl->parent;
+        const SourceRange blanks = nameRangeOf(block);
+        std::string text = std::string("generic ") + (hasAttribute(decl, "protocol") ? "protocol " : "class ") + decl->name + " [" +
+                           std::string(unitText(session_, block).substr(blanks.begin, blanks.end - blanks.begin)) + "]";
+        for (const auto& module : model_->modules) {
+            if (module->parsed != nullptr && module->parsed->unit == rootOf(decl)) {
+                text += "\nfrom " + module->name;
+            }
+        }
+        return Target{decl, at, text};
+    }
+
+    // `T: type`, with what the block requires of it.
+    Target blankTarget(const GenericParam* param, SourceRange at) const
+    {
+        std::string text = "blank " + written(param);
+        for (const Node* item : static_cast<const GenericDecl*>(param->parent)->items) {
+            auto requirement = nodeCast<RequiresDecl>(item);
+            for (const Node* message : requirement != nullptr && requirement->param == param->name ? requirement->messages : std::vector<Node*>{}) {
+                text += "\nrequires " + written(message);
+            }
+        }
+        return Target{param, at, text};
+    }
+
+    static Target requiredTarget(const MessageDecl* message, const std::string& text, SourceRange at)
+    {
+        auto requirement = nodeCast<RequiresDecl>(message->parent);
+        return Target{message, at, text + "\nrequired of " + (requirement != nullptr ? requirement->param : "")};
     }
 
     bool inSelector(const Node* node, uint32_t offset) const
@@ -276,8 +368,11 @@ private:
         if (!inSelector(node, offset)) {
             return std::nullopt;
         }
-        auto found = model_.sends.find(node->id);
-        if (found == model_.sends.end()) {
+        if (const MessageDecl* required = lookup(model_->requiredSends, node->id)) {
+            return requiredTarget(required, written(required), selectorAt(node, offset));
+        }
+        auto found = model_->sends.find(node->id);
+        if (found == model_->sends.end()) {
             return std::nullopt;
         }
         const sema::SendInfo& send = found->second;
@@ -321,16 +416,19 @@ private:
 
     std::optional<Target> resolveName(const Node* node, const std::string& name) const
     {
-        if (const sema::LocalInfo* local = lookup(model_.localRefs, node->id)) {
+        if (const sema::LocalInfo* local = lookup(model_->localRefs, node->id)) {
             return localTarget(local, node->range);
         }
-        if (const sema::FieldInfo* field = lookup(model_.fieldRefs, node->id)) {
+        if (const sema::FieldInfo* field = lookup(model_->fieldRefs, node->id)) {
             return fieldTarget(field, node->range);
         }
-        if (const sema::FieldInfo* field = lookup(model_.selfFieldRefs, node->id)) {
+        if (const sema::FieldInfo* field = lookup(model_->selfFieldRefs, node->id)) {
             return fieldTarget(field, node->range);
         }
-        if (const sema::ConstantInfo* constant = lookup(model_.constantRefs, node->id)) {
+        if (std::optional<Target> target = genericName(node)) {
+            return target;
+        }
+        if (const sema::ConstantInfo* constant = lookup(model_->constantRefs, node->id)) {
             std::string text = "constant " + constant->name;
             if (constant->type != nullptr) {
                 text += ": " + sema::typeName(constant->type);
@@ -343,30 +441,36 @@ private:
     std::optional<Target> resolveDeclaration(const Node* node) const
     {
         SourceRange at = nameRangeOf(node);
-        for (const auto& message : model_.messages) {
+        if (auto param = nodeCast<GenericParam>(node)) {
+            return blankTarget(param, at);
+        }
+        if (auto message = nodeCast<MessageDecl>(node); message != nullptr && message->parent != nullptr && message->parent->kind == NodeKind::requiresDecl) {
+            return requiredTarget(message, written(message), at);
+        }
+        for (const auto& message : model_->messages) {
             if (message->decl == node) {
                 return messageTarget(message.get(), at);
             }
         }
-        for (const auto& info : model_.classes) {
+        for (const auto& info : model_->classes) {
             if (info->decl == node) {
-                return classTarget(info.get(), at);
+                return writtenClass(info.get()) != info->decl ? genericTarget(writtenClass(info.get()), at) : classTarget(info.get(), at);
             }
         }
-        for (const auto& local : model_.locals) {
+        for (const auto& local : model_->locals) {
             if (local->decl == node) {
                 return localTarget(local.get(), at);
             }
         }
         if (auto field = nodeCast<FieldDecl>(node)) {
-            for (const auto& info : model_.classes) {
+            for (const auto& info : model_->classes) {
                 for (const sema::FieldInfo& candidate : info->fields) {
                     if (candidate.decl == field) {
                         return fieldTarget(&candidate, at);
                     }
                 }
             }
-            for (const auto& record : model_.records) {
+            for (const auto& record : model_->records) {
                 for (const sema::FieldInfo& candidate : record->fields) {
                     if (candidate.decl == field) {
                         return fieldTarget(&candidate, at);
@@ -405,22 +509,22 @@ private:
     {
         for (int pass = 0; pass < 2; ++pass) {
             bool own = pass == 0;
-            for (const auto& info : model_.classes) {
+            for (const auto& info : model_->classes) {
                 if (info->name == name && (info->origin.module == nullptr) == own && info->decl != nullptr) {
                     return classTarget(info.get(), at);
                 }
             }
-            for (const auto& info : model_.records) {
+            for (const auto& info : model_->records) {
                 if (info->name == name && (info->origin.module == nullptr) == own && info->decl != nullptr) {
                     return Target{info->decl, at, "record " + info->name};
                 }
             }
-            for (const auto& info : model_.enums) {
+            for (const auto& info : model_->enums) {
                 if (info->name == name && (info->origin.module == nullptr) == own && info->decl != nullptr) {
                     return Target{info->decl, at, "enum " + info->name};
                 }
             }
-            for (const auto& info : model_.namedTypes) {
+            for (const auto& info : model_->namedTypes) {
                 if (info->name == name && (info->origin.module == nullptr) == own && info->decl != nullptr) {
                     std::string text = "type " + info->name;
                     if (info->type != nullptr) {
@@ -491,7 +595,7 @@ private:
         }
         Target target{local->decl, at, text};
         // A `{ ... } context: [count: 0]` entry: its label, not the send.
-        for (const auto& [id, context] : model_.blockContexts) {
+        for (const auto& [id, context] : model_->blockContexts) {
             for (size_t i = 0; i < context.locals.size(); ++i) {
                 if (context.locals[i] != local || context.send == nullptr || context.send->arguments.empty()) {
                     continue;
@@ -505,7 +609,7 @@ private:
     }
 
     const query::Session& session_;
-    const sema::SemanticModel& model_;
+    const sema::SemanticModel* model_;
 };
 
 void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFile& file);
@@ -554,6 +658,22 @@ void outlineInto(std::vector<OutlineItem>& out, const Node* node, const SourceFi
         OutlineItem cls = item(file, node, hasAttribute(node, "protocol") ? "protocol" : "class", n->name, textOf(text, n->superclass));
         outlineChildren(cls, n->members, file);
         out.push_back(std::move(cls));
+        break;
+    }
+    case NodeKind::genericDecl: {
+        auto n = static_cast<const GenericDecl*>(node);
+        const SourceRange blanks = nameRangeOf(node);
+        OutlineItem generic = item(file, node, "generic", "[" + std::string(text.substr(blanks.begin, blanks.end - blanks.begin)) + "]", "");
+        outlineChildren(generic, n->items, file);
+        out.push_back(std::move(generic));
+        break;
+    }
+    case NodeKind::requiresDecl: {
+        auto n = static_cast<const RequiresDecl*>(node);
+        OutlineItem requirement = item(file, node, "requires", n->param, "");
+        requirement.nameRange = rangeIn(file, n->paramRange);
+        outlineChildren(requirement, n->messages, file);
+        out.push_back(std::move(requirement));
         break;
     }
     case NodeKind::recordDecl: {
@@ -1116,7 +1236,7 @@ std::optional<Location> Workspace::Impl::inSource(const Document& document, cons
             if (item.range.offset > at || at > item.range.endOffset) {
                 continue;
             }
-            const bool named = item.kind != "section";
+            const bool named = item.kind != "section" && item.kind != "generic";
             if (named) {
                 steps.push_back({item.kind, item.name});
             }
@@ -1173,28 +1293,25 @@ std::optional<Location> Workspace::Impl::inSource(const Document& document, cons
     for (const Node* child : parsed.unit->items) {
         outlineInto(sourceItems, child, source);
     }
-    std::function<const OutlineItem*(const std::vector<OutlineItem>&, const Step&)> find = [&](const std::vector<OutlineItem>& items,
-                                                                                               const Step& step) -> const OutlineItem* {
+    // Two `extends array of: T` can stand side by side: the one that has the rest of the path is meant.
+    std::function<const OutlineItem*(const std::vector<OutlineItem>&, size_t)> find = [&](const std::vector<OutlineItem>& items, size_t step) -> const OutlineItem* {
         for (const OutlineItem& item : items) {
-            if (item.kind == "section") {
-                if (const OutlineItem* inside = find(item.children, step)) {
-                    return inside;
-                }
+            const OutlineItem* inside = nullptr;
+            if (item.kind == "section" || item.kind == "generic") {
+                inside = find(item.children, step);
             }
-            else if (item.kind == step.kind && item.name == step.name) {
-                return &item;
+            else if (item.kind == steps[step].kind && item.name == steps[step].name) {
+                inside = step + 1 == steps.size() ? &item : find(item.children, step + 1);
+            }
+            if (inside != nullptr) {
+                return inside;
             }
         }
         return nullptr;
     };
-    const std::vector<OutlineItem>* level = &sourceItems;
-    const OutlineItem* hit = nullptr;
-    for (const Step& step : steps) {
-        hit = find(*level, step);
-        if (hit == nullptr) {
-            return std::nullopt;
-        }
-        level = &hit->children;
+    const OutlineItem* hit = find(sourceItems, 0);
+    if (hit == nullptr) {
+        return std::nullopt;
     }
     Location location;
     location.path = sourcePath;
@@ -1252,7 +1369,8 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
     if (!offset) {
         return result;
     }
-    std::optional<Target> target = Resolver(session).resolve(*offset);
+    Resolver resolver(session);
+    std::optional<Target> target = resolver.resolve(*offset);
     if (!target || target->decl == nullptr) {
         return result;
     }
@@ -1273,7 +1391,14 @@ std::vector<Location> Workspace::definition(const std::string& path, Position po
         result.push_back(Location{doc.path, rangeIn(session.file(), target->declName.value_or(nameRangeOf(target->decl)))});
         return result;
     }
-    for (const auto& module : session.model().modules) {
+    // The code of the unit's generic blocks has read the interfaces for itself.
+    std::vector<const sema::ModuleInfo*> modules;
+    for (const sema::SemanticModel* model : {&session.model(), static_cast<const sema::SemanticModel*>(session.model().blockModel.get())}) {
+        for (size_t i = 0; model != nullptr && i < model->modules.size(); ++i) {
+            modules.push_back(model->modules[i].get());
+        }
+    }
+    for (const sema::ModuleInfo* module : modules) {
         if (module->parsed != nullptr && module->parsed->unit == root) {
             std::unique_ptr<SourceFile>& file = doc.interfaces[module->interfacePath];
             if (file == nullptr) {
@@ -1323,11 +1448,12 @@ const sema::Type* typeEndingAt(const query::Session& session, uint32_t end, bool
 {
     classSide = false;
     locked = nullptr;
-    Node* root = const_cast<Unit*>(session.unit());
-    if (root == nullptr || end == 0) {
+    if (session.unit() == nullptr || end == 0) {
         return nullptr;
     }
-    const sema::SemanticModel& model = session.model();
+    const AnalyzedCode code = codeAt(session, end - 1);
+    Node* root = const_cast<Node*>(code.root);
+    const sema::SemanticModel& model = *code.model;
     const sema::Type* found = nullptr;
     for (const Node* node = findInnermostNode(root, end - 1); node != nullptr && node->range.end == end; node = node->parent) {
         if (group && node->range.begin <= *group) {
@@ -1425,7 +1551,8 @@ Completions Workspace::complete(const std::string& path, Position position)
         return result;
     }
     const query::Session& session = *analysis;
-    const sema::SemanticModel& model = session.model();
+    const AnalyzedCode code = codeAt(session, start > 0 ? start - 1 : 0);
+    const sema::SemanticModel& model = *code.model;
     const bool freestanding = document.options.profile == "freestanding" || document.options.profile == "uefi";
     const std::string prefix(text.substr(start, *offset - start));
     std::set<std::string> seen;
@@ -1497,15 +1624,28 @@ Completions Workspace::complete(const std::string& path, Position position)
                 add(member.name, "member", type->enumInfo->name);
             }
         }
-        std::set<std::string> several;   // made for more than one set of arguments, but one message to whoever sends it
+        if (const auto blank = model.blankMessages.find(type); blank != model.blankMessages.end() && !classSide) {
+            for (const auto& required : blank->second) {
+                const bool answers = required.result != nullptr && required.result->kind != sema::TypeKind::voidType;
+                add(required.decl->selector, "message", sema::typeName(type) + ">>" + required.decl->selector + (answers ? " -> " + sema::typeName(required.result) : ""));
+            }
+        }
         for (const auto& extension : model.extensions) {
-            if (extension->type != type) {
-                continue;
+            if (extension->type != type || extension->isFromArguments) {
+                continue;   // one made for some arguments' types is offered as it's written, below
             }
             for (const sema::MessageInfo* message : extension->messageList) {
                 const bool instance = extension->methods.count(message->selector) > 0;
-                if (instance != classSide && (!extension->isFromArguments || several.insert(message->selector).second)) {
+                if (instance != classSide) {
                     add(message->selector, "message", messageDetail(sema::typeName(type), message));
+                }
+            }
+        }
+        if (const auto offers = model.genericOffers.find(type); offers != model.genericOffers.end()) {
+            for (const MessageDecl* message : offers->second) {
+                if (hasAttribute(message, "static") == classSide) {
+                    const std::string answer = textOf(unitText(session, message), message->returnType);
+                    add(message->selector, "message", sema::typeName(type) + ">>" + message->selector + (answer.empty() ? "" : " -> " + answer));
                 }
             }
         }
@@ -1522,7 +1662,7 @@ Completions Workspace::complete(const std::string& path, Position position)
     }
     else {
         // The message (and blocks) the position is in: its parameters and the locals declared before it.
-        const Node* inside = findInnermostNode(const_cast<Unit*>(session.unit()), start > 0 ? start - 1 : 0);
+        const Node* inside = findInnermostNode(const_cast<Node*>(code.root), start > 0 ? start - 1 : 0);
         const sema::MessageInfo* message = nullptr;
         for (const Node* node = inside; node != nullptr && message == nullptr; node = node->parent) {
             if (node->kind != NodeKind::messageDecl) {
@@ -1547,7 +1687,9 @@ Completions Workspace::complete(const std::string& path, Position position)
                 addLocal(local);
             }
             for (const auto& block : model.blockInfos) {
-                if (block->node != nullptr && contains(block->node->range, start)) {
+                // Not one in another copy of the same generic code, nor in an interface.
+                const bool isHere = block->node != nullptr && block->node->range.copy == message->decl->range.copy && contains(block->node->range, start);
+                if (isHere && rootOf(block->node) == session.unit()) {
                     for (const sema::LocalInfo* local : block->params) {
                         addLocal(local);
                     }
@@ -1571,8 +1713,35 @@ Completions Workspace::complete(const std::string& path, Position position)
         for (const sema::MessageInfo* own : model.program.messages) {
             add(own->selector, "message", messageDetail("", own));
         }
+        for (const Node* node = inside; node != nullptr; node = node->parent) {
+            for (const Node* each : node->kind == NodeKind::genericDecl ? static_cast<const GenericDecl*>(node)->params : std::vector<Node*>{}) {
+                auto param = static_cast<const GenericParam*>(each);
+                add(param->name, param->valueType == nullptr ? "type" : "parameter", textOf(text, param->valueType));
+            }
+        }
+        const std::function<void(const std::vector<Node*>&, bool)> addGenerics = [&](const std::vector<Node*>& items, bool isGeneric) {
+            for (const Node* node : items) {
+                if (auto section = nodeCast<UnitSection>(node)) {
+                    addGenerics(section->items, false);
+                }
+                else if (auto block = nodeCast<GenericDecl>(node)) {
+                    addGenerics(block->items, true);
+                }
+                else if (auto cls = nodeCast<ClassDecl>(node); cls != nullptr && isGeneric) {
+                    const SourceRange blanks = nameRangeOf(cls->parent);
+                    add(cls->name, hasAttribute(cls, "protocol") ? "protocol" : "class",
+                        "generic [" + std::string(unitText(session, cls).substr(blanks.begin, blanks.end - blanks.begin)) + "]");
+                }
+            }
+        };
+        addGenerics(session.unit()->items, false);
+        for (const auto& module : model.modules) {
+            if (module->parsed != nullptr && module->parsed->unit != nullptr) {
+                addGenerics(module->parsed->unit->items, false);
+            }
+        }
         for (const auto& c : model.classes) {
-            if (c->decl != nullptr) {
+            if (c->decl != nullptr && writtenClass(c.get()) == c->decl) {
                 add(c->name, c->isProtocol ? "protocol" : "class", c->superclass != nullptr ? c->superclass->name : "");
             }
         }

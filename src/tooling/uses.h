@@ -35,6 +35,8 @@ struct UseIndex {
     std::vector<Use> uses;                             // in source order
     // Messages and fields that have to keep one name, both ways: an override and what it overrides, and so on.
     std::unordered_map<uint32_t, std::vector<uint32_t>> links;
+    // Messages a generic block requires that some type has from bob itself: which type.
+    std::unordered_map<uint32_t, std::string> metByBuiltin;
     // Every module the analysis read, and those each was built with.
     std::map<std::string, std::vector<std::string>> modules;
     std::map<std::string, std::string> interfacePaths;   // of those, by name
@@ -49,6 +51,18 @@ struct UseIndex {
 UseIndex usesOf(const query::Session& session);
 
 class UseCollector;
+
+// Where a piece of the unit's text is analyzed: a generic block's code in the copy of it that is filled in with its own
+// blanks (SemanticModel::blockModel), everything else in the unit itself.
+struct AnalyzedCode {
+    const sema::SemanticModel* model = nullptr;
+    const ast::Node* root = nullptr;
+};
+AnalyzedCode codeAt(const query::Session& session, uint32_t offset);
+// The trees codeAt chooses from, besides the unit. Each has a class, an `extends` or a `requires` of a generic block.
+std::vector<const ast::Node*> blockCode(const query::Session& session);
+// The class in the generic block that `info` was made from, or its own declaration.
+const ast::ClassDecl* writtenClass(const sema::ClassInfo* info);
 
 // The symbols of any declaration a session knows, used or not.
 class SymbolNames {

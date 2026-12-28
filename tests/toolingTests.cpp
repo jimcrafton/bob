@@ -848,10 +848,10 @@ TEST(Tooling, FrontEndHasNothingThatEndsTheProcess)
 
 }
 
-// Generic blocks parse and aren't built yet: every question about one gets an answer, not a crash.
+// Every question about a generic block gets an answer, not a crash. What the answers are is in genericToolTests.cpp.
 TEST(Tooling, GenericBlocksAreAnsweredWithoutACrash)
 {
-    // Not built yet, then a class that is copied.
+    // A block with an error, then one without.
     const std::string built = "program p, 1.0.0\n"
                               "{\n"
                               "    generic [T: type] {\n"

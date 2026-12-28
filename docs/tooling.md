@@ -126,6 +126,19 @@ what other modules can't use.
 open module gives its importers has `@[constant, initialized] NAME: T;` for one that isn't a bare literal: its type without
 its value. `bobc` never writes that and rejects it in a file (`sema.invalidConstant`).
 
+**Generic blocks** ([semantics.md](semantics.md#generics-docsbob-proposal-genericsmd)). Code in one is analyzed with `T` as a type
+of its own, in `SemanticModel::blockModel`, and every answer about a place in there comes from that (`codeAt`, uses.cpp).
+- `Vector` is one class and `Vector>>push:` one message, wherever they're met: in the block, on a `Vector of: int32`, in
+  another module. The same goes for the messages of an `extends array of: T`.
+- A blank is a symbol: its declaration, `T` in the block, `requires T`, and the name in `Pair of: [K: string, V: int32]`.
+- A message that a block requires is in one family with what each type that fills in the blank has for it, as a
+  protocol's is: renaming `Job rank` renames the `rank` in `requires T { … }` and the sends to a `T`.
+- Only declarations are found in a block that has errors that keep it from being analyzed.
+- Hover says `generic class Vector [T: type]`, and `blank T: type` with what's required of it.
+- Completion on a `T` offers what `requires` lists. Elsewhere it also offers the messages generic blocks add to the
+  receiver's type, sent already or not, with the result as written (`map: -> array of: R`). It doesn't look whether the
+  elements meet `requires`: a send that doesn't fit is an error that says why.
+
 ## Rename
 ```cpp
 bob::tooling::PrepareRename name = workspace.prepareRename(path, position);   // name.target or name.refusal
@@ -157,7 +170,7 @@ together while the program runs can't be noticed.
 | `rename.nothing` | there's no name at the position | |
 | `rename.inText` | it's in a comment or a string | the comment or string |
 | `rename.keyword` | it's a reserved word | the word |
-| `rename.builtIn` | nothing in bob source declares it: a built-in, a label, a module or namespace, or a name that can't be resolved | the word |
+| `rename.builtIn` | nothing in bob source declares it: a built-in, a label, a module or namespace, or a name that can't be resolved; or a generic block requires it and a type that fills in the blank has it built in | the word, or the declaration |
 | `rename.special` | bob gives the name its meaning: `main:`, `init`, `destroy`, `copy`, operators, a C function without `@[symbol: "..."]`; also for a new name such as `init` or `class` | the declaration |
 | `rename.implicitUse` | the name is sent without being written: `do:` by a `for` over an object, or a setter that stores a changed value | what the `for` goes over, or the accessor |
 | `rename.syntaxError` | a document that may use it doesn't parse | the first error |

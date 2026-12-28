@@ -384,11 +384,16 @@ void Analyzer::fillInUses(const Node* root)
 
 const Type* Analyzer::fillInGeneric(const TypeMessage* use)
 {
-    if (auto known = genericUses_.find(use->id); known != genericUses_.end()) {
+    auto known = genericUses_.find(use->id);
+    if (known != genericUses_.end() && model_.nameDeclarations.count(use->receiver->id) != 0) {
         return known->second;
     }
     const GenericClass& generic = *genericNamed(static_cast<const TypeName*>(use->receiver)->name, use->receiver->range);
-    checkPrivateUse(use->receiver->range, Declaration{.generic = &generic, .origin = &generic.origin});
+    if (known != genericUses_.end()) {
+        model_.nameDeclarations[use->receiver->id] = generic.decl;   // a use that doesn't fit, which checkBlocks reported
+        return known->second;
+    }
+    noteName(use->receiver, Declaration{.generic = &generic, .origin = &generic.origin});
     std::vector<GenericArgument> arguments;
     const Type* type = types_.error();
     if (generic.isBuilt && genericArguments(use, generic, arguments)) {

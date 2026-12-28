@@ -44,6 +44,8 @@ struct AnalyzeOptions {
     bool bobDll = false;
     // Interfaces by module name, used before any `.bobi` on disk.
     std::map<std::string, InterfaceText> interfaces;
+    // Keeps what only tools ask for: SemanticModel::blockModel and genericOffers.
+    bool forTools = false;
 };
 
 void analyze(const ast::Unit* unit, SemanticModel& model, DiagnosticEngine& diagnostics, const AnalyzeOptions& options);

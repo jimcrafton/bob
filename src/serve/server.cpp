@@ -209,6 +209,13 @@ json::Value toJson(const TypeItem& item)
     result.set("range", toJson(item.range));
     result.set("nameRange", toJson(item.nameRange));
     result.set("base", item.base ? toJson(*item.base) : json::Value());
+    if (!item.blanks.empty()) {
+        json::Value blanks = json::Value::array();
+        for (const std::string& blank : item.blanks) {
+            blanks.push(blank);
+        }
+        result.set("blanks", std::move(blanks));
+    }
     json::Value& protocols = result.set("protocols", json::Value::array());
     for (const TypeUse& protocol : item.protocols) {
         protocols.push(toJson(protocol));

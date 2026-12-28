@@ -960,6 +960,18 @@ public:
     ast::AstArena copiedNodes{0x80000000};
     std::vector<std::unique_ptr<GenericCopy>> genericCopies;
     std::vector<ExportedGeneric> exportedGenerics;
+    // For tools (AnalyzeOptions::forTools): the analysis in which each generic block of the unit is filled in with its
+    // own blanks (Analyzer::checkBlocks), which says what the names in a block mean; its copies with `isOwn` are those.
+    // Null when nothing in the unit is generic. The other two are only in there.
+    std::shared_ptr<SemanticModel> blockModel;
+    struct RequiredOfBlank {
+        const ast::MessageDecl* decl = nullptr;
+        const Type* result = nullptr;
+    };
+    std::unordered_map<const Type*, std::vector<RequiredOfBlank>> blankMessages;   // by the blank
+    std::unordered_map<ast::NodeId, const ast::MessageDecl*> requiredSends;        // sends to a value of a blank
+    // For tools too: the messages generic blocks have for a type, sent or not, by the types the unit's code has.
+    std::unordered_map<const Type*, std::vector<const ast::MessageDecl*>> genericOffers;
     std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;
     std::unordered_map<ast::NodeId, ForDoInfo*> forDoLoops;
     std::unordered_map<const BlockInfo*, ForDoInfo*> forDoBlocks;

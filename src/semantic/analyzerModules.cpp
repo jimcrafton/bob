@@ -503,6 +503,17 @@ void Analyzer::noteName(const Node* name, const Declaration& declared)
     if (declared) {
         checkPrivateUse(name->range, declared);
     }
+    // In its own block a class's name means the copy that is being looked at.
+    if (declared.classInfo != nullptr && declared.classInfo->origin.copy != nullptr) {
+        declaration = declared.classInfo->origin.copy->pattern;
+    }
+    // A blank is an alias without a declaration of its own.
+    if (declaration == nullptr && declared.named != nullptr && lookupCopy_ != nullptr) {
+        for (const Node* param : lookupCopy_->block->params) {
+            const bool isIt = static_cast<const GenericParam*>(param)->name == declared.named->name;
+            declaration = isIt ? param : declaration;
+        }
+    }
     if (name->id != 0 && declaration != nullptr && lookupModule_ == nullptr && !importing()) {
         model_.nameDeclarations[name->id] = declaration;
     }

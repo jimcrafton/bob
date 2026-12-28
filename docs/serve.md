@@ -58,7 +58,8 @@ and for each open document that imports one being opened, changed or closed (bel
 
 **Outline items**: `{"kind", "name", "detail", "range", "nameRange", "children": [...]}`. Kinds: `unit`, `import`,
 `namespace`, `class`, `protocol`, `record`, `enum`, `member` (an enum member), `type` (an alias or handle),
-`extends`, `field`, `message`, `section` (`public { }` / `private { }` field groups and unit sections). `detail` is a
+`extends`, `field`, `message`, `section` (`public { }` / `private { }` field groups and unit sections), `generic` (a
+generic block, named by its blanks: `[T: type]`) and in it `requires` (named by its blank). `detail` is a
 field's type or a message's result, as written. `version` is the document version the outline describes.
 
 **Classes** lists every class, protocol, record and enum the document declares (not imported ones), in source order, for
@@ -66,7 +67,8 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
 - A type: `{"kind", "name", "module", "namespace", "range", "nameRange", "base", "protocols": [...], "fields": [...],
   "messages": [...]}`. `kind` is `class`, `protocol`, `record` or `enum`; `module` is the unit's name (a program's too);
   `namespace` is the path inside it, or empty. `base` is what it `inherits` (a type use, below) or `null`; a protocol's
-  is the protocol it refines. `protocols` are type uses. An enum's members are in the outline.
+  is the protocol it refines. `protocols` are type uses. An enum's members are in the outline. A class of a generic
+  block also has `blanks`, as written: `["T: type", "size: int32"]`.
 - A field: `{"name", "access", "range", "nameRange", "type"}`; `access` is `public` or `private` (a record's are
   public). Inherited fields are listed only on the class that declares them.
 - A message: `{"selector", "access", "side", "abstract", "overrides", "implements", "extension", "range", "nameRange",
@@ -85,7 +87,8 @@ a class view (codetools `docs/class-view-plan.md` §7). `range` and `nameRange` 
     or a fixed array's index.
   - A name: `name`, `kind`, `module` and `namespace` (empty when built in). `kind` is `class` or `protocol` (a
     reference, which ARC owns), `record` or `enum` (a value), `type` (a distinct type, named subrange or handle),
-    `tuple`, `block` (or a `cFunction`), `range` (a subrange written in place) or `builtin`.
+    `tuple`, `block` (or a `cFunction`), `range` (a subrange written in place), `blank` (the `T` of a
+    generic block) or `builtin`. A filled-in generic class has its plain name, `Vector`; `text` has all of it.
   - An alias (`@[alias] type Shapes := array of: Shape;`) gives what it stands for: `text` is `Shapes`, `container` is
     `array`. The parts have no `range`, since they aren't written there.
   - `resolved` is false when the compiler couldn't resolve it; that is never an error of the request. What is written
@@ -123,7 +126,8 @@ write) and passed in `AnalyzeOptions::interfaces`.
   only selectors.
 - The receiver is what a unary message there would go to: in `a foo: b |` and `a + b |` it is `b`, in `(a + b) |` the sum.
 - Otherwise the names in scope: parameters, locals declared before the position (blocks' too), fields up the class
-  chain, `self` / `super`, the program's messages, the unit's classes, records, enums and imported modules, and the
+  chain, `self` / `super`, the program's messages, the unit's classes, records, enums and imported modules, generic
+  classes (`detail` is `generic [T: type]`), the blanks of a generic block around the position, and the
   built-in types that understand a message (`Console`, `string`; not `File` in a freestanding program).
 - `kind`: `message`, `local`, `parameter`, `field`, `class`, `protocol`, `record`, `enum`, `member`, `type`
   (a built-in one), `module`.
@@ -157,7 +161,7 @@ location: bob reports notes as diagnostics of their own, not attached to an erro
 is the old format. The driver's own errors (`bobc: error: input file ... not found`) stay text.
 
 **Hover** text is plain, one or more lines: the declaration's kind and signature with its type
-(`local count: int32`, `msg Shape>>area -> float64`, `class Rectangle : Shape`), and for a send how it is dispatched
+(`local count: int32`, `msg Shape>>area -> float64`, `class Rectangle : Shape`, `generic class Vector [T: type]`), and for a send how it is dispatched
 (`static call`, `itable slot 2`, ...).
 
 ## Errors

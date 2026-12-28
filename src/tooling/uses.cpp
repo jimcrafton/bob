@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 
 namespace bob::tooling {
 
@@ -28,23 +29,54 @@ std::string fieldOf(const std::string& accessor)
 
 }
 
+std::vector<const Node*> blockCode(const query::Session& session)
+{
+    std::vector<const Node*> trees;
+    if (session.model().blockModel == nullptr) {
+        return trees;
+    }
+    for (const auto& copy : session.model().blockModel->genericCopies) {
+        if (copy->isOwn) {
+            trees.push_back(copy->tree);
+            trees.insert(trees.end(), copy->requirements.begin(), copy->requirements.end());
+        }
+    }
+    return trees;
+}
+
+AnalyzedCode codeAt(const query::Session& session, uint32_t offset)
+{
+    for (const Node* tree : blockCode(session)) {
+        if (offset >= tree->range.begin && offset < tree->range.end) {
+            return {session.model().blockModel.get(), tree};
+        }
+    }
+    return {&session.model(), session.unit()};
+}
+
+const ClassDecl* writtenClass(const sema::ClassInfo* info)
+{
+    return info->origin.copy != nullptr && info->origin.copy->pattern != nullptr && info->origin.copy->classInfo == info ? info->origin.copy->pattern : info->decl;
+}
+
 class UseCollector {
 public:
-    explicit UseCollector(const query::Session& session) : session_(session), model_(session.model()), text_(session.file().text())
+    explicit UseCollector(const query::Session& session) : session_(session), model_(&session.model()), text_(session.file().text())
     {
         if (session_.unit() == nullptr || session_.hasSyntaxError()) {
             return;
         }
-        units_[session_.unit()] = "";
-        for (const auto& module : model_.modules) {
+        units_[session_.unit()] = {"", text_};
+        addModel(session.model());
+        if (session.model().blockModel != nullptr) {
+            addModel(*session.model().blockModel);
+        }
+        for (const auto& module : model_->modules) {
             std::vector<std::string>& dependencies = index_.modules[module->name];
             for (const auto& [name, fingerprint] : module->dependencies) {
                 dependencies.push_back(name);
             }
             index_.interfacePaths[module->name] = module->interfacePath;
-            if (module->parsed != nullptr && module->parsed->unit != nullptr) {
-                units_[module->parsed->unit] = module->name;
-            }
         }
     }
 
@@ -59,26 +91,37 @@ public:
         if (session_.unit() == nullptr || session_.hasSyntaxError()) {
             return std::move(index_);
         }
+        const sema::SemanticModel* const blocks = model_->blockModel.get();
         linkMessages();
-        for (const auto& constant : model_.constants) {
+        linkRequirements();
+        if (blocks != nullptr) {
+            model_ = blocks;
+            linkMessages();
+            linkRequirements();
+            model_ = &session_.model();
+        }
+        for (const auto& constant : model_->constants) {
             if (constant->decl != nullptr && constant->origin.module == nullptr) {
                 add(symbolOf(constant->decl), ReferenceKind::declaration, {startOf(constant->nameRange, constant->name)});
             }
         }
-        for (const auto& [id, context] : model_.blockContexts) {
+        for (const auto& [id, context] : model_->blockContexts) {
             for (const sema::LocalInfo* local : context.locals) {
                 addLocal(local, local->nameRange, false);
             }
         }
         // A list, not recursion: an expression can be a thousand operations high.
-        std::vector<const Node*> pending{session_.unit()};
-        while (!pending.empty()) {
-            const Node* node = pending.back();
-            pending.pop_back();
-            visit(node);
-            for (const ChildRef& child : childrenOf(node)) {
-                pending.push_back(child.node);
+        std::set<std::pair<uint32_t, uint32_t>> inBlocks;
+        for (const Node* tree : blockCode(session_)) {
+            inBlocks.insert({tree->range.begin, tree->range.end});
+        }
+        visitAll(session_.unit(), inBlocks);
+        if (blocks != nullptr) {
+            model_ = blocks;
+            for (const Node* tree : blockCode(session_)) {
+                visitAll(tree, {});
             }
+            model_ = &session_.model();
         }
         // Of two names at one place (`msg at: (int32)` names the message's part and the parameter) the longer is first.
         std::stable_sort(index_.uses.begin(), index_.uses.end(), [](const UseIndex::Use& a, const UseIndex::Use& b) {
@@ -90,6 +133,37 @@ public:
     }
 
 private:
+    void addModel(const sema::SemanticModel& model)
+    {
+        for (const auto& module : model.modules) {
+            if (module->parsed != nullptr && module->parsed->unit != nullptr) {
+                units_[module->parsed->unit] = {module->name, module->text};
+            }
+        }
+        for (const auto& copy : model.genericCopies) {
+            if (copy->pattern != nullptr) {
+                patterns_[copy->tree] = copy->pattern;
+            }
+        }
+    }
+
+    // `apart`: the generic items that are looked at in copies of their own.
+    void visitAll(const Node* root, const std::set<std::pair<uint32_t, uint32_t>>& apart)
+    {
+        std::vector<const Node*> pending{root};
+        while (!pending.empty()) {
+            const Node* node = pending.back();
+            pending.pop_back();
+            if (node->parent != nullptr && node->parent->kind == NodeKind::genericDecl && apart.count({node->range.begin, node->range.end}) != 0) {
+                continue;
+            }
+            visit(node);
+            for (const ChildRef& child : childrenOf(node)) {
+                pending.push_back(child.node);
+            }
+        }
+    }
+
     static SourceRange startOf(SourceRange range, const std::string& name)
     {
         return {range.begin, range.begin + static_cast<uint32_t>(name.size())};
@@ -146,6 +220,7 @@ private:
             case NodeKind::recordDecl:
             case NodeKind::enumDecl:
             case NodeKind::extendsDecl:
+            case NodeKind::requiresDecl:
                 return node;
             default:
                 break;
@@ -177,11 +252,44 @@ private:
         return name;
     }
 
+    // `extends array of: T` as written, which only a generic block can say.
+    std::string writtenTarget(const ExtendsDecl* extends) const
+    {
+        const auto unit = units_.find(rootOf(extends));
+        const SourceRange range = extends->target->range;
+        return unit != units_.end() && range.end <= unit->second.text.size() ? "extends " + std::string(unit->second.text.substr(range.begin, range.end - range.begin)) : "";
+    }
+
+    // A generic block has no name: its first item, which nothing else in the unit is called, stands for it.
+    std::string blankPath(const GenericDecl* block, const std::string& blank) const
+    {
+        std::string first;
+        for (const Node* item : block->items) {
+            if (auto cls = nodeCast<ClassDecl>(item)) {
+                first = cls->name;
+                break;
+            }
+            if (auto extends = nodeCast<ExtendsDecl>(item)) {
+                auto message = nodeCast<MessageDecl>(extends->members.empty() ? nullptr : extends->members.front());
+                first = writtenTarget(extends) + (message != nullptr ? "." + message->selector : "");
+                break;
+            }
+        }
+        return "generic " + first + "#" + blank;
+    }
+
     // A type's or constant's path in its unit.
     std::string pathOf(const Node* decl) const
     {
         if (auto n = nodeCast<ClassDecl>(decl)) {
-            return inNamespace(decl, n->name);
+            const auto pattern = patterns_.find(decl);
+            return inNamespace(decl, pattern != patterns_.end() ? pattern->second->name : n->name);
+        }
+        if (auto n = nodeCast<GenericParam>(decl)) {
+            return blankPath(static_cast<const GenericDecl*>(decl->parent), n->name);
+        }
+        if (auto n = nodeCast<RequiresDecl>(decl)) {
+            return blankPath(static_cast<const GenericDecl*>(decl->parent), n->param);
         }
         if (auto n = nodeCast<RecordDecl>(decl)) {
             return inNamespace(decl, n->name);
@@ -211,7 +319,7 @@ private:
         if (type->record != nullptr) {
             return type->record->decl;
         }
-        for (const auto& named : model_.namedTypes) {
+        for (const auto& named : model_->namedTypes) {
             if (named->type == type && !named->isAlias) {
                 return named->decl;
             }
@@ -227,9 +335,12 @@ private:
     // What `extends T { }` adds to: T itself when it is a class of the same unit, else this unit's extension of T.
     Owner extended(const ExtendsDecl* extends, const Unit* unit) const
     {
-        const auto found = extends->target != nullptr ? model_.typeNodes.find(extends->target->id) : model_.typeNodes.end();
-        const sema::Type* type = found != model_.typeNodes.end() ? sema::canonical(found->second) : nullptr;
+        const auto found = extends->target != nullptr ? model_->typeNodes.find(extends->target->id) : model_->typeNodes.end();
+        const sema::Type* type = found != model_->typeNodes.end() ? sema::canonical(found->second) : nullptr;
         Owner owner{"extends ", isShared(extends)};
+        if (extends->parent != nullptr && extends->parent->kind == NodeKind::genericDecl) {
+            return {writtenTarget(extends), owner.shared};
+        }
         if (type == nullptr || type->kind == sema::TypeKind::error) {
             auto name = nodeCast<TypeName>(extends->target);
             owner.path += name != nullptr ? name->name : std::string();
@@ -245,7 +356,7 @@ private:
         if (home == unit) {
             return type->classInfo != nullptr ? Owner{pathOf(decl), isShared(decl)} : Owner{owner.path + pathOf(decl), owner.shared};
         }
-        owner.path += module->second + ":" + pathOf(decl);
+        owner.path += module->second.name + ":" + pathOf(decl);
         return owner;
     }
 
@@ -279,19 +390,19 @@ private:
         }
         const bool shared = around != nullptr ? owner.shared && !isPrivateMember(decl) : isShared(decl);
         if (auto message = nodeCast<MessageDecl>(decl)) {
-            return symbol(module->second, owner.path + (around != nullptr && isStatic(message) ? " class>>" : ">>") + message->selector, shared, decl);
+            return symbol(module->second.name, owner.path + (around != nullptr && isStatic(message) ? " class>>" : ">>") + message->selector, shared, decl);
         }
         if (auto field = nodeCast<FieldDecl>(decl)) {
-            return symbol(module->second, owner.path + "#" + field->name, shared, decl);
+            return symbol(module->second.name, owner.path + "#" + field->name, shared, decl);
         }
         if (auto member = nodeCast<EnumMember>(decl)) {
-            return symbol(module->second, owner.path + "#" + member->name, shared, decl);
+            return symbol(module->second.name, owner.path + "#" + member->name, shared, decl);
         }
         const std::string path = pathOf(decl);
         if (path.empty()) {
             return std::nullopt;
         }
-        return symbol(module->second, path, shared, decl);
+        return symbol(module->second.name, path, shared, decl);
     }
 
     static bool isPrivateMember(const Node* decl)
@@ -309,7 +420,7 @@ private:
     // Which messages and fields share a name whatever happens, and how each of the unit's own relates to the others.
     void linkMessages()
     {
-        for (const auto& info : model_.classes) {
+        for (const auto& info : model_->classes) {
             if (info->decl == nullptr) {
                 continue;
             }
@@ -338,6 +449,61 @@ private:
                            required->isProtocolDefault && found->owner == info.get() ? ReferenceKind::override : ReferenceKind::implements);
                 }
             }
+        }
+    }
+
+    // What a generic block requires has one name with what each type that fills in the blank has for it.
+    void linkRequirements()
+    {
+        for (const auto& copy : model_->genericCopies) {
+            for (const Node* item : copy->block->items) {
+                auto requirement = nodeCast<RequiresDecl>(item);
+                if (requirement == nullptr || copy->isOwn) {
+                    continue;
+                }
+                for (size_t i = 0; i < copy->arguments.size(); ++i) {
+                    if (static_cast<const GenericParam*>(copy->block->params[i])->name != requirement->param || copy->arguments[i].type == nullptr) {
+                        continue;
+                    }
+                    for (const Node* node : requirement->messages) {
+                        meet(node, sema::canonical(copy->arguments[i].type), static_cast<const MessageDecl*>(node)->selector);
+                    }
+                }
+            }
+        }
+    }
+
+    void meet(const Node* required, const sema::Type* type, const std::string& selector)
+    {
+        std::vector<std::optional<uint32_t>> found;
+        if (const auto blank = model_->blankMessages.find(type); blank != model_->blankMessages.end()) {
+            for (const auto& message : blank->second) {
+                if (message.decl->selector == selector) {
+                    found.push_back(symbolOf(message.decl));
+                }
+            }
+        }
+        const sema::MessageInfo* own = type->classInfo != nullptr ? type->classInfo->lookup(selector) : nullptr;
+        const sema::FieldInfo* field = type->record != nullptr ? type->record->field(selector) : nullptr;
+        for (const sema::ClassInfo* info = type->classInfo; info != nullptr && own == nullptr && field == nullptr; info = info->superclass) {
+            const sema::FieldInfo* its = info->field(selector);
+            field = its != nullptr && its->isPublic ? its : nullptr;
+        }
+        if (own != nullptr || field != nullptr) {
+            found.push_back(own != nullptr ? symbolOf(own) : symbolOf(field->decl));
+        }
+        for (const auto& extension : model_->extensions) {
+            const auto added = extension->type == type ? extension->methods.find(selector) : extension->methods.end();
+            if (added != extension->methods.end()) {
+                found.push_back(symbolOf(added->second));
+            }
+        }
+        const std::optional<uint32_t> requirement = symbolOf(required);
+        for (const std::optional<uint32_t>& each : found) {
+            link(requirement, each);
+        }
+        if (requirement && std::none_of(found.begin(), found.end(), [](const std::optional<uint32_t>& each) { return each.has_value(); })) {
+            index_.metByBuiltin.emplace(*requirement, sema::typeName(type));
         }
     }
 
@@ -409,10 +575,10 @@ private:
             return assignment->target == node;
         }
         // `r width up`, with `r` a value, changes `r`.
-        while (node->parent != nullptr && model_.writeBacks.count(node->parent->id) != 0 && !sema::isClass(model_.typeOf(node))) {
+        while (node->parent != nullptr && model_->writeBacks.count(node->parent->id) != 0 && !sema::isClass(model_->typeOf(node))) {
             node = node->parent;
         }
-        const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_.sendOf(node->parent) : nullptr;
+        const sema::SendInfo* send = node->parent != nullptr && sema::sendReceiver(node->parent) == node ? model_->sendOf(node->parent) : nullptr;
         // `hits add: 1` and the others on an @[atomic] field.
         return send != nullptr && (sema::changesReceiver(*send) || (send->kind == sema::SendKind::lockOperation && send->op.rfind("atomic ", 0) == 0));
     }
@@ -420,7 +586,28 @@ private:
     static bool isType(const Node* decl)
     {
         return decl->kind == NodeKind::classDecl || decl->kind == NodeKind::recordDecl || decl->kind == NodeKind::enumDecl ||
-               decl->kind == NodeKind::typeAliasDecl;
+               decl->kind == NodeKind::typeAliasDecl || (decl->kind == NodeKind::genericParam && static_cast<const GenericParam*>(decl)->valueType == nullptr);
+    }
+
+    static const Node* blankNamed(const GenericDecl* block, const std::string& name)
+    {
+        const auto found = std::find_if(block->params.begin(), block->params.end(), [&](const Node* param) { return static_cast<const GenericParam*>(param)->name == name; });
+        return found != block->params.end() ? *found : nullptr;
+    }
+
+    // `Pair of: [K: string, V: int32]` names the blanks it fills in.
+    void addNamedBlanks(const TypeMessage* message)
+    {
+        const Node* decl = valueOf(model_->nameDeclarations, message->receiver);
+        auto block = nodeCast<GenericDecl>(decl != nullptr ? decl->parent : nullptr);
+        auto list = nodeCast<TupleType>(block != nullptr && block->params.size() > 1 && message->selector == "of:" ? message->arguments[0] : nullptr);
+        for (const Node* node : list != nullptr ? list->elements : std::vector<Node*>{}) {
+            auto element = static_cast<const TupleTypeElement*>(node);
+            const Node* blank = blankNamed(block, element->name);
+            if (blank != nullptr) {
+                add(symbolOf(blank), ReferenceKind::typeUse, {startOf(element->range, element->name)});
+            }
+        }
     }
 
     // A name that stands alone: a variable, a field of self, a constant or a type.
@@ -428,16 +615,16 @@ private:
     {
         const SourceRange range = lastSegment(node->range, name);
         const ReferenceKind access = isWritten(node) ? ReferenceKind::write : ReferenceKind::read;
-        if (const sema::LocalInfo* local = valueOf(model_.localRefs, node)) {
+        if (const sema::LocalInfo* local = valueOf(model_->localRefs, node)) {
             addLocal(local, node->range, isWritten(node));
         }
-        else if (const sema::FieldInfo* field = valueOf(model_.selfFieldRefs, node)) {
+        else if (const sema::FieldInfo* field = valueOf(model_->selfFieldRefs, node)) {
             add(symbolOf(field->decl), access, {range});
         }
-        else if (const sema::ConstantInfo* constant = valueOf(model_.constantRefs, node)) {
+        else if (const sema::ConstantInfo* constant = valueOf(model_->constantRefs, node)) {
             add(symbolOf(constant->decl), ReferenceKind::read, {range});
         }
-        else if (const Node* decl = valueOf(model_.nameDeclarations, node)) {
+        else if (const Node* decl = valueOf(model_->nameDeclarations, node)) {
             add(symbolOf(decl), isType(decl) ? ReferenceKind::typeUse : ReferenceKind::read, {range});
         }
     }
@@ -447,6 +634,19 @@ private:
         switch (node->kind) {
         case NodeKind::classDecl:
             addDeclaration(node, {static_cast<const ClassDecl*>(node)->nameRange});
+            break;
+        case NodeKind::genericParam:
+            addDeclaration(node, {static_cast<const GenericParam*>(node)->nameRange});
+            break;
+        case NodeKind::requiresDecl: {
+            auto requirement = static_cast<const RequiresDecl*>(node);
+            if (const Node* blank = blankNamed(static_cast<const GenericDecl*>(node->parent), requirement->param)) {
+                add(symbolOf(blank), ReferenceKind::typeUse, {requirement->paramRange});
+            }
+            break;
+        }
+        case NodeKind::typeMessage:
+            addNamedBlanks(static_cast<const TypeMessage*>(node));
             break;
         case NodeKind::recordDecl:
             addDeclaration(node, {static_cast<const RecordDecl*>(node)->nameRange});
@@ -468,7 +668,11 @@ private:
             break;
         case NodeKind::messageParam: {
             auto param = static_cast<const MessageParam*>(node);
-            addLocal(valueOf(model_.localRefs, node), param->nameRange, false);
+            addLocal(valueOf(model_->localRefs, node), param->nameRange, false);
+            // In a message that a generic block requires it's only a name.
+            if (node->parent->parent != nullptr && node->parent->parent->kind == NodeKind::requiresDecl && param->nameRange.begin != param->nameRange.end) {
+                add(symbol("", "@" + std::to_string(param->nameRange.begin), false), ReferenceKind::declaration, {param->nameRange});
+            }
             if (param->type != nullptr && !param->label.empty() && param->nameRange.begin == param->labelRange.begin) {
                 const size_t bracket = text_.rfind('(', param->type->range.begin > 0 ? param->type->range.begin - 1 : 0);
                 if (bracket != std::string_view::npos && bracket >= param->labelRange.end) {
@@ -478,20 +682,20 @@ private:
             break;
         }
         case NodeKind::blockParam:
-            addLocal(valueOf(model_.localRefs, node), node->range, false);
+            addLocal(valueOf(model_->localRefs, node), node->range, false);
             break;
         case NodeKind::variableDecl:
-            addLocal(valueOf(model_.localRefs, node), static_cast<const VariableDecl*>(node)->nameRange, false);
+            addLocal(valueOf(model_->localRefs, node), static_cast<const VariableDecl*>(node)->nameRange, false);
             break;
         case NodeKind::forStmt:
-            addLocal(valueOf(model_.localRefs, node), static_cast<const ForStmt*>(node)->variableRange, false);
+            addLocal(valueOf(model_->localRefs, node), static_cast<const ForStmt*>(node)->variableRange, false);
             break;
         case NodeKind::patternElement:
-            addLocal(valueOf(model_.localRefs, node), static_cast<const PatternElement*>(node)->nameRange, true);
+            addLocal(valueOf(model_->localRefs, node), static_cast<const PatternElement*>(node)->nameRange, true);
             break;
         case NodeKind::use: {
             auto use = static_cast<const Use*>(node);
-            const std::vector<const Node*> declarations = valueOf(model_.useDeclarations, node);
+            const std::vector<const Node*> declarations = valueOf(model_->useDeclarations, node);
             for (size_t i = 0; i < declarations.size(); ++i) {
                 add(symbolOf(declarations[i]), ReferenceKind::import, {use->nameRanges[i]});
             }
@@ -505,7 +709,7 @@ private:
             break;
         case NodeKind::fieldAccess: {
             auto access = static_cast<const FieldAccess*>(node);
-            if (const sema::FieldInfo* field = valueOf(model_.fieldRefs, node)) {
+            if (const sema::FieldInfo* field = valueOf(model_->fieldRefs, node)) {
                 add(symbolOf(field->decl), isWritten(node) ? ReferenceKind::write : ReferenceKind::read, {access->fieldRange});
             }
             else {
@@ -566,14 +770,18 @@ private:
 
     void addSend(const Node* node, const Node* receiver, const std::string& selector, std::vector<SourceRange> parts)
     {
-        const auto found = model_.sends.find(node->id);
-        if (found == model_.sends.end()) {
+        if (const MessageDecl* required = valueOf(model_->requiredSends, node)) {
+            add(symbolOf(required), ReferenceKind::send, std::move(parts));
+            return;
+        }
+        const auto found = model_->sends.find(node->id);
+        if (found == model_->sends.end()) {
             addMemberOfNamed(receiver, selector, parts);
             return;
         }
         const sema::SendInfo& send = found->second;
-        if (const KeywordSend* stores = model_.writeBackOf(node)) {
-            const sema::SendInfo& stored = *model_.sendOf(stores);
+        if (const KeywordSend* stores = model_->writeBackOf(node)) {
+            const sema::SendInfo& stored = *model_->sendOf(stores);
             const std::optional<uint32_t> setterSymbol = stored.target != nullptr ? symbolOf(stored.target) : symbolOf(stored.field->decl);
             const std::optional<uint32_t> getterSymbol = send.target != nullptr  ? symbolOf(send.target)
                                                          : send.field != nullptr ? symbolOf(send.field->decl)
@@ -593,7 +801,7 @@ private:
                 if (setter) {
                     parts = {startOf(parts.front(), fieldOf(selector))};
                 }
-                add(symbolOf(send.target), ReferenceKind::send, std::move(parts), node->id >= model_.syntheticNodes.firstId());
+                add(symbolOf(send.target), ReferenceKind::send, std::move(parts), node->id >= model_->syntheticNodes.firstId() && node->id < model_->copiedNodes.firstId());
             }
             return;
         }
@@ -637,7 +845,7 @@ private:
     // `Day mon` as a bound in a type isn't a send.
     void addMemberOfNamed(const Node* receiver, const std::string& selector, const std::vector<SourceRange>& parts)
     {
-        auto decl = nodeCast<EnumDecl>(receiver != nullptr ? valueOf(model_.nameDeclarations, receiver) : nullptr);
+        auto decl = nodeCast<EnumDecl>(receiver != nullptr ? valueOf(model_->nameDeclarations, receiver) : nullptr);
         if (decl == nullptr) {
             return;
         }
@@ -650,10 +858,16 @@ private:
     }
 
     const query::Session& session_;
-    const sema::SemanticModel& model_;
+    // The unit's, or while the code of its generic blocks is looked at, theirs.
+    const sema::SemanticModel* model_;
     std::string_view text_;
     UseIndex index_;
-    std::unordered_map<const Unit*, std::string> units_;   // this one and the interfaces it read, by module name
+    struct Source {
+        std::string name;
+        std::string_view text;
+    };
+    std::unordered_map<const Unit*, Source> units_;   // this one and the interfaces it read, with the module's name
+    std::unordered_map<const Node*, const ClassDecl*> patterns_;   // a filled-in class's tree -> the class in the block
     std::unordered_map<const Node*, std::optional<uint32_t>> symbols_;
     std::unordered_map<const Node*, ReferenceKind> relations_;
 };

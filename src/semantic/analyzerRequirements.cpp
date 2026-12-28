@@ -1,8 +1,8 @@
 // What a generic block requires of its blanks (docs/bob-proposal-generics.md §3.3). Each block is
 // checked once on its own: an analysis of the whole unit with a model of its own, in which every
 // generic class is filled in with its own blanks, types that understand only what `requires` lists.
-// The same analysis finds the uses whose types don't fit. Its model is then thrown away, so a
-// `TypeKind::blank` reaches neither the real model nor anything after the analyzer.
+// The same analysis finds the uses whose types don't fit. Its model is then thrown away, or kept beside
+// the real one for tools, so a `TypeKind::blank` never reaches anything after the analyzer.
 
 #include "analyzerInternal.h"
 #include "ast/astClone.h"
@@ -121,6 +121,49 @@ void Analyzer::checkBlocks()
     // Reported already, so nothing more is said about them.
     for (ast::NodeId use : blocks.unfitUses_) {
         genericUses_[use] = types_.error();
+    }
+    if (options_.forTools) {
+        blocks.describeForTools();
+        model_.blockModel = std::move(model);
+    }
+}
+
+void Analyzer::describeForTools()
+{
+    for (const auto& [blank, messages] : blankMessages_) {
+        for (const RequiredMessage& message : messages) {
+            model_.blankMessages[blank].push_back({message.decl, message.result});
+        }
+    }
+    if (genericExtensions_.empty()) {
+        return;
+    }
+    std::unordered_set<const Type*> types;
+    auto add = [&](const Type* type) {
+        type = type != nullptr ? canonical(type) : nullptr;
+        type = type != nullptr && type->kind == TypeKind::meta && type->instance != nullptr ? canonical(type->instance) : type;
+        if (type != nullptr && isValueType(type) && !type->pending) {
+            types.insert(type);
+        }
+    };
+    for (const auto& [node, type] : model_.expressionTypes) {
+        add(type);
+    }
+    for (const auto& local : model_.locals) {
+        add(local->type);
+    }
+    for (const Type* type : types) {
+        for (const auto& extension : genericExtensions_) {
+            std::vector<GenericArgument> arguments;
+            if (!extension->isBuilt || extendedType(*extension, type, arguments) == nullptr) {
+                continue;
+            }
+            for (const Node* member : extension->decl->members) {
+                if (auto message = nodeCast<MessageDecl>(member)) {
+                    model_.genericOffers[type].push_back(message);
+                }
+            }
+        }
     }
 }
 
@@ -277,7 +320,7 @@ const Type* Analyzer::blankWithoutDefault(const Type* type) const
 }
 
 // A message to a value of type `T`, or to `T` itself; null if the receiver is neither.
-const Type* Analyzer::checkBlankSend(const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange)
+const Type* Analyzer::checkBlankSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange)
 {
     const Type* type = canonical(receiver);
     const bool toType = type->kind == TypeKind::meta && type->instance != nullptr && isBlank(canonical(type->instance));
@@ -287,6 +330,7 @@ const Type* Analyzer::checkBlankSend(const Type* receiver, const std::string& se
     if (!toType) {
         for (const RequiredMessage& required : blankMessages_[type]) {
             if (required.decl->selector == selector) {
+                model_.requiredSends[send->id] = required.decl;
                 for (size_t i = 0; i < arguments.size(); ++i) {
                     checkArgument(arguments[i], required.params[i]);
                 }

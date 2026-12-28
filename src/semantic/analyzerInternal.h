@@ -120,6 +120,8 @@ public:
     }
 
     void run(const Unit* unit);
+    // After it: what tools ask the model for besides (AnalyzeOptions::forTools).
+    void describeForTools();
 
 private:
     void error(SourceRange range, const char* code, const std::string& message)
@@ -604,7 +606,7 @@ private:
     void readRequirements();
     void finishBlockCheck();
     const Type* blankWithoutDefault(const Type* type) const;
-    const Type* checkBlankSend(const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
+    const Type* checkBlankSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
     void checkFits();
     std::string whyUnfit(const GenericCopy* copy);
     std::string whyNotUnderstood(const Type* type, const RequiredMessage& required);
