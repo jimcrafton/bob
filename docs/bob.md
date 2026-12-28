@@ -1228,7 +1228,7 @@ extends Size {
     @[static] msg square: (side: int32) -> Size { return Size w: side h: side; }
 }
 ```
-`5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
+`5 squared` is then a direct call. You can extend a record, an enum, a distinct type, a primitive, `string`, or a class from an imported module. Arrays and the other containers are extended in a `generic` block (below). For a class in the same unit, an extension simply adds to the class (it can also add a conformance: `extends Point implements Describable`).
 
 An extension can't replace something the type already understands (`sema.extensionClash`). That's deliberate: adding a message to `string` can never change what existing code means. Inside a value type's extension, `self` is a copy, so its fields can be read but not assigned (`sema.assignToReadOnly`); answer a new value instead. To change the receiver, say so (next question). An extension can't declare a binary operator either (`sema.cannotExtend`).
 
@@ -1323,13 +1323,155 @@ The loop runs as `list do: { [s] … }`, and its body keeps its loop meaning. Re
 You can still send `do:` with a block of your own (`list do: { [s] Console printLine: s; return true; };`). Unlike the built-in `do:`, yours isn't inlined. The block is a real closure, but one that doesn't escape lives on the stack and allocates nothing.
 
 ### Does bob have generics?
-No, by decision. There are no type parameters on classes, records or messages. What covers most of what generics are used for:
-- **The built-in containers** are generic, and their element types are inferred (`array`, `dictionary`, `hashtable`, `set`).
-- **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover `Optional<T>` and `Result<T, E>`.
-- **Protocols** cover code that works on anything with certain messages.
-- **Plain `block` parameters** get their types from how the message uses them, as in `apply:to:` in Part 5. The message is still compiled once.
+Yes. You write a class once in a `generic` block, with a name standing in for a type, and fill in the type where you use the class:
+```
+generic [T: type] {
+    class Stack {
+        private { items: array of: T; }
+        msg push: (value: T) { items add: value; }
+        msg pop -> T? { if items count = 0 { return nil; } return items removeLast; }
+        msg count -> int64 { return items count; }
+    }
+}
 
-What's decided but not built is a narrower form: compile-time messages that answer a type (`RingBuffer of: int32`), like Zig's, with limits on what they can do. `design.md` §4.5 has the plan.
+numbers: Stack of: int32;
+numbers push: 3;
+last := numbers pop ifNil: 0;
+```
+`generic [T: type]` names the blank, and `of:` fills it in. The class inside is ordinary bob: it can have a `do:` for `for … in`, take blocks (`numbers countWhere: { [n] return n > 10; }`), implement protocols, and hold itself (`next: Node?;`). There, its bare name means "with the same types".
+
+`Stack of: int32` and `Stack of: string` are two unrelated classes, as if you had written both by hand. The compiler makes them from the block, so sends to them are resolved like any others, and nothing generic is left at run time.
+
+With several blanks, give a list in order, or name them all:
+```
+generic [K: type, V: type] {
+    class Pair { public { key: K; value: V; } }
+}
+
+entry: Pair of: [string, int32] := …;
+same: Pair of: [V: int32, K: string] := entry;      # the same type
+```
+A type can have a shorter name: `@[alias] type Names := Stack of: string;`. You need one to send to the class itself, because `of:` fills in a class only where a type is written: with `@[alias] type Entry := Pair of: [string, int32];`, you write `Entry key: "a" value: 1`.
+
+You often don't need a generic class at all:
+- **The built-in containers** are generic already, and their element types are inferred.
+- **Optionals** (`T?`) and **failures** (`ifFailed { }`) cover what `Optional<T>` and `Result<T, E>` do.
+- **Protocols** let one collection hold objects of different classes. A `Stack of: int32` holds only `int32`.
+
+### How do I say what a type must be able to do?
+List the messages in `requires`:
+```
+generic [T: type] {
+    requires T { msg < (other: T) -> bool; }
+
+    class SortedList {
+        private { items: array of: T; }
+        msg add: (value: T) { … if value < before { … } … }
+    }
+}
+```
+A type fits if it has those messages. It doesn't declare anything, so numbers and strings fit as well as your classes, and an `extends` can add what's missing. When it doesn't fit, the error is where you used it:
+```
+error: 'SortedList' needs '<', and 'Packet' doesn't have it [sema.genericRequirement]
+        list: SortedList of: Packet;
+              ^~~~~~~~~~~~~~~~~~~~~
+```
+The block itself is checked once, on its own, even if nothing uses it. Its code may send a `T` only what `requires` lists. It can also store, pass and return a `T`, and use `T?` and containers of `T`. Anything else is an error in the block:
+```
+error: 'T' can be any type, and not every type has '<'; if this class needs it, list it in 'requires T { … }' [sema.notRequired]
+```
+So you don't get C++'s errors from deep inside a template. A few things depend on the type and are only found when it's filled in, such as `@[noalloc]`. Those errors are at your use too, with a note in the block.
+
+Things to know:
+- `x: T;` without a value is an error, since not every type has a default. Use `x: T? := nil;`.
+- A `T` can't be a hashtable key or a set element.
+- If only one message needs something, let it take a block instead: `msg sort: (before: { T, T -> bool })`. Then the class still works for every type.
+
+### Can a blank be a number?
+Yes. Write its type instead of `type`:
+```
+generic [T: type, size: int32] {
+    class RingBuffer {
+        private { slots: array of: T? by: [0 to: size - 1]; head: int64; used: int64; }
+        msg push: (value: T) -> bool {
+            if used = size { return false; }
+            slots at: (head + used) % size put: value;
+            used := used + 1;
+            return true;
+        }
+    }
+}
+
+ring: RingBuffer of: [int32, 64];
+```
+In the block, `size` is a constant. It can be a whole number, a `bool` or an enum, and what you fill in must be a constant too: `64`, `SIZE` or `SIZE * 2`. Here the slots are stored inside the object, so the buffer needs no memory of its own.
+
+### How do I add a message to every array?
+Put an `extends` in a generic block. The array you send to fills in the blank:
+```
+generic [T: type] {
+    requires T { msg rank -> int32; }
+    extends array of: T {
+        msg highest -> T? {
+            best: T? := nil;
+            top: int32 := 0;
+            for each in self {
+                if best = nil or each rank > top { best := each; top := each rank; }
+            }
+            return best;
+        }
+    }
+}
+
+first := jobs highest;
+```
+An argument can fill in another blank. That's how you write `map:`:
+```
+generic [T: type, R: type] {
+    extends array of: T {
+        msg map: (change: { T -> R }) -> array of: R {
+            result: array of: R;
+            for each in self { result add: (change run: each); }
+            return result;
+        }
+    }
+}
+
+titles := jobs map: { [job] return job title; };     # R is string, from the block
+```
+bob looks only at the receiver and the arguments, never at how you use the answer. An argument that doesn't say (`nil` or `[]`) is an error.
+
+You can extend arrays, dictionaries, hashtables with string keys (or another key type you name) and generic classes this way. As with any extension, you can't replace a message the type already has. A message can't stand alone in a generic block: it belongs to a class or an `extends`.
+
+### Can a module export a generic class?
+Yes. Put the block in its `interface` section, and importers fill it in:
+```
+module lists, 1.0.0
+{
+    interface {
+        generic [T: type] {
+            class Stack { … }
+        }
+    }
+}
+```
+```
+import lists;
+…
+words: Stack of: string;       # or lists.Stack of: string
+```
+- **The source goes with it.** The code is compiled where it's used, so the `.bobi` file holds the whole block, comments too, and anyone with the module can read it. Changing the block's code recompiles importers, unlike changing an ordinary message.
+- **It can use only what importers can see.** Names in the block mean what they mean in its module, and using something private is an error when you compile the module.
+- **`Stack of: string` is one class** in the whole program, however many modules use it. The linker keeps one copy.
+- **No inheriting.** A generic class exported by a module can't inherit a class or be inherited from. It can implement protocols. Within one unit, `class Scores inherits Stack of: int32` works.
+- **DLLs.** A bob DLL can export the block, but its interface can't mention a filled-in class.
+
+### What do generics cost, and what can't they do?
+At run time, nothing: a filled-in class runs like one written by hand. Each different set of types adds its own code to the program and its own time to compiling.
+
+They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
+
+**Not yet:** generic records and enums; protocols that require a generic message; default blanks; naming a `requires` list to use it again; a report of how much code each filled-in class adds. `semantics.md` § Generics has the exact rules.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -2095,6 +2237,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | block | `{ [a, b: T] statements }`, with `return e;` for its value; run with `b run`, `b run: x`, `b run: [x, y]` |
 | block type | `{ T, U -> R }`, or labelled, `{ a: T, b: U -> R }` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
+| generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } extends array of: T { … } }`, filled in with `C of: [string, 4]` |
 | conditional value | `x := if c { a } else { b };`, `x := case y of { lbl: { a } } else { b };` |
 | failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
@@ -2125,6 +2268,9 @@ There are about 200 codes. `semantics.md` gives each one's exact rule, next to t
 | `sema.literalOutOfRange` | a literal doesn't fit its type |
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
+| `sema.genericArguments` | what fills in a generic class's blanks is missing, wrong or can't be worked out |
+| `sema.genericRequirement` | the type lacks a message that the generic block `requires` |
+| `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
 | `sema.missingConstructorArgument`, `sema.uninitializedReference` | a required field wasn't given |
 | `sema.closedClass` | a class can't inherit another module's concrete class |
@@ -2240,17 +2386,17 @@ In canonical order (the order `--lint=fix` writes them):
 - No exceptions: failing messages are checked at compile time, like `std::expected` that you can't ignore.
 - No headers and no preprocessor: modules export an interface, generated by the compiler.
 - Pointers, C calls and casts exist, inside `unsafe`. Layout is controllable (`@[packed]`, `@[align:]`, `@[union]`, `@[bits:]`).
-- No templates. Containers are generic and inferred; block parameters are inferred from use.
+- Templates are `generic` blocks (Part 8): `Stack of: int32` is `Stack<int32>`. A block is checked on its own against what it `requires`, like a concept that the body has to respect too. There's no specialization, no SFINAE and no `if constexpr` on a type.
 
 ### F. bob for Swift and Objective-C programmers
 - **From Swift:** ARC, `weak` and `unowned`, optionals with `?`, enums with payloads, extensions, protocols with default implementations, value-type strings and collections with copy-on-write, inferred local types, string interpolation with `\( )`, and `->` for results. bob infers what Swift annotates: closures escape or don't by analysis (no `@escaping`), and stack placement of objects is automatic.
-- **Unlike Swift:** no generics or associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
+- **Unlike Swift:** generics are written in `generic` blocks and ask for messages (`requires`), not protocols, and are always specialized; no associated types, no `async`/`await` (tasks and `wait` instead), no throwing initializers (construction that can fail is a `@[static]` message), and classes are closed to their module (Swift's `public` without `open`, always).
 - **From Objective-C:** the keyword message syntax, a `bob_msgSend` with a per-class method cache (used for reflection), class objects you can ask for (`obj class`, `Class named:`), and categories (bob's `extends`).
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-24, after phase 20. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
-- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; type-returning compile-time messages (`RingBuffer of: T`); mutable globals (by design, maybe never).
+As of 2026-12-28, after generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+- **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; generic records and enums; mutable globals (by design, maybe never).
 - **Classes (decided or proposed, Part 8):** `@[final]`, `@[open]`, class values you can send class-side messages to (`cls := Counter;`), user-defined `=` and hashing.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** telling an error's subclasses apart with `case`; catching foreign (C++ or SEH) exceptions at the C-to-bob edge.

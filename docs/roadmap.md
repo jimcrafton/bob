@@ -247,7 +247,8 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 ## 4. Not scheduled (backlog)
 - Kernel thread primitives (TH §9), as their own proposal.
 - Task cancellation (design §10.4; ER §4.5).
-- Compile-time generic containers (`RingBuffer of: T`).
+- Generic records, and the other things generics leave out (`bob-proposal-generics.md` §6). Generic classes and extensions are built (2026-12-28, tracker GN-01 to GN-11).
+- A report of the filled-in generic classes with the size of their code (`bob-proposal-generics.md` §3.5).
 - A pull-style iterator (`iterator`/`next`), for example to walk two collections in step. The push style, `for … in` over a class's own `do:` answering `bool`, is built (P19-09).
 - Nested patterns and guards in `case`.
 - Implementing a COM interface or callback object in bob.
