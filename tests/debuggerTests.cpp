@@ -600,6 +600,14 @@ TEST_F(Debugger, ShowsGenericClasses)
     has("dx nested", "[Type: Vector<Vector<int32>> *]");
     has("dx pair", "[Type: Pair<string, int32> *]");
     has("dx pair", "key              : \"k\"");
+    // Records and enums too.
+    has("dx week", "[Type: Span<int32>]");
+    has("dx week", "(from = 1, to = 7)");
+    has("dx trip", "[Type: Span<other.Date>]");
+    has("dx trips", "[Type: Vector<Span<int32>> *]");
+    has("dx found", "[Type: Found<int32>]");
+    has("dx sizeof(Span<int32>)", "0x8");
+    has("dx *(Span<int32>*)&week", "(from = 1, to = 7)");
     // By what the object is: a subclass, and through a protocol a generic class and an ordinary one.
     has("dx above", "name             : \"none\"");
     has("dx sized", "count            : 1");

@@ -1495,6 +1495,8 @@ last := numbers pop ifNil: 0;
 ```
 `generic [T: type]` names the blank, and `of:` fills it in. The class inside is ordinary bob: it can have a `do:` for `for … in`, take blocks (`numbers countWhere: { [n] return n > 10; }`), implement protocols, and hold itself (`next: Node?;`). There, its bare name means "with the same types".
 
+A blank needs a name of its own. It can't be called after a type (`int32`, or a class of yours), and in its block no field, message, parameter or variable can have its name.
+
 `Stack of: int32` and `Stack of: string` are two unrelated classes, as if you had written both by hand. The compiler makes them from the block, so sends to them are resolved like any others, and nothing generic is left at run time.
 
 With several blanks, give a list in order, or name them all:
@@ -2579,6 +2581,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.optionalReceiver` | unwrap an optional before sending to it |
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out |
+| `sema.invalidBlankName` | a generic block's blank has a type's name, or something in the block has the blank's |
 | `sema.genericRequirement` | the type lacks a message that the generic block `requires` |
 | `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |
 | `sema.privateMessage`, `sema.privateField` | private to the class |

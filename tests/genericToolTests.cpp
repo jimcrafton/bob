@@ -283,6 +283,13 @@ TEST(GenericTools, Rename)
     EXPECT_EQ(Two().rename("boxes", "for ea", "it"), "3 edits");
     // Names that are taken, and one that bob has for some type.
     EXPECT_EQ(Two().rename("boxes", "msg pu", "top").substr(0, 18), "rename.invalidName");
+    // GN9: a blank's name is a blank's alone.
+    EXPECT_EQ(Two().rename("boxes", "generic [", "int32").substr(0, 18), "rename.invalidName");
+    EXPECT_EQ(Two().rename("boxes", "generic [", "Pile").substr(0, 21), "rename.changesMeaning");
+    EXPECT_EQ(Two().rename("boxes", "K: type, si", "room").substr(0, 16), "rename.collision");
+    EXPECT_EQ(Two().rename("boxes", "K: type, si", "key").substr(0, 16), "rename.collision");
+    EXPECT_EQ(Two().rename("boxes", "for ea", "T").substr(0, 16), "rename.collision");
+    EXPECT_EQ(Two().rename("boxes", "msg to", "T").substr(0, 16), "rename.collision");
     EXPECT_EQ(Two().rename("boxes", "msg to", "other").substr(0, 16), "rename.collision");
     EXPECT_EQ(Two().rename("boxes", "msg sec", "count").substr(0, 16), "rename.collision");
     Two two;

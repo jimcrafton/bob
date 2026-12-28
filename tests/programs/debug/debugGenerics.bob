@@ -17,6 +17,10 @@ program debugGenerics, 1.0.0
         }
         class Named inherits Vector { public { name: string := "none"; } }
     }
+    generic [T: type] {
+        record Span { from: T; to: T; }
+        enum Found { at: T; nothing; }
+    }
     generic [K: type, V: type] { class Pair { public { key: K; value: V; } } }
 
     msg main: (args: array) -> int32 {
@@ -31,10 +35,17 @@ program debugGenerics, 1.0.0
         above: Vector of: int32 := sub;
         sized: Sized := ints;
         plain: Sized := Plain width: 9;
+        week: Span of: int32 := Days from: 1 to: 7;
+        trip: Span of: other.Date;
+        trips: Vector of: [Span of: int32];
+        trips add: week;
+        found: Found of: int32 := Hit at: 4;
         total := ints size + dates size + nested size + sized size + plain size + above size;    # at: look
         return (total - 5) asInt32 + pair value - 1;
     }
 
+    @[alias] type Days := Span of: int32;
+    @[alias] type Hit := Found of: int32;
     @[alias] type Entry := Pair of: [string, int32];
     msg pair -> Entry { return Entry key: "k" value: 1; }
 }

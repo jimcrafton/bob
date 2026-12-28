@@ -35,13 +35,13 @@ program genericValues, 0.1.0
             }
         }
     }
-    generic [mode: Mode, on: bool, low: int8] {
+    generic [mode: Mode, on: bool, lowest: int8] {
         class Flags {
             msg text -> string { if on { return case mode of { Mode plain: { "p" } Mode loud: { "l" } }; } return "off"; }
-            msg low -> int64 { return low; }
+            msg low -> int64 { return lowest; }
         }
     }
-    generic [n: uint8] { class Bits { msg n -> uint8 { return n; } msg twice -> int64 { return (n asInt64) * 2; } } }
+    generic [size: uint8] { class Bits { msg n -> uint8 { return size; } msg twice -> int64 { return (size asInt64) * 2; } } }
     msg items: (counter: Counter) -> int32 {
         r: RingBuffer of: [Item, 2];
         for i in 1 to: 5 { item := Item counter: counter id: i asInt32; item register; r push: item; if i = 3 { r pop; } }

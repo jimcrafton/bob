@@ -146,6 +146,7 @@ private:
     std::string debugTypeId(const sema::Origin& origin, const std::string& name) const;
     std::string debugQualified(const sema::Origin& origin, const ast::Node* decl, const std::string& name) const;
     std::string debugClassName(const sema::ClassInfo* info) const;
+    std::string debugDeclaredName(const sema::Origin& origin, const ast::Node* decl, std::string name) const;
     std::string debugTypeName(const Type* type) const;
     std::string debugClassKey(const sema::ClassInfo* info) const;
     std::string debugFieldExpression(const DebugField& field, const Type* type) const;

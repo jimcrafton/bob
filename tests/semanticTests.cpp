@@ -5347,6 +5347,94 @@ TEST(Semantic, GenericExtensions)
     EXPECT_EQ(named->diagnostics.errorCount(), 0u) << named->text();
 }
 
+// GN9: in a generic block a blank's name means the blank, and nothing else.
+TEST(Semantic, GenericBlankNames)
+{
+    // A blank can't have a type's name: one error, at the name.
+    for (const char* name : {"int32", "real64", "string", "bool", "char", "array", "dictionary", "hashtable", "set", "slice", "pointer", "Task", "Class", "File",
+                             "IoError", "FileMode", "Semaphore", "Point", "Mode", "Shape", "Meters", "Short", "Other", "Box", "Pair", "Kind"}) {
+        for (const char* kind : {"type", "int64"}) {
+            const std::string blank = name;
+            auto a = analyzeMain("return 0;", "",
+                                 "record Point { x: int32; } enum Mode { a; } class Shape { } type Meters := int32; @[alias] type Short := int32; generic [U: type] { class Other { } }\n"
+                                 "generic [" + blank + ": " + kind + "] { requires " + blank + " { msg go; } class Box { public { v: " + blank + "?; } msg f { x: " + blank +
+                                     "; x nope; } } record Pair { n: int32; } enum Kind { a; } }\n@[alias] type Use := Box of: string;");
+            EXPECT_EQ(a->diagnostics.errorCount(), 1u) << name << "\n" << a->text();
+            EXPECT_NE(a->text().find("'" + blank + "' is already a type; choose another name for the blank, such as 'T'"), std::string::npos) << a->text();
+        }
+    }
+    auto named = analyzeMain("return 0;", "", "record T { n: int32; } generic [T: type] { class Box { } }");
+    EXPECT_NE(named->text().find("'T' is already a type; choose another name for the blank, such as 'Item' [sema.invalidBlankName]"), std::string::npos) << named->text();
+    // Names that only look like it, a type in a namespace, and another block's blank.
+    auto fine = analyzeMain("b: Box of: [int32, 4]; return b f - b f;", "",
+                            "namespace n { class Item { } } generic [T: type] { class Other { public { v: T?; } } }\n"
+                            "generic [Item: type, size: int32] { class Box { public { v: Item?; n: Other of: Item; } msg f -> int32 { return size; } } }");
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
+
+    struct Case {
+        const char* items;
+        const char* name;
+        size_t count;
+    };
+    const Case cases[] = {
+        {"class C { public { size: int32; } }", "size", 1},
+        {"class C { private { size: int32 := 1; } }", "size", 1},
+        {"class C { readable { T: int32; } }", "T", 1},
+        {"record R { size: int32; x: T; }", "size", 1},
+        {"enum E { size: T; no; }", "size", 1},
+        {"class C { msg size -> int32 { return 1; } }", "size", 1},
+        {"class C { msg size: (n: int32) { } }", "size", 1},
+        {"class C { msg at: (i: int32) size: (n: int32) { } }", "size", 1},
+        {"class C { msg T { } }", "T", 1},
+        {"class C { @[static] msg size -> int32 { return 1; } }", "size", 1},
+        {"extends array of: T { msg size -> int32 { return 1; } }", "size", 1},
+        {"class C { msg f: (size: int32) { } }", "size", 1},
+        {"class C { msg f: (T: int32) { } }", "T", 1},
+        {"class C { msg size: (size: int32) { } }", "size", 2},
+        {"class C { msg f { size: int32 := 1; } }", "size", 1},
+        {"class C { msg f { T := 1; T := 2; } }", "T", 1},
+        {"class C { msg f { size := 1; } msg g { size := 1; } }", "size", 2},
+        {"class C { msg f { [size, b] := [1, 2]; } }", "size", 1},
+        {"class C { msg f { for size in [1, 2] { } } }", "size", 1},
+        {"class C { msg f { for T in [1, 2] { } } }", "T", 1},
+        {"class C { msg f { b := { [size: int32] return size; }; } }", "size", 1},
+        {"class C { msg f { b := { [T: int32] return 1; }; } }", "T", 1},
+        {"class C { msg f { if true { while false { size: int32 := 1; } } } }", "size", 1},
+        {"requires T { msg size -> int32; } class C { }", "size", 1},
+        {"requires T { msg at: (i: int32) size: (n: int32); } class C { }", "size", 1},
+        {"requires T { msg f: (size: int32); } class C { }", "size", 1},
+    };
+    for (const Case& c : cases) {
+        const std::string expected = "'" + std::string(c.name) + "' is a blank of this generic block; choose another name [";
+        auto a = analyzeMain("return 0;", "", "generic [T: type, size: int32] { " + std::string(c.items) + " }");
+        EXPECT_EQ(a->diagnostics.errorCount(), c.count) << c.items << "\n" << a->text();
+        EXPECT_NE(a->text().find(expected), std::string::npos) << c.items << "\n" << a->text();
+    }
+    // Sending another type's message is fine, and so are the parts of a tuple and naming blanks in `of:`.
+    auto sends = analyzeMain("r: Reader of: [T: int32, size: 4]; return r f - 4;", "",
+                             "class Buffer { msg at: (i: int32) size: (n: int32) -> int32 { return i + n; } msg size -> int32 { return 0; } }\n"
+                             "generic [T: type, size: int32] { class Reader { msg f -> int32 { b: Buffer; t: [size: int32, n: int32] := [size: 1, n: 2];\n"
+                             "    return (b at: 0 size: size) + b size + t.size - 1; } } }");
+    EXPECT_EQ(sends->diagnostics.errorCount(), 0u) << sends->text();
+}
+
+// `requires` can't ask for a message that changes its receiver, and says so for bob's own too.
+TEST(Semantic, GenericRequirementsThatChangeTheReceiver)
+{
+    const std::pair<const char*, const char*> cases[] = {
+        {"generic [T: type] { requires T { msg incr; } class A { } }\n@[alias] type X := A of: int32;",
+         "'A' needs 'incr', and the one 'int32' has changes its receiver, which 'requires' can't ask for [sema.genericRequirement]"},
+        {"generic [T: type] { requires T { msg add: (v: int32); } class A { } }\n@[alias] type X := A of: [array of: int32];",
+         "'A' needs 'add:', and the one 'array of: int32' has changes its receiver, which 'requires' can't ask for [sema.genericRequirement]"},
+        {"generic [T: type] { requires T { msg incr; } class A { } }\n@[alias] type X := A of: string;", "'A' needs 'incr', and 'string' doesn't have it [sema.genericRequirement]"},
+    };
+    for (const auto& [items, expected] : cases) {
+        auto a = analyzeMain("return 0;", "", items);
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << a->text();
+        EXPECT_NE(a->text().find(expected), std::string::npos) << expected << "\n" << a->text();
+    }
+}
+
 // Generic records and enums: from filling in on, each is an ordinary one.
 TEST(Semantic, GenericRecordsAndEnums)
 {
@@ -5464,7 +5552,7 @@ TEST(Semantic, GenericClassesAreCopied)
 
     // The type is looked up where it's written: the block's own T isn't the caller's.
     auto scoped = analyzeMain("return 0;", "msg f: (v: n.Holder) -> int32 { return (v held at: 0).a; }",
-                              vector + "namespace n { record T { a: int32; } class Holder { public { held: Vector of: T; } } }\nrecord T { b: int32; }\n");
+                              vector + "namespace n { record T { a: int32; } class Holder { public { held: Vector of: T; } } }\n");
     EXPECT_EQ(scoped->diagnostics.errorCount(), 0u) << scoped->text();
 
     struct Case {
@@ -5724,7 +5812,7 @@ TEST(Semantic, GenericValueParameters)
 {
     const char* const ring = "@[constant] SIZE := 4;\n@[constant] TWICE: int64 := SIZE * 2;\n@[constant] NAME := \"x\";\n@[constant] LATE := 5 max: 6;\nenum Day { mon; tue; wed; }\n"
                              "generic [T: type, size: int32] { class Ring { private { a: array of: T? by: [0 to: size - 1]; } msg cap -> int32 { return size; } } }\n"
-                             "generic [last: Day, on: bool] { class Week { private { a: array of: int32 by: [Day mon to: last]; } msg on -> bool { return on; } } }\n"
+                             "generic [last: Day, on: bool] { class Week { private { a: array of: int32 by: [Day mon to: last]; } msg isOn -> bool { return on; } } }\n"
                              "generic [T: type, n: int32] { class Two { private { x: Ring of: [T, n]; y: Ring of: [T, n * 2]; } } }\n"
                              "generic [n: uint8] { class Fifth { private { a: array of: int32 by: [0 to: n - 1]; } msg fifth -> int32 { return a at: 4; } } }\n"
                              "generic [n: int32] { class Up { public { next: [Up of: n + 1]?; } } }";
@@ -5771,7 +5859,7 @@ TEST(Semantic, GenericValueParameters)
         // The block's own mistakes, used or not.
         {"return 0;", "generic [n: string] { class A { } }", "'n' can't be a 'string': a generic's value is a whole number, a 'bool' or an enum whose members carry nothing [sema.invalidGenericValue]"},
         {"return 0;", "generic [n: int32] { requires n { msg a; } class A { } }", "'n' is a value, and 'requires' says which messages a type must have [sema.invalidRequirement]"},
-        {"return 0;", "generic [n: int32] { class A { msg go { n := 3; } } }", "'n' is a constant and can't be assigned [sema.assignToConstant]"},
+        {"return 0;", "generic [n: int32] { class A { msg go { n := 3; } } }", "'n' is a blank of this generic block; choose another name [sema.invalidBlankName]"},
         {"return 0;", "generic [n: int32] { class A { private { x: n; } } }", "'n' is a constant, not a type [sema.unknownType]"},
     };
     for (const Case& c : bad) {

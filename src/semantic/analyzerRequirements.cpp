@@ -33,6 +33,96 @@ std::string joined(const std::string& selector, const std::vector<std::string>& 
 // ---------------------------------------------------------------------------
 // The declaration
 
+bool Analyzer::checkBlankNames(const GenericDecl* block)
+{
+    // Types that aren't in the TypeTable by name until a program mentions them.
+    static const std::set<std::string> later{"cFunction", "ComApartment", "ContractFailure", "ContractPart", "FieldMeta", "File", "FileMode", "InterruptFrame", "IoError", "Library",
+                                             "MessageMeta", "NativeThread", "Task", "ThreadOptions", "ThreadPriority", "TraceKind", "TraceStep"};
+    bool ok = true;
+    std::unordered_set<std::string> blanks;
+    for (const Node* node : block->params) {
+        auto param = static_cast<const GenericParam*>(node);
+        blanks.insert(param->name);
+        const std::vector<Declaration> known = declarationsNamed(param->name);
+        const bool isOwnType = std::any_of(known.begin(), known.end(), [](const Declaration& each) {
+            return each.isType() && each.origin->module == nullptr && each.origin->space.empty();
+        });
+        if (isOwnType || types_.builtin(param->name) != nullptr || later.count(param->name) != 0) {
+            error(param->nameRange, "sema.invalidBlankName", "'" + param->name + "' is already a type; choose another name for the blank, such as '" + (param->name == "T" ? "Item" : "T") + "'");
+            ok = false;
+        }
+    }
+    if (!ok) {
+        return false;   // what follows would only say it again
+    }
+
+    std::set<std::pair<const Node*, std::string>> assigned;   // in a message, by its first assignment
+    auto declare = [&](const std::string& name, SourceRange range) {
+        if (blanks.count(name) != 0) {
+            error(range, "sema.invalidBlankName", "'" + name + "' is a blank of this generic block; choose another name");
+            ok = false;
+        }
+    };
+    auto startOf = [](SourceRange range, const std::string& name) {
+        range.end = range.begin + static_cast<uint32_t>(name.size());
+        return range;
+    };
+    struct Item {
+        const Node* node = nullptr;
+        const Node* message = nullptr;
+    };
+    std::vector<Item> pending;
+    for (auto item = block->items.rbegin(); item != block->items.rend(); ++item) {
+        pending.push_back({*item, nullptr});
+    }
+    while (!pending.empty()) {
+        auto [node, message] = pending.back();
+        pending.pop_back();
+        // A type's own name was compared with the blanks above, and a tuple's parts are only ever read after a dot.
+        if (auto member = nodeCast<EnumMember>(node)) {
+            declare(member->name, member->nameRange);
+        }
+        else if (auto field = nodeCast<FieldDecl>(node)) {
+            declare(field->name, field->nameRange);
+        }
+        else if (auto decl = nodeCast<MessageDecl>(node)) {
+            message = decl;
+            if (decl->messageKind == MessageKind::unary) {
+                declare(decl->selector, decl->selectorRange);
+            }
+        }
+        else if (auto part = nodeCast<MessageParam>(node)) {
+            const std::string label = part->label.substr(0, part->label.find(':'));
+            declare(label, startOf(part->labelRange, label));
+            declare(part->name, part->nameRange);
+        }
+        else if (auto blockParam = nodeCast<BlockParam>(node)) {
+            declare(blockParam->name, startOf(blockParam->range, blockParam->name));
+        }
+        else if (auto variable = nodeCast<VariableDecl>(node)) {
+            declare(variable->name, variable->nameRange);
+        }
+        else if (auto element = nodeCast<PatternElement>(node)) {
+            declare(element->name, element->nameRange);
+        }
+        else if (auto loop = nodeCast<ForStmt>(node)) {
+            declare(loop->variable, loop->variableRange);
+        }
+        else if (auto assignment = nodeCast<Assignment>(node)) {
+            // `size := 1;` would declare it.
+            auto target = nodeCast<Identifier>(assignment->target);
+            if (target != nullptr && assigned.insert({message, target->name}).second) {
+                declare(target->name, target->range);
+            }
+        }
+        const std::vector<ChildRef> children = childrenOf(node);
+        for (auto child = children.rbegin(); child != children.rend(); ++child) {
+            pending.push_back({child->node, message});
+        }
+    }
+    return ok;
+}
+
 bool Analyzer::checkRequires(const GenericDecl* block)
 {
     bool ok = true;
@@ -427,66 +517,72 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
         diagnostics_.mute(true);
     }
     const ast::NodeId firstNode = arena.nextId();
-    probes_.push_back(std::make_unique<MessageInfo>());
-    MessageInfo* probe = probes_.back().get();
-    probe->selector = selector;
-    probe->returnType = types_.voidType();
-    context_ = FunctionContext{probe, nullptr, &probe->locals, true, 0};
-    overflow_ = {OverflowMode::trap};
-    unsafeDepth_ = 0;
-    scopes_.clear();
-    scopeOwners_.clear();
-    pushScope();
-    auto value = [&](const std::string& name, const Type* valueType) {
-        LocalInfo* local = declareLocal(name, valueType, nullptr, {});
-        local->isParameter = true;
-        local->readOnly = true;
-        auto identifier = arena.make<Identifier>(at);
-        identifier->name = name;
-        return identifier;
+    // What the send answers; the error type if it isn't understood.
+    auto ask = [&](bool readOnly) {
+        probes_.push_back(std::make_unique<MessageInfo>());
+        MessageInfo* probe = probes_.back().get();
+        probe->selector = selector;
+        probe->returnType = types_.voidType();
+        context_ = FunctionContext{probe, nullptr, &probe->locals, true, 0};
+        overflow_ = {OverflowMode::trap};
+        unsafeDepth_ = 0;
+        scopes_.clear();
+        scopeOwners_.clear();
+        pushScope();
+        auto value = [&](const std::string& name, const Type* valueType) {
+            LocalInfo* local = declareLocal(name, valueType, nullptr, {});
+            local->isParameter = readOnly;
+            local->readOnly = readOnly;
+            auto identifier = arena.make<Identifier>(at);
+            identifier->name = name;
+            return identifier;
+        };
+        Node* receiver = value(" receiver", type);
+        std::vector<Node*> arguments;
+        for (const Type* param : required.params) {
+            arguments.push_back(value(" argument" + std::to_string(arguments.size()), param));
+        }
+        Node* send = nullptr;
+        if (decl->messageKind == MessageKind::unary) {
+            auto unary = arena.make<UnarySend>(at);
+            unary->receiver = receiver;
+            unary->selector = selector;
+            unary->selectorRange = at;
+            send = unary;
+        }
+        else if (decl->messageKind == MessageKind::binary) {
+            auto binary = arena.make<BinarySend>(at);
+            binary->receiver = receiver;
+            binary->selector = selector;
+            binary->selectorRange = at;
+            binary->argument = arguments[0];
+            send = binary;
+        }
+        else {
+            auto keyword = arena.make<KeywordSend>(at);
+            keyword->receiver = receiver;
+            keyword->selector = selector;
+            keyword->partRanges.push_back(at);
+            keyword->arguments = arguments;
+            send = keyword;
+        }
+        receiver->parent = send;
+        for (Node* argument : arguments) {
+            argument->parent = send;
+        }
+        const size_t errors = diagnostics_.errorCount();
+        const Type* answer = check(send, nullptr);
+        answer = diagnostics_.errorCount() == errors ? answer : types_.error();
+        popScope();
+        context_ = FunctionContext{};
+        // Only asked: no send of the program's.
+        for (ast::NodeId id = firstNode; id < arena.nextId(); ++id) {
+            model_.sends.erase(id);
+        }
+        return answer;
     };
-    Node* receiver = value(" receiver", type);
-    std::vector<Node*> arguments;
-    for (const Type* param : required.params) {
-        arguments.push_back(value(" argument" + std::to_string(arguments.size()), param));
-    }
-    Node* send = nullptr;
-    if (decl->messageKind == MessageKind::unary) {
-        auto unary = arena.make<UnarySend>(at);
-        unary->receiver = receiver;
-        unary->selector = selector;
-        unary->selectorRange = at;
-        send = unary;
-    }
-    else if (decl->messageKind == MessageKind::binary) {
-        auto binary = arena.make<BinarySend>(at);
-        binary->receiver = receiver;
-        binary->selector = selector;
-        binary->selectorRange = at;
-        binary->argument = arguments[0];
-        send = binary;
-    }
-    else {
-        auto keyword = arena.make<KeywordSend>(at);
-        keyword->receiver = receiver;
-        keyword->selector = selector;
-        keyword->partRanges.push_back(at);
-        keyword->arguments = arguments;
-        send = keyword;
-    }
-    receiver->parent = send;
-    for (Node* argument : arguments) {
-        argument->parent = send;
-    }
-    const size_t errors = diagnostics_.errorCount();
-    const Type* result = check(send, nullptr);
-    const bool understood = diagnostics_.errorCount() == errors && result != types_.error();
-    popScope();
-    context_ = FunctionContext{};
-    // Only asked: no send of the program's.
-    for (ast::NodeId id = firstNode; id < arena.nextId(); ++id) {
-        model_.sends.erase(id);
-    }
+    const Type* result = ask(true);
+    const bool understood = result != types_.error();
 
     const bool wantsResult = required.result != types_.voidType();
     if (understood && (!wantsResult || typeIdentity(result, model_) == typeIdentity(required.result, model_))) {
@@ -508,6 +604,10 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
         return "'" + selector + "', and " + name + " may not have it; list it in 'requires " + type->name + " { … }' too";
     }
     const MessageInfo* found = known;
+    if (found == nullptr && ask(false) != types_.error()) {
+        // One of bob's own, such as `incr`: only a variable can take it.
+        return "'" + selector + "', and the one " + name + " has changes its receiver, which 'requires' can't ask for";
+    }
     if (found == nullptr || found->isPrivate || !found->isInstance) {
         return "'" + selector + "', and " + name + " doesn't have it";
     }

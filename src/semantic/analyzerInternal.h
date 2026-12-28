@@ -699,6 +699,8 @@ private:
         std::vector<const Type*> params;
         const Type* result = nullptr;
     };
+    // GN9: a blank's name isn't a type's, and nothing in the block is declared with it.
+    bool checkBlankNames(const GenericDecl* block);
     bool checkRequires(const GenericDecl* block);
     void checkBlocks();
     void muteOutsideBlocks();

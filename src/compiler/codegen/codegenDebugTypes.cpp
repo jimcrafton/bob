@@ -49,21 +49,25 @@ std::string Generator::debugQualified(const sema::Origin& origin, const ast::Nod
     return debugTypeId(origin, name);
 }
 
-// `Vector of: int32`, a class made from a generic one, is `Vector<int32>`.
-std::string Generator::debugClassName(const sema::ClassInfo* info) const
+// A class, record or enum. `Vector of: int32`, made from a generic one, is `Vector<int32>`.
+std::string Generator::debugDeclaredName(const sema::Origin& origin, const ast::Node* decl, std::string name) const
 {
-    std::string name = info->name;
-    if (const sema::GenericCopy* copy = info->origin.copy) {
+    if (const sema::GenericCopy* copy = origin.copy) {
         name = copy->patternName;
         for (const sema::GenericArgument& argument : copy->arguments) {
             name += (&argument == &copy->arguments.front() ? "<" : ", ") + (argument.isValue ? argument.text : debugTypeName(argument.type));
         }
         name += ">";
     }
-    if (const sema::ModuleInfo* home = sema::homeOf(info->origin)) {
-        return debugQualified(sema::Origin{home, false, info->origin.space}, info->decl, name);
+    if (const sema::ModuleInfo* home = sema::homeOf(origin)) {
+        return debugQualified(sema::Origin{home, false, origin.space}, decl, name);
     }
-    return debugQualified(info->origin, info->decl, name);
+    return debugQualified(origin, decl, name);
+}
+
+std::string Generator::debugClassName(const sema::ClassInfo* info) const
+{
+    return debugDeclaredName(info->origin, info->decl, info->name);
 }
 
 // A type's name in the debugger. Natvis, and debuggers' expressions, read C++: `array of: int32` is `array<int32>`.
@@ -94,11 +98,11 @@ std::string Generator::debugTypeName(const Type* type) const
         }
         [[fallthrough]];
     case TypeKind::enumType:
-        return debugQualified(type->enumInfo->origin, type->enumInfo->decl, type->name);
+        return debugDeclaredName(type->enumInfo->origin, type->enumInfo->decl, type->name);
     case TypeKind::record: {
         const sema::RecordInfo* record = type->record;
         if (!record->isTuple) {
-            return debugQualified(record->origin, record->decl, type->name);
+            return debugDeclaredName(record->origin, record->decl, type->name);
         }
         std::string name;
         for (const sema::FieldInfo& field : record->fields) {

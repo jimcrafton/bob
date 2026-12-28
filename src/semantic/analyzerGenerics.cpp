@@ -76,9 +76,8 @@ void Analyzer::declareGeneric(const GenericDecl* decl)
     if (exporting_) {
         exportGeneric(decl);
     }
-    const bool isBuilt = checkRequires(decl);
     for (GenericItem* generic : items) {
-        generic->isBuilt = isBuilt;
+        generic->isBuilt = true;   // until fillInGenerics has checked the block
     }
 }
 
@@ -178,6 +177,16 @@ void Analyzer::reportBareGeneric(const Node* name, const GenericType& found)
 
 void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
 {
+    // Now that every type of the unit is declared.
+    for (const UnitItem& item : items) {
+        auto block = nodeCast<GenericDecl>(item.node);
+        if (block == nullptr || importing() || !item.space.empty() || (checkBlankNames(block) && checkRequires(block))) {
+            continue;
+        }
+        for (GenericItem* generic : genericItems()) {
+            generic->isBuilt = generic->isBuilt && generic->block != block;
+        }
+    }
     if (generics_.empty() && genericExtensions_.empty()) {
         return;
     }
