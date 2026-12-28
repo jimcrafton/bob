@@ -164,6 +164,8 @@ private:
     unsigned recordSlot(const sema::RecordInfo* record, size_t index);
     void declareMessage(const sema::MessageInfo* message);
     void emitMessage(const sema::MessageInfo* message);
+    llvm::Function* coreFunction(const sema::MessageInfo* message);
+    void emitCoreMessages();
     void emitEntryPoint();
     void beginFunction(llvm::Function* function, const sema::MessageInfo* message, const std::vector<sema::LocalInfo*>& locals);
 
@@ -730,6 +732,7 @@ private:
     const sema::BlockInfo* block_ = nullptr;
     llvm::Value* environment_ = nullptr;
     std::unordered_map<const sema::MessageInfo*, llvm::Function*> functions_;
+    std::vector<const sema::MessageInfo*> coreMessages_;
     std::unordered_map<const sema::ThreadLocalInfo*, llvm::GlobalVariable*> threadLocals_;
     std::unordered_map<const sema::RecordInfo*, llvm::StructType*> structs_;
     std::unordered_map<const sema::RecordInfo*, std::vector<unsigned>> recordSlots_;

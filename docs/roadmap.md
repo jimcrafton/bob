@@ -182,9 +182,9 @@ The basic types (`int*`, `uint*`, `real*`, `bool`, `char`, pointers, ports) get 
 | ID | Task |
 |---|---|
 | P29-01 ✅ | **Done 2026-12-27** (semantics.md, "The core"). `src/core/scalar.bob`, compiled into `bobc` and the tooling library and read before every unit; `@[intrinsic:]`, for the core only (`sema.coreOnly`) |
-| P29-02 | **Left out 2026-12-27** (user, with the phase 29 plan): reading the core adds about 0.5 ms to a 14 ms compile, too little for a cache to be worth its complexity |
-| P29-03 | Integers moved into the core one family at a time (arithmetic, comparisons, `succ`/`pred`, conversions); a test checks the generated IR is identical before each special case is deleted. **Operators done 2026-12-27:** arithmetic, bitwise, shifts and comparisons; the generated code of the test programs is unchanged. `succ`/`pred` aren't added |
-| P29-04 | The other scalars: reals, `bool`, `char`, pointers, ports; `incr`/`decr` (P23) move into the core |
+| P29-02 | **Left out 2026-12-27** (user, with the phase 29 plan): reading the core was estimated at 2–3 ms for each compile, too little for a cache to be worth its complexity. Measured with all of P29-03 and P29-04: about 2 ms, on 14 ms without it |
+| P29-03 ✅ | Integers moved into the core one family at a time (arithmetic, comparisons, `succ`/`pred`, conversions); a test checks the generated IR is identical before each special case is deleted. **Operators done 2026-12-27:** arithmetic, bitwise, shifts and comparisons; the generated code of the test programs is unchanged. **Done 2026-12-27:** the other messages too, `min:` and `max:` with bodies written in bob. `succ`/`pred` aren't added |
+| P29-04 ✅ | **Done 2026-12-27** (semantics.md, "The core"): reals, `bool`, `char` and `incr`/`decr`; `isFalse` has a body. Pointers, ports, `to:do:` and `timesRepeat:` stay in the compiler (user, with the phase 29 plan): bob can't write their types in an `extends` |
 | P29-05 | Compile time: intrinsics fold and bodies run in the JIT, so constants keep working; tooling: go-to-definition, hover, reflection and the Python query API see the core's declarations |
 | P29-06 | Docs: `semantics.md`, and a `bob.md` section showing the core as the model for giving user types behaviour |
 

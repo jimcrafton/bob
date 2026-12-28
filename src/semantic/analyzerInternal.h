@@ -373,6 +373,7 @@ private:
     // The core: the scalar types' messages (analyzerCore.cpp).
     void loadCore(const Unit* user);
     bool declareCoreMessage(const Type* type, const MessageDecl* decl);
+    const Type* checkCoreSend(const Node* send, const Type* type, const std::string& selector, bool classSide = false);
     const Type* checkCoreOperator(const BinarySend* send, const Type* type);
     const Type* checkBinary(const BinarySend* send, const Type* expected);
     const Type* checkKeyword(const KeywordSend* send, const Type* expected);

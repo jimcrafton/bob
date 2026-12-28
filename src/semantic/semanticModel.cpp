@@ -177,17 +177,18 @@ const Type* baseNumber(const Type* type)
     return type;
 }
 
-const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector) const
+const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector, bool classSide) const
 {
     if (core == nullptr) {
         return nullptr;
     }
-    const auto declared = core->messages.find(baseNumber(type));
-    if (declared == core->messages.end()) {
+    const auto declared = core->types.find(baseNumber(type));
+    if (declared == core->types.end()) {
         return nullptr;
     }
-    const auto found = declared->second.find(selector);
-    return found != declared->second.end() ? found->second : nullptr;
+    const auto& table = classSide ? declared->second.classMethods : declared->second.methods;
+    const auto found = table.find(selector);
+    return found != table.end() ? found->second : nullptr;
 }
 
 std::string selectorSymbol(const std::string& selector)

@@ -89,6 +89,8 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, intrinsic short-circuit branch";
     case SendKind::conversion:
         return "tier 0, intrinsic checked conversion " + type + " -> " + send.resultType->name;
+    case SendKind::coreCall:
+        return "tier 1, call to '" + send.core->extension->type->name + " " + send.core->selector + "' in bob's core, inlined when optimizing";
     case SendKind::staticCall:
         return "tier 1, direct call to '" + model.program.name + " " + send.target->selector + "'";
     case SendKind::recordConstructor:

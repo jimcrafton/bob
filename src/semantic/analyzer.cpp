@@ -3457,6 +3457,7 @@ bool Analyzer::hasNoEffect(const Node* expression) const
         case SendKind::logicalOr:
         case SendKind::negate:
         case SendKind::boolNot:
+        case SendKind::coreCall:
         case SendKind::referenceCompare:
         case SendKind::constant:
         case SendKind::fieldGet:
@@ -4651,45 +4652,21 @@ const Type* Analyzer::checkUnary(const UnarySend* send, const Type* expected)
     if (isSubrange(receiver) && isInteger(receiver->inner)) {
         receiver = receiver->inner;
     }
-    if (isNumeric(receiver)) {
-        if (selector == "negated") {
-            if (!receiver->isSigned && isInteger(receiver)) {
-                error(send->selectorRange, "sema.unsignedNegate", "an unsigned '" + receiver->name + "' can't be negated");
-                return types_.error();
-            }
-            addSend(send, SendKind::negate, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector == "abs") {
-            addSend(send, SendKind::absolute, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector == "sqrt") {
-            if (!isReal(receiver)) {
-                error(send->selectorRange, "sema.typeMismatch",
-                      "'sqrt' takes a real, not '" + receiver->name + "'; convert it first with 'asReal64'");
-                return types_.error();
-            }
-            addSend(send, SendKind::squareRoot, selector, receiver, receiver);
-            return receiver;
-        }
-        if (selector.rfind("as", 0) == 0) {
-            std::string targetName = selector.substr(2);
-            if (targetName.rfind("UInt", 0) == 0) {
-                targetName = "uint" + targetName.substr(4);
-            }
-            else if (!targetName.empty()) {
-                targetName[0] = static_cast<char>(targetName[0] - 'A' + 'a');
-            }
-            const Type* target = types_.builtin(targetName);
-            if (isNumeric(target)) {
-                addSend(send, SendKind::conversion, selector, receiver, target);
-                return target;
-            }
+    if (isNumeric(receiver) || receiver == types_.boolType()) {
+        if (const Type* result = checkCoreSend(send, receiver, selector)) {
+            return result;
         }
     }
-    if (receiver == types_.boolType() && (selector == "isFalse" || selector == "not")) {
-        if (selector == "not" && !importing() && oldValueReported_.insert(send).second) {
+    if (isInteger(receiver) && selector == "negated") {
+        error(send->selectorRange, "sema.unsignedNegate", "an unsigned '" + receiver->name + "' can't be negated");
+        return types_.error();
+    }
+    if (isInteger(receiver) && selector == "sqrt") {
+        error(send->selectorRange, "sema.typeMismatch", "'sqrt' takes a real, not '" + receiver->name + "'; convert it first with 'asReal64'");
+        return types_.error();
+    }
+    if (receiver == types_.boolType() && selector == "not") {
+        if (!importing() && oldValueReported_.insert(send).second) {
             diagnostics_.error(send->selectorRange, "sema.oldNot", "a bool is negated with 'isFalse' ('done isFalse'), not 'not'",
                                {FixIt{send->selectorRange, "isFalse"}});
         }
@@ -4800,9 +4777,7 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
                       "'" + op + "' needs two bools, or two integers for the bitwise operation; parenthesise a comparison: '(a " + op + " b) = 0'");
                 return types_.error();
             }
-            SendKind kind = op == "and" ? SendKind::logicalAnd : op == "or" ? SendKind::logicalOr : SendKind::bitwise;
-            addSend(send, kind, op, types_.boolType(), types_.boolType());
-            return types_.boolType();
+            return checkCoreOperator(send, types_.boolType());
         }
     }
 
@@ -4878,13 +4853,13 @@ const Type* Analyzer::checkOperator(const BinarySend* send, const Type* expected
     if (common == types_.error()) {
         return types_.error();
     }
-    if (isInteger(common)) {
-        return checkCoreOperator(send, common);
+    if (isNumeric(common) || common == types_.boolType()) {
+        if (const Type* result = checkCoreSend(send, common, op)) {
+            return result;
+        }
     }
     if (comparison) {
-        bool ordered = op != "=" && op != "<>";
-        bool orderable = isNumeric(common) || isEnum(common) || common->kind == TypeKind::character;
-        if (!(orderable || (!ordered && common == types_.boolType()))) {
+        if (!isEnum(common)) {
             if (common->kind == TypeKind::record) {
                 unsupported(send, "comparing records", "a later phase");
             }
@@ -5127,48 +5102,23 @@ const Type* Analyzer::checkKeywordSend(const KeywordSend* send, const Type* expe
         return record->type;
     }
 
-    if (isNumeric(receiver) && send->arguments.size() == 1) {
-        const Node* argument = send->arguments[0];
-        bool integerOnly = selector != "max:" && selector != "min:";
-        SendKind kind = SendKind::minimum;
-        if (selector == "max:") {
-            kind = SendKind::maximum;
+    // Every keyword message of a number takes one of its own type, and an integer declares them all.
+    if (isNumeric(receiver) && model_.coreMessage(types_.int64(), selector) != nullptr) {
+        const Type* argumentType = check(send->arguments[0], receiver);
+        if (argumentType == types_.error()) {
+            return types_.error();
         }
-        else if (selector == "wrapAdd:" || selector == "wrapSub:" || selector == "wrapMul:") {
-            kind = SendKind::wrapArithmetic;
+        const Type* common = commonType(receiver, argumentType);
+        if (common == nullptr) {
+            error(send, "sema.typeMismatch",
+                  "mismatched types for '" + selector + "': '" + typeName(receiver) + "' and '" + typeName(argumentType) + "'");
+            return types_.error();
         }
-        else if (selector == "satAdd:" || selector == "satSub:" || selector == "satMul:") {
-            kind = SendKind::saturateArithmetic;
+        if (const Type* result = checkCoreSend(send, common, selector)) {
+            return result;
         }
-        else if (selector != "min:") {
-            kind = SendKind::staticCall;
-        }
-
-        if (kind != SendKind::staticCall) {
-            const Type* argumentType = check(argument, receiver);
-            if (argumentType == types_.error()) {
-                return types_.error();
-            }
-            const Type* common = commonType(receiver, argumentType);
-            if (common == nullptr) {
-                error(send, "sema.typeMismatch",
-                      "mismatched types for '" + selector + "': '" + typeName(receiver) + "' and '" + typeName(argumentType) + "'");
-                return types_.error();
-            }
-            if (integerOnly && !isInteger(common)) {
-                error(selectorRange, "sema.unknownMessage", "'" + selector + "' needs integer operands");
-                return types_.error();
-            }
-            std::string op = selector.substr(selector.size() - 4, 3);
-            if (kind == SendKind::minimum || kind == SendKind::maximum) {
-                op = selector;
-            }
-            else {
-                op = op == "Add" ? "+" : op == "Sub" ? "-" : "*";
-            }
-            addSend(send, kind, op, common, common);
-            return common;
-        }
+        error(selectorRange, "sema.unknownMessage", "'" + selector + "' needs integer operands");
+        return types_.error();
     }
 
     for (const Node* argument : send->arguments) {

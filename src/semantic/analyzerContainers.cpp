@@ -412,18 +412,7 @@ const Type* Analyzer::checkStringUnary(const UnarySend* send, const Type* receiv
         addSend(send, SendKind::stringViewCount, viewName(receiver), receiver, types_.int64());
         return types_.int64();
     }
-    if (receiver->kind == TypeKind::character) {
-        if (selector == "value") {
-            const Type* type = types_.integer(32, false);
-            addSend(send, SendKind::charValue, selector, receiver, type);
-            return type;
-        }
-        if (selector == "asString") {
-            addSend(send, SendKind::stringFromChar, selector, receiver, types_.string());
-            return types_.string();
-        }
-    }
-    return nullptr;
+    return receiver->kind == TypeKind::character ? checkCoreSend(send, receiver, selector) : nullptr;
 }
 
 const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* receiver, const Type* expected)
@@ -454,11 +443,10 @@ const Type* Analyzer::checkStringKeyword(const KeywordSend* send, const Type* re
             addSend(send, SendKind::stringFromC, selector, unit, types_.string());
             return types_.string();
         }
-        if (instance->kind == TypeKind::character && selector == "fromValue:") {
-            checkArgument(argument, types_.integer(32, false));
-            const Type* result = types_.optionalOf(instance);
-            addSend(send, SendKind::charFromValue, selector, instance, result);
-            return result;
+        const MessageInfo* declared = instance->kind == TypeKind::character ? model_.coreMessage(instance, selector, true) : nullptr;
+        if (declared != nullptr) {
+            checkArgument(argument, declared->params[0]->type);
+            return checkCoreSend(send, instance, selector, true);
         }
         return nullptr;
     }
@@ -589,8 +577,7 @@ const Type* Analyzer::checkStringBinary(const BinarySend* send, const Type* left
             error(send, "sema.typeMismatch", "characters compare only with characters ('" + op + "' with '" + typeName(right) + "')");
             return types_.error();
         }
-        addSend(send, SendKind::comparison, op, left, types_.boolType());
-        return types_.boolType();
+        return checkCoreOperator(send, left);
     }
     check(send->argument, nullptr);
     error(send->selectorRange, "sema.unknownMessage", "'" + typeName(left) + "' doesn't understand '" + op + "'");

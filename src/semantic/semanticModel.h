@@ -569,13 +569,14 @@ enum class SendKind : uint8_t {
     negate,
     absolute,
     squareRoot,
-    boolNot,
+    boolNot,           // `b not`, which is an error (sema.oldNot)
     conversion,
     minimum,
     maximum,
     wrapArithmetic,
     step,              // `n incr`, `n decr: 2`: changes the receiver; `op` is + or -, operandType its type
     saturateArithmetic,
+    coreCall,          // a message the core gives a body (`a min: b`): `core` is it, operandType what both sides are
     staticCall,
     recordConstructor,
     interval,
@@ -813,7 +814,7 @@ struct SendInfo {
     const Type* resultType = nullptr;
     OverflowMode overflow = OverflowMode::trap;
     const MessageInfo* target = nullptr;
-    // The core's declaration of a message the compiler makes the code of; `target` is null then.
+    // What src/core/scalar.bob declares for this send of a scalar type's message; `target` is null then.
     const MessageInfo* core = nullptr;
     const RecordInfo* record = nullptr;
     const ClassInfo* classInfo = nullptr;
@@ -924,7 +925,7 @@ struct ModuleInfo {
 // nothing names it, and no interface depends on it.
 struct CoreInfo {
     ModuleInfo module;
-    std::unordered_map<const Type*, std::unordered_map<std::string, MessageInfo*>> messages;
+    std::unordered_map<const Type*, ExtensionInfo> types;
     std::vector<std::unique_ptr<MessageInfo>> owned;
     std::vector<std::unique_ptr<LocalInfo>> locals;
 };
@@ -1114,8 +1115,8 @@ public:
     const NamedTypeInfo* namedType(std::string_view name) const;
     // The extension of exactly this (canonical) type, or null.
     const ExtensionInfo* extensionOf(const Type* type) const;
-    // What the core declares for a value of `type`, or null.
-    const MessageInfo* coreMessage(const Type* type, const std::string& selector) const;
+    // What the core declares for a value of `type`, or with `classSide` for its name, or null.
+    const MessageInfo* coreMessage(const Type* type, const std::string& selector, bool classSide = false) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

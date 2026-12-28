@@ -80,6 +80,7 @@ std::unique_ptr<llvm::Module> Generator::run(const Unit* unit)
     if (evaluating_ == nullptr && shared_.sharedEntry != GenerateOptions::SharedEntry::none) {
         emitSharedEntry();
     }
+    emitCoreMessages();
     lowerLargeAggregates(*module_);
     capMemoryAlignment(*module_);
     applyDllStorage(unit);
@@ -1496,6 +1497,37 @@ void Generator::declareMessage(const sema::MessageInfo* message)
     }
 }
 
+// A message the core gives a body: each module that sends it has its own copy, made once everything else is.
+llvm::Function* Generator::coreFunction(const sema::MessageInfo* message)
+{
+    const auto known = functions_.find(message);
+    if (known != functions_.end()) {
+        return known->second;
+    }
+    std::vector<llvm::Type*> types{llvmType(message->self->type)};
+    for (const sema::LocalInfo* param : message->params) {
+        types.push_back(llvmType(param->type));
+    }
+    llvm::Function* function = llvm::Function::Create(llvm::FunctionType::get(llvmType(message->returnType), types, false),
+                                                      llvm::GlobalValue::InternalLinkage, message->symbolName, module_.get());
+    function->addFnAttr(llvm::Attribute::AlwaysInline);
+    functions_[message] = function;
+    coreMessages_.push_back(message);
+    return function;
+}
+
+void Generator::emitCoreMessages()
+{
+    // Their source isn't the user's file, so they have no debug info: a debugger steps over them.
+    std::unique_ptr<DebugInfo> debug = std::move(debug_);
+    builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+    // Emitting one can add another that it sends.
+    for (size_t i = 0; i < coreMessages_.size(); ++i) {
+        emitMessage(coreMessages_[i]);
+    }
+    debug_ = std::move(debug);
+}
+
 llvm::Function* Generator::callee(const sema::MessageInfo* message) const
 {
     return message->isAsync ? asyncStarts_.at(message) : functions_.at(message);
@@ -2771,6 +2803,15 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         llvm::Value* amount = emit(binary->argument);
         return shift(send.op == "shl", value, amount, type, model_.typeOf(binary->argument),
                      send.overflow);
+    }
+    case SendKind::coreCall: {
+        std::vector<llvm::Value*> args{emitAs(sema::sendReceiver(node), type)};
+        if (auto keyword = nodeCast<KeywordSend>(node)) {
+            for (const Node* argument : keyword->arguments) {
+                args.push_back(emitAs(argument, type));
+            }
+        }
+        return builder_.CreateCall(coreFunction(send.core), args);
     }
     case SendKind::staticCall: {
         std::vector<llvm::Value*> args;

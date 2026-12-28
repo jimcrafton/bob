@@ -12,22 +12,6 @@
 
 namespace bob::sema::detail {
 
-namespace {
-
-struct DurationUnit {
-    const char* selector;
-    int64_t nanoseconds;
-};
-
-const DurationUnit durationUnits[] = {
-    {"nanoseconds", 1},
-    {"microseconds", 1000},
-    {"milliseconds", 1000000},
-    {"seconds", 1000000000},
-};
-
-}
-
 std::string Analyzer::notShareable(const Type* type)
 {
     type = canonical(type);
@@ -286,15 +270,6 @@ const Type* Analyzer::checkTaskUnary(const UnarySend* send, const Type* receiver
     if (model_.nativeThreadClass != nullptr && type == model_.nativeThreadClass->type) {
         error(send->selectorRange, "sema.unknownMessage", "'NativeThread' doesn't understand '" + selector + "'; it understands " + understoodMessages(type));
         return types_.error();
-    }
-    if (isInteger(type) && type->distinctOf == nullptr && receiver != types_.duration()) {
-        for (const DurationUnit& unit : durationUnits) {
-            if (selector == unit.selector) {
-                addSend(send, SendKind::taskOperation, selector, receiver, types_.duration());
-                return types_.duration();
-            }
-        }
-        return nullptr;
     }
     if (receiver->kind == TypeKind::meta && receiver->instance == types_.thread()) {
         if (selector != "current") {

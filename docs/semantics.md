@@ -1020,23 +1020,34 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
 ## The core
-`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. So far it holds the integer operators (P29-01, P29-03): `+ - * / %`, `and`, `or`, `xor`, `shl`, `shr` and the comparisons.
+`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
+- **Integers:** the operators, `abs`, `negated` (signed ones only), `min:`, `max:`, `wrapAdd:` and its family, `incr`/`decr`, the conversions, and `seconds` and the other durations.
+- **Reals:** the operators (no `%`), `abs`, `negated`, `sqrt`, `min:`, `max:`, `incr`/`decr` and the conversions.
+- **`bool`:** `and`, `or`, `xor`, `=`, `<>` and `isFalse`. **`char`:** the comparisons, `value`, `asString` and the class side's `fromValue:`.
+- **Still the compiler's own**, because bob can't write their types or they are really control flow: pointers, ports, `asPointer`, `asPort`, `to:do:`, `timesRepeat:` and `printString`. So are the messages of enums, distinct types and subranges themselves (`value`, `succ`, …).
 ```
 extends int32 {
     @[intrinsic: "int.add"] msg + (other: int32) -> int32;
+    msg min: (other: int32) -> int32 {
+        if self < other {
+            return self;
+        }
+        return other;
+    }
     …
 }
 ```
 - **`@[intrinsic: "…"]`** names the compiler's own code for a message, which then has no body (the table is in `analyzerCore.cpp`). Only the core can use it (`sema.coreOnly`).
-- **Every integer type is written out.** The test `Core.IntegerTypesDeclareTheSameOperators` keeps them alike.
-- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the operator is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type. The amount of `shl` and `shr` can be any integer type.
-- **The overflow mode** of `+`, `-`, `*` and `shl` is the one in force where the send is written.
+- **Bodies** are for messages that don't depend on the sender's overflow mode: `min:`, `max:` and `isFalse`. Such a send is a `SendKind::coreCall`. Each module that uses one gets its own private copy, which is always inlined at `-O1` and above; at `-O0` it's a call. The copies have no debug info, since their source isn't the user's. The core's bodies only send intrinsics, so the checks of effects (`@[noalloc]`, contracts, interrupts) don't look inside them.
+- **Every type is written out.** The test `Core.TypesOfAKindDeclareTheSameMessages` keeps the integers alike, and the two reals.
+- **Lookup comes after conversions.** Operands are first brought to one type, as before (`int32 + int64` widens). Then the message is looked up in that type's declarations. A subrange uses its base type's. A distinct type does too, and where the base answers itself, it answers the distinct type; a conversion answers the type it names. The durations are only for plain integers, not subranges or distinct types. The amount of `shl` and `shr` can be any integer type.
+- **The overflow mode** of `+`, `-`, `*`, `shl`, `negated`, `abs`, `incr` and `decr` is the one in force where the send is written.
 - **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
-- **Cost:** about 0.5 ms for each unit, on a 14 ms compile of a small program, so there's no cache.
+- **Cost:** about 2 ms for each unit, on a 16 ms compile of a small program. There's no cache.
 - `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
 
 ## Built-in messages
-What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
+The messages of every built-in type are listed in one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,
 selector, parameter types and result, plus whether it needs `unsafe` and whether it's only for hosted or freestanding
 programs.
 - **Read by:** the "it understands …" part of `sema.unknownMessage`, `Cpu`'s checks (types and `unsafe` included), the
@@ -1044,7 +1055,7 @@ programs.
 - **Not read by** the other checks: most answer a type that depends on the receiver or on the arguments. They stay in the
   `analyzer*.cpp` file of their type. `BuiltinMessages.TheAnalyzerAcceptsEveryOne` sends every message in the table to a
   receiver of its type, so a row the analyzer refuses fails the tests. A new built-in message needs a row; nothing
-  notices a missing one.
+  notices a missing one, except for the core's messages (`Core.AgreesWithTheBuiltinTable`).
 - **Not in it:** `meta` and `address`, which every value has, a class's `class`, `copy`, `isOnStack`, `supports:`, `new` and
   accessors, an enum's members, and selectors that are only recognized to say what to write instead (`ifTrue:`, a string's
   `size`).
@@ -1693,7 +1704,7 @@ kept := audio duplicateNativeHandle;      # a NativeThread, which closes its han
 - **Runtime:** `bobThreadLocalValue` (`core/threadLocals.cpp`) looks the variable's slot up in the thread's table.
 
 **`Duration`** is a built-in distinct `int64` of nanoseconds.
-- `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any integer and trap on overflow.
+- `n nanoseconds`, `n microseconds`, `n milliseconds`, `n seconds` work on any plain integer (not a subrange or a distinct type) and trap on overflow.
 - `d asNanoseconds` gets the `int64` back.
 - As a distinct type it mixes only with itself.
 

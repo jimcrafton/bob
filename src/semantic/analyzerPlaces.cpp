@@ -410,8 +410,11 @@ const Type* Analyzer::checkStep(const Node* send, const Type* receiver, const st
         return field->type;
     }
     checkMutatedPlace(send, place, selector, receiver);
+    if (!isEnumStep) {
+        return checkCoreSend(send, receiver, selector);
+    }
     addSend(send, SendKind::step, up ? "+" : "-", receiver, types_.voidType());
-    model_.sends[send->id].enumInfo = isEnumStep ? type->enumInfo : nullptr;
+    model_.sends[send->id].enumInfo = type->enumInfo;
     return types_.voidType();
 }
 

@@ -19,7 +19,51 @@ constexpr Intrinsic intrinsics[] = {
     {"int.shr", SendKind::shift, "shr"},     {"int.eq", SendKind::comparison, "="},   {"int.ne", SendKind::comparison, "<>"},
     {"int.lt", SendKind::comparison, "<"},   {"int.le", SendKind::comparison, "<="},  {"int.gt", SendKind::comparison, ">"},
     {"int.ge", SendKind::comparison, ">="},
+
+    {"int.negate", SendKind::negate, nullptr},              {"int.abs", SendKind::absolute, nullptr},
+    {"int.wrapAdd", SendKind::wrapArithmetic, "+"},         {"int.wrapSub", SendKind::wrapArithmetic, "-"},
+    {"int.wrapMul", SendKind::wrapArithmetic, "*"},         {"int.satAdd", SendKind::saturateArithmetic, "+"},
+    {"int.satSub", SendKind::saturateArithmetic, "-"},      {"int.satMul", SendKind::saturateArithmetic, "*"},
+    {"int.incr", SendKind::step, "+"},                      {"int.decr", SendKind::step, "-"},
+    {"int.nanoseconds", SendKind::taskOperation, nullptr},  {"int.microseconds", SendKind::taskOperation, nullptr},
+    {"int.milliseconds", SendKind::taskOperation, nullptr}, {"int.seconds", SendKind::taskOperation, nullptr},
+
+    {"number.convert", SendKind::conversion, nullptr},
+
+    {"real.add", SendKind::arithmetic, "+"}, {"real.sub", SendKind::arithmetic, "-"}, {"real.mul", SendKind::arithmetic, "*"},
+    {"real.div", SendKind::arithmetic, "/"}, {"real.eq", SendKind::comparison, "="},  {"real.ne", SendKind::comparison, "<>"},
+    {"real.lt", SendKind::comparison, "<"},  {"real.le", SendKind::comparison, "<="}, {"real.gt", SendKind::comparison, ">"},
+    {"real.ge", SendKind::comparison, ">="}, {"real.negate", SendKind::negate, nullptr}, {"real.abs", SendKind::absolute, nullptr},
+    {"real.sqrt", SendKind::squareRoot, nullptr}, {"real.incr", SendKind::step, "+"}, {"real.decr", SendKind::step, "-"},
+
+    {"bool.and", SendKind::logicalAnd, "and"}, {"bool.or", SendKind::logicalOr, "or"}, {"bool.xor", SendKind::bitwise, "xor"},
+    {"bool.eq", SendKind::comparison, "="},    {"bool.ne", SendKind::comparison, "<>"},
+
+    {"char.fromValue", SendKind::charFromValue, nullptr}, {"char.value", SendKind::charValue, nullptr},
+    {"char.asString", SendKind::stringFromChar, nullptr}, {"char.eq", SendKind::comparison, "="},
+    {"char.ne", SendKind::comparison, "<>"}, {"char.lt", SendKind::comparison, "<"},  {"char.le", SendKind::comparison, "<="},
+    {"char.gt", SendKind::comparison, ">"},  {"char.ge", SendKind::comparison, ">="},
 };
+
+// Parsed once for the whole process: every analysis reads the same tree. Its bodies hold no `for` or `fail`, the statements
+// the analyzer rewrites in place.
+struct ParsedCore {
+    parser::ParsedUnit parsed;
+    bool isValid = false;
+};
+
+const ParsedCore& parsedCore()
+{
+    static const ParsedCore core = [] {
+        ParsedCore result;
+        DiagnosticEngine diagnostics;
+        // Imported interfaces number their nodes from 1 << 24 up.
+        result.parsed = parser::parseSource(coreSource(), diagnostics, ast::NodeId{0xFF} << 24);
+        result.isValid = diagnostics.errorCount() == 0 && result.parsed.unit != nullptr;
+        return result;
+    }();
+    return core;
+}
 
 }
 
@@ -39,15 +83,12 @@ void Analyzer::loadCore(const Unit* user)
     ModuleInfo& module = core->module;
     module.name = "core.scalar";
     module.program.name = module.name;
-    DiagnosticEngine parseDiagnostics;
-    // Imported interfaces number their nodes from 1 << 24 up.
-    module.parsed = std::make_unique<parser::ParsedUnit>(parser::parseSource(coreSource(), parseDiagnostics, ast::NodeId{0xFF} << 24));
-    const Unit* unit = module.parsed->unit;
     const auto problem = [&](const std::string& what) { error(user->nameRange, "sema.badCore", "bob's own core is broken: " + what); };
-    if (parseDiagnostics.errorCount() > 0 || unit == nullptr) {
+    if (!parsedCore().isValid) {
         problem("it has syntax errors");
         return;
     }
+    const Unit* unit = parsedCore().parsed.unit;
     module.version = unit->version;
     model_.core = std::move(core);
 
@@ -79,11 +120,26 @@ bool Analyzer::declareCoreMessage(const Type* type, const MessageDecl* decl)
     message->intrinsic = intrinsicNamed(stringAttribute(decl, "intrinsic"));
     message->selector = decl->selector;
     message->decl = decl;
-    message->imported = true;
-    message->isInstance = true;
+    message->imported = decl->body == nullptr;
+    message->isInstance = !hasAttribute(decl, "static");
+    message->isMutating = hasAttribute(decl, "mutating");
     message->origin = currentOrigin();
-    message->returnType = resolveType(decl->returnType);
-    bool isValid = message->intrinsic != nullptr && message->returnType != types_.error();
+    message->returnType = decl->returnType != nullptr ? resolveType(decl->returnType) : types_.voidType();
+    ExtensionInfo& declared = core.types[type];
+    declared.type = type;
+    message->extension = &declared;
+    bool isValid = (message->intrinsic != nullptr) == (decl->body == nullptr) && message->returnType != types_.error();
+    if (decl->body != nullptr) {
+        message->symbolName = "bob.core.scalar.ext." + type->name + "." + selectorSymbol(decl->selector);
+        auto self = std::make_unique<LocalInfo>();
+        self->name = "self";
+        self->type = type;
+        self->isParameter = true;
+        self->readOnly = true;
+        message->self = self.get();
+        message->locals.push_back(self.get());
+        core.locals.push_back(std::move(self));
+    }
     for (const Node* node : decl->params) {
         auto param = static_cast<const MessageParam*>(node);
         auto local = std::make_unique<LocalInfo>();
@@ -95,26 +151,47 @@ bool Analyzer::declareCoreMessage(const Type* type, const MessageDecl* decl)
         local->readOnly = true;
         isValid = isValid && local->type != types_.error();
         message->params.push_back(local.get());
+        message->locals.push_back(local.get());
         core.locals.push_back(std::move(local));
     }
-    isValid = core.messages[type].emplace(message->selector, message.get()).second && isValid;
+    auto& table = message->isInstance ? declared.methods : declared.classMethods;
+    isValid = table.emplace(message->selector, message.get()).second && isValid;
+    declared.messageList.push_back(message.get());
     core.owned.push_back(std::move(message));
     return isValid;
 }
 
-// `type`: what both operands of `selector` were converted to.
-const Type* Analyzer::checkCoreOperator(const BinarySend* send, const Type* type)
+// `type`: the receiver's, once it has been brought to what the message takes. Null when the core doesn't declare `selector`.
+const Type* Analyzer::checkCoreSend(const Node* send, const Type* type, const std::string& selector, bool classSide)
 {
-    const MessageInfo* message = model_.coreMessage(type, send->selector);
-    if (message == nullptr || message->intrinsic == nullptr) {
-        error(send->selectorRange, "sema.unknownMessage", "'" + typeName(type) + "' doesn't understand '" + send->selector + "'");
-        return types_.error();
+    const Type* base = baseNumber(type);
+    MessageInfo* message = const_cast<MessageInfo*>(model_.coreMessage(base, selector, classSide));
+    // Seconds are counted, so neither a percentage nor a distance makes a Duration.
+    if (message == nullptr || (message->returnType == types_.duration() && canonical(model_.typeOf(sendReceiver(send))) != base)) {
+        return nullptr;
     }
+    const Intrinsic* intrinsic = message->intrinsic;
     // Declared for the type itself, it answers a distinct type's own.
-    const Type* result = message->returnType == baseNumber(type) ? type : message->returnType;
-    addSend(send, message->intrinsic->kind, message->intrinsic->op, type, result);
+    const bool answersSelf = message->returnType == base && (intrinsic == nullptr || intrinsic->kind != SendKind::conversion);
+    const Type* result = answersSelf ? type : message->returnType;
+    if (intrinsic != nullptr) {
+        addSend(send, intrinsic->kind, intrinsic->op != nullptr ? intrinsic->op : selector, type, result);
+    }
+    else {
+        ensureChecked(message);
+        addSend(send, SendKind::coreCall, selector, type, result);
+    }
     model_.sends[send->id].core = message;
     return result;
+}
+
+const Type* Analyzer::checkCoreOperator(const BinarySend* send, const Type* type)
+{
+    if (const Type* result = checkCoreSend(send, type, send->selector)) {
+        return result;
+    }
+    error(send->selectorRange, "sema.unknownMessage", "'" + typeName(type) + "' doesn't understand '" + send->selector + "'");
+    return types_.error();
 }
 
 }

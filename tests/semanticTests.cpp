@@ -1,4 +1,5 @@
 #include "analyzer.h"
+#include "builtinMessages.h"
 #include "core.h"
 #include "lint/lint.h"
 #include <algorithm>
@@ -61,7 +62,7 @@ const bob::sema::LocalInfo* localNamed(const Analyzed& analyzed, const std::stri
 }
 
 // src/core/scalar.bob writes each integer type out in full, so nothing else keeps them alike.
-TEST(Core, IntegerTypesDeclareTheSameOperators)
+TEST(Core, TypesOfAKindDeclareTheSameMessages)
 {
     using namespace bob::sema;
     auto a = analyzeMain("return 0;");
@@ -71,26 +72,113 @@ TEST(Core, IntegerTypesDeclareTheSameOperators)
     // The type itself is "Self" here.
     const auto declared = [&](const Type* type) {
         std::set<std::string> out;
-        for (const auto& [selector, message] : a->model.core->messages[type]) {
+        for (const auto& [selector, message] : a->model.core->types[type].methods) {
             const auto name = [&](const Type* each) { return each == type ? std::string("Self") : each->name; };
             std::string line = selector;
             for (const LocalInfo* parameter : message->params) {
                 line += " (" + parameter->name + ": " + name(parameter->type) + ")";
             }
             line += " -> " + name(message->returnType) + " ";
-            out.insert(line + (message->intrinsic != nullptr ? message->intrinsic->name : "no intrinsic"));
+            out.insert(line + (message->intrinsic != nullptr ? message->intrinsic->name : "body"));
         }
         return out;
     };
-    const std::set<std::string> expected = declared(types.int32());
-    EXPECT_EQ(expected.size(), 16u);
+    std::set<std::string> expected = declared(types.int32());
+    EXPECT_EQ(expected.size(), 44u);
     EXPECT_EQ(expected.count("+ (other: Self) -> Self int.add"), 1u);
     EXPECT_EQ(expected.count("<= (other: Self) -> bool int.le"), 1u);
-    for (uint32_t bits : {8u, 16u, 32u, 64u}) {
-        for (bool isSigned : {true, false}) {
-            const Type* type = types.integer(bits, isSigned);
-            EXPECT_EQ(declared(type), expected) << type->name;
+    EXPECT_EQ(expected.count("min: (other: Self) -> Self body"), 1u);
+    // Each type converts to every number, itself included, so those lines differ in where "Self" is.
+    const auto same = [&](const Type* type, std::set<std::string> wanted) {
+        std::set<std::string> found = declared(type);
+        for (std::set<std::string>* lines : {&found, &wanted}) {
+            size_t conversions = 0;
+            for (auto line = lines->begin(); line != lines->end();) {
+                const bool converts = line->find(" number.convert") != std::string::npos;
+                conversions += converts ? 1 : 0;
+                line = converts ? lines->erase(line) : std::next(line);
+            }
+            EXPECT_EQ(conversions, 10u) << type->name;
         }
+        EXPECT_EQ(found, wanted) << type->name;
+    };
+    for (uint32_t bits : {8u, 16u, 32u, 64u}) {
+        same(types.integer(bits, true), expected);
+    }
+    ASSERT_EQ(expected.erase("negated -> Self int.negate"), 1u);
+    for (uint32_t bits : {8u, 16u, 32u, 64u}) {
+        same(types.integer(bits, false), expected);
+    }
+    same(types.builtin("real32"), declared(types.builtin("real64")));
+    for (const auto& [type, core] : a->model.core->types) {
+        for (const auto& [selector, message] : core.methods) {
+            if (message->intrinsic != nullptr && std::string(message->intrinsic->name) == "number.convert") {
+                std::string named = "as" + message->returnType->name;
+                named[2] = static_cast<char>(std::toupper(static_cast<unsigned char>(named[2])));
+                named[3] = named[2] == 'U' ? 'I' : named[3];
+                EXPECT_EQ(selector, named) << type->name;
+            }
+        }
+    }
+}
+
+// The compiler's own table (builtinMessages.h) lists them too, for completion and "it understands ...".
+TEST(Core, AgreesWithTheBuiltinTable)
+{
+    using namespace bob::sema;
+    auto a = analyzeMain("return 0;");
+    ASSERT_NE(a->model.core, nullptr);
+    EXPECT_EQ(a->model.core->types.size(), 12u);
+    const std::set<std::string> compilers{"to:do:", "timesRepeat:", "asPort", "asPort:", "asPointer", "printString"};
+    for (const auto& [type, core] : a->model.core->types) {
+        for (const bool classSide : {false, true}) {
+            std::set<std::string> listed;
+            for (const BuiltinMessage* message : builtinMessagesOf(type, classSide)) {
+                if (compilers.count(message->selector) == 0) {
+                    listed.insert(message->selector);
+                    const MessageInfo* declared = a->model.coreMessage(type, message->selector, classSide);
+                    ASSERT_NE(declared, nullptr) << type->name << ' ' << message->selector;
+                    EXPECT_EQ(resultType(*message, type), declared->returnType == a->model.types.voidType() ? "" : declared->returnType->name)
+                        << type->name << ' ' << message->selector;
+                }
+            }
+            for (const auto& [selector, message] : classSide ? core.classMethods : core.methods) {
+                EXPECT_TRUE(message->decl->messageKind == bob::ast::MessageKind::binary || listed.count(selector) != 0) << type->name << ' ' << selector;
+            }
+        }
+    }
+}
+
+// What the core gives a body stays as harmless as the intrinsic it was: the checks of effects don't look inside.
+TEST(Core, BodiesOnlySendIntrinsics)
+{
+    using namespace bob::sema;
+    auto all = analyzeMain("a: int8 := 1; a min: a; a max: a; b: uint64 := 1; b min: b; c: real32 := 1.0; c max: c; done := true; done isFalse; return 0;");
+    size_t bodies = 0;
+    for (const auto& [id, send] : all->model.sends) {
+        if ((id >> 24) == 0xFF) {
+            EXPECT_NE(send.core, nullptr);
+            EXPECT_NE(send.kind, SendKind::coreCall);
+            ++bodies;
+        }
+    }
+    EXPECT_EQ(bodies, 5u) << all->text();
+    auto quiet = analyzeMain("return 0;", "",
+                             "class C { @[noalloc] msg clamp: (n: int32) -> int32 { pre { check that: (n min: 3) <= 3; } return (n max: 0) min: 9; } }\n"
+                             "@[constant] small := (4 min: 2);\n");
+    EXPECT_EQ(quiet->diagnostics.errorCount(), 0u) << quiet->text();
+}
+
+// The compiler's own conditions around the core: which type a message answers, and who makes a Duration.
+TEST(Core, DistinctTypesAndSubranges)
+{
+    const char* types = "type Meters := int32; type Percent := 0 to: 100;";
+    auto fine = analyzeMain("a: Meters := Meters fromValue: 5; b: Meters := a min: a; c: Meters := a abs; d: int32 := a asInt32; e: Percent := 4;"
+                            " f: int64 := e max: 7; g: int64 := e asInt64; h: Duration := 5 seconds; return d;", "", types);
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
+    for (const char* statement : {"a: Meters := Meters fromValue: 5; a seconds;", "e: Percent := 4; e seconds;", "d := 5 seconds; d seconds;"}) {
+        auto refused = analyzeMain(std::string(statement) + " return 0;", "", types);
+        EXPECT_TRUE(refused->hasCode("sema.unknownMessage")) << statement << "\n" << refused->text();
     }
 }
 

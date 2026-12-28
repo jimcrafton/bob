@@ -1,14 +1,19 @@
 # The messages of bob's scalar types (docs/semantics.md, "The core"). bobc reads this before every unit.
 #
-# `@[intrinsic: "..."]` names the compiler's own code for a message, so it has no body here. Only this file can use it.
-# Every integer type is written out in full. They declare the same operators, which the tests check.
+# A message with a body is ordinary bob. `@[intrinsic: "..."]` names the compiler's own code for one without a body, and
+# only this file can use it. Every type is written out in full. The integer types declare the same messages, except that
+# only the signed ones have `negated`; the tests check that.
 #
 # What the compiler does before it looks a message up:
 # - `int32 + int64` widens the smaller side first, when no value can be lost, so each type takes only itself.
-# - A subrange uses its base type's messages. So does a distinct type, where they answer the distinct type.
+# - A subrange uses its base type's messages. So does a distinct type, and where its base answers itself, it answers the
+#   distinct type; conversions (`asInt32`) answer the type they name. Only a plain integer makes a Duration.
 # - `shl` and `shr` take an amount of any integer type.
 #
-# `+`, `-`, `*` and `shl` follow the overflow mode of the code that sends them (`@[overflow: ...]`).
+# `+`, `-`, `*`, `shl`, `negated`, `abs`, `incr` and `decr` follow the overflow mode of the code that sends them
+# (`@[overflow: ...]`), so they can't have a body here. `and` and `or` on bools only run their argument when they need it.
+#
+# Not here, because bob can't write their types yet: `to:do:`, `timesRepeat:`, `asPointer`, `asPort` and `printString`.
 module core.scalar, 1.0.0
 {
     interface {
@@ -31,6 +36,50 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: int8) -> bool;
             @[intrinsic: "int.gt"] msg > (other: int8) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: int8) -> bool;
+
+            @[intrinsic: "int.negate"] msg negated -> int8;
+            @[intrinsic: "int.abs"] msg abs -> int8;
+
+            msg min: (other: int8) -> int8 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: int8) -> int8 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: int8) -> int8;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: int8) -> int8;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: int8) -> int8;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: int8) -> int8;
+            @[intrinsic: "int.satSub"] msg satSub: (other: int8) -> int8;
+            @[intrinsic: "int.satMul"] msg satMul: (other: int8) -> int8;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: int8);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: int8);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends int16 {
@@ -52,6 +101,50 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: int16) -> bool;
             @[intrinsic: "int.gt"] msg > (other: int16) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: int16) -> bool;
+
+            @[intrinsic: "int.negate"] msg negated -> int16;
+            @[intrinsic: "int.abs"] msg abs -> int16;
+
+            msg min: (other: int16) -> int16 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: int16) -> int16 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: int16) -> int16;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: int16) -> int16;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: int16) -> int16;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: int16) -> int16;
+            @[intrinsic: "int.satSub"] msg satSub: (other: int16) -> int16;
+            @[intrinsic: "int.satMul"] msg satMul: (other: int16) -> int16;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: int16);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: int16);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends int32 {
@@ -73,6 +166,50 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: int32) -> bool;
             @[intrinsic: "int.gt"] msg > (other: int32) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: int32) -> bool;
+
+            @[intrinsic: "int.negate"] msg negated -> int32;
+            @[intrinsic: "int.abs"] msg abs -> int32;
+
+            msg min: (other: int32) -> int32 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: int32) -> int32 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: int32) -> int32;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: int32) -> int32;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: int32) -> int32;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: int32) -> int32;
+            @[intrinsic: "int.satSub"] msg satSub: (other: int32) -> int32;
+            @[intrinsic: "int.satMul"] msg satMul: (other: int32) -> int32;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: int32);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: int32);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends int64 {
@@ -94,6 +231,50 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: int64) -> bool;
             @[intrinsic: "int.gt"] msg > (other: int64) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: int64) -> bool;
+
+            @[intrinsic: "int.negate"] msg negated -> int64;
+            @[intrinsic: "int.abs"] msg abs -> int64;
+
+            msg min: (other: int64) -> int64 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: int64) -> int64 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: int64) -> int64;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: int64) -> int64;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: int64) -> int64;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: int64) -> int64;
+            @[intrinsic: "int.satSub"] msg satSub: (other: int64) -> int64;
+            @[intrinsic: "int.satMul"] msg satMul: (other: int64) -> int64;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: int64);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: int64);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends uint8 {
@@ -115,6 +296,49 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: uint8) -> bool;
             @[intrinsic: "int.gt"] msg > (other: uint8) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: uint8) -> bool;
+
+            @[intrinsic: "int.abs"] msg abs -> uint8;
+
+            msg min: (other: uint8) -> uint8 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: uint8) -> uint8 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: uint8) -> uint8;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: uint8) -> uint8;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: uint8) -> uint8;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: uint8) -> uint8;
+            @[intrinsic: "int.satSub"] msg satSub: (other: uint8) -> uint8;
+            @[intrinsic: "int.satMul"] msg satMul: (other: uint8) -> uint8;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: uint8);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: uint8);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends uint16 {
@@ -136,6 +360,49 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: uint16) -> bool;
             @[intrinsic: "int.gt"] msg > (other: uint16) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: uint16) -> bool;
+
+            @[intrinsic: "int.abs"] msg abs -> uint16;
+
+            msg min: (other: uint16) -> uint16 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: uint16) -> uint16 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: uint16) -> uint16;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: uint16) -> uint16;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: uint16) -> uint16;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: uint16) -> uint16;
+            @[intrinsic: "int.satSub"] msg satSub: (other: uint16) -> uint16;
+            @[intrinsic: "int.satMul"] msg satMul: (other: uint16) -> uint16;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: uint16);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: uint16);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends uint32 {
@@ -157,6 +424,49 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: uint32) -> bool;
             @[intrinsic: "int.gt"] msg > (other: uint32) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: uint32) -> bool;
+
+            @[intrinsic: "int.abs"] msg abs -> uint32;
+
+            msg min: (other: uint32) -> uint32 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: uint32) -> uint32 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: uint32) -> uint32;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: uint32) -> uint32;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: uint32) -> uint32;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: uint32) -> uint32;
+            @[intrinsic: "int.satSub"] msg satSub: (other: uint32) -> uint32;
+            @[intrinsic: "int.satMul"] msg satMul: (other: uint32) -> uint32;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: uint32);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: uint32);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
         }
 
         extends uint64 {
@@ -178,6 +488,170 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.le"] msg <= (other: uint64) -> bool;
             @[intrinsic: "int.gt"] msg > (other: uint64) -> bool;
             @[intrinsic: "int.ge"] msg >= (other: uint64) -> bool;
+
+            @[intrinsic: "int.abs"] msg abs -> uint64;
+
+            msg min: (other: uint64) -> uint64 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: uint64) -> uint64 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "int.wrapAdd"] msg wrapAdd: (other: uint64) -> uint64;
+            @[intrinsic: "int.wrapSub"] msg wrapSub: (other: uint64) -> uint64;
+            @[intrinsic: "int.wrapMul"] msg wrapMul: (other: uint64) -> uint64;
+            @[intrinsic: "int.satAdd"] msg satAdd: (other: uint64) -> uint64;
+            @[intrinsic: "int.satSub"] msg satSub: (other: uint64) -> uint64;
+            @[intrinsic: "int.satMul"] msg satMul: (other: uint64) -> uint64;
+
+            @[intrinsic: "int.incr", mutating] msg incr;
+            @[intrinsic: "int.decr", mutating] msg decr;
+            @[intrinsic: "int.incr", mutating] msg incr: (amount: uint64);
+            @[intrinsic: "int.decr", mutating] msg decr: (amount: uint64);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+
+            @[intrinsic: "int.nanoseconds"] msg nanoseconds -> Duration;
+            @[intrinsic: "int.microseconds"] msg microseconds -> Duration;
+            @[intrinsic: "int.milliseconds"] msg milliseconds -> Duration;
+            @[intrinsic: "int.seconds"] msg seconds -> Duration;
+        }
+
+        extends real32 {
+            @[intrinsic: "real.add"] msg + (other: real32) -> real32;
+            @[intrinsic: "real.sub"] msg - (other: real32) -> real32;
+            @[intrinsic: "real.mul"] msg * (other: real32) -> real32;
+            @[intrinsic: "real.div"] msg / (other: real32) -> real32;
+
+            @[intrinsic: "real.eq"] msg = (other: real32) -> bool;
+            @[intrinsic: "real.ne"] msg <> (other: real32) -> bool;
+            @[intrinsic: "real.lt"] msg < (other: real32) -> bool;
+            @[intrinsic: "real.le"] msg <= (other: real32) -> bool;
+            @[intrinsic: "real.gt"] msg > (other: real32) -> bool;
+            @[intrinsic: "real.ge"] msg >= (other: real32) -> bool;
+
+            @[intrinsic: "real.negate"] msg negated -> real32;
+            @[intrinsic: "real.abs"] msg abs -> real32;
+            @[intrinsic: "real.sqrt"] msg sqrt -> real32;
+
+            msg min: (other: real32) -> real32 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: real32) -> real32 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "real.incr", mutating] msg incr;
+            @[intrinsic: "real.decr", mutating] msg decr;
+            @[intrinsic: "real.incr", mutating] msg incr: (amount: real32);
+            @[intrinsic: "real.decr", mutating] msg decr: (amount: real32);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+        }
+
+        extends real64 {
+            @[intrinsic: "real.add"] msg + (other: real64) -> real64;
+            @[intrinsic: "real.sub"] msg - (other: real64) -> real64;
+            @[intrinsic: "real.mul"] msg * (other: real64) -> real64;
+            @[intrinsic: "real.div"] msg / (other: real64) -> real64;
+
+            @[intrinsic: "real.eq"] msg = (other: real64) -> bool;
+            @[intrinsic: "real.ne"] msg <> (other: real64) -> bool;
+            @[intrinsic: "real.lt"] msg < (other: real64) -> bool;
+            @[intrinsic: "real.le"] msg <= (other: real64) -> bool;
+            @[intrinsic: "real.gt"] msg > (other: real64) -> bool;
+            @[intrinsic: "real.ge"] msg >= (other: real64) -> bool;
+
+            @[intrinsic: "real.negate"] msg negated -> real64;
+            @[intrinsic: "real.abs"] msg abs -> real64;
+            @[intrinsic: "real.sqrt"] msg sqrt -> real64;
+
+            msg min: (other: real64) -> real64 {
+                if self < other {
+                    return self;
+                }
+                return other;
+            }
+            msg max: (other: real64) -> real64 {
+                if self < other {
+                    return other;
+                }
+                return self;
+            }
+
+            @[intrinsic: "real.incr", mutating] msg incr;
+            @[intrinsic: "real.decr", mutating] msg decr;
+            @[intrinsic: "real.incr", mutating] msg incr: (amount: real64);
+            @[intrinsic: "real.decr", mutating] msg decr: (amount: real64);
+
+            @[intrinsic: "number.convert"] msg asInt8 -> int8;
+            @[intrinsic: "number.convert"] msg asInt16 -> int16;
+            @[intrinsic: "number.convert"] msg asInt32 -> int32;
+            @[intrinsic: "number.convert"] msg asInt64 -> int64;
+            @[intrinsic: "number.convert"] msg asUInt8 -> uint8;
+            @[intrinsic: "number.convert"] msg asUInt16 -> uint16;
+            @[intrinsic: "number.convert"] msg asUInt32 -> uint32;
+            @[intrinsic: "number.convert"] msg asUInt64 -> uint64;
+            @[intrinsic: "number.convert"] msg asReal32 -> real32;
+            @[intrinsic: "number.convert"] msg asReal64 -> real64;
+        }
+
+        extends bool {
+            @[intrinsic: "bool.and"] msg and (other: bool) -> bool;
+            @[intrinsic: "bool.or"] msg or (other: bool) -> bool;
+            @[intrinsic: "bool.xor"] msg xor (other: bool) -> bool;
+
+            @[intrinsic: "bool.eq"] msg = (other: bool) -> bool;
+            @[intrinsic: "bool.ne"] msg <> (other: bool) -> bool;
+
+            msg isFalse -> bool {
+                return self = false;
+            }
+        }
+
+        extends char {
+            @[intrinsic: "char.fromValue", static] msg fromValue: (value: uint32) -> char?;
+
+            @[intrinsic: "char.value"] msg value -> uint32;
+            @[intrinsic: "char.asString"] msg asString -> string;
+
+            @[intrinsic: "char.eq"] msg = (other: char) -> bool;
+            @[intrinsic: "char.ne"] msg <> (other: char) -> bool;
+            @[intrinsic: "char.lt"] msg < (other: char) -> bool;
+            @[intrinsic: "char.le"] msg <= (other: char) -> bool;
+            @[intrinsic: "char.gt"] msg > (other: char) -> bool;
+            @[intrinsic: "char.ge"] msg >= (other: char) -> bool;
         }
     }
 }
