@@ -137,6 +137,7 @@ Node* Cloner::clone(const Node* node)
     }
     case NodeKind::requiresDecl: {
         auto n = copy<RequiresDecl>(node);
+        one(n->base);
         all(n->messages);
         return n;
     }

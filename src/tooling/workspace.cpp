@@ -332,7 +332,13 @@ private:
         std::string text = "blank " + written(param);
         for (const Node* item : static_cast<const GenericDecl*>(param->parent)->items) {
             auto requirement = nodeCast<RequiresDecl>(item);
-            for (const Node* message : requirement != nullptr && requirement->param == param->name ? requirement->messages : std::vector<Node*>{}) {
+            if (requirement == nullptr || requirement->param != param->name) {
+                continue;
+            }
+            if (requirement->base != nullptr) {
+                text += "\nrequires a " + written(requirement->base);
+            }
+            for (const Node* message : requirement->messages) {
                 text += "\nrequires " + written(message);
             }
         }

@@ -5542,6 +5542,91 @@ TEST(Semantic, GenericRequirementsMetByFields)
     }
 }
 
+// GN11: `requires M: View { … }`.
+TEST(Semantic, GenericRequiresAClass)
+{
+    const std::string view = "class View { public { width: int32; } private { secret: int32; msg hidden { } } msg draw { } msg text: (n: int32) { } @[static] msg make -> int32 { return 1; } }\n"
+                             "class Label inherits View { public { text: string; } }\nclass Dog { public { text: string; } }\n";
+    const auto rows = [](const std::string& code) { return "generic [M: type] { requires M: View { msg text -> string; } class Rows { " + code + " } }\n"; };
+    const std::string plain = rows("msg of: (m: M) -> string { m draw; return m text; }");
+    const std::pair<const char*, std::string> fits[] = {
+        {"r: Rows of: Label; l := Label text: \"a\"; r of: l; return 0;", view + plain},
+        // The block before the class, an alias of it, and an abstract one.
+        {"r: Rows of: Label; return 0;", plain + view},
+        {"r: Rows of: Label; return 0;", view + "@[alias] type Seen := View;\ngeneric [M: type] { requires M: Seen { msg text -> string; } class Rows { msg of: (m: M) -> View { return m; } } }"},
+        {"r: Rows of: Mid; return 0;", rows("msg of: (m: M) -> int32 { return m deep; }") + "class View { msg deep -> int32; } class Mid inherits View { public { text: string; } msg deep -> int32 { return 1; } }"},
+        // What View has already is no more than that, so a View will do.
+        {"r: Rows of: View; return 0;", view + "generic [M: type] { requires M: View { msg draw; msg width -> int32; msg = (o: M) -> bool; } class Rows { msg of: (m: M) -> int32 { m draw; if m = m { } return m width; } } }"},
+        {"o: Outer of: Label; return 0;", view + plain + "generic [E: type] { requires E: Label { msg draw; } class Outer { private { r: Rows of: E; } } }"},
+        // Two blocks' blanks of one name are two types.
+        {"a: Rows of: Label; b: Others of: Label; return 0;", view + plain + "generic [M: type] { requires M: View { msg text -> string; } class Others { private { r: Rows of: M; } msg of: (m: M) { r of: m; } } }"},
+    };
+    for (const auto& [body, items] : fits) {
+        auto e = analyzeMain(body, "", items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 0u) << body << "\n" << items << "\n" << e->text();
+    }
+
+    struct Case {
+        const char* body;
+        std::string items;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        // What fills it in.
+        {"r: Rows of: Dog; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'Dog' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: int32; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'int32' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: Label?; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'Label?' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: View; return 0;", view + plain, "'Rows' needs 'text', and 'View' doesn't have it [sema.genericRequirement]"},
+        {"r: Rows of: Odd; return 0;", view + plain + "class Odd inherits View { public { text: int32; } }", "'Rows' needs 'text -> string', and 'Odd' answers 'int32' [sema.genericRequirement]"},
+        {"return 0;", view + plain + "generic [E: type] { class Outer { private { r: Rows of: E; } } }",
+         "'Rows' needs a 'View', or a class that inherits it, and 'E' may not be one; write 'requires E: View { … }' too [sema.genericRequirement]"},
+        {"return 0;", view + plain + "generic [E: type] { requires E: View { msg draw; } class Outer { private { r: Rows of: E; } } }",
+         "'Rows' needs 'text', and 'E' may not have it; list it in 'requires E: View { … }' too [sema.genericRequirement]"},
+        // What the block may do.
+        {"return 0;", view + rows("msg of: (m: M) { m bark; }"), "'M' doesn't understand 'bark'"},
+        {"return 0;", view + rows("msg of: (m: M) { m hidden; }"), "'hidden' is a private message of 'View'"},
+        {"return 0;", view + rows("msg of: (m: M) -> int32 { return m secret; }"), "'secret' is a private field of 'View'"},
+        {"return 0;", view + rows("msg of: (v: View) -> M { return v; }"), "'View' as 'M'"},
+        {"return 0;", view + rows("msg of: (l: Label) -> M { return l; }"), "'Label' as 'M'"},
+        {"return 0;", view + rows("msg of -> M { m: M; return m; }"), "'M' can be any class that inherits 'View'"},
+        {"return 0;", view + rows("private { m: M; }"), "'M' can be any class that inherits 'View'"},
+        {"return 0;", view + rows("msg of -> M { return M width: 3; }"), "'M' can be any class that inherits 'View', so it takes no messages itself; only its values do [sema.notRequired]"},
+        {"return 0;", view + rows("msg of -> int32 { return M make; }"), "so it takes no messages itself; only its values do [sema.notRequired]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { msg text -> string; } class Rows inherits M { } }", "a class can only inherit another class, not 'M' [sema.invalidBase]"},
+        // The declaration.
+        {"return 0;", view + "generic [M: type] { requires M: View; class Rows { } }",
+         "'requires M: View' lists no messages, so 'M' would do no more than a plain 'View'; take a 'View' instead of a blank [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { } class Rows { } }",
+         "'requires M: View' lists no messages, so 'M' would do no more than a plain 'View'; take a 'View' instead of a blank [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { msg text -> string { return \"\"; } } class Rows { } }", "end this one with ';' [sema.invalidRequirement]"},
+        {"return 0;", "generic [M: type] { requires M: Nope { msg f; } class Rows { } }", "unknown type 'Nope' [sema.unknownType]"},
+        {"return 0;", "@[protocol] class P { msg g; } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a protocol in 'requires' isn't supported yet"},
+        {"return 0;", "record P { a: int32; } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a record in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } generic [M: type] { requires M: P of: int32 { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } @[alias] type Q := P of: int32; generic [M: type] { requires M: Q { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type] { class P { } requires M: P { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type, N: type] { requires M: N { msg f; } class Rows { } }", "a blank in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type] { requires M: int32 { msg f; } class Rows { } }", "'requires M: …' names a class, and 'int32' isn't one [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View? { msg f; } class Rows { } }", "'requires M: …' names a class, and 'View?' isn't one [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [size: int32] { requires size: View { msg f; } class Rows { } }", "'size' is a value"},
+        // No subclass could have it.
+        {"return 0;", view + "generic [M: type] { requires M: View { msg draw -> int32; } class Rows { } }",
+         "no class that inherits 'View' fits: 'requires' lists 'draw -> int32', and 'View' answers 'View' [sema.invalidRequirement]"},
+        // Bob's own words for what's always or never true look at every class that could be an 'M'.
+        {"return 0;", view + rows("msg of: (m: M) -> bool { return m supports: View; }"), "this is always true: every 'M' is a 'View' [sema.alwaysSupports]"},
+        {"return 0;", view + rows("msg of: (m: M) -> bool { return m supports: Dog; }"), "this is always false: no 'View' is a 'Dog' [sema.neverSupports]"},
+        // A class it can be filled in with may need more to be constructed.
+        {"return 0;", view + "class Odd inherits View { public { peer: block { int32 }; } }\n" + rows("msg of -> M { c: Class of: M := M; return c width: 3; }"),
+         "it can be 'Odd', and 'width:' doesn't give 'peer'"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(c.expected), std::string::npos) << c.expected << "\n" << e->text();
+    }
+}
+
 // GN12: a blank held weakly or unowned, which only a class can fill in.
 TEST(Semantic, GenericBlanksHeldWeakly)
 {

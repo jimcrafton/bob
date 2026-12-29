@@ -1541,6 +1541,20 @@ error: 'T' can be any type, and not every type has '<'; if this class needs it, 
 ```
 So you don't get C++'s errors from deep inside a template. A few things depend on the type and are only found when it's filled in, such as `@[noalloc]`. Those errors are at your use too, with a note in the block.
 
+A blank can also ask for a class, with the messages it needs besides:
+```
+generic [M: type] {
+    requires M: View { msg text -> string; }
+
+    class Rows {
+        private { items: array of: M; }
+        msg add: (item: M) { items add: item; item draw; layout place: item; }     # what a View does, and it goes where a View goes
+        msg first -> string { return (items at: 0) text; }                         # what's listed
+    }
+}
+```
+`Rows of: Label` works if `Label` inherits `View` and has `text`, and `rows` gives back a `Label`, not just a `View`. If you'd list no messages, you don't need a blank: take a `View`. The class has to be an ordinary one for now, not a protocol, a record or a generic class.
+
 Things to know:
 - `x: T;` without a value is an error, since not every type has a default. Use `x: T? := nil;`.
 - A `T` can't be a hashtable key or a set element.
@@ -2552,7 +2566,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 | block type | `block { T, U -> R }`, or labelled, `block { a: T, b: U -> R }` |
 | tuple type | `tuple [T, U]`, or named, `tuple [a: T, b: U]`; its value is `[x, y]` or `[a: x, b: y]` |
 | control | `if c { } else if d { } else { }`, `while c { }`, `for x in e { }`, `loop { }`, `case x of { lbl: { } } else { }` |
-| generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } record R { … } enum E { … } extends array of: T { … } }`, filled in with `C of: [string, 4]` |
+| generic block | `generic [T: type, size: int32] { requires T { msg rank -> int32; } class C { … } record R { … } enum E { … } extends array of: T { … } }`, filled in with `C of: [string, 4]`; `requires M: View { msg text -> string; }` asks for a class too |
 | conditional value | `x := if c { a } else { b };`, `x := case y of { lbl: { a } } else { b };` |
 | failure | `fail e;`, `fail;` (pass it on), `error { [e] … }`, `send ifFailed { [e] … }` |
 | contract | `pre { check that: c; }`, `post { [r] … }` |
@@ -2585,7 +2599,7 @@ There are more than 250 codes. `semantics.md` gives each one's exact rule, next 
 | `sema.cannotInferElement`, `sema.cannotInferBlock` | write the element or block type |
 | `sema.genericArguments` | what fills in a generic type's blanks is missing, wrong or can't be worked out |
 | `sema.invalidBlankName` | a generic block's blank has a type's name, or something in the block has the blank's |
-| `sema.genericRequirement` | the type lacks a message that the generic block `requires` |
+| `sema.genericRequirement` | the type lacks a message that the generic block `requires`, or isn't the class it asks for |
 | `sema.notRequired` | a generic block's code uses something of `T` that `requires` doesn't list |
 | `sema.privateMessage`, `sema.privateField` | private to the class |
 | `sema.readOnlyField` | a `readable { }` field, or one of a `@[shareable]` object, changed from outside |

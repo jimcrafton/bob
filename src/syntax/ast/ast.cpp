@@ -276,6 +276,7 @@ std::vector<ChildRef> childrenOf(const Node* node)
         addOne(out, "type", static_cast<const GenericParam*>(node)->valueType);
         break;
     case NodeKind::requiresDecl:
+        addOne(out, "base", static_cast<const RequiresDecl*>(node)->base);
         addAll(out, "message", static_cast<const RequiresDecl*>(node)->messages);
         break;
     case NodeKind::enumDecl: {

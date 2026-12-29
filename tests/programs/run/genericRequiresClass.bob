@@ -1,0 +1,128 @@
+# expect-exit: 0
+# GN11: `requires M: View { … }`. An `M` is a View, with everything a View offers, and has the listed messages too.
+program genericRequiresClass, 0.1.0
+{
+    @[protocol] class Sized { msg size -> int32; }
+    class Log { public { alive: int32 := 0; drawn: int32 := 0; } }
+    class View implements Sized {
+        public { log: Log; width: int32 := 10; parent: View?; }
+        readable { shown: int32 := 0; }
+        msg register { log alive := log alive + 1; }
+        msg destroy { log alive := log alive - 1; }
+        msg size -> int32 { return width; }
+        msg draw { shown := shown + 1; log drawn := log drawn + 1; }
+        msg isWide -> bool { return self size > 50; }
+        @[static] msg least -> int32 { return 1; }
+    }
+    extends View { msg twice -> int32 { return self size * 2; } }
+    class Label inherits View {
+        public { text: string := "label"; }
+        @[override] msg size -> int32 { return width + 100; }
+        msg rename: (to: string) -> bool { text := to; return true; }
+    }
+    class Button inherits View {
+        private { n: int32 := 0; }
+        msg text -> string { n := n + 1; return "button \(n)"; }
+        msg rename: (to: string) -> bool { return false; }
+    }
+    class Fancy inherits Label { @[override] msg draw { super draw; log drawn := log drawn + 10; } }
+
+    # What any View will do, given an `M`.
+    msg widthOf: (view: View) -> int32 { return view width; }
+    msg sizeOf: (sized: Sized) -> int32 { return sized size; }
+
+    generic [M: type] {
+        requires M: View {
+            msg text -> string;
+            msg rename: (to: string) -> bool;
+        }
+
+        class Rows {
+            public { @[weak] last: M?; }
+            private { items: array of: M; views: array of: View; }
+            msg add: (item: M) {
+                items add: item;
+                views add: item;         # as a View
+                last := item;
+                item parent := items at: 0;
+                item draw;
+            }
+            msg texts -> string { all := ""; for each in items { all := all + each text + ";"; } return all; }
+            # Fields, messages, an overridden one, an extension's; and passing it where a View or its protocol goes.
+            msg sum -> int32 {
+                total: int32 := 0;
+                for each in items {
+                    each width := each width + 1;
+                    total := total + each width + each size + each twice + each shown + (genericRequiresClass widthOf: each) + (genericRequiresClass sizeOf: each);
+                    if each isWide { total := total + 1000; }
+                }
+                return total;
+            }
+            msg renameAll: (to: string) -> int32 { n: int32 := 0; for each in items { if (each rename: to) { n := n + 1; } } return n; }
+            msg widest -> M? {
+                best: M? := nil;
+                for each in items { if best = nil { best := each; } else if each size > best size { best := each; } }
+                return best;
+            }
+            msg isFirst: (view: View) -> bool { return view = (items at: 0); }
+            msg parentsAre: (item: M) -> bool { for each in items { if each parent <> item { return false; } } return true; }
+            msg labels -> int32 { n: int32 := 0; for each in items { if each supports: Label { if each text = "x" { n := n + 1; } } } return n; }
+            # A View that turns out to be an `M`.
+            msg textOf: (view: View) -> string { if view supports: M { return view text; } return "-"; }
+            msg sort: (view: View) -> int32 { case view of { M: { [item] return item text bytes count asInt32; } View: { return 0; } } }
+            msg kind: (item: M) -> int32 { case item of { Fancy: { return 1; } Label: { return 2; } Button: { return 3; } View: { return 4; } } }
+        }
+        extends array of: M { msg allTexts -> string { all := ""; for each in self { all := all + each text; each draw; } return all; } }
+    }
+    # A blank passed on: Button is a View, and an `E` has what Rows asks for.
+    generic [E: type] {
+        requires E: View { msg text -> string; msg rename: (to: string) -> bool; }
+        class Pages { private { rows: Rows of: E; } msg add: (item: E) { rows add: item; } msg texts -> string { return rows texts; } }
+    }
+
+    msg main: (args: array) -> int32 {
+        log: Log;
+        code := self run: log;
+        if code <> 0 { return code; }
+        if log alive <> 0 { return 50; }
+        return 0;
+    }
+
+    msg run: (log: Log) -> int32 {
+        labels: Rows of: Label;
+        first := Label log: log; first register;
+        second := Fancy log: log text: "fancy"; second register;
+        labels add: first;
+        labels add: second;
+        if labels texts <> "label;fancy;" or log drawn <> 12 { return 1; }
+        # width 11, size 111, twice 222, shown 1, width 11, size 111, and 1000 as it's wide; two of them.
+        if labels sum <> 2934 { return 2; }
+        if (labels renameAll: "x") <> 2 or labels texts <> "x;x;" { return 3; }
+        if (labels isFirst: first) isFalse or (labels isFirst: second) { return 4; }
+        if (labels parentsAre: first) isFalse or (labels parentsAre: second) { return 5; }
+        second width := 20;
+        widest := labels widest;
+        if widest = nil { return 6; }
+        if widest <> second { return 7; }
+        if (labels kind: first) <> 2 or (labels kind: second) <> 1 or labels labels <> 2 { return 8; }
+        first parent := nil;
+
+        buttons: Rows of: Button;
+        button := Button log: log; button register;
+        buttons add: button;
+        if buttons texts <> "button 1;" or (buttons renameAll: "x") <> 0 or buttons labels <> 0 or (buttons kind: button) <> 3 { return 9; }
+        if [button] allTexts <> "button 2" { return 10; }
+        last := buttons last;
+        if last = nil { return 11; }
+        plain := View log: log; plain register;
+        if (labels textOf: first) <> "x" or (labels textOf: button) <> "-" or (labels textOf: plain) <> "-" { return 13; }
+        if (labels sort: second) <> 1 or (labels sort: button) <> 0 or (labels sort: plain) <> 0 { return 14; }
+        button parent := nil;
+
+        pages: Pages of: Button;
+        pages add: button;
+        if pages texts <> "button 3;" { return 12; }
+        button parent := nil;
+        return 0;
+    }
+}

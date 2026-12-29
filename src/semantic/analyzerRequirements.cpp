@@ -152,6 +152,9 @@ bool Analyzer::checkRequires(const GenericDecl* block)
         else if (!seen.insert(name).second) {
             problem(requirement->paramRange, "sema.redeclared", "this block already has a 'requires " + name + "'; put all it needs in one");
         }
+        else if (requirement->base != nullptr) {
+            ok = checkRequiredClass(block, requirement) && ok;
+        }
         std::unordered_set<std::string> selectors;
         for (const Node* node : requirement->messages) {
             auto message = static_cast<const MessageDecl*>(node);
@@ -167,6 +170,63 @@ bool Analyzer::checkRequires(const GenericDecl* block)
         }
     }
     return ok;
+}
+
+// The unit's types are declared but not resolved yet, so an alias is followed as it's written.
+bool Analyzer::checkRequiredClass(const GenericDecl* block, const RequiresDecl* requirement)
+{
+    const Node* const base = requirement->base;
+    auto notYet = [&](const std::string& what) {
+        unsupported(base, what + " in 'requires'", "a later step of generics");
+        return false;
+    };
+    const auto named = nodeCast<TypeName>(base);
+    if (named != nullptr && std::any_of(block->params.begin(), block->params.end(), [&](const Node* node) {
+            return static_cast<const GenericParam*>(node)->name == named->name;
+        })) {
+        return notYet("a blank");
+    }
+    Origin origin = currentOrigin();
+    std::unordered_set<const Node*> followed;
+    for (const Node* node = base; node != nullptr && followed.insert(node).second;) {
+        LookupScope scope(*this, origin);
+        auto name = nodeCast<TypeName>(node);
+        auto message = nodeCast<TypeMessage>(node);
+        auto generic = message != nullptr ? nodeCast<TypeName>(message->receiver) : name;
+        const Declaration declared = generic != nullptr ? lookupName(generic->name, node == base ? generic->range : SourceRange{}) : Declaration{};
+        if (declared.generic != nullptr && declared.generic->decl->kind == NodeKind::classDecl) {
+            return notYet("a generic class");
+        }
+        if (name == nullptr) {
+            break;
+        }
+        if (declared.record != nullptr) {
+            return notYet("a record");
+        }
+        if (const ClassInfo* info = declared.classInfo) {
+            if (info->isProtocol || info->decl == nullptr) {
+                return notYet(info->isProtocol ? "a protocol" : "one of bob's own classes");
+            }
+            if (requirement->messages.empty()) {
+                const std::string text = name->name;
+                error(requirement, "sema.invalidRequirement",
+                      "'requires " + requirement->param + ": " + text + "' lists no messages, so '" + requirement->param + "' would do no more than a plain '" + text +
+                          "'; take a '" + text + "' instead of a blank");
+                return false;
+            }
+            return true;
+        }
+        if (declared.named == nullptr || !declared.named->isAlias || declared.named->decl == nullptr) {
+            break;
+        }
+        node = declared.named->decl->type;
+        origin = declared.named->origin;
+    }
+    const Type* type = resolveType(base);
+    if (type != types_.error()) {
+        error(base, "sema.invalidRequirement", "'requires " + requirement->param + ": …' names a class, and '" + typeName(type) + "' isn't one");
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +344,12 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
             GenericArgument& argument = arguments.emplace_back();
             argument.isValue = param->valueType != nullptr;
             argument.isKnown = !argument.isValue;
-            argument.type = argument.isValue ? valueParams_[param] : types_.addBlank(param->name, ++blanks);
+            const bool hasClass = std::any_of(block->items.begin(), block->items.end(), [&](const Node* each) {
+                auto requirement = nodeCast<RequiresDecl>(each);
+                return requirement != nullptr && requirement->base != nullptr && requirement->param == param->name;
+            });
+            ++blanks;
+            argument.type = argument.isValue ? valueParams_[param] : hasClass ? addBlankClass(param->name, blanks) : types_.addBlank(param->name, blanks);
             argument.text = param->name;
         }
         bool first = true;
@@ -306,6 +371,58 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
                 return;
             }
             first = false;
+        }
+    }
+}
+
+const Type* Analyzer::addBlankClass(const std::string& name, uint64_t number)
+{
+    auto info = std::make_unique<ClassInfo>();
+    info->name = name;
+    info->unitName = model_.program.name;
+    info->blankNumber = number;
+    info->resolved = true;
+    info->type = types_.addClass(info.get());
+    model_.blankClasses.push_back(std::move(info));
+    return model_.blankClasses.back()->type;
+}
+
+void Analyzer::resolveBlankClasses()
+{
+    for (size_t i = 0; i < model_.genericCopies.size(); ++i) {
+        const GenericCopy* copy = model_.genericCopies[i].get();
+        if (!copy->isOwn) {
+            continue;
+        }
+        LookupScope scope(*this, Origin{nullptr, false, "", copy});
+        for (const RequiresDecl* requirement : copy->requirements) {
+            const Type* const type = filledIn(copy, requirement->param);
+            if (requirement->base == nullptr || !isBlankClass(type)) {
+                continue;
+            }
+            const Type* const base = canonical(resolveType(requirement->base));
+            if (!isClass(base) || base->classInfo->blankNumber != 0) {
+                continue;   // reported by checkRequiredClass
+            }
+            ClassInfo* const info = type->classInfo;
+            resolveClass(base->classInfo);
+            info->superclass = base->classInfo;
+            info->fields = info->superclass->fields;
+            info->isShareable = info->superclass->isShareable;
+            info->extensionsInside = info->superclass->extensionsInside;
+            info->isSynchronized = info->superclass->isSynchronized;
+            info->executor = info->superclass->executor;
+        }
+    }
+}
+
+void Analyzer::completeBlankClasses()
+{
+    for (const auto& info : model_.blankClasses) {
+        if (info->superclass != nullptr) {
+            info->openBelow = info->superclass->openBelow;
+            info->slotSelectors = info->superclass->slotSelectors;
+            info->vtable = info->superclass->vtable;
         }
     }
 }
@@ -358,12 +475,45 @@ void Analyzer::readRequirements()
         }
         LookupScope scope(*this, Origin{nullptr, false, "", copy.get()});
         for (const RequiresDecl* requirement : copy->requirements) {
-            std::vector<RequiredMessage>& messages = blankMessages_[filledIn(copy.get(), requirement->param)];
+            const Type* const blank = filledIn(copy.get(), requirement->param);
+            std::vector<RequiredMessage> messages;
             for (const Node* node : requirement->messages) {
-                messages.push_back(readRequirement(static_cast<const MessageDecl*>(node)));
+                RequiredMessage required = readRequirement(static_cast<const MessageDecl*>(node));
+                if (!isBlankClass(blank) || !baseHas(blank->classInfo->superclass, required)) {
+                    messages.push_back(std::move(required));
+                }
             }
+            blankMessages_[blank] = std::move(messages);
         }
     }
+}
+
+// Whether `View` itself has what `requires M: View { … }` lists. If it has one of that name no class below it could
+// fit with, that's reported.
+bool Analyzer::baseHas(const ClassInfo* base, const RequiredMessage& required)
+{
+    if (base == nullptr || isWrong(required)) {
+        return false;
+    }
+    CheckingApart apart(*this);
+    const bool wasMuted = diagnostics_.isMuted();
+    diagnostics_.mute(true);
+    const std::string why = whyNotUnderstood(base->type, required);
+    diagnostics_.mute(wasMuted);
+    if (!wasMuted) {
+        diagnostics_.forgetMuted();
+    }
+    const std::string& selector = required.decl->selector;
+    const FieldInfo* const field = base->field(isSetterSelector(selector) ? setterField(selector) : selector);
+    if (!why.empty() && (base->lookup(selector) != nullptr || (field != nullptr && field->isPublic))) {
+        error(required.decl->selectorRange, "sema.invalidRequirement", "no class that inherits '" + base->name + "' fits: 'requires' lists " + why);
+    }
+    return why.empty();
+}
+
+bool Analyzer::isWrong(const RequiredMessage& required) const
+{
+    return required.result == types_.error() || std::count(required.params.begin(), required.params.end(), types_.error()) != 0;
 }
 
 void Analyzer::finishBlockCheck()
@@ -415,12 +565,26 @@ const Type* Analyzer::blankWithoutDefault(const Type* type) const
     return nullptr;
 }
 
-// A message to a value of type `T`, or to `T` itself; null if the receiver is neither.
+std::string Analyzer::blankCanBe(const Type* blank)
+{
+    blank = canonical(blank);
+    return "'" + blank->name + "' can be any " + (isBlankClass(blank) ? "class that inherits '" + blank->classInfo->superclass->name + "'" : std::string("type"));
+}
+
+std::string Analyzer::blankHasNoDefault(const Type* blank)
+{
+    return blankCanBe(blank) + ", and not every " + (isBlankClass(blank) ? "one can be made without values" : "type has a default") + "; use '" + canonical(blank)->name +
+           "?' to start with nil";
+}
+
+// A message to a value of type `T`, or to `T` itself; null if the receiver is neither, or a blank's class has it.
 const Type* Analyzer::checkBlankSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange)
 {
     const Type* type = canonical(receiver);
-    const bool toType = type->kind == TypeKind::meta && type->instance != nullptr && isBlank(canonical(type->instance));
-    if (!toType && !isBlank(type)) {
+    const Type* named = type->kind == TypeKind::meta && type->instance != nullptr ? canonical(type->instance) : nullptr;
+    const bool toType = isBlank(named) || isBlankClass(named);
+    const bool isOfClass = isBlankClass(type);
+    if (!toType && !isBlank(type) && !isOfClass) {
         return nullptr;
     }
     if (!toType) {
@@ -434,12 +598,15 @@ const Type* Analyzer::checkBlankSend(const Node* send, const Type* receiver, con
             }
         }
     }
+    if (isOfClass) {
+        return nullptr;
+    }
     for (const Node* argument : arguments) {
         check(argument, nullptr);
     }
-    const std::string name = toType ? canonical(type->instance)->name : type->name;
+    const std::string name = toType ? named->name : type->name;
     error(selectorRange, "sema.notRequired",
-          toType ? "'" + name + "' can be any type, so it takes no messages itself; only its values do, those in 'requires " + name + " { … }'"
+          toType ? blankCanBe(named) + ", so it takes no messages itself; only its values do" + (isBlank(named) ? ", those in 'requires " + name + " { … }'" : "")
                  : "'" + name + "' can be any type, and not every type has '" + selector + "'; if this " + (lookupCopy_ != nullptr && lookupCopy_->extension != nullptr ? "extension" : "class") + " needs it, list it in 'requires " + name + " { … }'");
     return types_.error();
 }
@@ -448,8 +615,7 @@ const Type* Analyzer::checkBlankSend(const Node* send, const Type* receiver, con
 // that; for any other record in the block it's an error, found when the block is checked on its own.
 const FieldInfo* Analyzer::requiredField(const Type* type, const std::string& selector) const
 {
-    const bool isInCopy = lookupCopy_ != nullptr && !lookupCopy_->isOwn;
-    if (!isInCopy || type->kind != TypeKind::record || type->record->isTuple || type->record->isUnion) {
+    if (!isInFilledCopy() || type->kind != TypeKind::record || type->record->isTuple || type->record->isUnion) {
         return nullptr;
     }
     return type->record->field(selector);
@@ -546,9 +712,18 @@ std::string Analyzer::whyUnfit(const GenericCopy* copy)
     std::string why;
     for (const RequiresDecl* requirement : copy->requirements) {
         const Type* type = filledIn(copy, requirement->param);
+        if (requirement->base != nullptr && type != types_.error() && why.empty()) {
+            const Type* const base = canonical(resolveType(requirement->base));
+            const Type* const given = canonical(type);
+            if (isClass(base) && !(isClass(given) && given->classInfo->isKindOf(base->classInfo))) {
+                const std::string name = typeName(base);
+                why = "a '" + name + "', or a class that inherits it, and '" + typeName(type) + "' " +
+                      (isBlank(given) ? "may not be one; write 'requires " + given->name + ": " + name + " { … }' too" : "isn't one");
+            }
+        }
         for (const Node* node : requirement->messages) {
             const RequiredMessage required = readRequirement(static_cast<const MessageDecl*>(node));
-            if (required.result == types_.error() || std::count(required.params.begin(), required.params.end(), types_.error()) != 0) {
+            if (isWrong(required)) {
                 continue;   // reported in the block
             }
             if (why.empty()) {
@@ -669,6 +844,10 @@ std::string Analyzer::whyNotUnderstood(const Type* type, const RequiredMessage& 
         return "'" + selector + "', and " + name + " may not have it; list it in 'requires " + type->name + " { … }' too";
     }
     const MessageInfo* found = known;
+    if (found == nullptr && isBlankClass(type)) {
+        const ClassInfo* const blank = canonical(type)->classInfo;
+        return "'" + selector + "', and " + name + " may not have it; list it in 'requires " + blank->name + ": " + blank->superclass->name + " { … }' too";
+    }
     if (found == nullptr && ask(false) != types_.error()) {
         // One of bob's own, such as `incr`: only a variable can take it.
         return "'" + selector + "', and the one " + name + " has changes its receiver, which 'requires' can't ask for";

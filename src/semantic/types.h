@@ -312,6 +312,8 @@ bool isClass(const Type* type);
 // `Self` or `Self?`.
 bool isSelfType(const Type* type);
 bool isBlank(const Type* type);
+// A blank with a class: `requires M: View { … }`.
+bool isBlankClass(const Type* type);
 bool isOptional(const Type* type);
 bool isEnum(const Type* type);
 bool isPayloadEnum(const Type* type);
