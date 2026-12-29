@@ -1,6 +1,6 @@
 # bob semantics (as implemented)
 
-What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of phase 20. `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is reported as `sema.unsupported`, with the phase it's planned for.
+What the analyzer (`bobSemantic`, `src/semantic`) and code generator (`src/compiler/codegen`) accept and produce as of 2026-12-28 (phase 30 and generics). `docs/design.md` is the intent; this file is the current behaviour. Anything not listed here is an error, usually `sema.unsupported` ("isn't supported yet") where it's planned.
 
 ## Limits
 These keep every analysis inside an 8 MB stack, in Debug and Release alike (`docs/grammar.md` "Limits" has the parser's).
@@ -28,15 +28,19 @@ These keep every analysis inside an 8 MB stack, in Debug and Release alike (`doc
 | `real32 real64` | IEEE |
 | `real64x2 real64x4 real32x4 real32x8` | vectors of reals, see [Vectors](#vectors-p12-23-design-610) |
 | records | value types, C layout in declaration order, `inherits` places the base fields first, `@[packed]` and `@[align: n]` supported, see [Alignment](#alignment-phase-9b) |
-
-| blocks | closures, see [Blocks](#blocks-phase-3) |
+| tuples | see [Tuples](#tuples-phase-17-design-36-d1) |
+| blocks | closures, see [Blocks](#blocks-phase-3-escaping-in-phase-8) |
 | classes, protocols, `C?` | references, see [Classes](#classes-protocols-and-arc-phase-4) |
 | enums, subranges, named types | see [Enums](#enums-subranges-and-named-types-phase-5) |
+| enums with payloads | see [Payload enums](#payload-enums-phase-13-proposalsmd-3) |
 | `T?` | optionals of any value type, see [Optionals](#optionals-phase-5) |
 | `string`, `char` | see [Strings](#strings-phase-5) |
 | `array`, `dictionary`, `hashtable`, `set`, fixed arrays | see [Containers](#containers-phase-5) |
+| `pointer to: T`, `volatilePointer to: T`, `slice of: T` | see [Pointers and slices](#pointers-and-slices-phase-9a-design-65) |
+| `cFunction { … }`, `type H := opaque;` | C function pointers and handles, see [C functions](#c-functions-phase-9c-design-66) |
+| classes, records and enums of a `generic` block | see [Generics](#generics-docsbob-proposal-genericsmd) |
 
-Not yet: `int128`, `slice`, `pointer`, distinct record and class types. Tuples: see [Tuples](#tuples-phase-17-design-36-d1).
+Not yet: `int128`, distinct record and class types.
 
 ### Implicit conversions
 Only lossless ones: a wider integer of the same signedness, an unsigned integer to a strictly wider signed one, `real32` to `real64`. Everything else is explicit.
@@ -2160,7 +2164,7 @@ class Gauge implements Meter {
 - Division and remainder by zero always trap. Signed `MIN / -1` traps in `trap` mode, gives `MIN` in `wrap` and `MAX` in `saturate`. `MIN % -1` is `0` in the non-trapping modes.
 - A shift amount below 0 or at least the bit width always traps.
 - `asX` conversions trap when the value doesn't fit (including NaN and out-of-range reals). Real→integer truncates toward zero.
-- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements), and `a string doesn't fit the buffer it's written into` (`utf16Into:`).
+- A trap calls the runtime's `bobRuntimeTrap(reason)`, which prints `bob: runtime trap: <reason>` to stderr and (hosted; freestanding: see above) **exits with code 101** (the code Rust uses for panics). Reasons: `integer overflow`, `division by zero`, `conversion out of range`, `shift amount out of range`, `value out of range` (into a subrange, a slice count or a port number), `no next or previous member` (`succ`/`pred`), `index out of range`, `invalid pointer (null or misaligned)` (`asPointer`), `a 'do:' ran a for loop's body after the loop stopped` (`for … in` over a class's `do:`, see Statements), and `a string doesn't fit the buffer it's written into` (`utf16Into:`). bob.md, Appendix B, lists them all.
 
 ### Proven ranges (P12-24)
 A check that can't fail is left out. `sema::integerRange(node, model)` (`src/semantic/ranges.h`, no LLVM) gives the values an integer expression can have, and code generation consults it. What it knows:
@@ -2221,6 +2225,45 @@ class Ring {
 **Borrowed functions.** A message whose effect is clean and that runs none of its block parameters (declared `@[noalloc]` or not) can't drop a reference while it runs. Its non-inlined blocks are the same. So the generator holds every reference in it at +0 and emits no retain or release there (`SemanticModel::borrowedMessages`/`borrowedBlocks`; `--explain-effects` says `borrows its references`). A message that runs a block parameter keeps its retains, because ordinary code may give it a block that drops what it reads. Those retains never free anything in noalloc code, since nothing can be dropped there.
 
 **Not done:** borrowed returns (`@[borrowed] msg current -> Part`), borrowed weak reads, non-atomic reference counts for early boot, and a build that traps when trusted code allocates after all (proposals.md §1.9).
+
+## Other errors
+Codes for mistakes that need no rule of their own beyond the message. The rest are next to their feature above.
+
+| Code | When |
+|---|---|
+| **Units** | |
+| `sema.noMain` | a program has no `main:` |
+| `sema.importSelf` | a unit imports itself |
+| `sema.badInterface` | a `.bobi` file can't be read as the interface of its module; recompile the module |
+| `sema.nestedSection` | an `interface { }` or `implementation { }` inside another section |
+| **Classes** | |
+| `sema.recursiveClass` | a class inherits from itself |
+| `sema.invalidSuper` | `super` as anything but the receiver of a send, or in a class with no superclass |
+| `sema.notAProtocol` | `implements` with something that isn't a `@[protocol]` class, or `implements` on a protocol, which refines another with `inherits` |
+| `sema.protocolField` | a protocol with fields |
+| **Types** | |
+| `sema.recursiveType` | a named type defined in terms of itself |
+| `sema.emptyEnum` | an enum without members |
+| `sema.enumValueNotConstant` | a member's value that isn't an integer literal |
+| `sema.invalidEnumStorage` | an enum stored as something other than an integer type |
+| `sema.invalidStorage` | a storage type on a named type that isn't a subrange of numbers |
+| `sema.invalidSubrange` | bounds of two different types, or not whole numbers or enum members |
+| `sema.invalidIndexType` | a fixed array indexed by something other than an enum or a subrange |
+| `sema.fixedArrayTooLarge` | a fixed array of more than 1,048,576 elements |
+| **Statements and expressions** | |
+| `sema.assignToType` | `Name := …` where `Name` is a type |
+| `sema.jumpOutsideLoop` | `break` or `continue` outside a loop |
+| `sema.caseLabelOutOfRange` | a `case` label that the subject's type can't have |
+| `sema.emptyCaseRange` | a label such as `(9 to: 1)` |
+| `sema.invalidInterval` | `for` or `to:do:` bounds that aren't integers or, for `for`, enum members |
+| `sema.notARecord` | `.field` on something without fields, or through a pointer to it |
+| `sema.unsignedNegate` | `negated` on an unsigned number |
+| `sema.notAStatement`, `sema.notAnExpression` | something in a place where it can't be |
+| **Threads** | |
+| `sema.invalidExecutor` | an executor declared with more than its name: it's `@[executor] ui;` |
+| `sema.unknownExecutor` | `@[runsOn:]` with a name that is no executor |
+
+`compiler warning:` and `compiler note:` in compile-time code are reported as `compiletime.warning` and `compiletime.note`.
 
 ## For tools
 `sema::SemanticModel` keeps every result keyed by AST node id:

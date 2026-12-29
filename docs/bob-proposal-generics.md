@@ -115,6 +115,8 @@ names := dates map: { [d] return d printString; };      # R from the block
 | `<` and `=` on records | A record can't declare `<`, and comparing two is `sema.unsupported` | Records in `SortedList` |
 | `block { … }` types | Not built | The spelling used here |
 
+**Since then (2026-12-28):** the first, second and last are built. Comparing records still isn't.
+
 None of these blocks the first steps below.
 
 ## 5. How it's built

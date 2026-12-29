@@ -1,6 +1,6 @@
 # bob grammar (as implemented)
 
-This is the grammar the `bobSyntax` parser accepts (phase 1). `docs/design.md` §3–§4 says *why*; this file says *exactly what parses*. Notation: `[x]` optional, `{x}` zero or more, `|` alternatives, `'x'` literal token.
+This is the grammar the `bobSyntax` parser accepts, as of 2026-12-28. `docs/design.md` §3–§4 says *why*; this file says *exactly what parses*. Notation: `[x]` optional, `{x}` zero or more, `|` alternatives, `'x'` literal token.
 
 ## Lexical structure
 

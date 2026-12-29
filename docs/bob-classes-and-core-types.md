@@ -7,20 +7,21 @@ One document for the design discussion of 2026-12-09. It merges and replaces:
 
 Written against `main` at `1ac0fe8`. Findings come from reading the code; nothing was compiled, so items marked "likely bug" need a test to confirm. "User" marks the language designer's decisions.
 
-> **Status 2026-12-27 (`07908ec`, phase 27 complete).** The repo's `docs/proposals-classes.md` is the maintained version of this document. The table below is brought up to date; the text under it is as written on 2026-12-09, so its "Today" paragraphs describe bob before phases 14–27.
+> **Status 2026-12-28 (phases 28 and 29 complete).** The repo's `docs/proposals-classes.md` is the maintained version of this document. The table below is brought up to date; the text under it is as written on 2026-12-09, so its "Today" paragraphs describe bob before phases 14–29.
 
 ## Decisions and status
 
 | # | Topic | Status |
 |---|---|---|
-| 1.1 | Subclassing across modules | Closed by default. `@[open]` is planned for phase 28 (D15) |
+| 1.1 | Subclassing across modules | Closed by default. `@[open]` on the class and on each message: **built** (P28-01 to P28-03, D15) |
 | 1.2 | `@[override]` mandatory | **Built** (P24-02), as the attribute. Not used on a protocol's required messages |
 | 1.3 | Class-side messages inherited | **Built** (P24-01), with `-> Self`. Class values, `Class of: Animal`, too (P24-04) |
 | 1.4 | `@[final]` | **Dropped (user, 2026-12-27, D12).** `sema.unknownAttribute` is built |
 | 1.5 | `deinit` | **Built** in phase 18 as `destroy`, with the copy rule |
 | 1.6 | Two protocols with the same default | **Fixed** (P14-08): the class must define the message |
 | 1.9 | Abstract messages in a concrete class | **Decided (user, 2026-12-27, D12):** a message without a body; defining it takes no `@[override]`. **Built** (P27-03) |
-| 1.7, 1.8, 1.10, 1.11 | `super` to protocol defaults, overrides during `init`, covariant results, interface diffing | Open |
+| 1.7, 1.8, 1.10 | `super` to protocol defaults, overrides during `init`, covariant results | Open |
+| 1.11 | Interface diffing | **Built** (P28-03): `--compare-interface`, `sema.breakingChange` |
 | 2.1 | Outside code reaches fields only through messages | Recommended: keep |
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Built** (P27-01) |
 | 2.3 | Private messages follow the same rule | **Built** (P27-01). On a `@[shareable]` object, only to `self` |
@@ -30,7 +31,7 @@ Written against `main` at `1ac0fe8`. Findings come from reading the code; nothin
 | 2.7 | `+=` family | **Decided (user):** none |
 | 3 | Sends the static type doesn't declare | `supports:` **built** (P25-01), for protocols and classes. Implicit dynamic fallback **rejected (user)** |
 | 3.1 | Testing for a concrete class | **Built:** `supports:` with a class (P25-01) and a complete `case` over classes (P25-02). A base class that can be made itself needs its own entry or an `else` |
-| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | `@[mutating]` and `incr`/`decr` **built** (phase 23). The bob-coded core is phase 29 |
+| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Built:** `@[mutating]` and `incr`/`decr` (phase 23), the core for the scalar types (phase 29) |
 | 6.1–6.5 | Future features: capability-checked modules, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; sketches below |
 | 6.6 | Signed, verifiable bob modules: reproducible builds, provenance, signatures, transparency log, checks at load time | **Wanted (user)**; sketch below |
 | 6.7 | Live editing | **Considered; the user is very cautious.** Only acceptable with no executable produced; otherwise rejected |

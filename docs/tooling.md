@@ -5,7 +5,7 @@ Three libraries without LLVM, each built on the one before:
 |---|---|
 | `bob::syntax` (`src/syntax`) | lexer, parser, syntax tree, lint: formatters, highlighters, anything that needs no types |
 | `bob::semantic` (`src/semantic`) | names, types and sends on top of the tree: linters, documentation generators, refactoring |
-| `bob::tooling` (`src/tooling`) | the documents an editor has open and what the front end says about them: problems, outline, classes, semantic tokens, definition, hover, completion |
+| `bob::tooling` (`src/tooling`) | the documents an editor has open and what the front end says about them: problems, outline, classes, semantic tokens, definition, hover, completion, references, rename |
 
 An editor or IDE wants [`bob::tooling`](#editors-and-ides-bobtooling). `bobc --serve` ([serve.md](serve.md)) is the same
 thing as a process that speaks JSON. The rest of this page is about the two libraries below it.
@@ -358,12 +358,22 @@ JSON node:
 | `parse.blockInCondition` | an unparenthesised block literal inside an `if`/`while`/`for`/`case` condition |
 | `parse.invalidAssignmentTarget` | `:=` after something that isn't a variable, a field or a unary send (a setter) |
 | `parse.duplicateParameter` | two message parameters with the same name |
+| `parse.messageInPublic` | `msg` in `public { }` or `readable { }`: messages are public already |
+| `parse.messageInGeneric` | `msg` directly in a `generic` block: it belongs in a class or an `extends` |
 | `parse.messageOutsideClass` | `msg` at the top of a fragment (a source with no `program`/`module` header) |
 | `parse.unitExtends` | the pre-phase-19 `extends <unit> { … }` around a unit's own messages; fix-its remove the wrapper and move its lines out (grammar.md, "Unit messages: the old spellings") |
 | `parse.unitMessageStatic` | `@[static]` on a unit's own message; the fix-it removes it |
 | `parse.oldParameter` | a pre-phase-19 parameter, `label: name:Type`; one per message, with a fix-it for each old parameter giving `label: (name: Type)` (grammar.md, "Parameters: the old spellings") |
 | `parse.typeBrackets` | grouping brackets around a type where they aren't needed (`[Point]?`, `x: [array of: int32]`); fix-its remove them (grammar.md, "Brackets in types") |
 | `parse.groupWithParameters` | statement group with block parameters |
+| `parse.emptyBlockParameters` | `{ [] … }`: a block without parameters has no brackets |
+| `parse.oldBlockParameters` | Smalltalk's `{ :a :b \| … }`; write `{ [a, b] … }` |
+| `parse.blockTypeLabels` | a block type that labels some of its parameters and not others |
+| `parse.duplicateSection` | a second `error`, `pre` or `post` section in a message, or a second guard in a contract section |
+| `parse.misplacedSection` | such a section inside a block or statement instead of at the message's top level |
+| `parse.sectionParameters` | a section with parameters it can't have: `error` takes at most one, `pre` none, `post` at most one |
+| `parse.failColon` | `fail: value`; write `fail value` |
+| `parse.ifNeedsElse`, `parse.armValue`, `parse.armStatements`, `parse.conditionalOperand` | an `if` or `case` that gives a value: without `else`, with an empty arm, with statements in an arm, or used as an operand without parentheses |
 | `parse.unexpectedOperator` | `?` used outside a type |
 | `parse.trailingTokens` | tokens after the unit's closing `}` |
 | `parse.blockTypeWord` | a block type without its word, `{ int32 -> bool }`; the fix-it inserts `block ` |
@@ -395,7 +405,7 @@ Style checks on a parsed unit, part of bobSyntax so editors and scripts can run 
 | `lint.conditionParentheses` | one pair of parentheses around a whole `if` / `while` condition | removed: `if (n = 0) {` → `if n = 0 {`. Parentheses around part of a condition (`if (a + b) * 2 > c {`) stay |
 
 **The canonical attribute order** is the one interfaces are written in, extended to every attribute. What the declaration is comes first, then how it reaches C, its storage, its layout, and last the switches on how its code is checked or compiled:
-1. role: `interface depends source reflector intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal executor mutating async runsOn interrupt deferred protocol default private shareable extensionsInside opaque alias`;
+1. role: `interface depends source lines reflector intrinsic` (an interface's header, and the core) `open static override compiletime constant threadLocal executor mutating async runsOn interrupt deferred protocol default abstract private shareable extensionsInside opaque alias`;
 2. C: `extern symbol strings variadic links dll`;
 3. storage and locks: `weak unowned atomic mutex spinLock stack heap initialized`;
 4. layout: `union packed align bits volatile`;
@@ -441,4 +451,4 @@ Label order and named-from-unnamed conversion use `sema.typeMismatch`. A tuple l
 **Scoped cleanup (phase 18).** `destroy`: `sema.invalidDestroy`, `sema.destroyNotSendable`, `sema.destroyKeepsSelf`, `sema.noCopy` (copying a class with a `destroy`). `defer`: `sema.deferLeaves` (`return`, `fail`, `break` or `continue` out of its body), `sema.deferNeverFails` (warning: a `defer ifFailed` where nothing can fail). Each `LocalInfo` has `scope`, the statement list (or `for` loop) whose end releases it; `SemanticModel::scopeParents` nests them. `MessageInfo::isDestroy` and `ClassInfo::destroyMessage` mark the message.
 
 ## Node kinds
-`Unit Import Use Namespace Section Class Record Extends Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return Fail Defer ErrorSection ContractSection ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String InterpolatedString Char Bool Nil Self Super Ident FieldAccess Array TupleLiteral Destructuring PatternElement Block BlockParam Unary Binary Keyword AttributedExpr IfExpr CaseExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. A `TupleLiteral` has a `labels` property (comma-joined) and its elements as children. A `Defer` has a `when` property (`always` or `ifFailed`) and its `block` child. A `Destructuring` has children `pattern` (`PatternElement`s, each with `label` and `name`) and `value`. A `For` over a pattern has `pattern` children and no `variable`. After analysis, a `For` over a class's `do:` (D19) has its `ForStmt::lowered` field set to the `Keyword` send `subject do: { [x] body }` that the loop runs as; its children are then `type` (when written), `iterable` and `lowered` (the body's statements are under the send's `Block`), instead of `type`, `iterable` and `body`. The send and its nodes belong to `SemanticModel::syntheticNodes`, with ids from `0x40000000` up, so they aren't in the unit's arena; a parse-only tree never has `lowered`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).
+`Unit Import Use Namespace Section Class Record Extends Generic GenericParam Requires Enum EnumMember TypeAlias FieldGroup Field Message Param Attribute VarDecl Assign Return Fail Defer ErrorSection ContractSection ExprStmt Group If While For Loop Break Continue Case CaseEntry Int Real String InterpolatedString Char Bool Nil Self Super Ident FieldAccess Array TupleLiteral Destructuring PatternElement Block BlockParam Unary Binary Keyword AttributedExpr IfExpr CaseExpr Type Optional Tuple TupleElement TypeMessage BlockType Error`. A `TupleLiteral` has a `labels` property (comma-joined) and its elements as children. A `Defer` has a `when` property (`always` or `ifFailed`) and its `block` child. A `Destructuring` has children `pattern` (`PatternElement`s, each with `label` and `name`) and `value`. A `For` over a pattern has `pattern` children and no `variable`. After analysis, a `For` over a class's `do:` (D19) has its `ForStmt::lowered` field set to the `Keyword` send `subject do: { [x] body }` that the loop runs as; its children are then `type` (when written), `iterable` and `lowered` (the body's statements are under the send's `Block`), instead of `type`, `iterable` and `body`. The send and its nodes belong to `SemanticModel::syntheticNodes`, with ids from `0x40000000` up, so they aren't in the unit's arena; a parse-only tree never has `lowered`. Type positions produce `Type`, `Optional`, `Tuple`, `TypeMessage`, `BlockType` (children `param` and `result`), or constant expressions as arguments of a `TypeMessage`. A `FieldGroup`'s children are `field` (a `Field`) and, in a `private { }` group, `message` (a private `Message`). A `TypeAlias` has `storage`, `type` and, for a handle with a base (`opaque inherits HGDIOBJ`), `inherits`. An `EnumMember` has `value` (`red := 1`) or `payload` (a payload member's type, `number: int64`).

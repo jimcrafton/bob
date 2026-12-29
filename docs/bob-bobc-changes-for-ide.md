@@ -1,6 +1,6 @@
 # bobc changes the IDE needs
 
-Status, checked against the code 2026-12-25: items 1, 2 and 7 are built, items 3, 4 and 5 partly (`bobc --make`,
+Status, checked against the code 2026-12-28: items 1, 2 and 7 are built, items 3, 4 and 5 partly (`bobc --make`,
 2026-12-22), item 6 not yet. Proposed 2026-12-20, collected while building bob support in the codetools++ IDE
 (cpp_codetools, `docs/ide-bob-plan.md`, phases B-0 to B-2, against bob `abc8ef9`). Each item is something the IDE had
 to work around. What's left is unscheduled (`roadmap.md`, "Tooling").
@@ -63,6 +63,8 @@ still the one below, with no warning.
 compiled against did, and `-v` says why. Missing: a query that answers without building.
 - bobc records, in each `.bobi`, the fingerprints of the interfaces it was compiled against, and names stale
   importers when it meets one, but doesn't rebuild them and offers no query.
+- Since 2026-12-27 `--make` also rebuilds what another `bobc` built, and `sema.otherCompiler` warns about such an import
+  (P12-43, P12-44).
 - A query (`bobc --fingerprint file.bobi`, or `--check-stale file.bob`) would let the IDE rebuild only importers whose
   recorded fingerprint changed. Today it compares timestamps, which rebuilds importers after any change to a module,
   even when its interface is unchanged.

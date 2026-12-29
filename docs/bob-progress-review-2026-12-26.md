@@ -6,6 +6,8 @@
 > - **§4:** the `generics` branch now has steps 1–5. `block { … }` types still aren't built.
 > - **Phase 27 is complete** (`07908ec`). Abstract messages did what the book says in 17 small test programs run through the analyzer.
 > - **New bug, older than phase 27: fixed arrays and tuples of objects start as nil** (below).
+>
+> **2026-12-28 (`98059ad`):** that bug is fixed (P11-22, `sema.missingInitializer`), generics are on `main`, and `block { … }` types are built.
 
 ## 0. Bug found 2026-12-27: object slots that start as nil
 Safe code, accepted with no error at `07908ec`:

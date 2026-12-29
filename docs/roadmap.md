@@ -9,6 +9,8 @@ Written 2026-12-10, after phase 13 (enums with payloads). This plan pulls togeth
 
 Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** can't start until its decisions (§3) are taken. Decisions are talked through one at a time in chat, with a recommendation, and recorded in `design.md` as `[Decided]` when the phase that builds them starts.
 
+**Status 2026-12-28:** phases 14–30 are built, and so are generics (tracker GN-01 to GN-15). Not built: P28-04, P29-02 and P30-03, each put off by decision. What comes next isn't decided; §4 has the backlog.
+
 ## 1. Phases
 
 | Phase | Theme | Sources | Gate | Depends on |
@@ -23,13 +25,13 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 21 ✅ | bobimport ownership: owned COM and handles, factory wrappers | ER §1.3, §2.2–2.3; SR §1.6 | D11 | 18 |
 | 22 ✅ | Freestanding showcase rewrite | ER §3.2–3.5 | — | 18, 20 |
 | 23 ✅ | `@[mutating]` messages, `incr`/`decr` | PC Part 4, 2.7 | — | 15 |
-| 24 | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
-| 25 | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
-| 26 | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
+| 24 ✅ | Class-side inheritance, `@[override]`, accessors as messages | PC 1.3, 1.2, 2.5 | D14 | 15 |
+| 25 ✅ | `supports:` and `case` over classes | PC 3, 3.1 | — | — |
+| 26 ✅ | Threads, part 1: identity, dedicated tasks, native handles, `@[threadLocal]` | TH §3, §5–7 | D13 | 16, 18 |
 | 27 ✅ | Privacy rules, read-only fields, abstract messages; `@[final]` dropped | PC 2.2–2.4, 1.4, 1.9 | D12 | 24 |
-| 28 | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
-| 29 | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
-| 30 | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
+| 28 ✅ | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
+| 29 ✅ | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
+| 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
 
 Why this order:
 - **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
@@ -250,11 +252,11 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 ## 4. Not scheduled (backlog)
 - Kernel thread primitives (TH §9), as their own proposal.
 - Task cancellation (design §10.4; ER §4.5).
-- What generics leave out (`bob-proposal-generics.md` §6), and inheriting another module's generic class. Generic classes, records, enums and extensions are built (2026-12-28, tracker GN-01 to GN-13).
+- What generics leave out (`bob-proposal-generics.md` §6), and inheriting another module's generic class. Generic classes, records, enums and extensions are built (2026-12-28, tracker GN-01 to GN-15).
 - A pull-style iterator (`iterator`/`next`), for example to walk two collections in step. The push style, `for … in` over a class's own `do:` answering `bool`, is built (P19-09).
 - Nested patterns and guards in `case`.
 - Implementing a COM interface or callback object in bob.
-- `super(Protocol)`, warnings for overrides reached during `init`, covariant results, interface diffing (PC 1.7, 1.8, 1.10, 1.11).
+- `super(Protocol)`, warnings for overrides reached during `init`, covariant results (PC 1.7, 1.8, 1.10). Interface diffing (1.11) is built (P28-03).
 - PC Part 6: explanations (6.4) and reproducible builds (6.6 item 1) first; capabilities, proving no traps, record/replay, units of measure, signed modules later. Live editing isn't planned.
 - Atomics as values and cells (SR §3); lossless integer widening where it's still missing (SR §2, check against P12-18 first).
 

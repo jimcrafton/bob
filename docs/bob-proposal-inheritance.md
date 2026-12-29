@@ -1,6 +1,6 @@
 # bob: inheritance proposals (closed hierarchies, deinit, class-side inheritance, @[final], @[override])
 
-> **Superseded.** Merged into `bob-classes-and-core-types.md`, which has the current status. As of 2026-12-27, items 2 (as `destroy`), 3 and 5 are built; 1 is phase 28, and 4 (`@[final]`) was dropped. Kept for the reasoning.
+> **Superseded.** Merged into `bob-classes-and-core-types.md`, which has the current status. As of 2026-12-28, items 1 (as `@[open]`, phase 28), 2 (as `destroy`), 3 and 5 are built, and 4 (`@[final]`) was dropped. Kept for the reasoning.
 
 Written 2026-12-09 against `main` at `1ac0fe8`. Code references are to that commit; nothing was compiled.
 
