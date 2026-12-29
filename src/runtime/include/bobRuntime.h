@@ -19,6 +19,9 @@ void bobStart();
 void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);
 
 [[noreturn]] void bobRuntimeTrap(int32_t reason);
+// What each abi::TrapReason says, by its number. Debuggers read these two by name (docs/debugging.md).
+extern const char* const bobTrapReasonText[];
+extern const int32_t bobTrapReasonCount;
 // A failed plain contract check (design §5.6 item 3); `part` is an abi::ContractPart.
 [[noreturn]] void bobContractFailed(int32_t part, const char* message, const char* text, const char* file, int32_t line, int32_t column);
 

@@ -177,6 +177,11 @@ std::string describe(const SendInfo& send, const SemanticModel& model)
         return "tier 0, inlined loop over " + type + " (no closure created)";
     case SendKind::printString:
         return "tier 1, runtime call (" + type + " printString)";
+    case SendKind::hashValue:
+        if (isPayloadEnum(send.operandType) || isTuple(send.operandType)) {
+            return "tier 1, call to the hash bobc makes for " + type;
+        }
+        return isString(send.operandType) ? "tier 1, runtime call (string hash)" : "tier 0, intrinsic " + type + " hash";
     case SendKind::stringConcat:
     case SendKind::stringCompare:
     case SendKind::stringPredicate:

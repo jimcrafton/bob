@@ -268,6 +268,11 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
     }
     case SendKind::printString:
         return printString(emitAs(receiver, send.operandType), send.operandType);
+    case SendKind::hashValue: {
+        // Spread over all the bits, as programs will take the lowest ones.
+        llvm::Value* mixed = builder_.CreateMul(valueHash(emitAs(receiver, send.operandType), send.operandType), builder_.getInt64(0x9E3779B97F4A7C15ull));
+        return builder_.CreateXor(mixed, builder_.CreateLShr(mixed, builder_.getInt64(32)));
+    }
     case SendKind::charValue:
         return emitAs(receiver, send.operandType);
     case SendKind::charFromValue: {
@@ -645,6 +650,7 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         std::vector<const sema::LocalInfo*> locals(info->params.begin(), info->params.end());
         inlinedLoopBodies_.insert(&literal->statements);
         emitCollectionLoop(receiver, model_.typeOf(receiver), locals, literal->statements, send.op);
+        locateEnd(literal);
         return nullptr;
     }
     default:
@@ -682,8 +688,10 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
 
     llvm::BasicBlock* condition = llvm::BasicBlock::Create(context_, "loop.cond", function_);
     llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(context_, "loop.body", function_);
-    llvm::BasicBlock* step = llvm::BasicBlock::Create(context_, "loop.step", function_);
+    // A string's position moves past the element as it's read, so `continue` tests again.
+    llvm::BasicBlock* step = sema::isStringView(type) ? condition : llvm::BasicBlock::Create(context_, "loop.step", function_);
     llvm::BasicBlock* exit = llvm::BasicBlock::Create(context_, "loop.end", function_);
+    placeHere({builder_.GetInsertBlock(), step});
     llvm::AllocaInst* position = entryAlloca(i64, "position");
     llvm::Value* limit = nullptr;
     std::function<void()> advance;
@@ -712,10 +720,6 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
             bind(locals[0], callStringResult("bobStringSlice", {ptr, i64, i64}, {sourceRef, at, end}), type->inner);
             builder_.CreateStore(end, position);
         }
-        // The position already moved past the element, so `continue` re-tests.
-        advance = [] {};
-        step->eraseFromParent();
-        step = condition;
     }
     else if (type->kind == TypeKind::array || type->kind == TypeKind::fixedArray) {
         llvm::Value* base = source;
@@ -790,9 +794,7 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
     emitLoopBody(body);
     flushTemporaries(mark);
     loops_.pop_back();
-    if (!blockTerminated()) {
-        builder_.CreateBr(step);
-    }
+    leaveBody(step, body);
     if (step != condition) {
         builder_.SetInsertPoint(step);
         advance();

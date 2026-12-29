@@ -139,7 +139,7 @@ void Generator::allocateBox(const sema::LocalInfo* local)
     builder_.CreateStore(builder_.CreateCall(allocFunction_, {boxClass(local)}, local->name + ".box"), slot);
     builder_.CreateCall(releaseFunction_, {old});
     if (debugSlots_.count({function_, local}) != 0) {
-        pointDebugSlot(local, addressOf(local));
+        pointDebugSlot(local);
     }
 }
 

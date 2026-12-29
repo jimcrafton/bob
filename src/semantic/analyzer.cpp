@@ -160,6 +160,7 @@ void Analyzer::run(const Unit* unit)
         resolveRecord(record);
     }
     checkValueTypes(true);
+    resolveBlankClasses();
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
         resolveClass(info);
@@ -179,6 +180,7 @@ void Analyzer::run(const Unit* unit)
     unitProgram_ = &model_.program;
     exporting_ = false;
     completeClasses();
+    completeBlankClasses();
     finishedCopies_ = model_.genericCopies.size();
     for (size_t i = 0; i < model_.classes.size(); ++i) {
         const auto info = model_.classes[i].get();
@@ -779,8 +781,13 @@ void Analyzer::resolveClass(ClassInfo* info)
         const Type* base = resolveType(decl->superclass);
         if (isClass(base)) {
             ClassInfo* parent = base->classInfo;
-            resolveClass(parent);
-            if (info->isProtocol != parent->isProtocol) {
+            if (parent->blankNumber == 0) {
+                resolveClass(parent);
+            }
+            if (parent->blankNumber != 0) {
+                error(decl->superclass, "sema.invalidBase", "a class can only inherit another class, not '" + parent->name + "'");
+            }
+            else if (info->isProtocol != parent->isProtocol) {
                 error(decl->superclass, "sema.invalidBase",
                       info->isProtocol ? "a protocol can only inherit (refine) another protocol"
                                        : "a class can't inherit a protocol; use 'implements " + parent->name + "'");
@@ -1635,11 +1642,15 @@ const Type* Analyzer::checkClassSideSend(const Node* send, const Node* receiverN
     // `self` and `super` are the class the message was sent to: the one it's written in, or one below it.
     const bool toSelf = isReceivingClass(receiverNode);
     const bool isSuper = receiverNode->kind == NodeKind::superExpr;
+    const Type* const written = info->type;
+    if (info->blankNumber != 0) {
+        info = info->superclass;   // it has to work for each class that can fill in the blank
+    }
     ClassInfo* receiving = toSelf ? context_.message->owner : const_cast<ClassInfo*>(info);
     // Or the class a value holds, a `Class of: C`: C or one below it.
     const bool toValue = isClassValue(model_.typeOf(receiverNode));
     const bool varies = (toSelf || toValue) && receiving->hasSubclasses();
-    const Type* receiverType = toSelf && isSelfType(context_.message->returnType) ? types_.selfOf(receiving->type) : receiving->type;
+    const Type* receiverType = toSelf && isSelfType(context_.message->returnType) ? types_.selfOf(receiving->type) : toSelf ? receiving->type : written;
     MessageInfo* target = info->lookupClassSide(selector);
     if (target == nullptr && selector == "interruptEntry:" && !toValue) {
         return checkInterruptEntry(send, info, arguments, false);
@@ -1917,7 +1928,9 @@ const Type* Analyzer::checkInstanceSend(const Node* send, const Node* receiverNo
                   "message that does it (such as 'close'), and have 'destroy' skip what's already released");
         }
         else {
-            error(selectorRange, "sema.unknownMessage", "'" + info->name + "' doesn't understand '" + selector + "'");
+            error(selectorRange, "sema.unknownMessage", "'" + info->name + "' doesn't understand '" + selector + "'" +
+                      (info->blankNumber != 0 ? "; every '" + info->superclass->name + "' has only what that has; if this needs more, list it in 'requires " +
+                                                    info->name + ": " + info->superclass->name + " { … }'" : ""));
         }
         return types_.error();
     }
@@ -3069,6 +3082,9 @@ void Analyzer::checkStatement(const Node* statement)
             const Type* initType = check(decl->initializer, type);
             requireAssignable(decl->initializer, initType, type, "initialize");
         }
+        else if (isBlankClass(type)) {
+            error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + blankHasNoDefault(type));
+        }
         else if (isClass(type) && !hasAttribute(statement, "unowned")) {
             checkDefaultObject(decl, type);
         }
@@ -3087,8 +3103,7 @@ void Analyzer::checkStatement(const Node* statement)
             error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + noDefaultReason(type));
         }
         else if (const Type* blank = blankWithoutDefault(type)) {
-            error(decl->nameRange, "sema.missingInitializer",
-                  "'" + decl->name + "' needs a value: '" + blank->name + "' can be any type, and not every type has a default; use '" + blank->name + "?' to start with nil");
+            error(decl->nameRange, "sema.missingInitializer", "'" + decl->name + "' needs a value: " + blankHasNoDefault(blank));
         }
         Ownership ownership = ownershipOf(statement, type, false);
         if (ownership == Ownership::unowned && decl->initializer == nullptr && isClass(canonical(type))) {

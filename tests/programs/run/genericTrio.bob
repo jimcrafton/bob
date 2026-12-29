@@ -1,0 +1,199 @@
+# expect-exit: 0
+# Three generics as a user interface library would write them, one for each of GN12, GN13 and GN10.
+# The harness checks that nothing leaks.
+program genericTrio, 0.1.0
+{
+    # GN12: who is told, without keeping them alive.
+    generic [M: type] {
+        requires M { msg changed: (value: string) -> bool; }
+
+        class Delegate {
+            public { @[weak] target: M?; }
+            msg isSet -> bool { return target <> nil; }
+            msg send: (value: string) -> bool {
+                to := target;
+                if to = nil { return false; }
+                return to changed: value;
+            }
+        }
+    }
+
+    # GN13: runs in order of `start`, a field of the record.
+    generic [R: type] {
+        requires R {
+            msg start -> int64;
+            msg movedBy: (n: int64) -> R;
+        }
+
+        class EditedRuns {
+            private { runs: array of: R; }
+            msg add: (run: R) {
+                runs add: run;
+                i := runs count - 1;
+                while i > 0 {
+                    before := runs at: i - 1;
+                    if before start <= run start { break; }
+                    runs at: i put: before;
+                    i := i - 1;
+                }
+                runs at: i put: run;
+            }
+            # The run that `position` is in: the last one that starts there or earlier.
+            msg at: (position: int64) -> R? {
+                found: R? := nil;
+                for each in runs { if each start <= position { found := each; } }
+                return found;
+            }
+            # Text was put in at `position`.
+            msg insert: (n: int64) at: (position: int64) {
+                for i in 0 to: runs count - 1 {
+                    run := runs at: i;
+                    if run start > position { runs at: i put: (run movedBy: n); }
+                }
+            }
+            msg starts -> array of: int64 { all: array of: int64; for each in runs { all add: each start; } return all; }
+        }
+    }
+
+    # GN10: the most recently used values, by key.
+    generic [K: type, V: type, limit: int32] {
+        requires K {
+            msg = (other: K) -> bool;
+            msg hash -> uint64;
+        }
+
+        class Cache {
+            private { stored: hashtable keys: K values: V; order: array of: K; pinned: set of: K; }
+            readable { made: int32 := 0; }
+            msg at: (key: K) make: (make: block { K -> V }) -> V {
+                known := stored at: key;
+                if known <> nil {
+                    self use: key;
+                    return known;
+                }
+                value := make run: key;
+                made := made + 1;
+                stored at: key put: value;
+                order add: key;
+                self trim;
+                return value;
+            }
+            msg pin: (key: K) { pinned add: key; }
+            msg has: (key: K) -> bool { return stored includesKey: key; }
+            private {
+                msg use: (key: K) {
+                    rest: array of: K;
+                    for each in order { if (each = key) isFalse { rest add: each; } }
+                    rest add: key;
+                    order := rest;
+                }
+                msg trim {
+                    if order count <= limit asInt64 { return; }
+                    rest: array of: K;
+                    gone := false;
+                    for each in order {
+                        if gone or (pinned includes: each) { rest add: each; }
+                        else { stored removeKey: each; gone := true; }
+                    }
+                    order := rest;
+                }
+            }
+        }
+    }
+
+    class Counter { public { alive: int32 := 0; } }
+    class Field {
+        public { counter: Counter; text: string := ""; onChange: Delegate of: Field; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+        msg changed: (value: string) -> bool { text := value; return true; }
+        msg edit: (value: string) -> bool { return onChange send: value; }
+    }
+    class Glyphs {
+        public { counter: Counter; name: string; }
+        msg register { counter alive := counter alive + 1; }
+        msg destroy { counter alive := counter alive - 1; }
+    }
+    record StyleRun { start: int64; bold: bool; }
+    extends StyleRun { msg movedBy: (n: int64) -> StyleRun { return StyleRun start: start + n bold: bold; } }
+    enum Face { plain; named: string; sized: tuple [string, int32]; }
+
+    @[alias] type OnChange := Delegate of: Field;
+
+    msg field: (counter: Counter) tells: (target: Field?) -> Field {
+        field := Field counter: counter text: "" onChange: (OnChange target: target);
+        field register;
+        return field;
+    }
+
+    msg delegates: (counter: Counter) -> int32 {
+        label: Field? := self field: counter tells: nil;
+        input := self field: counter tells: label;
+        if (input edit: "a value that is on the heap") isFalse { return 1; }
+        if label = nil { return 2; }
+        if label text <> "a value that is on the heap" or label onChange isSet { return 3; }
+        # Two that tell each other don't keep each other alive.
+        label onChange target := input;
+        if (label edit: "back") isFalse or input text <> "back" { return 4; }
+        label := nil;
+        if counter alive <> 1 or input onChange isSet or (input edit: "x") { return 5; }
+        return 0;
+    }
+
+    msg editedRuns -> int32 {
+        runs: EditedRuns of: StyleRun;
+        if (runs at: 0) <> nil { return 11; }
+        runs add: (StyleRun start: 20 bold: false);
+        runs add: (StyleRun start: 0 bold: false);
+        runs add: (StyleRun start: 10 bold: true);
+        starts := runs starts;
+        if starts count <> 3 or (starts at: 0) <> 0 or (starts at: 1) <> 10 or (starts at: 2) <> 20 { return 12; }
+        runs insert: 5 at: 10;
+        starts := runs starts;
+        if (starts at: 1) <> 10 or (starts at: 2) <> 25 { return 13; }
+        inside := runs at: 24;
+        if inside = nil { return 14; }
+        if inside.bold isFalse or inside.start <> 10 { return 15; }
+        return 0;
+    }
+
+    msg caches: (counter: Counter) -> int32 {
+        glyphs: Cache of: [K: Face, V: Glyphs, limit: 2];
+        load := { [face: Face]
+            made := Glyphs counter: counter name: "glyphs";
+            made register;
+            return made;
+        };
+        mono := "a face whose name is on the heap";
+        first := glyphs at: (Face named: mono) make: load;
+        if (glyphs at: (Face named: "a face whose name " + "is on the heap") make: load) <> first or glyphs made <> 1 { return 21; }
+        glyphs at: (Face sized: [mono, 12]) make: load;
+        glyphs at: (Face sized: [mono, 13]) make: load;
+        # The oldest is gone, but `first` still holds its glyphs.
+        if glyphs made <> 3 or (glyphs has: (Face named: mono)) or counter alive <> 3 { return 22; }
+        glyphs pin: (Face sized: [mono, 12]);
+        glyphs at: Face plain make: load;
+        if (glyphs has: (Face sized: [mono, 12])) isFalse or (glyphs has: (Face sized: [mono, 13])) or counter alive <> 3 { return 23; }
+
+        lengths: Cache of: [K: string, V: int64, limit: 2];
+        count := { [text: string] return text bytes count; };
+        lengths at: "a" make: count;
+        lengths at: mono make: count;
+        lengths at: "a" make: count;
+        lengths at: "bc" make: count;
+        if (lengths at: "bc" make: count) <> 2 or lengths made <> 3 or (lengths has: "a") isFalse or (lengths has: mono) { return 24; }
+        return 0;
+    }
+
+    msg main: (args: array) -> int32 {
+        counter: Counter;
+        code := self delegates: counter;
+        if code <> 0 { return code; }
+        code := self editedRuns;
+        if code <> 0 { return code; }
+        code := self caches: counter;
+        if code <> 0 { return code; }
+        if counter alive <> 0 { return 30; }
+        return 0;
+    }
+}

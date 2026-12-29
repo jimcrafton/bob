@@ -78,13 +78,14 @@ TEST(Core, TypesOfAKindDeclareTheSameMessages)
             for (const LocalInfo* parameter : message->params) {
                 line += " (" + parameter->name + ": " + name(parameter->type) + ")";
             }
-            line += " -> " + name(message->returnType) + " ";
+            line += " -> " + (selector == "hash" ? message->returnType->name : name(message->returnType)) + " ";
             out.insert(line + (message->intrinsic != nullptr ? message->intrinsic->name : "body"));
         }
         return out;
     };
     std::set<std::string> expected = declared(types.int32());
-    EXPECT_EQ(expected.size(), 44u);
+    EXPECT_EQ(expected.size(), 45u);
+    EXPECT_EQ(expected.count("hash -> uint64 int.hash"), 1u);
     EXPECT_EQ(expected.count("+ (other: Self) -> Self int.add"), 1u);
     EXPECT_EQ(expected.count("<= (other: Self) -> bool int.le"), 1u);
     EXPECT_EQ(expected.count("min: (other: Self) -> Self body"), 1u);
@@ -5542,6 +5543,194 @@ TEST(Semantic, GenericRequirementsMetByFields)
     }
 }
 
+// GN11: `requires M: View { … }`.
+TEST(Semantic, GenericRequiresAClass)
+{
+    const std::string view = "class View { public { width: int32; } private { secret: int32; msg hidden { } } msg draw { } msg text: (n: int32) { } @[static] msg make -> int32 { return 1; } }\n"
+                             "class Label inherits View { public { text: string; } }\nclass Dog { public { text: string; } }\n";
+    const auto rows = [](const std::string& code) { return "generic [M: type] { requires M: View { msg text -> string; } class Rows { " + code + " } }\n"; };
+    const std::string plain = rows("msg of: (m: M) -> string { m draw; return m text; }");
+    const std::pair<const char*, std::string> fits[] = {
+        {"r: Rows of: Label; l := Label text: \"a\"; r of: l; return 0;", view + plain},
+        // The block before the class, an alias of it, and an abstract one.
+        {"r: Rows of: Label; return 0;", plain + view},
+        {"r: Rows of: Label; return 0;", view + "@[alias] type Seen := View;\ngeneric [M: type] { requires M: Seen { msg text -> string; } class Rows { msg of: (m: M) -> View { return m; } } }"},
+        {"r: Rows of: Mid; return 0;", rows("msg of: (m: M) -> int32 { return m deep; }") + "class View { msg deep -> int32; } class Mid inherits View { public { text: string; } msg deep -> int32 { return 1; } }"},
+        // What View has already is no more than that, so a View will do.
+        {"r: Rows of: View; return 0;", view + "generic [M: type] { requires M: View { msg draw; msg width -> int32; msg = (o: M) -> bool; } class Rows { msg of: (m: M) -> int32 { m draw; if m = m { } return m width; } } }"},
+        {"o: Outer of: Label; return 0;", view + plain + "generic [E: type] { requires E: Label { msg draw; } class Outer { private { r: Rows of: E; } } }"},
+        // Two blocks' blanks of one name are two types.
+        {"a: Rows of: Label; b: Others of: Label; return 0;", view + plain + "generic [M: type] { requires M: View { msg text -> string; } class Others { private { r: Rows of: M; } msg of: (m: M) { r of: m; } } }"},
+    };
+    for (const auto& [body, items] : fits) {
+        auto e = analyzeMain(body, "", items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 0u) << body << "\n" << items << "\n" << e->text();
+    }
+
+    struct Case {
+        const char* body;
+        std::string items;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        // What fills it in.
+        {"r: Rows of: Dog; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'Dog' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: int32; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'int32' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: Label?; return 0;", view + plain, "'Rows' needs a 'View', or a class that inherits it, and 'Label?' isn't one [sema.genericRequirement]"},
+        {"r: Rows of: View; return 0;", view + plain, "'Rows' needs 'text', and 'View' doesn't have it [sema.genericRequirement]"},
+        {"r: Rows of: Odd; return 0;", view + plain + "class Odd inherits View { public { text: int32; } }", "'Rows' needs 'text -> string', and 'Odd' answers 'int32' [sema.genericRequirement]"},
+        {"return 0;", view + plain + "generic [E: type] { class Outer { private { r: Rows of: E; } } }",
+         "'Rows' needs a 'View', or a class that inherits it, and 'E' may not be one; write 'requires E: View { … }' too [sema.genericRequirement]"},
+        {"return 0;", view + plain + "generic [E: type] { requires E: View { msg draw; } class Outer { private { r: Rows of: E; } } }",
+         "'Rows' needs 'text', and 'E' may not have it; list it in 'requires E: View { … }' too [sema.genericRequirement]"},
+        // What the block may do.
+        {"return 0;", view + rows("msg of: (m: M) { m bark; }"), "'M' doesn't understand 'bark'"},
+        {"return 0;", view + rows("msg of: (m: M) { m hidden; }"), "'hidden' is a private message of 'View'"},
+        {"return 0;", view + rows("msg of: (m: M) -> int32 { return m secret; }"), "'secret' is a private field of 'View'"},
+        {"return 0;", view + rows("msg of: (v: View) -> M { return v; }"), "'View' as 'M'"},
+        {"return 0;", view + rows("msg of: (l: Label) -> M { return l; }"), "'Label' as 'M'"},
+        {"return 0;", view + rows("msg of -> M { m: M; return m; }"), "'M' can be any class that inherits 'View'"},
+        {"return 0;", view + rows("private { m: M; }"), "'M' can be any class that inherits 'View'"},
+        {"return 0;", view + rows("msg of -> M { return M width: 3; }"), "'M' can be any class that inherits 'View', so it takes no messages itself; only its values do [sema.notRequired]"},
+        {"return 0;", view + rows("msg of -> int32 { return M make; }"), "so it takes no messages itself; only its values do [sema.notRequired]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { msg text -> string; } class Rows inherits M { } }", "a class can only inherit another class, not 'M' [sema.invalidBase]"},
+        // The declaration.
+        {"return 0;", view + "generic [M: type] { requires M: View; class Rows { } }",
+         "'requires M: View' lists no messages, so 'M' would do no more than a plain 'View'; take a 'View' instead of a blank [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { } class Rows { } }",
+         "'requires M: View' lists no messages, so 'M' would do no more than a plain 'View'; take a 'View' instead of a blank [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View { msg text -> string { return \"\"; } } class Rows { } }", "end this one with ';' [sema.invalidRequirement]"},
+        {"return 0;", "generic [M: type] { requires M: Nope { msg f; } class Rows { } }", "unknown type 'Nope' [sema.unknownType]"},
+        {"return 0;", "@[protocol] class P { msg g; } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a protocol in 'requires' isn't supported yet"},
+        {"return 0;", "record P { a: int32; } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a record in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } generic [M: type] { requires M: P of: int32 { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } generic [M: type] { requires M: P { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [T: type] { class P { } } @[alias] type Q := P of: int32; generic [M: type] { requires M: Q { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type] { class P { } requires M: P { msg f; } class Rows { } }", "a generic class in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type, N: type] { requires M: N { msg f; } class Rows { } }", "a blank in 'requires' isn't supported yet"},
+        {"return 0;", "generic [M: type] { requires M: int32 { msg f; } class Rows { } }", "'requires M: …' names a class, and 'int32' isn't one [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [M: type] { requires M: View? { msg f; } class Rows { } }", "'requires M: …' names a class, and 'View?' isn't one [sema.invalidRequirement]"},
+        {"return 0;", view + "generic [size: int32] { requires size: View { msg f; } class Rows { } }", "'size' is a value"},
+        // No subclass could have it.
+        {"return 0;", view + "generic [M: type] { requires M: View { msg draw -> int32; } class Rows { } }",
+         "no class that inherits 'View' fits: 'requires' lists 'draw -> int32', and 'View' answers 'View' [sema.invalidRequirement]"},
+        // Bob's own words for what's always or never true look at every class that could be an 'M'.
+        {"return 0;", view + rows("msg of: (m: M) -> bool { return m supports: View; }"), "this is always true: every 'M' is a 'View' [sema.alwaysSupports]"},
+        {"return 0;", view + rows("msg of: (m: M) -> bool { return m supports: Dog; }"), "this is always false: no 'View' is a 'Dog' [sema.neverSupports]"},
+        // A class it can be filled in with may need more to be constructed.
+        {"return 0;", view + "class Odd inherits View { public { peer: block { int32 }; } }\n" + rows("msg of -> M { c: Class of: M := M; return c width: 3; }"),
+         "it can be 'Odd', and 'width:' doesn't give 'peer'"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(c.expected), std::string::npos) << c.expected << "\n" << e->text();
+    }
+}
+
+// GN10: every type that can be a key has `hash`, and nothing else does.
+TEST(Semantic, KeysHaveAHash)
+{
+    const std::string items = "enum Color { red; green; }\nenum Token { open; number: int64; word: string?; }\nenum Blocky { none; run: block { -> int32 }; }\nenum Odd { hash; other: int32; }\n"
+                              "type Meters := int32;\ntype Id := uint64;\ntype Flag := bool;\ntype Letter := char;\ntype Percent := 0 to: 100;\nrecord Span { start: int32; }\n"
+                              "class Conn { }\nclass Own { msg hash -> int32 { return 1; } }\nrecord Named { hash: int32; }\n";
+    for (const char* type : {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "bool", "char", "string", "ThreadId", "Color", "Token", "Odd", "Meters", "Id",
+                             "Flag", "Letter", "Percent", "Duration", "tuple [int32, string]", "tuple [a: Color, b: tuple [real64, Conn]]"}) {
+        const std::string name = type;
+        auto a = analyzeMain("return 0;", "", items + "msg of: (v: " + name + ") -> uint64 { h := v hash; s: set of: " + name + " := [v]; t: hashtable keys: " + name + " values: int32; return h; }");
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << type << "\n" << a->text();
+        ASSERT_NE(localNamed(*a, "h"), nullptr) << type;
+        EXPECT_EQ(localNamed(*a, "h")->type->name, "uint64") << type;
+        // What the compiler gives a type can't be replaced.
+        if (name.find("tuple") == std::string::npos) {
+            auto replaced = analyzeMain("return 0;", "", items + "extends " + name + " { msg hash -> uint64 { return 1; } }");
+            EXPECT_EQ(replaced->diagnostics.errorCount(), 1u) << type << "\n" << replaced->text();
+        }
+    }
+    for (const char* type : {"real64", "Span", "Conn", "Blocky", "int32?", "array of: int32", "tuple [int32, Span]", "tuple [Blocky, int32]"}) {
+        auto a = analyzeMain("return 0;", "", items + "msg of: (v: " + type + ") { h := v hash; }");
+        EXPECT_EQ(a->diagnostics.errorCount(), 1u) << type << "\n" << a->text();
+    }
+    // A class's or a record's own is an ordinary message, and doesn't make it a key.
+    auto own = analyzeMain("o: Own; n := o hash; return n;", "", items + "extends Span { msg hash -> uint64 { return start hash; } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
+    for (const char* type : {"Own", "Span", "Named"}) {
+        auto a = analyzeMain(std::string("s: set of: ") + type + "; return 0;", "", items + "extends Span { msg hash -> uint64 { return start hash; } }");
+        EXPECT_TRUE(a->hasCode("sema.invalidKeyType")) << type << "\n" << a->text();
+    }
+    auto clash = analyzeMain("return 0;", "", "enum Clash { none; hash: int32; }");
+    EXPECT_TRUE(clash->hasCode("sema.memberNameClash")) << clash->text();
+}
+
+// GN10: a blank is a key when `requires` lists `=` and `hash`.
+TEST(Semantic, GenericKeys)
+{
+    const std::string both = "requires K { msg = (other: K) -> bool; msg hash -> uint64; } ";
+    const auto block = [](const std::string& needs, const std::string& code) { return "generic [K: type] { " + needs + code + " }\n"; };
+    const std::string cacheCode = "class Cache { private { known: hashtable keys: K values: int32; seen: set of: K; }\n"
+                                  "msg add: (k: K) -> bool { known at: k put: 1; seen add: k; l := [k]; return (seen includes: k) and (known includesKey: k) and (l includes: k) and k = k and k hash = k hash; } }";
+    const std::string cache = block(both, cacheCode);
+    const std::string items = "enum Color { red; green; }\nenum Token { open; word: string; }\nclass Conn { msg hash -> uint64 { return 1; } }\nclass Plain { }\n"
+                              "record Span { hash: uint64; }\nrecord Bare { a: int32; }\nextends real64 { msg hash -> uint64 { return 1; } }\ntype Id := uint64;\n";
+    const std::pair<const char*, std::string> fits[] = {
+        {"a: Cache of: string; b: Cache of: Color; c: Cache of: Token; d: Cache of: tuple [int32, string]; e: Cache of: Id; f: Cache of: ThreadId; g: Cache of: char; h: Cache of: bool; i: Cache of: uint8; "
+         "if (a add: \"x\") { return 0; } return 1;",
+         cache + items},
+        {"b: Box of: int32; return 0;", block(both, "class Box { private { s: set of: tuple [K, int32]; } msg of: (k: K) -> uint64 { pair: tuple [K, int32] := [k, 1]; s add: pair; return pair hash; } }")},
+        // Another generic's blank, and in extensions.
+        {"o: Outer of: string; return 0;", cache + "generic [E: type] { requires E { msg hash -> uint64; msg = (o: E) -> bool; } class Outer { private { c: Cache of: E; } } }"},
+        {"d := [1, 2, 1] distinct; return d;", block(both, "extends array of: K { msg distinct -> int32 { s: set of: K; for each in self { s add: each; } return s count asInt32; } }")},
+        {"h: hashtable keys: string values: int32; s: set of: int32; return h size + s size;",
+         "generic [K: type, V: type] { " + both + "extends hashtable keys: K values: V { msg size -> int32 { return self count asInt32; } } }\n" +
+             block(both, "extends set of: K { msg size -> int32 { return self count asInt32; } }")},
+        // Asking for `hash` alone says nothing about keys.
+        {"a: A of: Conn; b: A of: Span; return 0;", block("requires K { msg hash -> uint64; }", "class A { msg of: (k: K) -> uint64 { return k hash; } }") + items},
+    };
+    for (const auto& [body, code] : fits) {
+        auto a = analyzeMain(body, "", code);
+        EXPECT_EQ(a->diagnostics.errorCount(), 0u) << body << "\n" << a->text();
+    }
+
+    struct Case {
+        const char* body;
+        std::string items;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"return 0;", block("", "class A { private { s: set of: K; } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg = (other: K) -> bool;' and 'msg hash -> uint64;' [sema.invalidKeyType]"},
+        {"return 0;", block("requires K { msg hash -> uint64; } ", "class A { private { s: set of: K; } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg = (other: K) -> bool;' [sema.invalidKeyType]"},
+        {"return 0;", block("requires K { msg = (other: K) -> bool; } ", "class A { private { s: hashtable keys: K values: int32; } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg hash -> uint64;' [sema.invalidKeyType]"},
+        {"return 0;", block("requires K { msg = (other: K) -> bool; msg hash -> int32; } ", "class A { private { s: set of: K; } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg hash -> uint64;' [sema.invalidKeyType]"},
+        {"return 0;", block("requires K { msg = (other: K) -> bool; } ", "class A { msg f: (k: K) { s: set of: tuple [int32, K]; } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg hash -> uint64;' [sema.invalidKeyType]"},
+        {"return 0;", block("requires K { msg = (other: K) -> bool; } ", "extends set of: K { msg f { } }"),
+         "'K' can be a key only if 'requires K { … }' lists 'msg hash -> uint64;' [sema.invalidKeyType]"},
+        {"return 0;", block("", "class A { msg f: (k: K) -> uint64 { return k hash; } }"), "not every type has 'hash'"},
+        // At the use, in terms of the type.
+        {"c: Cache of: Conn; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'Conn' can't be a key; use integers, enums"},
+        {"c: Cache of: Plain; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'Plain' can't be a key"},
+        {"c: Cache of: Span; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'Span' can't be a key"},
+        {"c: Cache of: Bare; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'Bare' can't be a key"},
+        {"c: Cache of: real64; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'real64' can't be a key"},
+        {"c: Cache of: int32?; return 0;", cache + items, "'Cache' needs 'K' to be a key, and 'int32?' can't be a key"},
+        {"c: Cache of: tuple [int32, Bare]; return 0;", cache + items, "can't be a key: its element '1' is a 'Bare', which has no '='"},
+        {"return 0;", cache + "generic [E: type] { requires E { msg = (o: E) -> bool; } class Outer { private { c: Cache of: E; } } }",
+         "'Cache' needs 'hash', and 'E' may not have it; list it in 'requires E { … }' too [sema.genericRequirement]"},
+        // A blank that is a class can't be one either.
+        {"return 0;", items + "generic [M: type] { requires M: Conn { msg = (o: M) -> bool; msg hash -> uint64; msg f; } class A { private { s: set of: M; } } }", "'M' can't be a key"},
+        {"return 0;", "class A { msg = (o: A) -> bool { return true; } }", "[sema.reservedSelector]"},
+    };
+    for (const Case& c : cases) {
+        auto e = analyzeMain(c.body, "", c.items);
+        EXPECT_EQ(e->diagnostics.errorCount(), 1u) << c.body << "\n" << c.items << "\n" << e->text();
+        EXPECT_NE(e->text().find(c.expected), std::string::npos) << c.expected << "\n" << e->text();
+    }
+}
+
 // GN12: a blank held weakly or unowned, which only a class can fill in.
 TEST(Semantic, GenericBlanksHeldWeakly)
 {
@@ -5890,7 +6079,7 @@ TEST(Semantic, GenericBlocksAreCheckedOnTheirOwn)
         {"msg a: (v: T) { x: T; }", "'x' needs a value: 'T' can be any type, and not every type has a default; use 'T?' to start with nil [sema.missingInitializer]"},
         {"msg a: (v: T) { x: array of: T by: [0 to: 3]; }", "'x' needs a value: 'array of: T by: [0 to: 3]' has no default, since nothing makes the 'T' it holds"},
         {"private { held: T; }", "private field 'held' needs an initializer, since only public fields can be passed when constructing: 'T' can be any type"},
-        {"private { held: hashtable keys: T values: int32; }", "'T' can be any type, and not every type can be a key"},
+        {"private { held: hashtable keys: T values: int32; }", "'T' can be a key only if 'requires T { … }' lists 'msg = (other: T) -> bool;' and 'msg hash -> uint64;' [sema.invalidKeyType]"},
         {"msg a: (v: T) { t := Tasks run: { [g: Tasks] g start: { w := v; return 1; }; return 1; }; }", "a started block can't use 'v' (a 'T'): 'T' can be any type"},
         {"msg a -> Nope { return 1; }", "unknown type 'Nope' [sema.unknownType]"},
         {"msg a { x: array; }", "the element type of 'x' can't be inferred"},

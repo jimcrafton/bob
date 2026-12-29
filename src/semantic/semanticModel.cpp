@@ -193,8 +193,8 @@ const Type* coreResult(const Type* type, const MessageInfo* message)
     if (value != base && (plainOnly || (!isDistinct && !takesRange))) {
         return nullptr;
     }
-    // Declared for the type itself, it answers a distinct type's own. A conversion answers the type it names.
-    const bool converts = message->intrinsic != nullptr && message->intrinsic->kind == SendKind::conversion;
+    // Declared for the type itself, it answers a distinct type's own. A conversion answers the type it names, and `hash` a uint64.
+    const bool converts = message->intrinsic != nullptr && (message->intrinsic->kind == SendKind::conversion || message->intrinsic->kind == SendKind::hashValue);
     return isDistinct && message->returnType == base && !converts ? value : message->returnType;
 }
 

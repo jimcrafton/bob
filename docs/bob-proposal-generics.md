@@ -1,6 +1,6 @@
 # bob: proposal — generics
 
-Written 2026-12-26 against `a1969e4`. **All 11 steps are built and on `main`** (`14b74b3`), and the user decided on 2026-12-28 to keep generics. GN9, and generic records and enums, were built the same day; GN10–GN13 aren't built yet. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. The list of filled-in classes with their sizes (§3.5 rule 3) is `bobc --explain-generics`. Reviews: `bob-generics-branch-review-2026-12-27.md` (steps 1–3) and `bob-generics-branch-review-2026-12-28.md` (steps 4–10, and the merge in §5). This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work: array bounds from constants and extending built-in containers work now.
+Written 2026-12-26 against `a1969e4`. **All 11 steps are built and on `main`** (`14b74b3`), and the user decided on 2026-12-28 to keep generics. GN9, and generic records and enums, were built the same day, and so were GN10–GN13. What was built is in `semantics.md` § Generics, which is current where the two differ; `bob.md` Part 8 explains it. The list of filled-in classes with their sizes (§3.5 rule 3) is `bobc --explain-generics`. Reviews: `bob-generics-branch-review-2026-12-27.md` (steps 1–3) and `bob-generics-branch-review-2026-12-28.md` (steps 4–10, and the merge in §5). This turned `bob-review-generics.md` into rules and steps. "Checked" means run through the parser and analyzer of `a1969e4`, so §4 describes bob before this work: array bounds from constants and extending built-in containers work now.
 
 Block types are written `block { … }` here and tuple types `tuple [ … ]`, as decided in `bob-proposal-block-types.md` and built 2026-12-28.
 
@@ -41,8 +41,8 @@ dates add: today;
 | GN7 | Compile time only. Nothing generic is left in the running program | Decided |
 | GN8 | Every blank must be clear at the place of use, or it's an error (§3.4) | Decided |
 | GN9 | Inside a generic block, nothing else may be declared with a blank's name, and a blank can't have the name of an existing type | Decided and built 2026-12-28 |
-| GN10 | A blank is a hash table key when `requires` asks for `=` and `hash`. Types that can be keys get a `hash` message | Decided 2026-12-28, not built |
-| GN11 | `requires M: View { … }`: `M` is a `View` or inherits from it, and has the listed messages. Never without messages | Decided 2026-12-28, not built |
+| GN10 | A blank is a hash table key when `requires` asks for `=` and `hash`. Types that can be keys get a `hash` message | Decided and built 2026-12-28 |
+| GN11 | `requires M: View { … }`: `M` is a `View` or inherits from it, and has the listed messages. Never without messages | Decided and built 2026-12-28 |
 | GN12 | `@[weak]` and `@[unowned]` on a blank are accepted, and checked where it's filled in | Decided and built 2026-12-28 |
 | GN13 | A record's field meets a requirement for a message with no arguments, the same name and a fitting type. Reading only | Decided and built 2026-12-28 |
 

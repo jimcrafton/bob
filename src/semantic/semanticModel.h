@@ -356,6 +356,9 @@ struct ClassInfo {
     std::string unitName;
     std::string name;
     const ast::ClassDecl* decl = nullptr;
+    // For a blank with a class, `requires M: View { … }`, while its block is checked: `M` as a class that inherits
+    // `View` and may be any that does. Each such blank has its own number; 0 for real classes.
+    uint64_t blankNumber = 0;
     bool isProtocol = false;
     // Made from a generic block in a module's interface, of types every importer can see: each unit that
     // uses it compiles the same class, and the linker keeps one.
@@ -757,6 +760,7 @@ enum class SendKind : uint8_t {
     stringUtf16Into,   // s utf16Into: buffer -> int64: writes it and a NUL into a fixed array of uint16 or a slice
     stringFromC,       // string fromCString: p / fromUtf16: p [count: n]; operandType: the unit (uint8 or uint16)
     printString,       // operandType: the receiver's type
+    hashValue,         // `k hash` -> uint64, on what can be a key; operandType: the receiver's type
     charValue,         // c value -> uint32
     charFromValue,     // char fromValue: n -> char?
     stringFromChar,    // c asString
@@ -1110,6 +1114,7 @@ public:
     };
     std::unordered_map<const Type*, std::vector<RequiredOfBlank>> blankMessages;   // by the blank
     std::unordered_map<ast::NodeId, const ast::MessageDecl*> requiredSends;        // sends to a value of a blank
+    std::vector<std::unique_ptr<ClassInfo>> blankClasses;                          // not in `classes`: no program has them
     // For tools too: the messages generic blocks have for a type, sent or not, by the types the unit's code has.
     std::unordered_map<const Type*, std::vector<const ast::MessageDecl*>> genericOffers;
     std::vector<std::unique_ptr<ForDoInfo>> forDoInfos;

@@ -1,5 +1,6 @@
 // A real debugger on `bobc -g` programs: dbgeng, WinDbg's engine, which editors host too.
 
+#include "abi.h"
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
 
@@ -411,8 +412,6 @@ TEST_F(Debugger, StepsOverAndIntoStatements)
     // Into the message, then statement by statement.
     ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_INTO), S_OK);
     EXPECT_EQ(session.stack()[0], "Shape>>areaOf:scale:");
-    EXPECT_EQ(session.line(), marked("areaOf"));
-    ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_OVER), S_OK);
     EXPECT_EQ(session.line(), marked("area"));
     ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_OVER), S_OK);
     EXPECT_EQ(session.line(), marked("area") + 1);
@@ -421,6 +420,66 @@ TEST_F(Debugger, StepsOverAndIntoStatements)
     ASSERT_TRUE(session.breakAt("debugShapes!pick:"));
     ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
     EXPECT_EQ(session.stack()[0], "pick:");
+}
+
+TEST_F(Debugger, StopsOnceAtALoopHeader)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugLoops"));
+    const std::vector<std::string> marks = {"counting", "fixed",  "array",   "string",        "dictionary", "enum",
+                                            "set",      "do",     "inlined", "ends in an if", "captured",   "continues", "end"};
+    for (const std::string& mark : marks) {
+        ASSERT_TRUE(session.breakAt("debugLoops.bob", marked(mark))) << mark;
+    }
+    for (const std::string& mark : marks) {
+        ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK) << mark;
+        ASSERT_EQ(session.line(), marked(mark)) << mark;
+    }
+}
+
+TEST_F(Debugger, StepsThroughALoop)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugLoops"));
+    auto step = [&](const char* mark) {
+        ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_OVER), S_OK) << mark;
+        ASSERT_EQ(session.line(), marked(mark));
+    };
+    ASSERT_TRUE(session.breakAt("debugLoops.bob", marked("counting")));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    // From the body's last line back to the header, once for each pass.
+    for (const char* i : {"0n1", "0n2", "0n3"}) {
+        ASSERT_NO_FATAL_FAILURE(step("counting first"));
+        EXPECT_EQ(session.value("i"), i);
+        ASSERT_NO_FATAL_FAILURE(step("counting last"));
+        ASSERT_NO_FATAL_FAILURE(step("counting"));
+    }
+    ASSERT_NO_FATAL_FAILURE(step("count return"));
+    // The end of a body that ends in an `if` isn't the end of the arm that didn't run.
+    ASSERT_TRUE(session.breakAt("debugLoops.bob", marked("ends in an if")));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    ASSERT_EQ(session.line(), marked("ends in an if"));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_OVER), S_OK);
+    EXPECT_EQ(session.line(), marked("arm") - 1);
+    ASSERT_NO_FATAL_FAILURE(step("loop end"));
+    ASSERT_NO_FATAL_FAILURE(step("ends in an if"));
+}
+
+// The first stop is where the message's variables can be read.
+TEST_F(Debugger, StepsIntoTheFirstStatement)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugLoops"));
+    ASSERT_TRUE(session.breakAt("debugLoops.bob", marked("call")));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    ASSERT_EQ(session.resume(DEBUG_STATUS_STEP_INTO), S_OK);
+    EXPECT_EQ(session.stack()[0], "count:by:");
+    EXPECT_EQ(session.line(), marked("count first"));
+    EXPECT_EQ(session.value("limit"), "0n3");
+    std::string locals = session.command("dv");
+    EXPECT_NE(locals.find("limit = 0n3"), std::string::npos) << locals;
+    EXPECT_NE(locals.find("scale = 0n2"), std::string::npos) << locals;
+    EXPECT_EQ(locals.find("unavailable"), std::string::npos) << locals;
 }
 
 // The Natvis bobc writes, read from the PDB alone: debuggers need no setup.
@@ -626,6 +685,23 @@ TEST_F(Debugger, StopsWhereAProgramTraps)
     EXPECT_EQ(std::vector<std::string>(stack.begin(), stack.begin() + 3), (std::vector<std::string>{"bobContractFailed", "half:", "main"}));
     EXPECT_EQ(session.line(1), marked("trap"));
     EXPECT_EQ(session.line(2), marked("caller"));
+}
+
+// The runtime says a trap's reason by number; its texts are in the program.
+TEST_F(Debugger, ReadsTheTextOfATrap)
+{
+    DebugSession session;
+    ASSERT_NO_FATAL_FAILURE(start(session, "debugOverflow"));
+    EXPECT_EQ(session.shown("debugOverflow!bobTrapReasonCount"), std::to_string(bob::abi::trapReasonCount));
+    auto text = [&](const std::string& index) { return session.shown("debugOverflow!bobTrapReasonText[" + index + "]"); };
+    EXPECT_NE(text(std::to_string(static_cast<int>(bob::abi::TrapReason::divideByZero))).find("\"division by zero\""), std::string::npos) << text("2");
+    EXPECT_NE(text(std::to_string(static_cast<int>(bob::abi::TrapReason::executorBusy))).find("\"an executor was run twice"), std::string::npos);
+    // As a debugger does it: stopped in the runtime, from the argument.
+    ASSERT_TRUE(session.breakAt("debugOverflow!bobRuntimeTrap"));
+    ASSERT_EQ(session.resume(DEBUG_STATUS_GO), S_OK);
+    EXPECT_EQ(session.stack()[0], "bobRuntimeTrap");
+    EXPECT_EQ(session.line(1), marked("overflow"));
+    EXPECT_NE(text("@ecx").find("\"integer overflow\""), std::string::npos) << text("@ecx");
 }
 
 TEST_F(Debugger, BreaksInADeferAtEveryExit)

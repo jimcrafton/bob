@@ -14,14 +14,6 @@ const char* viewName(const Type* view)
     return names[view->count];
 }
 
-// Values `=` can compare, which `includes:` and hash keys need.
-bool isEquatable(const Type* type)
-{
-    const Type* base = decay(canonical(type));
-    return isInteger(base) || isEnum(base) || isString(base) || base->kind == TypeKind::boolType || base->kind == TypeKind::character ||
-           ((isPayloadEnum(base) || isTuple(base)) && payloadComparable(base));
-}
-
 }
 
 // ---------------------------------------------------------------------------
@@ -80,8 +72,8 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
         if (!valid(element, "a value") || !valid(key, "a key")) {
             return false;
         }
-        if (!isEquatable(key)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(key) + "' can't be a key; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
+        if (!canBeKey(key)) {
+            error(site, "sema.invalidKeyType", whyNotKey(key));
             return false;
         }
         concrete = types_.hashtableOf(canonical(key), canonical(element));
@@ -90,8 +82,8 @@ bool Analyzer::settleContainer(const Type* pendingType, const Type* key, const T
         if (!valid(element, "a set element")) {
             return false;
         }
-        if (!isEquatable(element)) {
-            error(site, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element; use integers, enums, characters, bool, strings or payload enums that '=' can compare");
+        if (!canBeKey(element)) {
+            error(site, "sema.invalidKeyType", whyNotKey(element));
             return false;
         }
         concrete = types_.setOf(canonical(element));
@@ -310,8 +302,8 @@ const Type* Analyzer::checkArrayLiteral(const ArrayLiteral* literal, const Type*
     }
     if (wantsSet) {
         const Type* type = types_.setOf(element);
-        if (!isEquatable(element)) {
-            error(literal, "sema.invalidKeyType", "'" + typeName(element) + "' can't be a set element");
+        if (!canBeKey(element)) {
+            error(literal, "sema.invalidKeyType", whyNotKey(element));
             return types_.error();
         }
         addSend(literal, isBitSet(type) ? SendKind::bitSetLiteral : SendKind::setLiteral, "", type, type);
@@ -681,7 +673,7 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             if (element == nullptr) {
                 return types_.error();
             }
-            if (!isEquatable(element)) {
+            if (!canBeKey(element)) {
                 error(send, "sema.unknownMessage", "'includes:' needs elements that '=' can compare, not '" + typeName(element) + "'");
                 return types_.error();
             }

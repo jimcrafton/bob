@@ -1005,7 +1005,7 @@ Node* Parser::parseGenericItem()
         attributes = parseAttributes();
     }
     Node* item = nullptr;
-    if (atWord("requires") && at(TokenKind::identifier, 1)) {
+    if (atWord("requires") && (at(TokenKind::identifier, 1) || at(TokenKind::keywordSelector, 1))) {
         item = parseRequires();
     }
     else if (atWord("class") && at(TokenKind::identifier, 1)) {
@@ -1033,14 +1033,25 @@ Node* Parser::parseGenericItem()
     return item;
 }
 
-// `requires T { msg …; }`
+// `requires T { msg …; }`, `requires M: View { msg …; }`
 Node* Parser::parseRequires()
 {
     uint32_t begin = advance().range.begin;
     RequiresDecl* decl = make<RequiresDecl>(begin);
-    const Token& name = expect(TokenKind::identifier, "a type parameter's name");
-    decl->param = std::string(name.text);
-    decl->paramRange = name.range;
+    if (atKeywordPart()) {
+        decl->param = takeKeywordPart(&decl->paramRange);
+        ValueRestorer<bool> header(headerType_, true);
+        decl->base = parseType(true);
+        if (accept(TokenKind::semicolon)) {
+            decl->range = rangeFrom(begin);
+            return decl;   // the analyzer says why it needs messages
+        }
+    }
+    else {
+        const Token& name = expect(TokenKind::identifier, "a type parameter's name");
+        decl->param = std::string(name.text);
+        decl->paramRange = name.range;
+    }
     expect(TokenKind::leftBrace, "'{' to open the list of required messages");
     parseList(decl->messages, [this]() {
         uint32_t messageBegin = current().range.begin;

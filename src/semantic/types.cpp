@@ -99,10 +99,11 @@ Type* TypeTable::addClass(ClassInfo* info)
     return type;
 }
 
-const Type* TypeTable::addBlank(const std::string& name, uint64_t number)
+const Type* TypeTable::addBlank(const std::string& name, uint64_t number, bool isKey)
 {
     Type* type = own({TypeKind::blank, name});
     type->count = number;
+    type->isKey = isKey;
     return type;
 }
 
@@ -614,6 +615,11 @@ bool isBlank(const Type* type)
     return type != nullptr && type->kind == TypeKind::blank;
 }
 
+bool isBlankClass(const Type* type)
+{
+    return isClass(type) && type->classInfo->blankNumber != 0;
+}
+
 bool isOptional(const Type* type)
 {
     return type != nullptr && type->kind == TypeKind::optional;
@@ -738,7 +744,14 @@ bool payloadComparable(const Type* type)
         return uncomparableElement(type) == nullptr;
     }
     return isNumeric(type) || isEnum(type) || isBitSet(type) || isString(type) || type->kind == TypeKind::boolType ||
-           type->kind == TypeKind::character || isReference(type) || isNonNullWord(type) || isOpaque(type);
+           type->kind == TypeKind::character || isReference(type) || isNonNullWord(type) || isOpaque(type) || type->isKey;
+}
+
+bool canBeKey(const Type* type)
+{
+    type = decay(canonical(type));
+    return isInteger(type) || isEnum(type) || isString(type) || type->kind == TypeKind::boolType || type->kind == TypeKind::character || type->isKey ||
+           ((isPayloadEnum(type) || isTuple(type)) && payloadComparable(type));
 }
 
 const EnumMemberInfo* uncomparablePayload(const Type* type)

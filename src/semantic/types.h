@@ -154,6 +154,9 @@ struct Type {
     // It has the same kind and storage, but its own identity.
     const Type* distinctOf = nullptr;
 
+    // blank: `requires` lists `=` and `hash`, so whatever fills it in can be a key.
+    bool isKey = false;
+
     // Containers whose element type is inferred from first use (`b: array;`)
     // start pending; once known, `resolved` points to the canonical type.
     const Type* resolved = nullptr;
@@ -194,7 +197,7 @@ public:
     // The same elements without labels.
     const Type* unlabelled(const Type* tuple);
     const Type* metaOf(const Type* instance);
-    const Type* addBlank(const std::string& name, uint64_t number);
+    const Type* addBlank(const std::string& name, uint64_t number, bool isKey);
     Type* addProgram(ProgramInfo* program);
 
     Type* addClass(ClassInfo* info);
@@ -312,6 +315,8 @@ bool isClass(const Type* type);
 // `Self` or `Self?`.
 bool isSelfType(const Type* type);
 bool isBlank(const Type* type);
+// A blank with a class: `requires M: View { … }`.
+bool isBlankClass(const Type* type);
 bool isOptional(const Type* type);
 bool isEnum(const Type* type);
 bool isPayloadEnum(const Type* type);
@@ -345,6 +350,8 @@ bool isPrintable(const Type* type);
 const EnumMemberInfo* unprintablePayload(const Type* type);
 // A tuple's first element `=` can't compare / printString can't print, else null.
 const FieldInfo* uncomparableElement(const Type* tuple);
+// Can be a hashtable key and a set element, and has `hash`.
+bool canBeKey(const Type* type);
 const FieldInfo* unprintableElement(const Type* tuple);
 // Zeroed bytes are a valid value: not an object, block, Class, task or never-null word,
 // nor a payload enum whose first member carries one.

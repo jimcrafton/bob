@@ -1316,6 +1316,15 @@ TEST(Parser, GenericBlocks)
               "      body: Group\n"
               "        statement: Return\n"
               "          value: Nil\n");
+    EXPECT_EQ(expectClean("generic [M: type, N: type] { requires M: ui.View { msg text; } requires N: View; }"),
+              "Generic\n"
+              "  param: GenericParam name=M kind=type\n"
+              "  param: GenericParam name=N kind=type\n"
+              "  item: Requires name=M\n"
+              "    base: Type name=ui.View\n"
+              "    message: Message selector=text kind=unary required=true\n"
+              "  item: Requires name=N\n"
+              "    base: Type name=View\n");
 }
 
 TEST(Parser, OfTakesOneTypeOrAList)

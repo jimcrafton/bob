@@ -703,16 +703,32 @@ private:
     // GN9: a blank's name isn't a type's, and nothing in the block is declared with it.
     bool checkBlankNames(const GenericDecl* block);
     bool checkRequires(const GenericDecl* block);
+    bool checkRequiredClass(const GenericDecl* block, const RequiresDecl* requirement);
+    // `requires M: View { … }`: while its block is checked, `M` is a class of its own that inherits `View`.
+    const Type* addBlankClass(const std::string& name, uint64_t number);
+    void resolveBlankClasses();
+    void completeBlankClasses();
     void checkBlocks();
     void muteOutsideBlocks();
     bool isChecked(const Origin& origin) const;
     void copyBlocks(const std::vector<UnitItem>& items);
     void copyRequirements(GenericCopy* copy);
     const Type* filledIn(const GenericCopy* copy, const std::string& param);
+    // What `requires` doesn't list yet for the blank to be a key (GN10); empty if it can be one.
+    std::vector<std::string> missingForKey(const GenericDecl* block, const std::string& param);
+    std::string whyNotKey(const Type* type);
     RequiredMessage readRequirement(const MessageDecl* decl);
     void readRequirements();
+    bool baseHas(const ClassInfo* base, const RequiredMessage& required);
+    // Its types have errors, reported in the block.
+    bool isWrong(const RequiredMessage& required) const;
     void finishBlockCheck();
     const Type* blankWithoutDefault(const Type* type) const;
+    // `'T' can be any type`, `'M' can be any class that inherits 'View'`.
+    static std::string blankCanBe(const Type* blank);
+    static std::string blankHasNoDefault(const Type* blank);
+    // In code made by filling in blanks: what's always or never true for this type may not be for the block.
+    bool isInFilledCopy() const { return lookupCopy_ != nullptr && !lookupCopy_->isOwn; }
     const Type* checkBlankSend(const Node* send, const Type* receiver, const std::string& selector, const std::vector<Node*>& arguments, SourceRange selectorRange);
     void checkFits();
     std::string whyUnfit(const GenericCopy* copy);
