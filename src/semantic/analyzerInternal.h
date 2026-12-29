@@ -9,6 +9,7 @@
 #include "builtinMessages.h"
 
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -575,6 +576,7 @@ private:
     // `@[links: "user32, gdi32"]` on the unit: the import libraries it needs linked.
     void linksAttribute(const Attribute* attribute, std::vector<std::string>& links);
     ModuleInfo* loadModule(const Import* import, const std::string& directory, const ModuleInfo* importer);
+    bool readInterface(ModuleInfo& module, const std::filesystem::path& path);
     void checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module);
     // The unit's items with `interface { }` / `implementation { }` sections and
     // namespaces flattened out (design §11.5a).
@@ -1304,7 +1306,7 @@ private:
     size_t firstUnitWide_ = 0;
     // While a copy's code is checked: its blanks come before other names.
     const GenericCopy* lookupCopy_ = nullptr;
-    ast::NodeId nextModuleId_ = SemanticModel::kFirstModuleId;
+    InterfaceCache ownCache_;   // for its node ids, without AnalyzeOptions::cache
     ProgramInfo* unitProgram_ = nullptr;
     bool exporting_ = false;
     // Where names are looked up from: a module (null: the compiled unit) and a namespace path.

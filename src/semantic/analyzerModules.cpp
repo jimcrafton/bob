@@ -129,10 +129,13 @@ namespace {
 
 std::string textOfFile(const std::filesystem::path& path)
 {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream text;
-    text << in.rdbuf();
-    return text.str();
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : 0;
+    std::string text(static_cast<size_t>(std::max<std::streamoff>(size, 0)), '\0');
+    in.seekg(0);
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(in.gcount()));
+    return text;
 }
 
 // What an interface's header says of its module.
@@ -162,12 +165,42 @@ void readHeader(ModuleInfo& module, const Unit* unit)
 
 }
 
+// Parses the module's interface: the text it was given, else the file at `path`. False with syntax errors.
+bool Analyzer::readInterface(ModuleInfo& module, const std::filesystem::path& path)
+{
+    // Node ids key the whole model, so each interface gets its own range, after the one before.
+    DiagnosticEngine diagnostics;
+    const bool isGiven = options_.interfaces.count(module.name) != 0;
+    InterfaceCache& cache = options_.cache != nullptr ? *options_.cache : ownCache_;
+    if (options_.cache == nullptr || isGiven) {
+        if (!isGiven) {
+            module.text = textOfFile(path);
+        }
+        module.parsed = std::make_shared<const parser::ParsedUnit>(cache.parse(module.text, diagnostics));
+        return diagnostics.errorCount() == 0;
+    }
+    std::shared_ptr<const InterfaceCache::Entry> entry = cache.find(module.interfacePath);
+    if (entry == nullptr) {
+        auto read = std::make_shared<InterfaceCache::Entry>();
+        read->text = textOfFile(path);
+        read->parsed = cache.parse(read->text, diagnostics);
+        entry = read;
+        if (diagnostics.errorCount() == 0) {
+            cache.add(module.interfacePath, entry);
+        }
+    }
+    module.text = entry->text;
+    module.parsed = std::shared_ptr<const parser::ParsedUnit>(entry, &entry->parsed);
+    return diagnostics.errorCount() == 0;
+}
+
 void Analyzer::checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module)
 {
     const std::string built = stringAttribute(unit, "built");
     const size_t by = built.find("compiler=");
     if (!options_.compilerId.empty() && (by == std::string::npos || built.substr(by + 9) != options_.compilerId)) {
-        diagnostics_.warning(import->nameRange, "sema.otherCompiler",
+        // At this unit's own import, also when the module comes with another one.
+        diagnostics_.warning((currentImport_ != nullptr ? currentImport_ : import)->nameRange, "sema.otherCompiler",
                              "'" + module.name + "' (" + module.interfacePath + ") was built by another bobc, so its code may not work with this one's; " +
                                  "recompile it, or get a copy built by this version");
     }
@@ -199,9 +232,11 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
     // An interface given as text (bobc --serve) first, then one pinned to a path (--make), then the search.
     const auto given = options_.interfaces.find(import->name);
     std::filesystem::path found = given != options_.interfaces.end() ? pathFromUtf8(given->second.path) : std::filesystem::path();
-    if (auto pinned = options_.interfacePaths.find(import->name);
-        found.empty() && pinned != options_.interfacePaths.end() && fileExists(pathFromUtf8(pinned->second))) {
-        found = pathFromUtf8(pinned->second);
+    if (auto pinned = options_.interfacePaths.find(import->name); found.empty() && pinned != options_.interfacePaths.end()) {
+        const bool isKnown = options_.cache != nullptr && options_.cache->find(pinned->second) != nullptr;
+        if (isKnown || fileExists(pathFromUtf8(pinned->second))) {
+            found = pathFromUtf8(pinned->second);
+        }
     }
     for (const std::string& dir : directories) {
         if (!found.empty()) {
@@ -235,15 +270,9 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         module->text = given->second.text;
         module->sourcePath = given->second.source;
     }
-    else {
-        module->text = textOfFile(found);
-    }
-    DiagnosticEngine parseDiagnostics;
-    // Node ids key the whole model, so each interface gets its own range, after the one before.
-    module->parsed = std::make_unique<parser::ParsedUnit>(parser::parseSource(module->text, parseDiagnostics, nextModuleId_));
-    nextModuleId_ += static_cast<ast::NodeId>(module->parsed->arena->size());
+    const bool isReadable = readInterface(*module, found);
     const Unit* unit = module->parsed->unit;
-    if (parseDiagnostics.errorCount() > 0 || unit == nullptr ||
+    if (!isReadable || unit == nullptr ||
         (unit->unitKind != UnitKind::module && unit->unitKind != UnitKind::library) || unit->name != import->name ||
         attributeNamed(unit, "interface") == nullptr) {
         error(import->nameRange, "sema.badInterface",
@@ -860,6 +889,10 @@ void Analyzer::applyInterfaceAttributes(MessageInfo* message, const MessageDecl*
     message->imported = true;
     message->isPrivate = hasAttribute(decl, "private");
     message->paramEscapes.assign(message->params.size(), false);
+    // Most have none, and importing makes thousands of them.
+    if (decl->attributes.empty()) {
+        return;
+    }
     std::stringstream keeps(stringAttribute(decl, "keeps"));
     std::string name;
     while (keeps >> name) {

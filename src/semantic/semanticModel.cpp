@@ -775,6 +775,7 @@ bool changesReceiver(const SendInfo& send)
     case SendKind::containerAtPut:
     case SendKind::containerRemove:
     case SendKind::arrayRemoveLast:
+    case SendKind::arraySwap:
     case SendKind::bitSetMutate:
     case SendKind::step:
         return true;

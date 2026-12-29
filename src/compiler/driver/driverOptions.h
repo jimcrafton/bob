@@ -84,6 +84,9 @@ struct DriverOptions {
     // `--interface-ready=<file>`, which `--make` passes: write the interface as soon as it's known, before
     // the code, and then make this empty file. An import may have no compiled code yet.
     std::string interfaceReady;
+    // Not on the command line: `--make` writes a module's interface in its own process. Fails for a module with
+    // compile-time code, which needs a process of its own; reports nothing.
+    bool interfaceOnly = false;
     // `--compare-interface=`: a released version's .bobi, which this bob DLL must stay compatible with.
     std::string compareInterface;
     // `--make` (Delphi's make mode): first build the imported modules whose source is found

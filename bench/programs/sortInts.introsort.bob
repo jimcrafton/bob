@@ -9,12 +9,6 @@ program sortInts, 1.0.0
     generic [T: type] {
         requires T { msg < (other: T) -> bool; }
         extends array of: T {
-            @[mutating] msg swap: (a: int64) with: (b: int64) {
-                held := self at: a;
-                self at: a put: (self at: b);
-                self at: b put: held;
-            }
-
             # _Insertion_sort_unchecked: insertion sort [first, last)
             @[mutating] msg insertionSortFrom: (first: int64) to: (last: int64) {
                 if first <> last {

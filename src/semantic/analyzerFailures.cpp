@@ -910,8 +910,41 @@ void Analyzer::resolveFailureSlots()
     // Families: a message, what it overrides, and the protocol messages it implements.
     std::unordered_map<const MessageInfo*, MessageInfo*> parent;
     std::vector<MessageInfo*> members;
+    // A family stays among classes related by superclasses and protocols. Where all of those are imported, it was
+    // settled when their modules were compiled.
+    std::unordered_map<const ClassInfo*, const ClassInfo*> related;
+    auto relation = [&](const ClassInfo* info) {
+        for (auto next = related.find(info); next != related.end() && next->second != info; next = related.find(info)) {
+            info = next->second;
+        }
+        return info;
+    };
+    for (const auto& info : model_.classes) {
+        auto relate = [&](const ClassInfo* other) {
+            const ClassInfo* a = relation(info.get());
+            const ClassInfo* b = relation(other);
+            if (a != b) {
+                related[a] = b;
+            }
+        };
+        if (info->superclass != nullptr) {
+            relate(info->superclass);
+        }
+        for (const ClassInfo* protocol : info->protocols) {
+            relate(protocol);
+        }
+    }
+    std::unordered_set<const ClassInfo*> own;
+    for (const auto& message : model_.messages) {
+        if (!message->imported && message->owner != nullptr && !message->isGenerated() && message.get() != message->owner->initializer) {
+            own.insert(relation(message->owner));
+        }
+    }
     for (const auto& owned : model_.messages) {
         MessageInfo* message = owned.get();
+        if (message->imported && (message->owner == nullptr || own.count(relation(message->owner)) == 0)) {
+            continue;
+        }
         const bool isInherited = message->isInstance || message->self != nullptr;
         if (message->owner != nullptr && isInherited && !message->isGenerated() && !message->isInit && !message->isDestroy) {
             parent[message] = message;

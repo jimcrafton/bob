@@ -257,10 +257,12 @@ int Driver::buildBobInput(const DriverOptions& options)
     if (!options.make || !analyzes) {
         return runBobSource(options);
     }
+    interfaces_ = std::make_shared<sema::InterfaceCache>();
     MakeResult made = makeModules(
         options,
         [this](const DriverOptions& module) {
-            Driver driver(out_, err_);
+            Driver driver(module.interfaceOnly ? llvm::nulls() : out_, module.interfaceOnly ? llvm::nulls() : err_);
+            driver.interfaces_ = interfaces_;
             return driver.run(module);
         },
         err_);
@@ -546,6 +548,7 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.source = &file;
     analyzeOptions.bobDll = options.bobDll;
     analyzeOptions.compilerId = compilerId();
+    analyzeOptions.cache = interfaces_.get();
     phases_.begin("analysis");
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
     phases_.split("the core", static_cast<double>(model.coreNanoseconds) / 1e6);
@@ -559,6 +562,9 @@ int Driver::runBobSource(const DriverOptions& options)
         return applyFixIts(options, diagnostics, file);
     }
     if (reportDiagnostics(diagnostics, file) != 0) {
+        return 1;
+    }
+    if (options.interfaceOnly && !model.compileTimeItems.empty()) {
         return 1;
     }
     model.buildStamp = moduleStamp(options);
@@ -606,9 +612,12 @@ int Driver::runBobSource(const DriverOptions& options)
         }
         model.links = needs.links;
     }
-    if (isModule && !options.interfaceReady.empty()) {
+    if (isModule && (options.interfaceOnly || !options.interfaceReady.empty())) {
         if (std::optional<std::string> error = writeInterfaceFirst(options, parsed.unit, model, outputPath)) {
             return fail(*error);
+        }
+        if (options.interfaceOnly) {
+            return 0;
         }
     }
 
@@ -835,6 +844,9 @@ std::optional<std::string> Driver::writeInterfaceFirst(const DriverOptions& opti
     if (std::optional<std::string> error =
             writeIfChanged(replaceExtension(libraryPath, ".bobi"), sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath)))) {
         return error;
+    }
+    if (options.interfaceReady.empty()) {
+        return std::nullopt;
     }
     std::error_code ec;
     llvm::raw_fd_ostream ready(options.interfaceReady, ec);
@@ -1437,6 +1449,25 @@ private:
         return readable && ((module.dllPath.empty() && !module.needsLibraries) || librariesReady(index));
     }
 
+    // Whether others wait for this module and nothing else can start, as in a chain of modules that each import the
+    // one before. Its interface is then made in this process, which starts no other and has its imports' interfaces
+    // in memory.
+    bool isWaitedFor(size_t index) const
+    {
+        bool isImported = false;
+        for (size_t i = 0; i < modules_.size(); ++i) {
+            if (i == index || modules_[i].state != State::waiting) {
+                continue;
+            }
+            if (canStart(i)) {
+                return false;
+            }
+            const std::vector<size_t>& imports = modules_[i].imports;
+            isImported = isImported || std::find(imports.begin(), imports.end(), index) != imports.end();
+        }
+        return isImported;
+    }
+
     void takeInterface(size_t index)
     {
         Module& module = modules_[index];
@@ -1532,13 +1563,20 @@ private:
                         finish(i, compileHere_(module) == 0);
                         continue;
                     }
+                    if (!isDll && !next.needsLibraries && isWaitedFor(i)) {
+                        DriverOptions interfaceOnly = module;
+                        interfaceOnly.interfaceOnly = true;
+                        if (compileHere_(interfaceOnly) == 0) {
+                            takeInterface(i);
+                        }
+                    }
                     next.state = State::running;
                     next.isEarly = !librariesReady(i);
                     ++running;
                     dllRunning = dllRunning || isDll;
-                    workers.emplace_back([&, i, module = std::move(module)]() mutable {
+                    workers.emplace_back([&, i, module = std::move(module), hasInterface = next.hasInterface]() mutable {
                         llvm::SmallString<260> ready;
-                        if (!module.dll && !llvm::sys::fs::getPotentiallyUniqueTempFileName("bobc-interface", "", ready)) {
+                        if (!module.dll && !hasInterface && !llvm::sys::fs::getPotentiallyUniqueTempFileName("bobc-interface", "", ready)) {
                             module.interfaceReady = std::string(ready);
                         }
                         Event ended{i, true, 1, {}};

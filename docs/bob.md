@@ -1042,6 +1042,7 @@ d: dictionary;
 d at: "one" put: 1;
 n := d at: "two" ifAbsent: { return 0; };     # at: alone answers an int32?
 for x in a { … }
+a swap: 0 with: 3;                            # exchanges two elements
 ```
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
 

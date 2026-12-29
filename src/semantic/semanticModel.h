@@ -270,7 +270,7 @@ struct MessageInfo {
     // it. An imported or C message is trusted.
     bool noalloc = false;
     // The effect analysis, for every message with a body: whether running it may allocate,
-    // given blocks that don't (`allocationReason` says where, as "a → b: what"), and which
+    // given blocks that don't (allocationReasonOf says where, as "a → b: what"), and which
     // block parameters it runs during the call (pass-through, proposals §1.9).
     bool mayAllocate = false;
     std::string allocationReason;
@@ -782,6 +782,7 @@ enum class SendKind : uint8_t {
     arrayFirst,
     arrayLast,
     arrayRemoveLast,
+    arraySwap,         // swap:with:, also on fixed arrays
     dictionaryKeys,
     dictionaryValues,
     inlineDo,          // do:, keysDo:, keysAndValuesDo: with a literal block (op = selector)
@@ -974,6 +975,8 @@ bool mayRun(const SendInfo& send, const MessageInfo* message);
 bool mayRunUnseen(const SendInfo& send);
 // Whether the send changes the variable or field it's sent to: a @[mutating] message, or a built-in like `add:`.
 bool changesReceiver(const SendInfo& send);
+// Why running it may allocate, or empty.
+std::string allocationReasonOf(const MessageInfo& message);
 
 // Whether code of `code` can use what `declaring` keeps private: on any object if it's the same class, on `self` in a subclass.
 bool canUsePrivate(const ClassInfo* code, const ClassInfo* declaring, bool onSelf);
@@ -1041,7 +1044,7 @@ struct ModuleInfo {
     ProgramInfo program;
     Type* type = nullptr;
     std::string text;
-    std::unique_ptr<parser::ParsedUnit> parsed;
+    std::shared_ptr<const parser::ParsedUnit> parsed;   // may be an InterfaceCache's
     // `text` under the module's source path: what a place in one of its generic blocks is found in.
     std::unique_ptr<SourceFile> file;
     // The line of each of its generic blocks in the source (`lines:` in its interface).

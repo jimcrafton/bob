@@ -44,11 +44,6 @@ program sortStrings, 1.0.0
                     self at: hole put: value;
                 }
             }
-            @[mutating] msg swap: (a: int64) with: (b: int64) {
-                held := self at: a;
-                self at: a put: (self at: b);
-                self at: b put: held;
-            }
         }
     }
 

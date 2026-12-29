@@ -8,12 +8,12 @@ program changedInPlace, 0.1.0
     generic [T: type] {
         extends array of: T {
             @[mutating] msg shiftUp { for i in 1 to: 3000 { self at: i put: (self at: i - 1); } }
-            @[mutating] msg swap: (a: int64) with: (b: int64) {
+            @[mutating] msg exchange: (a: int64) with: (b: int64) {
                 other := self at: a;
                 self at: a put: (self at: b);
                 self at: b put: other;
             }
-            @[mutating] msg swapAll { for i in 1 to: 3000 { self swap: i with: i - 1; } }
+            @[mutating] msg swapAll { for i in 1 to: 3000 { self exchange: i with: i - 1; } }
             msg pick: (i: int64) -> T { return self at: i; }
         }
     }

@@ -6,6 +6,7 @@
 #include "driver/programRecord.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@ struct Unit;
 }
 
 namespace bob::sema {
+class InterfaceCache;
 class SemanticModel;
 struct AnalyzeOptions;
 }
@@ -134,6 +136,8 @@ private:
     // With --make, where the program's object is kept; else empty.
     std::string keptObject_;
     std::string keptRecord_;
+    // With --make: what the modules' analyses in this process read, and the program's.
+    std::shared_ptr<sema::InterfaceCache> interfaces_;
 };
 
 }

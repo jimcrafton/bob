@@ -2104,6 +2104,27 @@ TEST(Semantic, ContainerElementTypesAreInferred)
     EXPECT_TRUE(a->hasCode("sema.cannotInferElement")) << a->text();
 }
 
+TEST(Semantic, SwapWith)
+{
+    const char* types = "type Place := 0 to: 2;\nclass K { private { xs: array of: int64; }\n"
+                        "    @[noalloc] msg fixed -> int64 { ys: array of: int64 by: Place; ys swap: 0 with: 2; return ys at: 0; } }\n";
+    auto fine = analyzeMain("a := [1, 2];\ni: uint8 := 1;\na swap: 0 with: i;\nreturn 0;", "", types);
+    EXPECT_EQ(fine->diagnostics.errorCount(), 0u) << fine->text();
+    for (const auto& [body, code] : {std::pair("a := [1]; a swap: \"x\" with: 0;", "sema.typeMismatch"),
+                                     std::pair("a := [1]; a swap: 0 with: 1.5;", "sema.typeMismatch"),
+                                     std::pair("[1, 2] swap: 0 with: 1;", "sema.notAssignable"),
+                                     std::pair("a: array; a swap: 0 with: 1;", "sema.cannotInferElement"),
+                                     std::pair("a: array of: int64 by: Place; a swap: 0 with: 3;", "sema.literalOutOfRange"),
+                                     std::pair("a: dictionary of: int64; a swap: \"x\" with: \"y\";", "sema.unknownMessage")}) {
+        auto refused = analyzeMain(std::string(body) + " return 0;", "", types);
+        EXPECT_TRUE(refused->hasCode(code)) << body << "\n" << refused->text();
+    }
+    auto copies = analyzeMain("return 0;", "", "class K { private { xs: array of: int64; } @[noalloc] msg f { xs swap: 0 with: 1; } }\n");
+    EXPECT_TRUE(copies->hasCode("sema.noalloc.allocates")) << copies->text();
+    auto clash = analyzeMain("return 0;", "", "generic [T: type] { extends array of: T { @[mutating] msg swap: (a: int64) with: (b: int64) { } } }\n");
+    EXPECT_TRUE(clash->hasCode("sema.extensionClash")) << clash->text();
+}
+
 TEST(Semantic, StringsHaveViewsNotLengths)
 {
     auto a = analyzeMain("s := \"hi\";\nn := s count;\nb := s bytes count;\nk := s + 1;\nfor x in s { }\nreturn 0;");

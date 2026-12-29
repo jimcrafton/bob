@@ -2831,6 +2831,11 @@ void Analyzer::ensureChecked(MessageInfo* message)
     if (state != 0) {
         return;
     }
+    // Nothing to check, and importing makes thousands of them.
+    if (message->imported && (message->decl == nullptr || message->decl->body == nullptr)) {
+        state = 2;
+        return;
+    }
     DepthScope depth(*this, message->decl != nullptr ? message->decl->selectorRange : SourceRange{}, 2);
     if (!depth) {
         return;

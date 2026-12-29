@@ -302,27 +302,20 @@ Node* Parser::skipNestedElseIfs()
 
 int Parser::measure(Node* node)
 {
-    struct Visit {
-        Node* node;
-        ChildList children;
-        size_t next = 0;
-        int below = 0;
-    };
     const auto heightOf = [this](const Node* of) -> int& { return heights_[of->id - arena_.firstId()]; };
     heights_.resize(arena_.size(), 0);
     if (heightOf(node) != 0) {
         return heightOf(node);
     }
-    std::vector<Visit> visits;
-    visits.push_back(Visit{node, childrenOf(node)});
-    while (!visits.empty()) {
-        Visit& visit = visits.back();
+    visits_.push_back(Visit{node, childrenOf(node)});
+    while (!visits_.empty()) {
+        Visit& visit = visits_.back();
         if (visit.next == visit.children.size()) {
             const int height = visit.below + 1;
             heightOf(visit.node) = height;
-            visits.pop_back();
-            if (!visits.empty()) {
-                visits.back().below = std::max(visits.back().below, height);
+            visits_.pop_back();
+            if (!visits_.empty()) {
+                visits_.back().below = std::max(visits_.back().below, height);
             }
             continue;
         }
@@ -332,8 +325,12 @@ int Parser::measure(Node* node)
         if (heightOf(child) != 0) {
             visit.below = std::max(visit.below, heightOf(child));
         }
+        else if (ChildList children = childrenOf(child); children.size() == 0) {
+            heightOf(child) = 1;
+            visit.below = std::max(visit.below, 1);
+        }
         else {
-            visits.push_back(Visit{child, childrenOf(child)});
+            visits_.push_back(Visit{child, std::move(children)});
         }
     }
     return heightOf(node);

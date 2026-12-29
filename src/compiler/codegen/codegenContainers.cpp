@@ -735,6 +735,40 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         endChange(place, receiver);
         return nullptr;
     }
+    case SendKind::arraySwap: {
+        ChangedPlace place = openContainer(receiver);
+        const bool isFixed = type->kind == TypeKind::fixedArray;
+        const Type* firstType = isFixed ? type->key : model_.typeOf(keyword->arguments[0]);
+        const Type* secondType = isFixed ? type->key : model_.typeOf(keyword->arguments[1]);
+        llvm::Value* first = emitAs(keyword->arguments[0], firstType);
+        llvm::Value* second = emitAs(keyword->arguments[1], secondType);
+        beginChange(place);
+        llvm::Type* elementType = llvmType(type->inner);
+        llvm::Value* data = place.address;
+        if (isFixed) {
+            first = fixedIndex(first, type);
+            second = fixedIndex(second, type);
+        }
+        else {
+            llvm::Value* array = builder_.CreateLoad(ptr, place.address);
+            noteArrayRead(array);
+            llvm::Value* count = arrayCount(array);
+            first = checkedIndex(first, firstType, count);
+            second = checkedIndex(second, secondType, count);
+            data = uniqueArrayData(place.address, array, type->inner);
+        }
+        // The array still holds both, so nothing is retained or released.
+        llvm::Value* firstPlace = builder_.CreateInBoundsGEP(elementType, data, {first});
+        llvm::Value* secondPlace = builder_.CreateInBoundsGEP(elementType, data, {second});
+        llvm::Value* firstElement = builder_.CreateLoad(elementType, firstPlace);
+        llvm::Value* secondElement = builder_.CreateLoad(elementType, secondPlace);
+        noteElementAccess(firstElement, type->inner);
+        noteElementAccess(secondElement, type->inner);
+        noteElementAccess(builder_.CreateStore(secondElement, firstPlace), type->inner);
+        noteElementAccess(builder_.CreateStore(firstElement, secondPlace), type->inner);
+        endChange(place, receiver);
+        return nullptr;
+    }
     case SendKind::containerIncludes: {
         llvm::Value* container = emitReadContainer(receiver, type, keyword->arguments);
         if (type->kind == TypeKind::array) {

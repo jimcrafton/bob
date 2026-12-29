@@ -834,6 +834,8 @@ TEST_F(Modules, WarnsAboutAnImportAnotherCompilerBuilt)
                 EXPECT_NE(output.find("warning: 'geometry' ("), std::string::npos) << output;
                 ASSERT_NE(first, std::string::npos) << output;
                 EXPECT_EQ(output.find("[sema.otherCompiler]", first + 1), std::string::npos) << output;
+                // At this unit's own import, also when the module comes with another.
+                EXPECT_TRUE(output.find("direct.bob") == std::string::npos || output.find("direct.bob:2:8: warning") != std::string::npos) << output;
             }
         }
     }
@@ -950,6 +952,75 @@ TEST_F(Modules, MakeCompilesModulesInParallel)
 }
 
 // The program is compiled again only when something it was compiled from changed; otherwise its kept object is linked.
+// In a chain, where only one module can start at a time, --make writes the interfaces itself and keeps those it has
+// read. They and the code are what compiling the modules one by one makes, and everything is reported once.
+TEST_F(Modules, MakeBuildsAChain)
+{
+    const int count = 8;
+    auto name = [](int i) { return "link" + std::to_string(i); };
+    auto writeLink = [&](int i, const std::string& extra) {
+        const std::string before = name(i - 1) + ".Link" + std::to_string(i - 1);
+        const std::string own = std::to_string(i);
+        write(name(i) + ".bob", "module " + name(i) + ", 1.0.0\n" + (i > 0 ? "import " + name(i - 1) + ";\n" : "") + "{\n    interface {\n" +
+                                    (i == 0 ? "        enum Trouble { deep; }\n        generic [T: type] { extends array of: T { msg third -> T { return self at: 2; } } }\n" : "") +
+                                    // Compile-time code, which --make leaves to the module's own process.
+                                    (i == 4 ? "        @[constant] SIZE := link3.Link3 count3 + 1;\n" : "") +
+                                    "        @[open] class Link" + own + (i > 0 ? " inherits " + before : "") + " {\n            public { value" + own + ": int64; }\n" +
+                                    "            @[static] msg count" + own + " -> int64 { return " + own + "; }\n" +
+                                    "            @[open" + (i > 0 ? ", override, fails: link0.Trouble" : ", fails: Trouble") + "] msg depth: (n: int64) -> int64 { if n > 100 { fail " + (i > 0 ? "link0." : "") + "Trouble deep; } return " + own + " + n; }\n" +
+                                    (i > 0 ? "            msg from" + own + ": (link: " + before + ") -> " + before + " { return link; }\n" : "") + extra + "        }\n    }\n}\n");
+    };
+    for (int i = 0; i < count; ++i) {
+        writeLink(i, "");
+    }
+    write("chain.bob", "program chain, 1.0.0\nimport link7;\nimport link4;\nimport link0;\n{\n    msg main: (args: array) -> int32 {\n"
+                       "        link: link0.Link0 := link7.Link7 value7: 1;\n        deep := link depth: 10 ifFailed { [e] return 1; };\n"
+                       "        return (deep + SIZE + ([1, 2, 3] third) asInt64) asInt32;\n    }\n}\n");
+    std::string output;
+    auto configure = [&](const char* folder, unsigned jobs) {
+        return [&, folder, jobs](bob::driver::DriverOptions& options) {
+            options.jobs = jobs;
+            options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+            options.unitOutputDir = workPath(folder);
+        };
+    };
+    ASSERT_EQ(make("chain.bob", output, configure("chained", 4)), 0) << output;
+    EXPECT_EQ(output.find("error"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("chain.exe")).exitCode, 17 + 4 + 3);
+    ASSERT_EQ(make("chain.bob", output, configure("chained", 4)), 0) << output;
+    EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
+    ASSERT_EQ(make("chain.bob", output, configure("inTurn", 1)), 0) << output;
+    for (int i = 0; i < count; ++i) {
+        // A build of only this module reads every interface from disk.
+        ASSERT_FALSE(llvm::sys::fs::create_directories(workPath("alone")));
+        bob::driver::DriverOptions options;
+        options.inputPath = workPath((name(i) + ".bob").c_str());
+        options.outputPath = workPath(("alone/" + name(i) + ".lib").c_str());
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        for (int j = 0; j < i; ++j) {
+            options.moduleInterfaces.emplace_back(name(j), workPath(("alone/" + name(j) + ".bobi").c_str()));
+        }
+        output.clear();
+        llvm::raw_string_ostream out(output);
+        bob::driver::Driver driver(out, out);
+        ASSERT_EQ(driver.run(options), 0) << output;
+        const std::string alone = readWork(("alone/" + name(i) + ".bobi").c_str());
+        EXPECT_FALSE(alone.empty());
+        EXPECT_EQ(readWork(("chained/" + name(i) + ".bobi").c_str()), alone);
+        EXPECT_EQ(readWork(("inTurn/" + name(i) + ".bobi").c_str()), alone);
+    }
+
+    writeLink(2, "            msg broken -> int64 { return nowhere; }\n");
+    EXPECT_NE(make("chain.bob", output, configure("chained", 4)), 0);
+    const size_t first = output.find("nowhere'");
+    ASSERT_NE(first, std::string::npos) << output;
+    EXPECT_EQ(output.find("nowhere'", first + 1), std::string::npos) << output;
+    EXPECT_EQ(output.find("compiling 'link3'"), std::string::npos) << output;
+    writeLink(2, "            msg late -> int64 { return 2; }\n");
+    ASSERT_EQ(make("chain.bob", output, configure("chained", 4)), 0) << output;
+    EXPECT_EQ(runExe(workPath("chain.exe")).exitCode, 17 + 4 + 3);
+}
+
 TEST_F(Modules, MakeKeepsTheProgramsObject)
 {
     writeModuleProgram();

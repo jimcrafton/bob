@@ -118,30 +118,30 @@ bool Analyzer::unifyContainer(const Type* pendingType, const Type* concreteType,
 
 void Analyzer::finalizePendingContainers()
 {
-    auto report = [&](const Type* type, const Node* where, const std::string& what) {
+    auto report = [&](const Type* type, const Node* where, const char* what, const std::string& name) {
         if (type == nullptr || where == nullptr) {
             return;
         }
         const Type* c = canonical(type);
         if (c->pending && c->kind != TypeKind::block) {
             error(where, "sema.cannotInferElement",
-                  "the element type of " + what + " can't be inferred; nothing is ever stored into it, so declare it as '" +
+                  std::string("the element type of ") + what + "'" + name + "' can't be inferred; nothing is ever stored into it, so declare it as '" +
                       (c->kind == TypeKind::hashtable ? std::string("hashtable keys: K values: V") : c->name + " of: T") + "'");
         }
     };
     for (const auto& local : model_.locals) {
-        report(local->type, local->decl, "'" + local->name + "'");
+        report(local->type, local->decl, "", local->name);
     }
     for (const auto& info : model_.classes) {
         for (const FieldInfo& field : info->fields) {
             if (field.owner == info.get() && isChecked(info->origin)) {
-                report(field.type, field.decl, "field '" + field.name + "'");
+                report(field.type, field.decl, "field ", field.name);
             }
         }
     }
     for (const auto& message : model_.messages) {
         if (message->decl != nullptr && message->decl->returnType != nullptr && isChecked(message->origin)) {
-            report(message->returnType, message->decl->returnType, "the result of '" + message->selector + "'");
+            report(message->returnType, message->decl->returnType, "the result of ", message->selector);
         }
     }
 }
@@ -668,6 +668,15 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             }
             return record(selector == "add:" ? SendKind::containerAdd : SendKind::containerAtPut, types_.voidType());
         }
+        if (selector == "swap:with:") {
+            const bool first = integerIndex(args[0]);
+            const bool second = integerIndex(args[1]);
+            checkChangedContainer(send->receiver, selector, "container");
+            if (elementOf(type, send, true) == nullptr || !first || !second) {
+                return types_.error();
+            }
+            return record(SendKind::arraySwap, types_.voidType());
+        }
         if (selector == "includes:") {
             const Type* element = elementOf(type, send, true);
             if (element == nullptr) {
@@ -691,6 +700,12 @@ const Type* Analyzer::checkContainerKeyword(const KeywordSend* send, const Type*
             checkArgument(args[1], type->inner);
             checkChangedContainer(send->receiver, selector, "container");
             return record(SendKind::containerAtPut, types_.voidType());
+        }
+        if (selector == "swap:with:") {
+            checkArgument(args[0], type->key);
+            checkArgument(args[1], type->key);
+            checkChangedContainer(send->receiver, selector, "container");
+            return record(SendKind::arraySwap, types_.voidType());
         }
     }
     if (type->kind == TypeKind::dictionary || type->kind == TypeKind::hashtable) {

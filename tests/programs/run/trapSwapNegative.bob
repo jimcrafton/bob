@@ -1,0 +1,10 @@
+# expect-exit: 101
+# expect-stderr: index out of range
+program trapSwapNegative, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        items := ["a", "b"];
+        items swap: args count - 1 with: 0;
+        return 0;
+    }
+}

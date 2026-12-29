@@ -344,7 +344,7 @@ PYBIND11_MODULE(bob, m)
                                "Promised never to allocate: @[noalloc] on it, its class or unit, or required (protocol, override, interrupt)")
         .def_property_readonly("may_allocate", [](const Message& x) { return x.info->mayAllocate; },
                                "What the effect analysis found, given blocks that don't allocate")
-        .def_property_readonly("allocation_reason", [](const Message& x) { return x.info->allocationReason; },
+        .def_property_readonly("allocation_reason", [](const Message& x) { return bob::sema::allocationReasonOf(*x.info); },
                                "Why it may allocate ('a → b what'), or empty")
         .def_property_readonly("runs_blocks", [](const Message& x) {
             std::vector<std::string> names;
