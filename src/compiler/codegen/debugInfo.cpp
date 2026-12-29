@@ -4,8 +4,12 @@
 
 #include <llvm/ADT/SmallString.h>
 #include <llvm/BinaryFormat/Dwarf.h>
+#include <llvm/DebugInfo/CodeView/CodeView.h>
+#include <llvm/DebugInfo/CodeView/Line.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/Object/COFF.h>
+#include <llvm/Support/Endian.h>
 #include <llvm/Support/MD5.h>
 
 #include <algorithm>
@@ -85,7 +89,9 @@ void DebugInfo::describe(llvm::Function* function, const std::string& name, Sour
     }
     // Scoped to the file, blocks too: LLVM puts an enclosing function's name in front of a CodeView
     // name ("A>>b:::[]"), so a block's name says which message it's in instead.
-    function->setSubprogram(builder_.createFunction(file(at), name, function->getName(), file(at), line, signature, line, nodeFlags, flags));
+    // LLVM puts the scope line on the frame setup, where no variable can be read yet.
+    function->setSubprogram(
+        builder_.createFunction(file(at), name, function->getName(), file(at), line, signature, prologueLine, nodeFlags, flags));
 }
 
 llvm::DebugLoc DebugInfo::at(const llvm::Function* function, SourceRange at, llvm::DIScope* scope) const
@@ -151,12 +157,60 @@ void DebugInfo::finish()
                     instruction.setDebugLoc(llvm::DebugLoc());
                 }
                 else if (!instruction.getDebugLoc() && !llvm::isa<llvm::AllocaInst>(instruction)) {
-                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), scope->getLine(), 0, scope));
+                    instruction.setDebugLoc(llvm::DILocation::get(module_.getContext(), hiddenLine, 0, scope));
                 }
             }
         }
     }
     builder_.finalize();
+}
+
+llvm::Error hidePrologues(llvm::MutableArrayRef<char> object)
+{
+    using namespace llvm::support::endian;
+    llvm::MemoryBufferRef buffer(llvm::StringRef(object.data(), object.size()), "object");
+    llvm::Expected<std::unique_ptr<llvm::object::COFFObjectFile>> file = llvm::object::COFFObjectFile::create(buffer);
+    if (!file) {
+        return file.takeError();
+    }
+    for (const llvm::object::SectionRef& section : (*file)->sections()) {
+        llvm::Expected<llvm::StringRef> name = section.getName();
+        if (!name) {
+            return name.takeError();
+        }
+        if (*name != ".debug$S") {
+            continue;
+        }
+        llvm::Expected<llvm::StringRef> contents = section.getContents();
+        if (!contents) {
+            return contents.takeError();
+        }
+        // After a signature: subsections, each with its kind and size. One of lines has a header of 12 bytes,
+        // then for each file its own of 12 (which file, how many lines, the size of it all), the lines
+        // (offset, line and flags) and their columns.
+        char* const data = object.data() + (contents->data() - object.data());
+        const uint64_t size = contents->size();
+        for (uint64_t at = 4; at + 8 <= size;) {
+            const uint32_t kind = read32le(data + at);
+            const uint64_t end = std::min(size, at + 8 + read32le(data + at + 4));
+            if (kind == static_cast<uint32_t>(llvm::codeview::DebugSubsectionKind::Lines)) {
+                for (uint64_t block = at + 8 + 12; block + 12 <= end;) {
+                    const uint32_t count = read32le(data + block + 4);
+                    const uint32_t blockSize = read32le(data + block + 8);
+                    for (uint64_t i = 0; i < count && block + 12 + (i + 1) * 8 <= end; ++i) {
+                        char* const entry = data + block + 12 + i * 8 + 4;
+                        const uint32_t line = read32le(entry);
+                        if ((line & llvm::codeview::LineInfo::StartLineMask) == DebugInfo::prologueLine) {
+                            write32le(entry, (line & ~llvm::codeview::LineInfo::StartLineMask) | DebugInfo::hiddenLine);
+                        }
+                    }
+                    block += std::max(blockSize, 12u);
+                }
+            }
+            at = llvm::alignTo(end, 4);
+        }
+    }
+    return llvm::Error::success();
 }
 
 }

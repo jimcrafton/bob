@@ -809,6 +809,7 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     llvm::BasicBlock* increment = llvm::BasicBlock::Create(context_, "each.inc", function_);
     llvm::BasicBlock* exit = llvm::BasicBlock::Create(context_, "each.end", function_);
     builder_.CreateCondBr(builder_.CreateICmpSLE(low, high), bodyBlock, exit);
+    placeHere({step, increment});
 
     builder_.SetInsertPoint(bodyBlock);
     llvm::Value* position = builder_.CreateLoad(i64, counter);
@@ -831,9 +832,7 @@ void Generator::emitOrdinalLoop(const sema::LocalInfo* local, const Type* elemen
     pushLoop(exit, step);
     emitLoopBody(body);
     loops_.pop_back();
-    if (!blockTerminated()) {
-        builder_.CreateBr(step);
-    }
+    leaveBody(step, body);
 
     builder_.SetInsertPoint(step);
     llvm::Value* current = builder_.CreateLoad(i64, counter);
@@ -927,6 +926,7 @@ llvm::Value* Generator::emitEnumSend(const Node* node, const sema::SendInfo& sen
         inlinedLoopBodies_.insert(&literal->statements);
         emitOrdinalLoop(model_.blockOf(literal)->params[0], type, builder_.getInt64(static_cast<uint64_t>(low)),
                         builder_.getInt64(static_cast<uint64_t>(high)), literal->statements, nullptr);
+        locateEnd(literal);
         return nullptr;
     }
     default:

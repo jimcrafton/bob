@@ -30,6 +30,7 @@ cdb -lines prog.exe
 0:000> bp @!"prog!Shape>>areaOf:scale:"          stop in a message: quoted, because of >> and :
 0:000> bm prog!Shape*                            stop in every message of Shape
 0:000> bp prog!bobRuntimeTrap                    stop when the program traps
+0:000> dx prog!bobTrapReasonText[reason]         there: what the trap says
 0:000> g                                         run
 0:000> kn                                        the stack
 0:000> dv                                        parameters and locals
@@ -40,20 +41,22 @@ cdb -lines prog.exe
   `prog!bobRuntimeTrap` the program stops there, and its caller on the stack is the bob line that trapped (`.frame 1`,
   then `dv` for its variables). Failed contracts and `check that:` go to `prog!bobContractFailed`. At `-O2` that frame
   can show the line of the next statement.
+- **A trap's text.** `bobRuntimeTrap(int32_t reason)` gets a number (`abi::TrapReason`). Its text is in the program:
+  `const char* const bobTrapReasonText[]`, indexed by that number, with `const int32_t bobTrapReasonCount` entries. Entry 0
+  is "unknown trap", for a number outside the array. A tool should read these two rather than keep a copy: new
+  reasons are added at the end. Stopped on the first instruction, the number is also in `ecx`.
 - **References.** `dv` shows a variable that is a reference as a pointer; `dx` shows its value.
 - **Long containers.** `dx` lists 100 elements; `dx -c 100 items` goes on from there, without the class names of objects.
 - **C++ keywords.** `dx` reads names as C++, so it can't take a variable called `short` or `long`. `dv` and `dt` can.
 - **Lines with several addresses.** `` bp `prog!file.bob:45` `` answers "Ambiguous symbol error" when a line was compiled
   in more than one place: the body of a `defer` is, once for each way out of its scope, and so is an inlined message at
-  `-O2`. cdb lists the addresses it matched; set a breakpoint on each.
+  `-O2`. cdb lists the addresses it matched; set a breakpoint on each. So are the header of a `while` and a loop
+  written on one line.
 
 ## With codetools
-Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are. Tried with `cppdebug_mcp`:
-launching, breakpoints by file and line, stepping over, the stack with bob's names, and locals. It looks for the PDB beside
-the program.
-
-A breakpoint on a line with several addresses stays pending there and never stops, for the reason above. Until codetools
-sets one on each address, use the first line of the message, or the line after.
+Its debugger (the IDE's, and the `cppdebug_mcp` server) opens `-g` programs as they are: breakpoints by file and line (on
+every address a line has), stepping, the stack with bob's names, locals, and traps with their text. It looks for the PDB
+beside the program.
 
 ## What you see
 **Names** are bob's:
@@ -109,6 +112,17 @@ The program's entry, `bobMain`, is the caller of `main`. Two blocks in one messa
 **Stepping.** Code the compiler adds (reference counting, thunks, object construction) has no lines, so stepping goes over
 it. The runtime does have lines, so stepping into a statement can enter a runtime function such as `bobRelease`; step out
 again.
+- **Into a message or block** stops on its first statement, where its parameters can be read. The code before that has the
+  line `0xFEEFEE`, which tells a debugger to go on, as MSVC writes it. A breakpoint on the message's name or its first
+  line stops on the first statement too. A tool that looks up the line where a function starts gets `0xFEEFEE`, or none.
+- **A `for` loop's header** is one run of code: the start, the step to the next element and the test, then the body. A
+  breakpoint on it stops once, when the loop starts. From the body's last statement, step over goes back to the header,
+  once for each pass. When the body ends in an `if`, it stops at the body's closing brace first. This is also how a
+  `do:` with its block written there works (`items do: { [x] … }`), always by way of the closing brace. When a class's
+  own `do:` runs the body (`for x in bag`), it steps into that `do:` instead of back to the header.
+
+The engine sets a breakpoint at every address the line table has for a line. It ignores CodeView's statement flag and
+the columns, so the header's code has to be in one place; marking part of it wouldn't do.
 
 ## What doesn't work yet
 - **Text beyond Latin-1 in `dx`.** It prints `.` for characters such as `→` and `€`. `dv` has them, as far as cdb's console
@@ -126,6 +140,7 @@ again.
 
 ## With `-O2`
 `-g -O2` builds the same instructions as `-O2`, and a breakpoint by line still stops on its line. What's lost:
+- **Loop headers.** The code is where the optimizer puts it, so a breakpoint on one can stop on every pass.
 - **Variables.** Many are gone or show `<value unavailable>`. In the test program `debugValues.bob`, 16 of the 44 names
   recorded at `-O0` are still there at `-O2`.
 - **Frames.** Small messages are inlined. They still show in the stack, marked `(Inline Function)`, with their names and
@@ -136,7 +151,7 @@ again.
 
 At `-O0`, `-g` changes the code a little: it adds stack slots (`<name>.debug`) holding the addresses of captured variables
 and large record parameters, puts an instruction after calls that never return (so a trap's frame shows its own line),
-and lays blocks out in source order. At every level it adds unwind tables to all functions.
+and lays blocks out in source order, a loop's step before its body. At every level it adds unwind tables to all functions.
 
 ## Tests
 `tests/debugInfoTests.cpp` reads the PDBs with `llvm-pdbutil`. `tests/debuggerTests.cpp` runs programs under `dbgeng`:

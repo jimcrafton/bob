@@ -1,6 +1,7 @@
 #include "driver/objectEmitter.h"
 
 #include "codegen/codeGenerator.h"
+#include "codegen/debugInfo.h"
 
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -157,12 +158,26 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
     if (ec) {
         return "cannot open '" + objectPath + "': " + ec.message();
     }
+    llvm::SmallVector<char, 0> object;
+    llvm::raw_svector_ostream objectStream(object);
     llvm::legacy::PassManager passes;
-    if (machine->addPassesToEmitFile(passes, out, nullptr, llvm::CodeGenFileType::ObjectFile)) {
+    if (machine->addPassesToEmitFile(passes, objectStream, nullptr, llvm::CodeGenFileType::ObjectFile)) {
         return std::string("the x86-64 target cannot emit object files");
     }
     passes.run(module);
-    out.flush();
+    // By what the module has: IR from a file may have been written with -g.
+    if (module.debug_compile_units_begin() != module.debug_compile_units_end()) {
+        if (llvm::Error failed = codegen::detail::hidePrologues(object)) {
+            return "can't read the object of '" + objectPath + "': " + llvm::toString(std::move(failed));
+        }
+    }
+    out << objectStream.str();
+    out.close();
+    if (out.has_error()) {
+        std::string message = out.error().message();
+        out.clear_error();
+        return "cannot write '" + objectPath + "': " + message;
+    }
     return std::nullopt;
 }
 

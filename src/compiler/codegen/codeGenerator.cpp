@@ -526,6 +526,9 @@ void Generator::emitClass(const sema::ClassInfo* info)
         describeFunction(initFunctions_.at(info), debugName(info->initializer), info->decl->nameRange);
     }
     beginFunction(initFunctions_.at(info), info->initializer, info->initializer->locals);
+    if (info->decl != nullptr) {
+        locateAt(info->decl->nameRange);
+    }
     llvm::Value* object = function_->getArg(0);
     llvm::Value* passed = function_->getArg(1);
     if (info->superclass != nullptr) {
@@ -1005,7 +1008,9 @@ void Generator::emitFieldAccessor(const sema::MessageInfo* message)
     // An imported superclass's field is declared in another file.
     bool ownField = field->decl != nullptr && field->owner != nullptr && field->owner->origin.module == nullptr;
     if (ownField || message->owner->decl != nullptr) {
-        describeFunction(function_, debugName(message), ownField ? field->decl->nameRange : message->owner->decl->nameRange, true);
+        const SourceRange at = ownField ? field->decl->nameRange : message->owner->decl->nameRange;
+        describeFunction(function_, debugName(message), at, true);
+        locateAt(at);
     }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* address = fieldAddress(function_->getArg(0), field);
@@ -1045,6 +1050,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
     function_ = functions_.at(message);
     if (info->decl != nullptr) {
         describeFunction(function_, debugName(message), info->decl->nameRange, true);
+        locateAt(info->decl->nameRange);
     }
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", function_));
     llvm::Value* self = function_->getArg(0);
@@ -1824,7 +1830,9 @@ void Generator::emitEntryPoint()
     // bobMain(args): the runtime passes the command-line arguments as an array of strings (borrowed).
     auto type = llvm::FunctionType::get(builder_.getInt32Ty(), {builder_.getPtrTy()}, false);
     llvm::Function* entry = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, abi::mainSymbol, module_.get());
+    function_ = entry;
     describeFunction(entry, abi::mainSymbol, model_.program.main->decl->selectorRange, true);
+    locateAt(model_.program.main->decl->selectorRange);
     builder_.SetInsertPoint(llvm::BasicBlock::Create(context_, "entry", entry));
     std::vector<llvm::Value*> args;
     // A Reflector carries nothing at runtime; declaring it is what permits reflection.
@@ -2200,7 +2208,8 @@ void Generator::emitForDoBody(const sema::BlockInfo* info)
 {
     const sema::ForDoInfo* forDo = forDoBlock_;
     llvm::Value* state = builder_.CreateLoad(builder_.getInt32Ty(), addressOf(forDo->state), "for.state");
-    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop);
+    // Only the trap has the header's line: the test runs on every pass.
+    trapIf(builder_.CreateICmpNE(state, builder_.getInt32(0)), abi::TrapReason::loopBodyAfterStop, info->node);
     llvm::BasicBlock* broke = llvm::BasicBlock::Create(context_, "for.break", function_);
     llvm::BasicBlock* next = llvm::BasicBlock::Create(context_, "for.next", function_);
     pushLoop(broke, next);
@@ -2232,14 +2241,13 @@ void Generator::emitCountingLoop(const sema::LocalInfo* local, const Node* lowNo
     store(local, low);
     llvm::Value* nonEmpty = type->isSigned ? builder_.CreateICmpSLE(low, high) : builder_.CreateICmpULE(low, high);
     builder_.CreateCondBr(nonEmpty, body, exit);
+    placeHere({step, increment});
 
     builder_.SetInsertPoint(body);
     pushLoop(exit, step);
     emitLoopBody(statements);
     loops_.pop_back();
-    if (!blockTerminated()) {
-        builder_.CreateBr(step);
-    }
+    leaveBody(step, statements);
 
     builder_.SetInsertPoint(step);
     llvm::Value* current = builder_.CreateLoad(llvmType(type), addressOf(local));
@@ -2960,6 +2968,7 @@ llvm::Value* Generator::emitSend(const Node* node, const sema::SendInfo& send)
         auto literal = static_cast<const BlockLiteral*>(keyword->arguments[1]);
         inlinedLoopBodies_.insert(&literal->statements);
         emitCountingLoop(model_.blockOf(literal)->params[0], keyword->receiver, keyword->arguments[0], literal->statements);
+        locateEnd(literal);
         return nullptr;
     }
     case SendKind::inlineTimesRepeat:
@@ -3223,6 +3232,8 @@ llvm::Function* Generator::emitBlockFunction(const sema::BlockInfo* info)
         builder_.CreateStore(function_->getArg(static_cast<unsigned>(i + 1)), slots_.lookup(info->params[i]));
     }
     if (const auto needs = model_.blockExecutors.find(info); needs != model_.blockExecutors.end()) {
+        // It can trap, and then this is where.
+        locate(info->node);
         for (const auto& [executor, name] : needs->second) {
             requireExecutor(executor, name);
         }
@@ -3326,7 +3337,7 @@ llvm::Value* Generator::emitInlinedStatements(const std::vector<Node*>& statemen
             builder_.CreateUnreachable();
         }
         else {
-            builder_.CreateBr(target.exit);
+            leaveBody(target.exit, statements);
         }
     }
     builder_.SetInsertPoint(target.exit);
@@ -3498,12 +3509,14 @@ void Generator::emitTimesRepeat(const KeywordSend* send, const Type* countType)
 // ---------------------------------------------------------------------------
 // arithmetic
 
-void Generator::trapIf(llvm::Value* condition, abi::TrapReason reason)
+void Generator::trapIf(llvm::Value* condition, abi::TrapReason reason, const Node* at)
 {
+    KeepLocation keep(builder_);
     llvm::BasicBlock* trap = llvm::BasicBlock::Create(context_, "trap", function_);
     llvm::BasicBlock* continuation = llvm::BasicBlock::Create(context_, "cont", function_);
     builder_.CreateCondBr(condition, trap, continuation);
     builder_.SetInsertPoint(trap);
+    locate(at);
     llvm::CallInst* call = builder_.CreateCall(trapFunction_, {builder_.getInt32(static_cast<int32_t>(reason))});
     call->setDoesNotReturn();
     builder_.CreateUnreachable();
