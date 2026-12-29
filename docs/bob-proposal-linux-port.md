@@ -145,12 +145,12 @@ Sizes: S is a day or less, M a few days, L a week or more. IDs are for the track
 |---|---|---|
 | LD1 | libc or not? | **Decided (user, 2026-12-28):** libc for hosted Linux, only as the way into the OS |
 | LD2 | Oldest glibc? | 2.34 |
-| LD3 | How does one program support both systems? | No conditional code inside a file. A module per system with the same interface, chosen by a target folder on the module path. This matches the rule in the compile-time core proposal |
-| LD4 | What do Windows-only features do on Linux? | COM apartments: a compile error. `nativeHandle` answers the `pthread_t`. `realtime` priority usually needs special rights on Linux: trap or ignore? I'd trap, as other bad options do |
+| LD3 | How does one program support both systems? | A module per system with the same interface, in `platform/windows/` and `platform/linux/`. For a few lines, an ordinary `if` or `case` on the built-in `Target`. No `#if`. Details: `bob-proposal-target-and-build-options.md` |
+| LD4 | What do Windows-only features do on Linux? | COM apartments: a compile error, but only in code the target keeps (`bob-proposal-target-and-build-options.md` §4.2). `nativeHandle` answers the `pthread_t`. `realtime` priority usually needs special rights on Linux: trap or ignore? I'd trap, as other bad options do |
 | LD5 | Imported compile-time messages when cross-compiling? | A clear error at first. Later, `--make` also builds the module for the machine `bobc` runs on |
 | LD6 | How are C libraries found? | `links: "wayland-client"` means `libwayland-client.so`. On Linux, the system's folders; from Windows, only folders given to `bobc` |
 
-LD2 and LD4 are needed by step 3, LD5 by step 1. LD3 and LD6 can wait for step 4.
+LD2 and LD4 are needed by step 3, LD5 by step 1. LD3 and LD6 can wait for step 4. `Target`'s Linux values (TG-06) go with LX-03 in step 1.
 
 ## 6. Risks
 | Risk | Answer |
