@@ -126,6 +126,98 @@ bool pagesComeBackZeroed()
     return good;
 }
 
+// bob_msgSend leaves every argument as it was: in registers, on the stack, and %al, which variadic calls use.
+struct Receiver {
+    BobClass* isa;
+    int64_t calls;
+};
+
+constexpr double halves[] = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5};
+
+bool take(Receiver* self, const char* selector, int64_t a, int64_t b, int64_t c, int64_t d, double x0, double x1, double x2, double x3,
+          double x4, double x5, double x6, double x7, int64_t e, double x8)
+{
+    ++self->calls;
+    return *selector == 't' && a == 1 && b == 2 && c == 3 && d == 4 && x0 == halves[0] && x1 == halves[1] && x2 == halves[2] &&
+           x3 == halves[3] && x4 == halves[4] && x5 == halves[5] && x6 == halves[6] && x7 == halves[7] && e == 5 && x8 == 8.5;
+}
+
+int64_t other(Receiver*, const char*)
+{
+    return 77;
+}
+
+// Answers the caller's %rax.
+__attribute__((naked)) uint64_t raxOf(Receiver*, const char*)
+{
+    asm("ret");
+}
+
+__attribute__((naked)) uint64_t sendWithRax(Receiver*, const char*, uint64_t)
+{
+    asm("movq %rdx, %rax\n\tjmp bob_msgSend");
+}
+
+// Selectors 512 bytes apart share a slot of the 64-entry cache, so the probe has to go past the others.
+alignas(8) char selectors[4 * 512 + 1];
+const BobMethodEntry baseMethods[] = {{selectors, reinterpret_cast<void*>(&take)}, {selectors + 512, reinterpret_cast<void*>(&other)}};
+const BobMethodEntry derivedMethods[] = {{selectors + 1024, reinterpret_cast<void*>(&raxOf)}};
+BobClass base = {.superclass = nullptr, .name = nullptr, .instanceSize = 16, .destroy = nullptr, .methods = baseMethods, .methodCount = 2,
+                 .conformanceCount = 0, .cache = nullptr, .conformances = nullptr, .meta = nullptr, .identity = nullptr, .classTable = nullptr};
+BobClass derived = {.superclass = &base, .name = nullptr, .instanceSize = 16, .destroy = nullptr, .methods = derivedMethods, .methodCount = 1,
+                    .conformanceCount = 0, .cache = nullptr, .conformances = nullptr, .meta = nullptr, .identity = nullptr, .classTable = nullptr};
+
+void nameSelectors()
+{
+    for (int i = 0; i < 4; ++i) {
+        selectors[i * 512] = "torx"[i];
+    }
+}
+
+bool sendsReachTheirMethods()
+{
+    nameSelectors();
+    Receiver receiver = {&derived, 0};
+    auto send = reinterpret_cast<decltype(&take)>(&bob_msgSend);
+    auto sendOther = reinterpret_cast<decltype(&other)>(&bob_msgSend);
+    constexpr uint64_t rax = 0x123456789ABCDEF0;
+    for (int64_t round = 1; round <= 3; ++round) {   // the first fills the cache, the others hit it
+        if (!send(&receiver, selectors, 1, 2, 3, 4, halves[0], halves[1], halves[2], halves[3], halves[4], halves[5], halves[6], halves[7], 5, 8.5) ||
+            receiver.calls != round || sendOther(&receiver, selectors + 512) != 77 || sendWithRax(&receiver, selectors + 1024, rax) != rax) {
+            return false;
+        }
+    }
+    return derived.cache != nullptr && base.cache == nullptr;
+}
+
+// Two entries as generated code writes them (codegenReflection.cpp), with a zero, which the walk skips.
+struct Name {
+    BobObjectHeader header;
+    uint64_t byteCount;
+    char bytes[16];
+};
+const Name shortName = {{}, 6, "Listed"};
+const Name longName = {{}, 11, "unit.Listed"};
+const BobClassMeta listedMeta = {.fields = nullptr, .fieldCount = 0, .messages = nullptr, .messageCount = 0, .protocols = nullptr, .protocolCount = 0,
+                                 .qualifiedName = reinterpret_cast<const BobString*>(&longName), .create = nullptr, .level = 3, .reserved = 0};
+const BobClass listed = {.superclass = nullptr, .name = reinterpret_cast<const BobString*>(&shortName), .instanceSize = 16, .destroy = nullptr,
+                         .methods = nullptr, .methodCount = 0, .conformanceCount = 0, .cache = nullptr, .conformances = nullptr,
+                         .meta = &listedMeta, .identity = nullptr, .classTable = nullptr};
+__attribute__((section("bobcls"), used, retain)) const BobClass* const zeroEntry = nullptr;
+__attribute__((section("bobcls"), used, retain)) const BobClass* const listedEntry = &listed;
+
+const BobClass* classNamed(const char* text)
+{
+    BobStr name{nullptr, 0};
+    bobStringFromBytes(reinterpret_cast<const uint8_t*>(text), lengthOf(text), &name);   // short: owns nothing
+    return bobClassNamed(&name);
+}
+
+bool classesAreListed()
+{
+    return classNamed("Listed") == &listed && classNamed("unit.Listed") == &listed && classNamed("Missing") == nullptr;
+}
+
 bool tooMuchIsRefused()
 {
     using namespace bob::runtime;
@@ -189,6 +281,14 @@ extern "C" int32_t bobMain(void* arguments)
     }
     if (is(args[0], "memory")) {
         return !largeBlocksGrow() ? 1 : !blocksAreZeroed() ? 2 : !pagesComeBackZeroed() ? 3 : !tooMuchIsRefused() ? 4 : 0;
+    }
+    if (is(args[0], "classes")) {
+        return !sendsReachTheirMethods() ? 1 : !classesAreListed() ? 2 : 0;
+    }
+    if (is(args[0], "unknown")) {
+        nameSelectors();
+        Receiver receiver = {&derived, 0};
+        reinterpret_cast<decltype(&other)>(&bob_msgSend)(&receiver, selectors + 1536);
     }
     return 99;
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "semanticModel.h"
+#include "target.h"
 
 #include <memory>
 #include <set>
@@ -18,6 +19,8 @@ namespace bob::codegen {
 // image links bobrt.dll and brings its own entry, which registers its classes: `program`
 // defines bobStart, `dll` the DLL entry (abi::sharedDllEntrySymbol).
 struct GenerateOptions {
+    // The object format decides which section lists the classes (abi::classRegistrySection).
+    TargetSystem target = hostSystem;
     enum class SharedEntry { none, program, dll };
     SharedEntry sharedEntry = SharedEntry::none;
     // Imported units whose code is in a DLL: their data (class objects) is reached

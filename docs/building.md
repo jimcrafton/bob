@@ -97,9 +97,9 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
   bobc --target=linux --runtime-dir=out/build/linux-release/lib app.bob    # → app
   ```
-  - The runtime isn't complete. A program that uses files, console input, clocks or the class registry (`Class named:`
-    and the like) doesn't link yet: `ld.lld` names what's missing (LX-05, LX-07). There are no threads (LX-08): a
-    started task runs in place, so a program that needs a second thread traps, or waits for ever.
+  - The runtime isn't complete. A program that uses files, console input or clocks doesn't link yet: `ld.lld`
+    names what's missing (LX-07). There are no threads (LX-08): a started task runs in place, so a program that needs a
+    second thread traps, or waits for ever.
   - A module is compiled for one system, which its interface's `built:` records. Importing it for the other is
     `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
     time the target changes.

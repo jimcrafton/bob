@@ -120,5 +120,8 @@ int main(int argc, char** argv)
     check("write to a pipe that stops and starts", run({"write"}, Reader::interrupting), 7, mebibyte + end, "");
     check("write to a closed pipe", run({"write"}, Reader::none), 7, "", "");
     check("memory", run({"memory"}), 0, end, "");
+    check("messages and the class registry", run({"classes"}), 0, end, "");
+    check("a message the class doesn't have", run({"unknown"}), 101, "",
+          "bob: '(unnamed class: reflect level 'none')' doesn't understand 'x'\nbob: runtime trap: message not understood\n");
     return failures == 0 ? 0 : 1;
 }

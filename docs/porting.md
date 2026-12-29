@@ -66,6 +66,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 
 ### 2.4 ABI glue, per CPU and calling convention (assembly)
 - **`bob_msgSend`:** the trampoline for dynamic sends. It probes the receiver class's method cache (`BobClass.cache` at offset 48, `{mask, entries[{selector, imp}]}`). On a miss it saves every argument register, calls `bobMsgSendLookup(isa, selector)`, restores them and **tail-jumps** to the implementation, so the callee sees the caller's arguments unchanged. One per calling convention (§3).
+- **The class registry** (`platform/classRegistry.h`), per object format: the linker gathers a pointer to each class at `invoke` in one section, and the header gives the core its range. COFF brackets `.bobcls$m` with sections that sort before and after it (`platform/common/coffClassRegistry.cpp`); ELF linkers define `__start_bobcls` and `__stop_bobcls`. A Mach-O port adds its own.
 - **Stack probe:** Windows only (`__chkstk`, for frames larger than 4 KB). ELF and Mach-O toolchains don't emit calls to it.
 
 ### 2.5 Steps for a new platform
@@ -95,7 +96,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
 ### 3.3 Linux x86-64 (sketch, superseded)
-**Superseded by `bob-proposal-linux-port.md`**, which is being built (roadmap, "Linux port (LX)"): hosted programs link libc as the way into the OS, with a generated `libc.so.6` stub, bob's own `_start` and `-pie`. What's built so far is in `platform/linux/`: `linuxStart.S`, `linuxEntry.cpp`, `linuxConsole.cpp`, `linuxMemory.cpp` (`mmap`, `mremap`, `madvise`), `linuxThreads.cpp` (no threads yet), and `libc.map` with `libcStub.cpp`, the stub. This section is rewritten when step 1 is done. The original sketch follows.
+**Superseded by `bob-proposal-linux-port.md`**, which is being built (roadmap, "Linux port (LX)"): hosted programs link libc as the way into the OS, with a generated `libc.so.6` stub, bob's own `_start` and `-pie`. What's built so far is in `platform/linux/`: `linuxStart.S`, `linuxEntry.cpp`, `linuxConsole.cpp`, `linuxMemory.cpp` (`mmap`, `mremap`, `madvise`), `linuxThreads.cpp` (no threads yet), `msgSend.S`, and `libc.map` with `libcStub.cpp`, the stub. This section is rewritten when step 1 is done. The original sketch follows.
 
 Linux's syscall interface is stable, so the runtime needs no libc at all, as on Windows with kernel32.
 
@@ -156,7 +157,7 @@ _start:
     hlt
 ```
 
-`msgSend` for System V has the same algorithm with other registers. Self is in `rdi` and the selector in `rsi`. On a miss it saves `rdi rsi rdx rcx r8 r9` and `xmm0–7`, calls `bobMsgSendLookup(isa, selector)` with `rdi`/`rsi`, restores them and does `jmp *%rax`. `r10`/`r11` are free scratch registers.
+`msgSend` for System V has the same algorithm with other registers. Self is in `rdi` and the selector in `rsi`. On a miss it saves `rdi rsi rdx rcx r8 r9` and `xmm0–7`, calls `bobMsgSendLookup(isa, selector)` with `rdi`/`rsi`, restores them and does `jmp *%rax`. `r10`/`r11` are free scratch registers. (As built, it also keeps `rax`, which variadic calls use, and jumps through `r11`.)
 
 Build: `-target x86_64-unknown-linux-gnu -ffreestanding -nostdlib -fno-pic`, archived into `libbobrt.a`. Link: `ld.lld -static -nostdlib -e _start prog.o libbobrt.a`, or `-pie` with a self-relocating start, which is more work. Compiler side: §4. The C ABI is the biggest piece.
 

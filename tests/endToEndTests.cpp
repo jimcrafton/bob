@@ -859,6 +859,33 @@ TEST_F(LinuxTarget, LinksWithLdLld)
     }
 }
 
+// `Class named:` finds a class nothing else refers to, so its entry is in llvm.used, which the linker keeps,
+// in the section the target's runtime looks in. The entry of a module's generic class merges with the class.
+TEST_F(LinuxTarget, InvokeClassesAreInTheTargetsRegistry)
+{
+    write("kit.bob", "module kit, 1.0.0\n{\n    interface {\n"
+                     "        generic [T: type] { @[reflect: invoke] class Box { public { value: T?; } } }\n    }\n}\n");
+    write("app.bob", "program app, 1.0.0\nimport kit;\n{\n    @[reflect: invoke] class Unused { public { n: int32 := 1; } }\n"
+                     "    msg never { b: kit.Box of: int32; }\n    msg main: (args: array) -> int32 { return 0; }\n}\n");
+    for (bob::TargetSystem target : {bob::TargetSystem::windows, bob::TargetSystem::linuxGnu}) {
+        const std::string section = target == bob::TargetSystem::windows ? "section \".bobcls$m\"" : "section \"bobcls\"";
+        std::string ir;
+        ASSERT_EQ(buildFor(target, "kit.bob", ir), 0) << ir;
+        ASSERT_EQ(buildFor(target, "app.bob", ir, [](bob::driver::DriverOptions& options) { options.dumpLlvm = true; }), 0) << ir;
+        const auto lineOf = [&](const std::string& start) {
+            const size_t at = ir.find("\n" + start);
+            return at == std::string::npos ? std::string() : ir.substr(at + 1, ir.find('\n', at + 1) - at - 1);
+        };
+        EXPECT_NE(lineOf("@registry.app.Unused = ").find(section), std::string::npos) << ir;
+        const std::string shared = lineOf("@\"registry.kit.Box of: int32\" = ");
+        EXPECT_NE(shared.find(section), std::string::npos) << ir;
+        EXPECT_NE(shared.find("comdat($\"class.kit.Box of: int32\")"), std::string::npos) << shared;
+        const std::string used = lineOf("@llvm.used = ");
+        EXPECT_NE(used.find("@registry.app.Unused"), std::string::npos) << used;
+        EXPECT_NE(used.find("@\"registry.kit.Box of: int32\""), std::string::npos) << used;
+    }
+}
+
 TEST_F(LinuxTarget, ImportsForTheOtherSystemAreErrors)
 {
     write("size.bob", "module size, 1.0.0\n{\n    interface { msg size -> int32 { return 4; } }\n}\n");

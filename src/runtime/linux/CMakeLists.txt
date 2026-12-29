@@ -40,14 +40,15 @@ set(bobSharedPlatformSources
     crt/crtSupport.cpp
     platform/common/pageHeap.cpp
 )
-# Files, console input, clocks and libraries (linuxIo.cpp) come with LX-07, and bob_msgSend and the class
-# registry with LX-05: until then a program that needs them doesn't link.
+# Files, console input, clocks and libraries (linuxIo.cpp) come with LX-07: until then a program that needs
+# them doesn't link.
 set(bobLinuxSources
     platform/linux/linuxConsole.cpp
     platform/linux/linuxEntry.cpp
     platform/linux/linuxMemory.cpp
     platform/linux/linuxStart.S
     platform/linux/linuxThreads.cpp
+    platform/linux/msgSend.S
 )
 list(TRANSFORM bobCoreSources PREPEND "${bobRuntime}/")
 list(TRANSFORM bobSharedPlatformSources PREPEND "${bobRuntime}/")

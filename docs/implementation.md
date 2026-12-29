@@ -283,7 +283,7 @@ Objects are counted, not garbage collected. The compiler inserts `bobRetain` and
 The runtime is compiled without exceptions, RTTI or anything else that would pull in the C runtime. Keep that in mind when you change it: standard library containers won't link, and nothing runs the constructors of global variables.
 
 ### The assembly
-Two files in `platform/win64`, for what C++ can't express: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order.
+For what C++ can't express, two files in `platform/win64`: `msgSend.asm` finds a message's implementation and jumps to it with all arguments untouched, and `chkstk.asm` touches the pages of a large stack frame in order. For Linux programs, `platform/linux` has its own `msgSend.S`, and `linuxStart.S`, where they start.
 
 ## What's written in bob
 **The core** (`src/core/scalar.bob`) declares the messages of the integers, reals, `bool` and `char`:

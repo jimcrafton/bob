@@ -502,6 +502,7 @@ int Driver::runBobSource(const DriverOptions& options)
     // or loads DLLs at run time (`Library load:`). A freestanding image that loads DLLs
     // (`Library loadImage:`) is the runtime they share.
     codegen::GenerateOptions generate;
+    generate.target = options.target;
     generate.debugSource = options.debugInfo ? &file : nullptr;
     generate.optimized = options.optLevel > 0;
     for (const auto& imported : model.modules) {
