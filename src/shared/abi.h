@@ -18,6 +18,12 @@ inline constexpr const char* mainSymbol = "bobMain";
 inline constexpr const char* runtimeLibraryName = "bobrt.lib";
 inline constexpr const char* kernel32LibraryName = "kernel32.lib";
 inline constexpr const char* freestandingRuntimeLibraryName = "bobrtFreestanding.lib";
+// Hosted Linux (docs/bob-proposal-linux-port.md §3.1): the runtime, its entry, and the stub that
+// stands in for the system's libc while linking. The name is the one programs load.
+inline constexpr const char* linuxRuntimeLibraryName = "libbobrt.a";
+inline constexpr const char* linuxLibcStubName = "libc.so.6";
+inline constexpr const char* linuxEntrySymbol = "_start";
+inline constexpr const char* linuxDynamicLinker = "/lib64/ld-linux-x86-64.so.2";
 inline constexpr const char* uefiEntrySymbol = "efi_main";
 
 // The freestanding runtime's hooks (design §6.4), C functions the compiler

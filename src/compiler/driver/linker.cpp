@@ -9,8 +9,26 @@
 
 namespace bob::driver {
 
+// Position-independent, with every address resolved at start and then read-only. Its one library is the
+// system's libc, which the stub stands in for here (docs/bob-proposal-linux-port.md §3.1).
+std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths) const
+{
+    std::vector<std::string> args = {paths.linker, "-m", "elf_x86_64", "-pie", "--dynamic-linker", abi::linuxDynamicLinker,
+                                     "-z", "relro", "-z", "now", "-z", "noexecstack", "--gc-sections", "--no-undefined",
+                                     "--entry", abi::linuxEntrySymbol,
+                                     "--defsym=bobCompilerDiagnostic=bobRuntimeTrap",   // as /alternatename below
+                                     "-o", outputPath};
+    args.insert(args.end(), objects.begin(), objects.end());
+    args.push_back(paths.runtimeLibrary);
+    args.push_back(paths.libcStub);
+    return args;
+}
+
 std::vector<std::string> LinkJob::buildArguments(const ToolchainPaths& paths) const
 {
+    if (target == TargetSystem::linuxGnu) {
+        return buildElfArguments(paths);
+    }
     std::vector<std::string> args;
     args.push_back(paths.linker);
     args.push_back("/nologo");

@@ -2642,9 +2642,11 @@ There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` a
 | `sema.reflectorRequired` | acting through reflection needs `main:`'s `Reflector` |
 | `sema.staleModule` | a module was compiled against another interface; recompile it |
 | `sema.breakingChange` | a new version of a bob DLL has a change that programs built with the old one can't cope with; give it a new major version |
+| `sema.otherTarget` | a module was compiled for the other system; compile it with this program's `--target=` |
 | `sema.otherCompiler` | a warning: a module was built by another `bobc`; recompile it or get a new copy |
 | `sema.ambiguousName` | two imports or opened namespaces declare the name; qualify it, or choose it in a `use … { }` list |
 | `sema.unknownNamespace` | a `use` path names no namespace (a module is brought in with `import`) |
+| `compiletime.otherTarget` | compile-time code needs an imported module that was compiled for another system than `bobc` runs on |
 | `compiletime.failed` | compile-time code trapped or ran too long |
 
 **Runtime traps.** A trap prints `bob: runtime trap: <message>` and exits with code 101 (Part 6). The messages:

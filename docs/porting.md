@@ -194,10 +194,10 @@ Android is Linux, so the kernel side is the same as §3.3, with aarch64 syscall 
 
 | What | Where | For another target |
 |---|---|---|
-| Target triple `x86_64-pc-windows-msvc`, data layout | `driver/objectEmitter.h` (`windowsTargetTriple`), `objectEmitter.cpp` | a `--target=` that selects the triple; the data layout comes from LLVM's TargetMachine |
-| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | `ld.lld` (ELF) or `ld64.lld` (Mach-O) arguments and library names |
-| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`, COFF archives) | GNU/BSD archive format (LLVM's `writeArchive` does both) |
-| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
+| Target triple, object format, file names | `src/shared/target.h` (`TargetSystem`), `driver/objectEmitter.cpp` | `--target=windows\|linux` picks one; another system is another `TargetSystem`. The data layout comes from LLVM's TargetMachine. Freestanding and UEFI always use Windows' |
+| Linking: `lld-link` options, `kernel32.lib`, SDK fallback, `/subsystem` | `driver/linker.cpp`, `driver/toolchain.cpp`, names in `src/shared/abi.h` | Linux: `ld.lld` (`buildElfArguments`), `libbobrt.a`, `libc.so.6`. Mach-O needs `ld64.lld` arguments and library names |
+| Module static libraries | `driver/objectEmitter.cpp` (`writeStaticLibrary`) | COFF archives for Windows, GNU ones for Linux; LLVM's `writeArchive` does BSD's too |
+| C ABI for `@[extern: "C"]` records | `codegen/codegenExtern.cpp` (`cSignature`, `toC`, `fromC`) | Only Windows x64 so far: for Linux, `Analyzer::refuseLinuxCType` refuses what would be passed wrongly. LLVM leaves aggregate passing to the front end: System V classifies by eightbytes (INTEGER/SSE), AAPCS64 has HFAs and indirect returns via `x8`, RISC-V has its own rules |
 | Interrupt stubs | `codegen/codegenHardware.cpp` (`emitInterruptStub`): Windows volatile set, frame in `rcx` | System V x86-64: also `rdi rsi`, `xmm6–15`, frame in `rdi`. Cortex-M: no stub (hardware stacks `r0–r3 r12 lr pc xPSR`). RISC-V: a stub ending in `mret` |
 | `port of:`, `Cpu` messages | `semantic/analyzerHardware.cpp` (`cpuMessages`), `codegen/codegenHardware.cpp` | x86 only. Other CPUs need their own `Cpu` table (`wfi`, `cpsid i`, `csrr`…). Ports don't exist there; MMIO through `volatilePointer` already works |
 | `bobMain`, `bobStart`, runtime symbol names | `src/shared/abi.h`, `codegen/codeGenerator.cpp` (`emitEntryPoint`) | unchanged; Mach-O adds the underscore by itself |

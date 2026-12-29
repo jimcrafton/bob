@@ -834,6 +834,8 @@ Compile-time code is ordinary bob, type checked like everything else. `bobc` com
 - `compiler error: "…"` fails the compilation with that message, reported at the line that sent it (`compiletime.error`). In an imported module's message, it's reported at the importing program's constant, expression or block.
 - `warning:` and `note:` report without failing.
 
+**Imported modules for another system** (design §11.7, LD5): compile-time code runs where `bobc` does, so with `--target=` naming another system it can't run code of an imported module. Constants the module exports still work, as their values are in its interface. A constant, expression or block that reaches the module's code is `compiletime.otherTarget`.
+
 **Failures:** compile-time code that traps (`division by zero`, `index out of range` …), or runs for more than 20 seconds, makes the compilation fail with `compiletime.failed`, naming the constant or block. The compiler itself isn't affected.
 
 **`meta`** is a reserved unary message on any value or type. It's always answered from static types, and never evaluates its receiver.
@@ -889,6 +891,7 @@ The model is Object Pascal's units (design §11.5).
 - Imports are transitive.
 - A program links the `.lib` (or `.obj`) next to every interface it loaded.
 - If a module was compiled against a different interface of one of its dependencies than the one now present, compilation fails: `sema.staleModule` names the module to recompile.
+- **`sema.otherTarget`** (LX-03): the module was compiled for another system than this unit (`bobc --target=`), as its interface records. Compile it again for this one.
 - **`sema.otherCompiler`** (a warning, P12-44): the module's code was made by another `bobc`, as its interface records (docs/building.md "Make mode"), so class layouts and runtime calls may differ even though the interface fits. It's checked for every module loaded, imported directly or not, by `bobc` only: tools that analyze without linking don't report it.
 - A change to implementation code only doesn't change the fingerprint, so nothing else needs recompiling. The code of a generic block in the interface is part of it.
 
@@ -1243,6 +1246,7 @@ A program, or another DLL, runs with a later version of a bob DLL than the one i
 - **Messages:** `extends HGDIOBJ { … }` gives a handle messages, and they reach every handle that inherits it. A handle's built-ins are the class-side `fromValue:` and the instance `value`.
 
 **ABI (Windows x64)**
+- For `--target=linux`, what C there passes in another way is refused until bob does it too (`sema.unsupported`, LX-12 to LX-14): records by value, pointers to records with bit-fields, and integers smaller than 32 bits, which C's variadic promotion makes fine as variadic arguments. The rest of this list is Windows only.
 - Scalars, pointers and `cFunction`s pass as themselves; `bool` is zero-extended.
 - A record of 1, 2, 4 or 8 bytes passes and returns as an integer of that size. Any other record is passed as a pointer to a caller-made copy and returned through a hidden first (sret) pointer.
 - An import is an internal always-inline wrapper with the message's bob symbol that converts and calls the C symbol, so every unit that sees the import (also through a module interface) has its own. An export is a C-named thunk that converts and calls the bob function. An import and an export of the same symbol in one unit are the same function.

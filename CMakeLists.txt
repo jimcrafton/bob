@@ -69,6 +69,8 @@ include(cmake/checkLlvmAbi.cmake)
 
 find_program(BOB_LLVM_DLLTOOL llvm-dlltool HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 find_program(BOB_LLD_LINK lld-link HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
+# The same program under another name, for --target=linux.
+find_program(BOB_LD_LLD ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" "C:/Program Files/LLVM/bin")
 if(NOT BOB_LLD_LINK)
     message(WARNING "bob: lld-link not found; bobc will need --linker=<path>")
 endif()

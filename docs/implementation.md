@@ -216,12 +216,12 @@ bob is meant for work where C and C++ are used today, up to an operating system 
 |---|---|---|
 | Generating code | IR, built in memory with `IRBuilder` and checked by its verifier | `src/compiler/codegen` |
 | Optimizing | the standard `-O1` to `-O3` pipelines: inlining, loops, vectorizing | `driver/objectEmitter.cpp` |
-| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), and COFF object files | `driver/objectEmitter.cpp` |
+| Machine code | the x86-64 back end, from baseline to AVX-512 (`--cpu=`), and COFF or ELF object files (`--target=`) | `driver/objectEmitter.cpp` |
 | Overflow checks, atomics, vectors | intrinsics and vector types, which become the best instructions the processor has | `src/compiler/codegen` |
 | Processor instructions, ports, interrupts | inline assembly and naked functions | `codegen/codegenHardware.cpp` |
 | Running code while compiling | ORC, LLVM's JIT compiler | `compiletime/evaluator.cpp` |
 | Debugging | debug information, written as CodeView, from which `lld-link` makes a PDB | `codegen/debugInfo.cpp` |
-| Libraries | writers for `.lib` archives and import libraries | `driver/objectEmitter.cpp`, `driver/importLibrary.cpp` |
+| Libraries | writers for `.lib` and `.a` archives and import libraries | `driver/objectEmitter.cpp`, `driver/importLibrary.cpp` |
 | Linking | `lld-link`, run as a separate program | `driver/linker.cpp` |
 
 ### What bob doesn't leave to it

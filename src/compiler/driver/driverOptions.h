@@ -1,5 +1,7 @@
 #pragma once
 
+#include "target.h"
+
 #include <optional>
 #include <span>
 #include <string>
@@ -21,7 +23,7 @@ enum class LintMode {
     fix,
 };
 
-// `--profile=` (design §6.4): hosted is a Windows console program; freestanding
+// `--profile=` (design §6.4): hosted is a program for `--target=`'s system; freestanding
 // has no OS layer (the program supplies `extends Platform` hooks and its own
 // entry); uefi is freestanding linked as an EFI application entered at efi_main.
 enum class Profile {
@@ -33,6 +35,9 @@ enum class Profile {
 struct DriverOptions {
     std::string inputPath;
     Profile profile = Profile::hosted;
+    // `--target=`: the system a hosted program runs on; by default the one bobc runs on. Always
+    // windows for the other profiles (target.h).
+    TargetSystem target = hostSystem;
     // `--entry=`: the C symbol a freestanding image starts at (uefi: efi_main).
     std::string entrySymbol;
     // `--subsystem=windows`: a hosted GUI program, linked /subsystem:windows so Windows
@@ -43,7 +48,7 @@ struct DriverOptions {
     // `--dll=bob`: a DLL other bob code imports or loads, sharing bobrt.dll with them;
     // it also writes the unit's interface (.bobi). Sets `dll` too.
     bool bobDll = false;
-    // `.obj` and `.lib` inputs (assembled code, import libraries): linked into a
+    // `.obj` and `.lib` inputs, or `.o` and `.a` for Linux (assembled code, import libraries): linked into a
     // program, or (objects only) added to a module's static library.
     std::vector<std::string> linkInputs;
     // `.def` inputs (module-definition files, as bobimport writes): each becomes an import
@@ -122,6 +127,13 @@ const char* compilerId();
 // What an interface records as `built:`, the options and the compiler: `--make` rebuilds a
 // module built with others.
 std::string moduleStamp(const DriverOptions& options);
+
+// Where a module's static library or object goes without -o: beside its source.
+std::string defaultModulePath(const DriverOptions& options);
+
+// The interface that goes with a module's library or object: `geometry.bobi` for `geometry.lib`,
+// and for `libgeometry.a`.
+std::string interfacePathFor(const DriverOptions& options, const std::string& outputPath, const std::string& module);
 
 std::string replaceExtension(const std::string& path, const char* extension);
 

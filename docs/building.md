@@ -85,7 +85,23 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   cd src/runtime/linux && cmake --preset linux-release && cmake --build --preset linux-release
   ```
 
-`.github/workflows/linux.yml` does both on every push, and fails if anything in `src/runtime/core` other than
+- **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
+  static libraries and links with `ld.lld`, which comes with LLVM. Linking needs `libbobrt.a` and `libc.so.6` (a stub for
+  the system's libc) in `--runtime-dir`, and **nothing builds those yet** (LX-04), so for now use `-c`:
+  ```
+  bobc --target=linux -c app.bob          # → app.o
+  bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
+  bobc --target=linux --make --unit-output-dir=out/linux app.bob   # → app, once there's a runtime
+  ```
+  - A module is compiled for one system, which its interface's `built:` records. Importing it for the other is
+    `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
+    time the target changes.
+  - `.o` and `.a` files can be linked in, in place of `.obj` and `.lib`.
+  - Not supported yet: `-g`, `--dll`, `Library load:`, `@[links:]`, and in C signatures records by value, records with
+    bit-fields and integers smaller than 32 bits (`sema.unsupported`).
+  - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
+
+`.github/workflows/linux.yml` does the first two on every push, and fails if anything in `src/runtime/core` other than
 `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the runtime for Windows and `bobTests` still need
 MSVC.
 
@@ -113,6 +129,7 @@ bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
 bobc -O2 --cpu=v3 prog.bob         # use AVX2/FMA (baseline default = SSE2; v2, v3, v4, native)
 bobc -g prog.bob                   # → prog.exe + prog.pdb (+ prog.natvis), for a debugger (docs/debugging.md)
 bobc -c prog.bob                   # object file only
+bobc --target=linux -c prog.bob    # → prog.o, for Linux ("Linux" above)
 bobc --dump-llvm prog.bob          # print the generated LLVM IR instead of compiling
 bobc --explain-dispatch prog.bob   # also report how each send and block is compiled
 bobc --explain-effects prog.bob    # also report which messages may allocate, and why

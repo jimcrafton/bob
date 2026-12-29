@@ -165,6 +165,12 @@ void readHeader(ModuleInfo& module, const Unit* unit)
 void Analyzer::checkCompiler(const Import* import, const Unit* unit, const ModuleInfo& module)
 {
     const std::string built = stringAttribute(unit, "built");
+    if (options_.target && !built.empty() && targetOfStamp(built) != *options_.target) {
+        error(import->nameRange, "sema.otherTarget",
+              "'" + module.name + "' (" + module.interfacePath + ") was compiled for " + targetName(targetOfStamp(built)) + ", and this unit is for " +
+                  targetName(*options_.target) + "; compile it with --target=" + targetName(*options_.target) + ", in a folder of its own");
+        return;
+    }
     const size_t by = built.find("compiler=");
     if (!options_.compilerId.empty() && (by == std::string::npos || built.substr(by + 9) != options_.compilerId)) {
         diagnostics_.warning(import->nameRange, "sema.otherCompiler",
@@ -251,12 +257,14 @@ ModuleInfo* Analyzer::loadModule(const Import* import, const std::string& direct
         return nullptr;
     }
     readHeader(*module, unit);
-    for (const char* extension : {".lib", ".obj"}) {
+    const std::string stem = utf8FromPath(found.stem());
+    const TargetSystem target = options_.target.value_or(TargetSystem::windows);
+    // For Linux also `geometry.a`, which `-o` can ask for.
+    for (const std::string& fileName : {staticLibraryName(target, stem), stem + libraryExtension(target), stem + objectExtension(target)}) {
         if (given != options_.interfaces.end()) {
             break;   // nothing is linked against an interface given as text
         }
-        std::filesystem::path library = found;
-        library.replace_extension(extension);
+        const std::filesystem::path library = found.parent_path() / pathFromUtf8(fileName);
         if (fileExists(library)) {
             module->libraryPath = utf8FromPath(library);
             break;

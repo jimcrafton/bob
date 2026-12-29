@@ -60,6 +60,61 @@ TEST(DriverOptions, Subsystem)
     EXPECT_TRUE(parse({"--subsystem=windows", "--profile=uefi", "a.bob"}, freestanding).has_value());
 }
 
+TEST(DriverOptions, Target)
+{
+    DriverOptions host;
+    EXPECT_FALSE(parse({"a.bob"}, host));
+    EXPECT_EQ(host.target, bob::hostSystem);
+
+    DriverOptions windows;
+    EXPECT_FALSE(parse({"--target=windows", "out/a.bob"}, windows));
+    EXPECT_EQ(defaultOutputPath(windows), "out/a.exe");
+    EXPECT_EQ(bob::driver::defaultModulePath(windows), "out/a.lib");
+    EXPECT_EQ(bob::driver::buildStamp(windows).find("target="), std::string::npos);
+
+    DriverOptions program;
+    EXPECT_FALSE(parse({"--target=linux", "out/a.bob", "b.o", "libc.a"}, program));
+    EXPECT_EQ(program.target, bob::TargetSystem::linuxGnu);
+    EXPECT_EQ(program.linkInputs, (std::vector<std::string>{"b.o", "libc.a"}));
+    EXPECT_EQ(defaultOutputPath(program), "out/a");
+    EXPECT_EQ(bob::driver::defaultModulePath(program), "out/liba.a");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/liba.a", "a"), "out/a.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/other.a", "a"), "out/other.bobi");
+    EXPECT_EQ(bob::driver::interfacePathFor(program, "out/libcore.io.a", "core.io"), "out/core.io.bobi");
+    EXPECT_EQ(bob::driver::buildStamp(program), "O0 cpu=baseline profile=hosted target=linux reflect=invoke contracts=on traces=on");
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(program)), bob::TargetSystem::linuxGnu);
+    EXPECT_EQ(bob::targetOfStamp(bob::driver::buildStamp(windows)), bob::TargetSystem::windows);
+    DriverOptions object;
+    EXPECT_FALSE(parse({"--target=linux", "-c", "a.bob"}, object));
+    EXPECT_EQ(defaultOutputPath(object), "a.o");
+    EXPECT_EQ(bob::driver::defaultModulePath(object), "a.o");
+
+    // A module --make compiles is for the same system.
+    DriverOptions module = bob::driver::moduleOptions(program, "b.bob", "libb.a", {});
+    DriverOptions child;
+    EXPECT_FALSE(parse(bob::driver::moduleArguments(module), child));
+    EXPECT_EQ(child.target, bob::TargetSystem::linuxGnu);
+
+    // Freestanding images have no system, and keep the Windows object format everywhere.
+    DriverOptions uefi;
+    EXPECT_FALSE(parse({"--profile=uefi", "a.bob"}, uefi));
+    EXPECT_EQ(uefi.target, bob::TargetSystem::windows);
+
+    auto refused = [](std::vector<std::string> args, const char* text) {
+        DriverOptions options;
+        const std::string message = parse(args, options).value_or("");
+        EXPECT_NE(message.find(text), std::string::npos) << message;
+    };
+    refused({"--target=macos", "a.bob"}, "--target takes windows or linux, not 'macos'");
+    refused({"--target=linux", "--profile=uefi", "a.bob"}, "--target=linux is for hosted programs");
+    refused({"--target=linux", "--dll", "a.bob"}, "--dll isn't supported for --target=linux yet");
+    refused({"--target=linux", "-g", "a.bob"}, "-g isn't supported for --target=linux yet");
+    refused({"--target=linux", "--subsystem=windows", "a.bob"}, "--subsystem=windows is for Windows programs");
+    refused({"--target=linux", "a.bob", "user32.lib"}, "'user32.lib' isn't for --target=linux");
+    refused({"--target=linux", "a.bob", "user32.def"}, "'user32.def' lists a Windows DLL's exports");
+    refused({"--target=windows", "a.bob", "b.o"}, "'b.o' isn't for --target=windows");
+}
+
 TEST(DriverOptions, Dll)
 {
     DriverOptions dll;

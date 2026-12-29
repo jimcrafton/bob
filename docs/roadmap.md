@@ -207,7 +207,7 @@ From `bob-proposal-linux-port.md` (**LP §n**), which replaces the sketch in `po
 |---|---|---|
 | 0 (S) ✅ | LX-01 | **Done 2026-12-28.** Replace the MSVC-only pieces in `locks.cpp`, `objects.cpp`, `atomics.h`, `crtSupport.cpp` and `pageHeap.cpp` with small wrappers that have a clang version |
 | 0 ✅ | LX-02 | **Done 2026-12-28** (`.github/workflows/linux.yml`, `src/runtime/linux`). Linux CI job, plus compiling the runtime core with clang. **Done when:** all 13 core files, `crtSupport.cpp` and `pageHeap.cpp` compile for Linux in CI, and the Windows suites still pass |
-| 1 (M) | LX-03 | `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4) |
+| 1 (M) ✅ | LX-03 | **Done 2026-12-29** (building.md "Linux"). `Target`, `--target=windows\|linux`, ELF objects and archives, `ld.lld` (LP §3.4). The built-in name `Target`'s Linux values and `sema.notOnTarget` are TG-06, which waits for TG-01 and TG-02 on main: until then `apartment:` and other Windows-only features aren't refused for Linux |
 | 1 | LX-04 | The libc stub (`libc.so.6`, version script), `_start`, entry, memory, console and trap exit; threads answer "none" for now (LP §3.1, §3.2) |
 | 1 | LX-05 | The class registry in ELF (`bobcls`, `__start_`/`__stop_`, weak and hidden), and `msgSend.S`. First: check that unused classes still drop out (`!associated`, LP §3.3) |
 | 1 | LX-06 | A test runner that sends Linux programs through WSL; the runtime as its own CMake project built with clang, found with `--runtime-dir`. **Done when:** the `run` programs without tasks, files or C functions pass at `-O0` and `-O2`, with the leak check and the same trap exit codes; freestanding and UEFI output unchanged |

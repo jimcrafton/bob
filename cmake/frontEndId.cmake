@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.30)
 
 # Relative to `root`, sorted. With CONFIGURE_DEPENDS, a file added or removed runs the build's command again.
 function(bobFrontEndSources result root)
-    set(patterns "${root}/shared/abi.h" "${root}/core/*.bob")   # compiled into bobSemantic
+    set(patterns "${root}/shared/abi.h" "${root}/shared/target.h" "${root}/core/*.bob")   # compiled into bobSemantic
     foreach(library syntax semantic tooling)
         list(APPEND patterns "${root}/${library}/*.h" "${root}/${library}/*.cpp")
     endforeach()
