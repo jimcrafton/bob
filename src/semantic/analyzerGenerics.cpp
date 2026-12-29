@@ -187,7 +187,7 @@ void Analyzer::fillInGenerics(const std::vector<UnitItem>& items)
             generic->isBuilt = generic->isBuilt && generic->block != block;
         }
     }
-    if (generics_.empty() && genericExtensions_.empty()) {
+    if (generics_.empty() && genericExtensions_.size() == coreExtensions_) {
         return;
     }
     const bool exporting = exporting_;

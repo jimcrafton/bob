@@ -187,6 +187,11 @@ void Analyzer::checkExtensionClashes()
                     auto message = nodeCast<MessageDecl>(member);
                     if (message != nullptr && message->selector == selector) {
                         LookupScope scope(*this, Origin{nullptr, false, "", later.own});
+                        if (model_.core != nullptr && earlier.origin.module == &model_.core->containers) {
+                            error(message->selectorRange, "sema.extensionClash",
+                                  "'" + typeName(later.own->extended) + "' already understands '" + selector + "'; an extension adds new messages and can't replace one");
+                            break;
+                        }
                         error(message->selectorRange, "sema.redeclared",
                               "'" + typeName(later.own->extended) + "' already has '" + selector + "' from another generic block" +
                                   (earlier.origin.module != nullptr ? " in module '" + earlier.origin.module->name + "'" : ""));

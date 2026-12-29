@@ -1059,6 +1059,10 @@ struct CoreInfo {
     std::unordered_map<const Type*, ExtensionInfo> types;
     std::vector<std::unique_ptr<MessageInfo>> owned;
     std::vector<std::unique_ptr<LocalInfo>> locals;
+    // src/core/containers.bob: generic blocks, filled in as an imported module's are, and what they offer every array.
+    ModuleInfo containers;
+    const ast::Unit* containersUnit = nullptr;
+    std::vector<const ast::MessageDecl*> arrayMessages;
 };
 
 // The built-in number behind a distinct type or a subrange; any other type itself.
@@ -1284,6 +1288,10 @@ public:
     const MessageInfo* coreMessage(const Type* type, const std::string& selector, bool classSide = false) const;
     // Every message of the core that a value of `type` understands, or with `classSide` its name, in the core's order.
     std::vector<const MessageInfo*> coreMessagesOf(const Type* type, bool classSide) const;
+    // The same of the core's generic blocks, which have no MessageInfo until one is sent.
+    std::vector<const ast::MessageDecl*> coreGenericMessagesOf(const Type* type, bool classSide) const;
+    // Whether it was filled in from one of the core's generic blocks.
+    bool isFromCore(const Origin& origin) const;
 };
 
 // How a block literal is compiled (design §5.5 `meta representation`), once escape analysis has run.

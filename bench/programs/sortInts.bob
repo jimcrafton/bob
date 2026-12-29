@@ -1,4 +1,4 @@
-# bench: sort 1,000,000 int64s (bob has no sort of its own: a generic quicksort written in bob), then check the order
+# bench: sort 1,000,000 int64s (a generic quicksort written in bob; sortInts.core.bob uses the built-in sort), then check the order
 program sortInts, 1.0.0
 {
     generic [T: type] {

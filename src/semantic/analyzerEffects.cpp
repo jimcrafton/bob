@@ -961,21 +961,26 @@ private:
         }
     }
 
-    // "a → b what", following calls from `reason` to where the allocation is; `last` is that reason.
+    // "a → b what", following calls from `reason` to where the allocation is; `last` is that reason, or the call that
+    // leads into bob's core.
     std::string chain(const std::string& start, const Reason& reason, const Reason*& last) const
     {
         std::string text = start;
         const Reason* at = &reason;
+        const Reason* intoCore = nullptr;
         std::unordered_set<const MessageInfo*> seen;
         while (at->via != nullptr && seen.insert(at->via).second) {
-            text += (text.empty() ? "" : " → ") + at->via->selector;
+            if (intoCore == nullptr) {
+                text += (text.empty() ? "" : " → ") + at->via->selector;
+                intoCore = model_.isFromCore(at->via->origin) ? at : nullptr;
+            }
             auto next = reasons_.find(at->via);
             if (next == reasons_.end()) {
                 break;
             }
             at = &next->second;
         }
-        last = at;
+        last = intoCore != nullptr ? intoCore : at;
         return text + (text.empty() ? "" : " ") + at->what;
     }
 

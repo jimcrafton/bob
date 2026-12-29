@@ -216,6 +216,17 @@ std::vector<const MessageInfo*> SemanticModel::coreMessagesOf(const Type* type, 
     return result;
 }
 
+std::vector<const ast::MessageDecl*> SemanticModel::coreGenericMessagesOf(const Type* type, bool classSide) const
+{
+    const bool isArray = !classSide && canonical(type)->kind == TypeKind::array;
+    return isArray && core != nullptr ? core->arrayMessages : std::vector<const ast::MessageDecl*>{};
+}
+
+bool SemanticModel::isFromCore(const Origin& origin) const
+{
+    return core != nullptr && homeOf(origin) == &core->containers;
+}
+
 const MessageInfo* SemanticModel::coreMessage(const Type* type, const std::string& selector, bool classSide) const
 {
     if (core == nullptr) {

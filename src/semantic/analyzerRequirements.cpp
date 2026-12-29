@@ -285,7 +285,7 @@ void Analyzer::describeForTools()
             model_.blankMessages[blank].push_back({message.decl, message.result});
         }
     }
-    if (genericExtensions_.empty()) {
+    if (genericExtensions_.size() == coreExtensions_) {
         return;
     }
     std::unordered_set<const Type*> types;
@@ -303,7 +303,8 @@ void Analyzer::describeForTools()
         add(local->type);
     }
     for (const Type* type : types) {
-        for (const auto& extension : genericExtensions_) {
+        for (size_t i = coreExtensions_; i < genericExtensions_.size(); ++i) {
+            const auto& extension = genericExtensions_[i];
             std::vector<GenericArgument> arguments;
             if (!extension->isBuilt || extendedType(*extension, type, arguments) == nullptr) {
                 continue;
@@ -779,7 +780,11 @@ std::string Analyzer::whyUnfit(const GenericCopy* copy)
     if (!wasMuted) {
         diagnostics_.forgetMuted();
     }
-    return why.empty() ? "" : needs + why;
+    if (why.empty()) {
+        return "";
+    }
+    const bool isSort = copy->selector == "sort" && model_.isFromCore(Origin{nullptr, false, "", copy});
+    return needs + why + (isSort ? "; 'sort:' takes a block that says which of two goes first, as in 'sort: { [a, b] return a rank < b rank; }'" : "");
 }
 
 // Sends the message to a parameter of type `type`, as the block's code would, and sees what that gives.

@@ -1044,7 +1044,7 @@ A dotted name `p.q.Name` (in a type or an expression) resolves its prefix, in or
 - **Code generation:** an aligned record's LLVM struct gets a zero-size `[0 x <n x i8>]` member. It goes before an aligned field, and at the end for the record's own alignment. LLVM aligns a vector to its size, so the LLVM layout is the C layout. `Layout.MatchesTheCodeGenerator` checks it up to 4096. Fields map to LLVM elements through `recordSlot`.
 
 ## The core
-`src/core/scalar.bob` declares the messages of the scalar types in bob. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
+`src/core/scalar.bob` declares the messages of the scalar types in bob, and `src/core/containers.bob` [sorting](#sorting-arrays-p33-05). The rest of this section is about the first. It's compiled into `bobc` and `bob::tooling`, and every analysis reads it before the unit. Nothing imports it, and no interface depends on it. It holds (P29-01, P29-03, P29-04):
 - **Integers:** the operators, `abs`, `hash`, `negated` (signed ones only), `min:`, `max:`, `wrapAdd:` and its family, `incr`/`decr`, the conversions, and `seconds` and the other durations.
 - **Reals:** the operators (no `%`), `abs`, `negated`, `sqrt`, `min:`, `max:`, `incr`/`decr` and the conversions.
 - **`bool`:** `and`, `or`, `xor`, `=`, `<>`, `hash` and `isFalse`. **`char`:** the comparisons, `hash`, `value`, `asString` and the class side's `fromValue:`.
@@ -1069,7 +1069,25 @@ extends int32 {
 - **It can't be changed.** Programs add messages to these types with `extends`, but can't replace one, and operators can't be added (`sema.cannotExtend`). A class can't declare `and`, `or`, `xor`, `shl` or `shr` (`sema.reservedSelector`), because they work on integers and bools only.
 - **Cost:** about 2 ms for each unit, on a 16 ms compile of a small program. There's no cache.
 - **In tools:** `SendInfo::core` is the declaration a send uses, and `SemanticModel::coreMessagesOf(type, classSide)` lists what a type understands. Go-to-definition, hover, completion and the Python module use them. The core is no file, so its path is `bob:core/scalar.bob` ([tooling.md](tooling.md#the-core)). The parsed core is shared by every analysis in a process. Errors never point into it.
-- `sema.badCore` means that `scalar.bob` itself is wrong. Only someone changing it can see that.
+- `sema.badCore` means that the core itself is wrong. Only someone changing it can see that.
+
+### Sorting arrays (P33-05)
+`src/core/containers.bob` declares two messages of `array of: T` in bob. The compiler still has the arrays' other messages built in.
+```
+numbers sort;                                    # the smallest first; T needs '<'
+jobs sort: { [a, b] return a rank < b rank; };   # any T: the block says whether 'a' goes before 'b'
+```
+- **Both sort in place and answer nothing**, so what they're sent to has to be something that can change, as for any `@[mutating]` message (`sema.notAssignable`). An array that shares its elements is copied first, as by any write.
+- **They aren't stable:** elements that compare equal may change places.
+- **Without `<`**, `sort` is `sema.genericRequirement`, and the error suggests `sort:`. A class has `<` if it declares one; a record can't.
+- **Time:** at most about `n log n` comparisons whatever the input (introsort: a quicksort that hands over to a heap sort when it divides badly). Nothing is allocated, except the copy of a shared array; `@[noalloc]` code still can't send them, since they write to an array.
+- **A block that contradicts itself** (random answers, say) gives some order or traps with index out of range. It never reads outside the array. The same goes for a block that removes elements from the array while it's sorted. `<=` in place of `<` still ends in order. With NaNs in an array of reals, the order says nothing, but no element is lost.
+- **Not for** fixed arrays, slices or other containers yet.
+- **How it's built:** the file has generic blocks (`generic [T: type] { extends array of: T { … } }`), and every analysis declares them as it does an imported module's (`Analyzer::loadContainers`). A unit makes its own copy of the code for each element type it sorts, when it first does. So these sends are `extensionCall`s, and they count as filled-in generics for `--explain-generics`.
+- **What its `implementation` section declares is hidden:** those selectors get the prefix `core.`, which no program can write (`hideImplementation`). A program can't send them, and may use the same names on arrays itself. Errors don't mention them either.
+- **They can't be replaced.** An `extends array of: T` that declares `sort` or `sort:` is `sema.extensionClash`.
+- **The sort is there twice**, for `<` and for a block. Calling a block for each comparison costs more, above all for strings, which are retained for each call because the block might change the array. `Core.BothSortsAreAlike` keeps the two alike.
+- **In tools** its path is `bob:core/containers.bob`. Like the rest of the core it has no debug info, so a debugger steps over a sort. A breakpoint in its block works.
 
 ## Built-in messages
 What the compiler itself gives a type, beyond the core, is one table, `src/semantic/builtinMessages.cpp`: type, class or instance side,

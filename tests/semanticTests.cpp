@@ -8,7 +8,9 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <regex>
 #include <set>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -176,6 +178,74 @@ TEST(Core, EveryMessageCanBeSent)
         EXPECT_EQ(sent->diagnostics.errorCount(), 0u) << name << '\n' << sent->text();
         EXPECT_EQ(count == 0, name == "Flag") << name;
     }
+}
+
+// src/core/containers.bob has the sort twice, for `<` and for a block, and nothing else keeps the two alike.
+TEST(Core, BothSortsAreAlike)
+{
+    std::string code;
+    std::istringstream lines{std::string(bob::sema::containersSource())};
+    for (std::string line; std::getline(lines, line);) {
+        code += line.find('#') != std::string::npos ? "" : line + "\n";
+    }
+    const std::string block = "        generic [T: type] {\n";
+    const size_t hidden = code.find("    implementation {");
+    ASSERT_NE(hidden, std::string::npos);
+    const size_t first = code.find(block, hidden);
+    const size_t second = code.find(block, first + 1);
+    ASSERT_NE(second, std::string::npos);
+    // The first one, as it would be with a block.
+    std::string expected = code.substr(first, second - first);
+    const std::string element = R"((\(self at: [^()]*\)|\bpivot\b|\bvalue\b))";
+    expected = std::regex_replace(expected, std::regex(R"( *requires T [^\n]*\n)"), "");
+    expected = std::regex_replace(expected, std::regex(element + " < " + element), "before run: [$1, $2]");
+    expected = std::regex_replace(expected, std::regex(R"((msg \w+: [^\n]*?\))( -> [^\n{]*)? \{\n)"), "$1 by: (before: block { T, T -> bool })$2 {\n");
+    expected = std::regex_replace(expected, std::regex(R"((self (\w+From|medianOf|pushHeap|popHeap): [^\n]*?)(\]?;)\n)"), "$1 by: before$3\n");
+    // Neither parentheses nor spaces matter, nor the braces that close the module.
+    const auto plain = [](std::string text) {
+        std::erase_if(text, [](char c) { return c == '(' || c == ')' || c == ' ' || c == '\n'; });
+        return text.substr(0, text.find_last_not_of('}') + 1);
+    };
+    EXPECT_EQ(plain(expected), plain(code.substr(second)));
+}
+
+TEST(Core, ArraysCanBeSorted)
+{
+    const std::string items = "class Job { public { rank: int32 := 0; } } record Run { start: int32; }\n"
+                              "generic [T: type] { requires T { msg < (other: T) -> bool; } extends array of: T { msg lowest -> T { r := self; r sort; return r at: 0; } } }\n";
+    auto good = analyzeMain("a := [3, 1]; a sort; a sort: { [x, y] return x > y; }; jobs: array of: Job; jobs sort: { [x, y] return x rank < y rank; };\n"
+                            "runs: array of: Run; runs sort: { [x, y] return x.start < y.start; }; return a lowest;", "", items);
+    EXPECT_EQ(good->diagnostics.errorCount(), 0u) << good->text();
+
+    struct Case {
+        const char* items;
+        const char* body;
+        const char* code;
+        const char* expected;   // the only error
+    };
+    const Case cases[] = {
+        {"", "jobs: array of: Job; jobs sort;", "sema.genericRequirement", "'sort' needs '<', and 'Job' doesn't have it; 'sort:' takes a block that says which of two goes first"},
+        {"", "a := [3, 1]; a sort: { [x, y] return x; };", "sema.typeMismatch", "can't return a value of type 'int32' as 'bool'"},
+        {"msg go: (a: array of: int64) { a sort; }", "", "sema.notAssignable", "'sort' changes what it's sent to, but 'a' is a parameter"},
+        {"", "a: array of: int32 by: [0 to: 3]; a sort;", "sema.unknownMessage", "doesn't understand 'sort'"},
+        // The core's own code is out of sight, and what's wrong is said at the send.
+        {"", "a := [3, 1]; a insertionSortFrom: 0 to: 2;", "sema.unknownMessage", "'array of: int32' doesn't understand 'insertionSortFrom:to:'"},
+        {"class Q { private { items: array of: int64; } @[noalloc] msg quick { items sort; } }", "", "sema.noalloc.allocates",
+         "'Q quick' is @[noalloc] but may allocate: quick → sort stores into a container, which may copy or grow it"},
+        {"generic [T: type] { extends array of: T { msg sort { } } }", "", "sema.extensionClash", "'array of: T' already understands 'sort'"},
+        {"generic [T: type] { extends array of: T { msg sort: (n: int32) { } } }", "", "sema.extensionClash", "'array of: T' already understands 'sort:'"},
+    };
+    for (const Case& each : cases) {
+        auto bad = analyzeMain(std::string(each.body) + " return 0;", "", items + each.items);
+        EXPECT_EQ(bad->diagnostics.errorCount(), 1u) << each.expected << '\n' << bad->text();
+        EXPECT_NE(bad->text().find(each.code), std::string::npos) << bad->text();
+        EXPECT_NE(bad->text().find(each.expected), std::string::npos) << bad->text();
+        EXPECT_EQ(bad->text().find("core."), std::string::npos) << bad->text();
+    }
+    // A program may have messages called as the core's own are, on arrays too, and `sort` on anything else.
+    auto own = analyzeMain("a := [3, 1]; a sort; return (a sortFrom: 1 to: 2 ideal: 3) asInt32;", "",
+                           "generic [T: type] { extends array of: T { msg sortFrom: (a: int64) to: (b: int64) ideal: (c: int64) -> int64 { return a + b + c; } } extends dictionary of: T { msg sort { } } }");
+    EXPECT_EQ(own->diagnostics.errorCount(), 0u) << own->text();
 }
 
 // What the core gives a body stays as harmless as the intrinsic it was: the checks of effects don't look inside.

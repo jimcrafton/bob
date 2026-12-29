@@ -1,0 +1,15 @@
+# expect-exit: 101
+# expect-stderr: index
+# A `sort:` block that takes elements away from the array being sorted: a trap, not a read past the end.
+program sortWhileShrinking, 1.0.0
+{
+    msg main: (args: array) -> int32 {
+        items: array of: string;
+        for i in 1 to: 100 { items add: "item \(i * 7919 % 101)"; }
+        items sort: { [a, b]
+            if items count > 20 { items removeLast; }
+            return a < b;
+        };
+        return 0;
+    }
+}

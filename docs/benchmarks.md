@@ -86,7 +86,7 @@ On 24 logical processors. `objectsThreads` was 50× slower than C++ with one glo
 Peak memory is within a few MB of C++ or below it, and half of it for `jsonParse` (185 MB against 377).
 
 **Where bob is slower, and why.** The costs weren't measured one by one, except where a number says so.
-- **`sortStrings`:** bob has no sort of its own, so both sort rows are a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. They were 1.27x and 1.20x `std::sort` before the fixes in [Sorting](#sorting), which also times a port of `std::sort` itself. These two rows are from the run after those fixes, before the built-in `swap:with:`; with it, and P12-63, the quicksort takes 54.2 and 49.1 ms.
+- **`sortStrings`:** bob had no sort of its own then (now `sort` is [built in](#sorting)), so both sort rows are a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. They were 1.27x and 1.20x `std::sort` before the fixes in [Sorting](#sorting), which also times a port of `std::sort` itself. These two rows are from the run after those fixes, before the built-in `swap:with:`; with it, and P12-63, the quicksort takes 54.2 and 49.1 ms.
 - **`dispatchProtocol`:** the class's table for the protocol is found by comparing addresses, one compare for the first protocol a class implements. C++ reads its table pointer from the object.
   - A class with more protocols pays more. Finding the table takes about 15% of the time for the second one, 20% for the fourth and 28% for the eighth. For the fourth it was 48% when the names were compared first.
   - There's no cache for each send: this benchmark wouldn't gain, and a cache would make every protocol send write to memory that threads share.
@@ -99,7 +99,7 @@ Peak memory is within a few MB of C++ or below it, and half of it for `jsonParse
 - **`jsonParse`** isn't: with clang-cl the C++ takes as long as with MSVC (844 ms). `std::unordered_map` allocates a node for every member, and bob's table doesn't.
 - **Errors** are ordinary results in bob, as with `std::expected`. A C++ exception costs about a microsecond each time it's thrown.
 
-**What bob couldn't say directly:** there's no sort, and no way to take part of a string (a `string` from a range of bytes), so the parser collects each string's bytes in an array first.
+**What bob couldn't say directly:** there was no sort (there is now), and there's no way to take part of a string (a `string` from a range of bytes), so the parser collects each string's bytes in an array first.
 
 ### What this table led to
 Three things the first run showed, all fixed 2026-12-28:
@@ -111,7 +111,7 @@ Three things the first run showed, all fixed 2026-12-28:
 The other rows of the first three tables, run again with this build, are within about 10% of their 2026-12-29 columns, except `dictionary` (73.8 ms, but the C++ side also moved, so the ratio is 0.91x against 0.85x).
 
 ## Sorting
-2026-12-29 (P12-60). MSVC's `std::sort` ported to bob line by line (`_Sort_unchecked` and what it calls: median of three or nine, partition, insertion sort up to 32 elements, heap sort when the depth limit is reached), as a generic `@[mutating]` message on `array of: T`: `bench/programs/sortInts.introsort.bob` and `sortStrings.introsort.bob`. Same input and checksum as the other versions. Whole program, in ms: the minimum of 31 runs for `std::sort` and for bob after the fixes, of 11 for the others.
+2026-12-29 (P12-60). MSVC's `std::sort` ported to bob line by line (`_Sort_unchecked` and what it calls: median of three or nine, partition, insertion sort up to 32 elements, heap sort when the depth limit is reached), as a generic `@[mutating]` message on `array of: T`: then `bench/programs/sortInts.introsort.bob` and `sortStrings.introsort.bob`, now the core's `sort` (below). Same input and checksum as the other versions. Whole program, in ms: the minimum of 31 runs for `std::sort` and for bob after the fixes, of 11 for the others.
 
 | version | 1M int64s | 200k strings |
 |---|---:|---:|
@@ -171,8 +171,26 @@ Whole program, minimum of 5 runs, in ms. 1M int64s except the last row, whose ob
 - **Reversed input is slower**, 26.4 ms against 20.4. Its comparisons can be predicted, and every element is moved.
 - **pdqsort's partition** collects the elements to exchange in blocks. It was tried too: 37.7 ms for random int64s, within 1 ms for strings, better only on reversed input (21.9). It's also three times as long.
 
-**For the core's sort (P33-05)** the port is the version to build on. The quicksort has no depth limit, so some inputs take quadratic time; the port never does.
-- Elements that can be compared today are at most 8 bytes. If a sort with a comparison block takes large records, exchanging every element may cost more than it saves: measure that first.
+**Now in the core (P33-05).** The port, with this partition, is bob's built-in `sort` and `sort:` ([semantics.md](semantics.md#sorting-arrays-p33-05)). It never takes quadratic time, as the quicksort can. Whole program, minimum of 15 runs, in ms (`sortInts.core.bob`, `sortStrings.core.bob`):
+
+| version | 1M int64s | 200k strings |
+|---|---:|---:|
+| `std::sort` | 61.3 | 59.1 |
+| **`items sort`** | 29.6 (0.48x) | 44.4 (0.75x) |
+| the quicksort in bob | 56.4 | 50.6 |
+
+- **`items sort: { [a, b] return a < b; }`** takes 33.2 ms for the int64s against 29.4 for `sort`, and 57.4 for the strings against 46.0 (minimum of 21). A string is retained for each call of the block, which might change the array.
+- **Large records** were the open question, since this partition moves every element. 300k records sorted by a block, minimum of 11 runs, in ms:
+
+| record size (bytes) | the port's partition with branches | this one |
+|---:|---:|---:|
+| 8 | 23.0 | 13.0 |
+| 24 | 26.3 | 16.6 |
+| 64 | 35.1 | 27.9 |
+| 128 | 54.8 | 55.1 |
+| 256 | 102.3 | 109.9 |
+
+- **Compile time:** reading the second core file adds 0.8 ms to every compile. Each element type that's sorted adds code of its own: `sortInts.core.bob` takes 112 ms at `-O2` and `sortInts.bob`, with its shorter quicksort, 56; at `-O0` 26 and 23.
 
 ## Compile time
 2026-12-29 (P12-55 to P12-61). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.

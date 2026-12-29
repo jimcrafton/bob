@@ -19,7 +19,7 @@ bob has three parts:
 |---|---|---|
 | The compiler, `bobc` | C++20 | reads bob, decides everything it can while compiling, and writes native code through LLVM |
 | The runtime, `bobrt` | C++20 and a little MASM | what a compiled program calls while it runs: memory, reference counts, strings, containers, tasks, traps |
-| The core, `scalar.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …), built into the compiler |
+| The core, `scalar.bob` and `containers.bob` | bob | the messages of the scalar types (`int32`, `real64`, `bool`, `char` …) and sorting for arrays, built into the compiler |
 
 So the runtime itself is **not** written in bob. A bob programmer sees `string`, `array` or `Task` as types with messages, but the compiler turns those messages into inline code or calls to C++ functions. Only the core is bob source, so far.
 
@@ -41,7 +41,7 @@ flowchart TD
         EFF --> MODEL["SemanticModel"]
     end
 
-    CORE["scalar.bob, built into bobc"] --> DECL
+    CORE["the core, built into bobc"] --> DECL
     BOBI["geometry.bobi: imported interfaces"] --> DECL
     PAR --> DECL
 
@@ -302,14 +302,16 @@ extends int32 {
 - `@[intrinsic: "…"]` names code the compiler generates itself. The names are in `analyzerCore.cpp`.
 - A message with a body is ordinary bob.
 
-The build embeds the file in `bobSemantic`, so there's no file to install or lose. Every compile reads it before the unit, for about 2 ms. Editors use it too: go to the definition of `min:` and this is where you land.
+`src/core/containers.bob` has `sort` and `sort:` for arrays, as generic code that each unit fills in for the types it sorts.
+
+The build embeds both files in `bobSemantic`, so there's no file to install or lose. Every compile reads them before the unit, for about 2 ms. Editors use it too: go to the definition of `min:` and this is where you land.
 
 **Everything else built in** (strings, containers, `Console`, `Task`) is still known to the analyzer in C++, for example in `builtinMessages.cpp`. Moving more of it into bob is a goal, designed in [bob-proposal-compiletime-core.md](bob-proposal-compiletime-core.md).
 
 **Other bob code in the repository** is written the way users write it: the programs in `tests/programs`, among them [a UEFI boot loader and a small kernel](boot.md), and the ones in `examples` and `bench`.
 
 ## Third-party dependencies
-Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables. An ordinary one needs `kernel32.dll` and whatever it imports itself.
+Most of these serve the compiler, its tools or its tests. A program compiled by `bobc` contains none of their code, only the runtime with its Unicode tables and, if it sorts an array, the core's sort. That one is ported from Microsoft's STL (Apache 2.0 with the LLVM exception, which asks nothing of compiled programs; the notice is in `src/core/containers.bob`). An ordinary one needs `kernel32.dll` and whatever it imports itself.
 
 **Needed to build bob**
 
@@ -340,6 +342,7 @@ Building also takes Visual Studio 2026 and CMake 3.30 ([building.md](building.md
 | change the syntax | `src/syntax/parser/parser.cpp`, `ast/ast.h`; then [grammar.md](grammar.md) |
 | add an attribute | the analyzer's code for its feature, and the order in `src/syntax/lint/lint.cpp` |
 | add a message to a number type | `src/core/scalar.bob` |
+| change how arrays are sorted | `src/core/containers.bob`, both versions of it |
 | add a message to `string` or a container | `builtinMessages.cpp`, `analyzerContainers.cpp`, `codegenContainers.cpp`, and the runtime if it isn't inline |
 | add a runtime function | `bobRuntime.h` and a file in `src/runtime/core`; `core/runtimeExports.inc`, so compile-time code finds it; the call in `codegen` |
 | change a type rule or an error | the `analyzer*.cpp` for that topic; then [semantics.md](semantics.md) |

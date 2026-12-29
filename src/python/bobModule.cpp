@@ -54,6 +54,9 @@ Place placeOf(const SessionPtr& session, const sema::MessageInfo* message)
         const bob::LineColumn at = file.lineColumn(message->decl->selectorRange.begin);
         return Place{file.path(), at.line, at.column};
     };
+    if (session->model().isFromCore(message->origin)) {
+        return in(sema::containersFile());
+    }
     if (module == nullptr) {
         return in(session->file());
     }
@@ -607,8 +610,16 @@ PYBIND11_MODULE(bob, m)
           "Parse and analyze a .bob file. Imports are looked up next to it, then in module_paths. "
           "freestanding=True is --profile=freestanding (entry: the --entry symbol).");
 
-    m.def("core_source", [] { return std::string(sema::coreFile().text()); },
-          "The bob source of the scalar types' messages, which Message.line and Message.column are about when Message.path is 'bob:core/scalar.bob'");
+    m.def("core_source", [](const std::string& path) {
+        for (const bob::SourceFile* file : {&sema::coreFile(), &sema::containersFile()}) {
+            if (file->path() == path) {
+                return std::string(file->text());
+            }
+        }
+        throw py::value_error("bob's core has no file '" + path + "'");
+    }, py::arg("path") = "bob:core/scalar.bob",
+          "The bob source of a file of the core, which Message.line and Message.column are about when Message.path is 'bob:core/scalar.bob' "
+          "(the scalar types' messages) or 'bob:core/containers.bob' (the arrays')");
 
     m.def("analyze_source", [](std::string text, std::string path, std::vector<std::string> module_paths, bool freestanding, std::string entry) {
         return Unit{Session::analyzeSource(std::move(text), std::move(path), optionsFrom(std::move(module_paths), freestanding, std::move(entry)))};

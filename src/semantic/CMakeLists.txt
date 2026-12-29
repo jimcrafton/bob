@@ -44,11 +44,12 @@ add_library(bobSemantic STATIC
     "${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp"
 )
 
-cmake_path(SET bobCore NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../core/scalar.bob")
+cmake_path(SET bobCore NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../core")
 set(bobEmbedCore "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/embedCore.cmake")
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp"
-    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${bobCore}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp" -P "${bobEmbedCore}"
-    DEPENDS "${bobCore}" "${bobEmbedCore}"
+    COMMAND "${CMAKE_COMMAND}" "-DSCALAR=${bobCore}/scalar.bob" "-DCONTAINERS=${bobCore}/containers.bob"
+            "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/coreSource.cpp" -P "${bobEmbedCore}"
+    DEPENDS "${bobCore}/scalar.bob" "${bobCore}/containers.bob" "${bobEmbedCore}"
     COMMENT "Embedding bob's core"
     VERBATIM
 )

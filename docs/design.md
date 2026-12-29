@@ -1783,7 +1783,7 @@ As of 2026-12-28 (build instructions: `docs/building.md`):
 ```
 CMakeLists.txt, CMakePresets.json, cmake/   the build, and scripts for the LLVM check, the compiler and front end ids
 src/shared/          abi.h, objectModel.h: names, ids and layouts the compiler and runtime share
-src/core/            scalar.bob: the scalar types' messages in bob, compiled into the front end
+src/core/            scalar.bob, containers.bob: the scalar types' messages and the arrays' sort in bob, compiled into the front end
 src/syntax/          bobSyntax (no LLVM): source, diagnostics, lexer, ast, parser, lint
 src/semantic/        bobSemantic (no LLVM): types, semantic model, analyzer, interface files, query API
 src/tooling/         bobTooling (no LLVM): open documents and what an editor asks about them

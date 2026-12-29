@@ -1741,6 +1741,14 @@ void Generator::emitMessage(const sema::MessageInfo* message)
         emitExternImport(message);
         return;
     }
+    // As the core's other messages (emitCoreMessages): its source is no file.
+    if (debug_ != nullptr && model_.isFromCore(message->origin)) {
+        std::unique_ptr<DebugInfo> debug = std::move(debug_);
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        emitMessage(message);
+        debug_ = std::move(debug);
+        return;
+    }
     std::vector<const Type*> paramTypes;
     if (message->self != nullptr) {
         paramTypes.push_back(message->self->type);

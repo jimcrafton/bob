@@ -12,6 +12,7 @@ module sorting, 1.0.0
                     for each in self { if each rank > rank { best := each; rank := each rank; } }
                     return best;
                 }
+                msg sorted: (before: block { T, T -> bool }) -> array of: T { r := self; r sort: before; return r; }
                 msg pick: (i: int64) -> T {
                     check that: i < self count;
                     return self at: i;

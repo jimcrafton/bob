@@ -54,7 +54,13 @@ std::string nameOf(const sema::GenericCopy& copy)
     }
     std::string name;
     for (const sema::MessageInfo* message : messagesOf(copy)) {
+        if (message->selector.rfind("core.", 0) == 0) {
+            continue;   // no program can send it
+        }
         name += (name.empty() ? "'" : ", '") + sema::typeName(copy.extended) + ">>" + message->selector + "'";
+    }
+    if (name.empty()) {
+        return "what '" + sema::typeName(copy.extended) + ">>" + (copy.neededBy != nullptr ? copy.neededBy->selector : copy.selector) + "' runs";
     }
     if (copy.isFromArguments) {
         std::string blanks;
@@ -123,7 +129,7 @@ bool explainGenerics(const sema::SemanticModel& model, const SourceFile& file, c
         if (copy->classInfo != nullptr && copy->classInfo->isShared && count > 0) {
             line += "; the linker keeps one for all units";
         }
-        if (copy->neededBy != nullptr) {
+        if (copy->neededBy != nullptr && !model.isFromCore(sema::Origin{nullptr, false, "", copy.get()})) {
             line += "; needed by " + (copy->neededBy->pattern != nullptr ? "'" + copy->neededBy->name() + "'" : symbolsOf(*copy->neededBy).empty() ? std::string("another") : nameOf(*copy->neededBy));
         }
         inAll += bytes;

@@ -215,10 +215,12 @@ TEST(ServeServer, SourceGivesTheTextOfTheCore)
         params.set("path", path);
         return params;
     };
-    const std::vector<json::Value> lines = runServer(request(1, "source", source("bob:core/scalar.bob")) + request(2, "source", source("shop.bob")), workspace);
-    ASSERT_EQ(lines.size(), 2u);
+    const std::vector<json::Value> lines = runServer(request(1, "source", source("bob:core/scalar.bob")) + request(2, "source", source("shop.bob")) +
+                                                         request(3, "source", source("bob:core/containers.bob")), workspace);
+    ASSERT_EQ(lines.size(), 3u);
     EXPECT_NE(lines[0].find("result")->find("text")->asString().find("module core.scalar"), std::string::npos);
     EXPECT_EQ(lines[1].find("error")->find("code")->asString(), "serve.unknownSource");
+    EXPECT_NE(lines[2].find("result")->find("text")->asString().find("module core.containers"), std::string::npos);
 }
 
 TEST(ServeServer, QueuedChangesAnalyzeOnlyTheLatestText)

@@ -153,6 +153,42 @@ TEST(ServeWorkspace, ScalarMessagesLeadToTheCore)
     EXPECT_TRUE(workspace.references("p.bob", positionOf(text, "min: 7"), true).references.empty());
 }
 
+TEST(ServeWorkspace, SortLeadsToTheCore)
+{
+    const std::string head = "program p, 1.0.0\n{\n";
+    const std::string rest = "    msg main: (args: array) -> int32\n    {\n        a := [3, 1];\n        a sort: { [x, y] return x > y; };\n"
+                             "        a sort;\n        return 0;\n    }\n}\n";
+    // With a generic block, the unit's blocks are analyzed apart, and the core is read twice.
+    for (const std::string& blocks : {std::string(), std::string("    generic [T: type] { extends array of: T { msg twice -> int64 { return self count * 2; } } }\n")}) {
+        Workspace workspace;
+        const std::string text = head + blocks + rest;
+        workspace.open("p.bob", text, 1);
+        ASSERT_TRUE(workspace.diagnostics("p.bob").empty());
+        const std::optional<std::string> core = Workspace::builtinSource("bob:core/containers.bob");
+        ASSERT_TRUE(core);
+        for (const char* send : {"sort: {", "sort;"}) {
+            const std::vector<Location> found = workspace.definition("p.bob", positionOf(text, send));
+            ASSERT_EQ(found.size(), 1u) << send;
+            EXPECT_EQ(found[0].path, "bob:core/containers.bob") << send;
+            const std::string declared = core->substr(found[0].range.offset - 4, 10);
+            EXPECT_EQ(declared, std::string(send) == "sort;" ? "msg sort {" : "msg sort: ") << send;
+        }
+        std::optional<bob::tooling::Hover> hover = workspace.hover("p.bob", positionOf(text, "sort: {"));
+        ASSERT_TRUE(hover);
+        EXPECT_EQ(hover->text.substr(0, hover->text.find("\nextension")), "msg array of: int32>>sort: (before: block { int32, int32 -> bool }) -> void\nfrom core.containers");
+        // Each is offered once, sent or not, and the core's own code never.
+        Position after = positionOf(text, "sort;");
+        const bob::tooling::Completions offered = workspace.complete("p.bob", after);
+        size_t sorts = 0;
+        for (const auto& item : offered.items) {
+            sorts += item.name == "sort" || item.name == "sort:" ? 1 : 0;
+            EXPECT_EQ(item.name.find("core."), std::string::npos) << item.name;
+        }
+        EXPECT_EQ(sorts, 2u);
+        EXPECT_TRUE(workspace.references("p.bob", positionOf(text, "sort;"), true).references.empty());
+    }
+}
+
 TEST(ServeWorkspace, HoverSaysWhatANameIs)
 {
     Workspace workspace;

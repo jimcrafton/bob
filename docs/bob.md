@@ -1043,7 +1043,11 @@ d at: "one" put: 1;
 n := d at: "two" ifAbsent: { return 0; };     # at: alone answers an int32?
 for x in a { … }
 a swap: 0 with: 3;                            # exchanges two elements
+a sort;                                       # the smallest first
+a sort: { [x, y] return x > y; };             # the block says whether x goes before y
 ```
+`sort` needs elements with a `<`: numbers, strings, or objects of a class that declares one. For anything else, say what the order is: `jobs sort: { [x, y] return x rank < y rank; };`. Both change the array they're sent to, and elements that compare equal may change places.
+
 **Containers are values**, like strings: assigning one gives the other variable its own logical copy.
 
 ### What is copy-on-write, and when does a copy actually happen?
@@ -1358,7 +1362,7 @@ extends int32 {
 ```
 `min:` is ordinary bob. `@[intrinsic: …]` names the compiler's own code for a message that has no body: `+` is one `add` instruction, not a call. Only the core can use that attribute (`sema.coreOnly`), and only the core can declare operators for a value type.
 
-To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`.
+To read it, use go-to-definition on `+` or `min:` in an editor that supports it, or open `src/core/scalar.bob`. `src/core/containers.bob` beside it has the arrays' `sort` and `sort:`.
 
 The core is also a good model for your own types. Declare a distinct type, then say in one `extends` what it understands:
 ```

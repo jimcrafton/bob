@@ -389,6 +389,7 @@ private:
     const Type* checkUnary(const UnarySend* send, const Type* expected);
     // The core: the scalar types' messages (analyzerCore.cpp).
     void loadCore(const Unit* user);
+    bool loadContainers();
     bool declareCoreMessage(const Type* type, const MessageDecl* decl);
     const Type* checkCoreSend(const Node* send, const Type* type, const std::string& selector, bool classSide = false);
     const Type* checkCoreOperator(const BinarySend* send, const Type* type);
@@ -1263,6 +1264,7 @@ private:
     };
     mutable NameIndex nameIndex_;
     std::vector<std::unique_ptr<GenericExtension>> genericExtensions_;
+    size_t coreExtensions_ = 0;   // the first of them, which bob's core declares
     std::unordered_map<std::string, std::vector<const GenericExtension*>> extensionsBySelector_;
     std::unordered_set<const GenericCopy*> reportedUnfit_;
     // typeWith's: they have no number, and aren't in the model.

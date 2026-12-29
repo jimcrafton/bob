@@ -77,9 +77,10 @@ What each question answers is described in [serve.md](serve.md#methods), which h
 ## The core
 The messages of `int32` and the other scalar types are declared in bob, in a source compiled into the library
 ([semantics.md](semantics.md#the-core)). `definition` on `a + b` or `n min: 3` answers a place in it.
-- **The path is `bob:core/scalar.bob`**, which is no file. `Workspace::builtinSource(path)` gives its text, and nothing for
+- **The path is `bob:core/scalar.bob`**, which is no file. `Workspace::builtinSource(path)` gives the text of either, and nothing for
   any other path. Show it read-only: opened as a document it has errors, since only the core itself may use
   `@[intrinsic]`.
+- **`sort` and `sort:`** of arrays are in a second one, `bob:core/containers.bob`, and hover says `from core.containers`.
 - **`hover`** gives the declaration, `from core.scalar`, and `answers Meters here` when a distinct type gets its own type
   back from its base's message.
 - **`complete`** lists the core's messages, the operators `and`, `or`, `xor`, `shl` and `shr` included, but not `+` and the like.
