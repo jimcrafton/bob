@@ -614,6 +614,11 @@ bool isBlank(const Type* type)
     return type != nullptr && type->kind == TypeKind::blank;
 }
 
+bool isBlankClass(const Type* type)
+{
+    return isClass(type) && type->classInfo->blankNumber != 0;
+}
+
 bool isOptional(const Type* type)
 {
     return type != nullptr && type->kind == TypeKind::optional;

@@ -243,6 +243,38 @@ TEST(GenericTools, RecordsAndEnums)
     EXPECT_EQ(two.rename("app", "Ints := Sp", "Range"), "6 edits");
 }
 
+TEST(GenericTools, ABlankThatIsAClass)
+{
+    const char* const text = "program own, 1.0.0\n{\n    class View { public { width: int32; } msg draw { } }\n    class Label inherits View { msg text -> int32 { return 1; } }\n"
+                             "    generic [M: type] {\n        requires M: View { msg text -> int32; }\n"
+                             "        class Rows { msg of: (m: M) -> int32 { m draw; return m text + m width; } }\n    }\n"
+                             "    msg main: (args: array) -> int32 {\n        r: Rows of: Label;\n        l: Label;\n        return r of: l;\n    }\n}\n";
+    const auto two = [&] {
+        auto made = std::make_unique<Two>();
+        made->texts["own"] = text;
+        made->workspace.open(at("own"), text, 1);
+        return made;
+    };
+    EXPECT_EQ(two()->hover("own", "requires M: Vi").substr(0, 10), "class View");
+    EXPECT_EQ(two()->hover("own", "generic ["), "blank M: type\nrequires a View\nrequires msg text -> int32;");
+    EXPECT_EQ(two()->hover("own", "return m te"), "msg text -> int32;\nrequired of M");
+    EXPECT_EQ(two()->definition("own", "return m te"), "own:6");
+    EXPECT_EQ(two()->definition("own", "{ m dr"), "own:3");
+    EXPECT_EQ(two()->references("own", "class Vi"), (Lines{"own:3", "own:4", "own:6"}));
+    EXPECT_EQ(two()->references("own", "msg dr"), (Lines{"own:3", "own:7"}));
+    EXPECT_EQ(two()->references("own", "msg te"), (Lines{"own:4", "own:6", "own:7"}));
+    EXPECT_EQ(two()->references("own", "requires "), (Lines{"own:5", "own:6", "own:7"}));
+    EXPECT_EQ(two()->rename("own", "class Vi", "Pane"), "3 edits");
+    EXPECT_EQ(two()->rename("own", "msg te", "words"), "3 edits");
+    EXPECT_EQ(two()->rename("own", "requires ", "Item"), "3 edits");
+    EXPECT_EQ(two()->rename("own", "public { wi", "size"), "2 edits");
+    const auto members = two()->complete("own", "{ m ");
+    EXPECT_EQ(members.count("draw") + members.count("text"), 2u);
+    EXPECT_EQ(two()->complete("own", "return r of: ").count("M"), 0u);
+    const auto types = two()->workspace.classes(at("own"));
+    EXPECT_TRUE(std::none_of(types.begin(), types.end(), [](const auto& type) { return type.name == "M"; }));
+}
+
 // A record's field that meets a requirement has one name with it.
 TEST(GenericTools, FieldsThatMeetARequirement)
 {

@@ -3357,6 +3357,38 @@ TEST_F(Modules, GenericRequirementsMetByFields)
     }
 }
 
+// `requires M: View { … }` in a module's interface, filled in by an importer with classes of its own and of the module.
+TEST_F(Modules, GenericRequiresAClass)
+{
+    const std::string rows = "        generic [M: type] {\n            requires M: View { msg text -> string; }\n"
+                             "            class Rows {\n                private { items: array of: M; views: array of: View; }\n"
+                             "                msg add: (item: M) { item draw; items add: item; views add: item; }\n"
+                             "                msg texts -> string { all := \"\"; for each in items { all := all + each text + each drawn printString; } return all; }\n            }\n"
+                             "            extends array of: M { msg texts -> string { all := \"\"; for each in self { all := all + each text; } return all; } }\n        }\n";
+    write("views.bob", "module views, 1.0.0\n{\n    interface {\n        @[open] class View { readable { drawn: int32 := 0; } @[open] msg draw { drawn := drawn + 1; } }\n"
+                       "        class Title inherits View { public { text: string := \"title\"; } }\n" + rows + "    }\n}\n");
+    const std::string app = "program viewsApp, 1.0.0\nimport views;\n{\n    class Label inherits View { public { text: string := \"own\"; } @[override] msg draw { super draw; super draw; } }\n"
+                            "    class Dog { public { text: string := \"dog\"; } }\n"
+                            "    msg main: (args: array) -> int32 {\n        r: Rows of: FILL;\n        l: Label; r add: l;\n        t: Rows of: Title; title: Title; t add: title;\n"
+                            "        if r texts <> \"own2\" or t texts <> \"title1\" or [l, l] texts <> \"ownown\" { return 1; }\n        return 0;\n    }\n}\n";
+    const auto filledWith = [&](const std::string& type) { return std::string(app).replace(app.find("FILL"), 4, type); };
+    std::string output;
+    for (int optLevel : {2, 0}) {
+        write("viewsApp.bob", filledWith("Label"));
+        ASSERT_EQ(make("viewsApp.bob", output, [&](bob::driver::DriverOptions& options) { options.optLevel = optLevel; }), 0) << output;
+        const RunResult run = runExe(workPath("viewsApp.exe"), true);
+        EXPECT_EQ(run.exitCode, 0) << run.stdOut;
+        EXPECT_EQ(run.stdErr, "");
+    }
+    write("viewsApp.bob", filledWith("Dog"));
+    EXPECT_NE(make("viewsApp.bob", output), 0);
+    EXPECT_NE(output.find("'Rows' needs a 'View', or a class that inherits it, and 'Dog' isn't one"), std::string::npos) << output;
+
+    write("hidden.bob", "module hidden, 1.0.0\n{\n    interface {\n" + rows + "    }\n    implementation { class View { readable { drawn: int32 := 0; } msg draw { } } }\n}\n");
+    EXPECT_NE(build("hidden.bob", output), 0);
+    EXPECT_NE(output.find("'View' isn't in the interface section"), std::string::npos) << output;
+}
+
 // A module's generic class that holds the importer's object weakly.
 TEST_F(Modules, GenericBlanksHeldWeakly)
 {

@@ -67,10 +67,11 @@ generic     = 'generic' '[' genericParam {',' genericParam} ']' '{' {genericItem
 genericParam = keywordPart ( 'type' | typeName )                # `T: type`, or a value of a stated type: `size: int32`
 genericItem = [attributes] ( requires | class | record | enum | genericExtends )
 requires    = 'requires' identifier '{' {[attributes] message} '}'
+            | 'requires' keywordPart type ( '{' {[attributes] message} '}' | ';' )     # `M: View`: a class, and messages it must have too
 genericExtends = 'extends' type ['implements' typeName {',' typeName}] '{' {[attributes] message} '}'
 ```
 - `generic` is special only before `[` at the start of an item, and `requires` only before a name at the start of an item in a generic block. Both are ordinary names everywhere else.
-- The nodes are `GenericDecl` (`params`, `items`), `GenericParam` (`valueType` is null for `T: type`) and `RequiresDecl` (`param`, `messages`). A repeated parameter name is `parse.duplicateParameter`.
+- The nodes are `GenericDecl` (`params`, `items`), `GenericParam` (`valueType` is null for `T: type`) and `RequiresDecl` (`param`, `base`, `messages`; `base` is null without a class). `requires M: View;` parses, and the analyzer rejects it with an empty list (`sema.invalidRequirement`), as it does a `base` that isn't an ordinary class. A repeated parameter name is `parse.duplicateParameter`.
 - A `msg` directly in the block is `parse.messageInGeneric`; it stays in `items`. Anything else that isn't listed above is `parse.expected`.
 - Only inside a generic block may an `extends` target be a type message: `extends array of: T { … }`.
 - What the analyzer builds of this is in semantics.md § Generics.

@@ -11,7 +11,8 @@ namespace bob::sema::detail {
 ClassCoverage::ClassCoverage(const SemanticModel& model, const std::vector<const Type*>& known) : model_(model)
 {
     for (const Type* each : known) {
-        known_.push_back(canonical(each)->classInfo);
+        const ClassInfo* info = canonical(each)->classInfo;
+        known_.push_back(info->blankNumber != 0 ? info->superclass : info);   // a blank's object can be of any class it can be filled in with
     }
 }
 
@@ -60,7 +61,8 @@ ClassCoverage::Reach ClassCoverage::reach(const ClassInfo* label) const
     }
     // A protocol can be named without a class that implements it.
     const bool related = std::all_of(known_.begin(), known_.end(), [&](const ClassInfo* each) { return each->isKindOf(label) || label->isKindOf(each); });
-    if (label->isProtocol && related) {
+    // And a blank with a class can be filled in with any of them.
+    if ((label->isProtocol || label->blankNumber != 0) && related) {
         return isTaken(label) ? Reach::taken : Reach::some;
     }
     const bool classesApart = std::any_of(known_.begin(), known_.end(), [&](const ClassInfo* each) {
@@ -202,6 +204,10 @@ void Analyzer::checkClassCase(const CaseStmt* statement, const Type* subject, co
             }
             named = entry->labels.size() == 1 ? type : nullptr;
             const ClassCoverage::Reach reach = isClass(type) ? coverage.reach(type->classInfo) : ClassCoverage::Reach::never;
+            if (reach != ClassCoverage::Reach::some && isClass(type) && caught == nullptr && isInFilledCopy()) {
+                ranges.push_back({0, 0, type->classInfo});
+                continue;
+            }
             if (reach == ClassCoverage::Reach::never) {
                 if (caught != nullptr) {
                     error(label, "sema.neverFailsWith",

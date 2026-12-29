@@ -1,0 +1,84 @@
+# Built with -g by tests/debugInfoTests.cpp and tests/debuggerTests.cpp: every kind of loop, each run more than once.
+program debugLoops, 0.1.0
+{
+    enum Suit { clubs; hearts; spades; }
+
+    class Bag {
+        private {
+            items: array of: int32 := [1, 2, 3];
+        }
+
+        msg do: (body: block { int32 -> bool }) {
+            for each in items {
+                if (body run: each) isFalse {
+                    return;
+                }
+            }
+        }
+    }
+
+    msg count: (limit: int32) by: (scale: int32) -> int32 {   # at: count
+        total: int32 := 0;   # at: count first
+        for i in 1 to: limit {   # at: counting
+            scaled := i * scale;   # at: counting first
+            total := total + scaled;   # at: counting last
+        }
+        return total;   # at: count return
+    }
+
+    msg main -> int32 {
+        total := self count: 3 by: 2;   # at: call
+        text := "abc";
+        ages: dictionary of: int32;
+        ages at: "ann" put: 1;
+        ages at: "bo" put: 2;
+        suits: set of: Suit := [Suit clubs, Suit spades];
+        bag: Bag;
+        names: array of: string := ["x", "y"];
+        later: array of: block { int32 -> int32 };
+        for item in [4, 5, 6] {   # at: fixed
+            total := total + item;
+        }
+        for name in names {   # at: array
+            total := total + 1;
+        }
+        for c in text codepoints {   # at: string
+            total := total + 1;
+        }
+        ages keysAndValuesDo: { [name, age]   # at: dictionary
+            total := total + age;
+        };
+        for suit in Suit {   # at: enum
+            total := total + 1;
+        }
+        for suit in suits {   # at: set
+            total := total + 1;
+        }
+        for item in bag {   # at: do
+            total := total + item;
+        }
+        1 to: 3 do: { [i]   # at: inlined
+            total := total + i;
+        };
+        for i in 1 to: 3 {   # at: ends in an if
+            if i = 2 {
+                total := total + 1;   # at: arm
+            }
+        }   # at: loop end
+        for i in 1 to: 3 {   # at: captured
+            kept := i;
+            later add: { [x] return x + kept; };
+            kept := kept + 1;
+        }
+        for each in later {
+            total := each run: total;
+        }
+        for i in 1 to: 3 {   # at: continues
+            if i = 2 {
+                continue;
+            }
+            total := total + 1;
+        }
+        return if total > 0 { 0 } else { 1 };   # at: end
+    }
+}

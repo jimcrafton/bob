@@ -35,6 +35,7 @@
 #include <map>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,8 @@ struct Procedure {
     uint64_t size = 0;
     // The lines its code comes from, by address.
     std::map<uint64_t, uint32_t> lines;
+    // Where code starts that a debugger never stops in.
+    std::set<uint64_t> hidden;
 
     uint32_t firstLine() const
     {
@@ -60,7 +63,11 @@ struct Procedure {
     }
     bool hasLine(uint32_t line) const
     {
-        return std::any_of(lines.begin(), lines.end(), [&](const auto& entry) { return entry.second == line; });
+        return addressesOf(line) != 0;
+    }
+    int addressesOf(uint32_t line) const
+    {
+        return static_cast<int>(std::count_if(lines.begin(), lines.end(), [&](const auto& entry) { return entry.second == line; }));
     }
 };
 
@@ -240,11 +247,19 @@ protected:
             for (size_t i = 0; i + 1 < words.size(); i += 2) {
                 uint32_t number = 0;
                 uint64_t address = 0;
-                if (words[i].getAsInteger(10, number) || words[i + 1].size() != 8 || words[i + 1].getAsInteger(16, address)) {
+                // "Always step into": the line 0xFEEFEE.
+                const bool hidden = words[i] == "ASI";
+                if ((!hidden && words[i].getAsInteger(10, number)) || words[i + 1].size() != 8 || words[i + 1].getAsInteger(16, address)) {
                     break;
                 }
                 for (auto& [name, procedure] : found) {
-                    if (address >= procedure.address && address < procedure.address + procedure.size) {
+                    if (address < procedure.address || address >= procedure.address + procedure.size) {
+                        continue;
+                    }
+                    if (hidden) {
+                        procedure.hidden.insert(address);
+                    }
+                    else {
                         procedure.lines[address] = number;
                     }
                 }
@@ -387,6 +402,7 @@ protected:
 
 const char* const shapes = "debug/debugShapes.bob";
 const char* const values = "debug/debugValues.bob";
+const char* const loops = "debug/debugLoops.bob";
 
 }
 
@@ -407,15 +423,15 @@ TEST_F(DebugInfo, EveryMessageIsAProcedureWithItsLines)
         EXPECT_FALSE(found[name].lines.empty()) << name;
     }
     const Procedure& area = found["Shape>>areaOf:scale:"];
-    EXPECT_EQ(area.firstLine(), at("areaOf"));
+    EXPECT_EQ(area.firstLine(), at("area"));
     EXPECT_EQ(area.lastLine(), at("areaOf return"));
     EXPECT_TRUE(area.hasLine(at("area")));
-    EXPECT_EQ(found["main"].firstLine(), at("main"));
+    EXPECT_EQ(found["main"].firstLine(), at("main") + 1);
     EXPECT_EQ(found["main"].lastLine(), at("main return"));
     EXPECT_EQ(found["Shape>>init"].lastLine(), at("init end"));
     EXPECT_TRUE(found["main"].hasLine(at("call")));
     EXPECT_FALSE(found["main"].hasLine(at("more")));
-    EXPECT_EQ(found["[] in main"].firstLine(), at("block"));
+    EXPECT_EQ(found["[] in main"].firstLine(), at("more"));
     EXPECT_TRUE(found["[] in main"].hasLine(at("more")));
     EXPECT_TRUE(found["Shape field initializers"].hasLine(at("field")));
     EXPECT_EQ(found["int32>>squared"].firstLine(), at("squared"));
@@ -432,6 +448,45 @@ TEST_F(DebugInfo, EveryMessageIsAProcedureWithItsLines)
     for (const auto& [name, procedure] : found) {
         EXPECT_FALSE(llvm::StringRef(name).starts_with("bob.")) << name;
     }
+}
+
+// A debugger sets a breakpoint at every address a line has, so a header with a second one would stop on every pass.
+TEST_F(DebugInfo, ALoopHeaderHasOneAddress)
+{
+    if (!hasPdbutil()) {
+        GTEST_SKIP() << "no llvm-pdbutil";
+    }
+    build(programPath(loops), "loops.exe");
+    EXPECT_EQ(runExe("loops.exe"), 0);
+    std::map<std::string, Procedure> found = procedures("loops.pdb");
+    EXPECT_EQ(found["count:by:"].addressesOf(markedLine(loops, "counting")), 1);
+    for (const char* mark : {"fixed", "array", "string", "dictionary", "enum", "set", "do", "inlined", "ends in an if", "captured", "continues"}) {
+        EXPECT_EQ(found["main"].addressesOf(markedLine(loops, mark)), 1) << mark;
+    }
+}
+
+// Before the first statement a parameter isn't in its variable yet, so there's no line to stop on.
+TEST_F(DebugInfo, ThePrologueHasNoLine)
+{
+    if (!hasPdbutil()) {
+        GTEST_SKIP() << "no llvm-pdbutil";
+    }
+    build(programPath(loops), "loops.exe");
+    std::map<std::string, Procedure> found = procedures("loops.pdb");
+    const Procedure& count = found["count:by:"];
+    ASSERT_FALSE(count.lines.empty());
+    EXPECT_GT(count.lines.begin()->first, count.address);
+    // Said rather than left out: stepping into code that has no line at all stops there.
+    EXPECT_EQ(count.hidden, std::set<uint64_t>{count.address});
+    EXPECT_EQ(count.firstLine(), markedLine(loops, "count first"));
+    EXPECT_FALSE(count.hasLine(markedLine(loops, "count")));
+    // Not in a block's either.
+    build(programPath(shapes), "shapes.exe");
+    const Procedure block = procedures("shapes.pdb")["[] in main"];
+    ASSERT_FALSE(block.lines.empty());
+    EXPECT_GT(block.lines.begin()->first, block.address);
+    EXPECT_EQ(block.hidden, std::set<uint64_t>{block.address});
+    EXPECT_EQ(block.firstLine(), markedLine(shapes, "more"));
 }
 
 TEST_F(DebugInfo, OptimizedBuilds)

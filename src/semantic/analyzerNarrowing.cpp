@@ -171,6 +171,12 @@ bool Analyzer::understands(const Type* type, const std::string& selector) const
     if (info->lookup(selector) != nullptr || extensionMessage(type, selector) != nullptr) {
         return true;
     }
+    if (const auto blank = blankMessages_.find(canonical(type)); blank != blankMessages_.end()) {
+        const auto isAsked = [&](const RequiredMessage& required) { return required.decl->selector == selector; };
+        if (std::any_of(blank->second.begin(), blank->second.end(), isAsked)) {
+            return true;
+        }
+    }
     const FieldInfo* field = info->isProtocol ? nullptr : info->field(isSetterSelector(selector) ? setterField(selector) : selector);
     return field != nullptr && (isSetterSelector(selector) ? canSetField(field, readReceiver_) : field->isPublic || canAccessField(field, readReceiver_));
 }
@@ -238,7 +244,7 @@ const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receive
     if (auto reads = model_.supportedReads.find(send->receiver->id); reads != model_.supportedReads.end()) {
         known = reads->second;
     }
-    if (isImplied(wanted, known)) {
+    if (isImplied(wanted, known) && !isInFilledCopy()) {
         const Type* because = *std::find_if(known.begin(), known.end(), [&](const Type* each) { return canWiden(each, wanted); });
         error(send, "sema.alwaysSupports",
               because == wanted ? "this is always true: it's known to be a '" + typeName(wanted) + "' here"
@@ -246,7 +252,7 @@ const Type* Analyzer::checkSupports(const KeywordSend* send, const Type* receive
         return types_.error();
     }
     const ClassCoverage coverage(model_, known);
-    if (coverage.reach(wanted->classInfo) == ClassCoverage::Reach::never) {
+    if (coverage.reach(wanted->classInfo) == ClassCoverage::Reach::never && !isInFilledCopy()) {
         error(send, "sema.neverSupports", "this is always false: no " + coverage.describeKnown() + " is a '" + typeName(wanted) + "'" +
               (wanted->classInfo->isAbstract() ? "; " + abstractText(wanted->classInfo) + ", and no class below it can be constructed" : ""));
         return types_.error();

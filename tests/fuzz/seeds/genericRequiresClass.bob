@@ -1,0 +1,12 @@
+program p, 1.0.0 {
+ class View { public { width: int32; } msg draw { } }
+ class Label inherits View { public { text: string; } }
+ @[alias] type Seen := View;
+ generic [M: type] { requires M: View { msg text -> string; msg draw; }
+  class Rows { private { items: array of: M; } public { @[weak] last: M?; }
+   msg add: (m: M) -> View { items add: m; last := m; m draw; return m; }
+   msg kind: (v: View) -> string { if v supports: M { return v text; } case v of { M: { [x] return x text; } View: { return ""; } } } } }
+ generic [E: type] { requires E: Seen { msg text -> string; } class Pages { private { rows: Rows of: E; } } extends array of: E { msg p -> E { return self at: 0; } } }
+ generic [N: type] { requires N: View; requires N: N { } class Bad inherits N { } }
+ msg main: (args: array) -> int32 { r: Rows of: Label; q: Rows of: int32; l: Label; r add: l; [l] p; return 0; }
+}

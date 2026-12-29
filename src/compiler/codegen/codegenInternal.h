@@ -86,7 +86,7 @@ private:
     // Null without -g; then all of these do nothing. What the builder emits gets its current
     // location: the statement being compiled, or the closing brace while a scope is left.
     std::unique_ptr<DebugInfo> debug_;
-    // Describes `function` under `name`, and makes the line `at` starts on the current location.
+    // Describes `function`, declared at `at`, under `name`. Its code has no line until something is located.
     void describeFunction(llvm::Function* function, const std::string& name, SourceRange at, bool artificial = false,
                           llvm::DISubroutineType* signature = nullptr);
     std::string debugName(const sema::MessageInfo* message) const;
@@ -95,6 +95,14 @@ private:
     // The closing brace of the statement list, when it has statements to find it by.
     void locateEnd(const std::vector<Node*>& statements);
     void locateAt(SourceRange at);
+    // Code with no line of its own: it goes with the code before it.
+    void locateNowhere();
+    // A debugger stops at every address a line has, so a loop's header is one run of code: the
+    // blocks that go round again are laid out here, before the body.
+    void placeHere(std::initializer_list<const llvm::BasicBlock*> blocks);
+    // The jump from the end of a loop's body: part of the last statement, or of the closing brace
+    // when several ways through the body meet there.
+    void leaveBody(llvm::BasicBlock* step, const std::vector<Node*>& body);
     // Puts the location back when it goes.
     struct KeepLocation {
         explicit KeepLocation(llvm::IRBuilderBase& builder) : builder(builder), saved(builder.getCurrentDebugLocation()) {}
@@ -114,7 +122,7 @@ private:
     void describeLocal(const sema::LocalInfo* local);
     // Debuggers read a variable at a fixed place in the frame, or a reference there. A variable in a box, in a block's
     // environment or in a contract's frame gets a stack slot with its address (unoptimized only).
-    void pointDebugSlot(const sema::LocalInfo* local, llvm::Value* address);
+    void pointDebugSlot(const sema::LocalInfo* local);
     llvm::DISubroutineType* debugSignature(const Type* result, const std::vector<const Type*>& params, bool firstByAddress = false);
     // codegenDebugTypes.cpp. Offsets and sizes are those of the LLVM types bobc generates.
     llvm::DIType* debugType(const Type* type);
@@ -397,7 +405,8 @@ private:
     llvm::Value* shift(bool left, llvm::Value* value, llvm::Value* amount, const Type* type, const Type* amountType, OverflowMode mode);
     llvm::Value* minValue(const Type* type);
     llvm::Value* maxValue(const Type* type);
-    void trapIf(llvm::Value* condition, abi::TrapReason reason);
+    // `at`: what the trap is on, when that isn't the code being compiled.
+    void trapIf(llvm::Value* condition, abi::TrapReason reason, const Node* at = nullptr);
 
     // ---- phase 5: values (codegenValues.cpp) ----
     llvm::Function* runtimeFunction(const char* name, llvm::Type* result, std::vector<llvm::Type*> params);

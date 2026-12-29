@@ -213,9 +213,11 @@ struct GenericDecl : NodeOf<NodeKind::genericDecl> {
 };
 
 // `requires T { msg < (rhs: T) -> bool; }`: the messages a type must have to fill in `T`.
+// `requires M: View { … }`: and the class, `base`, it must be or inherit; else null.
 struct RequiresDecl : NodeOf<NodeKind::requiresDecl> {
     std::string param;
     SourceRange paramRange;
+    Node* base = nullptr;
     std::vector<Node*> messages;
 };
 

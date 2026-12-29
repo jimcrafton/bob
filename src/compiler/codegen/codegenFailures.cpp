@@ -343,6 +343,8 @@ void Generator::emitPre(const sema::MessageInfo* message)
         }
     };
     for (const sema::MessageInfo* contract : message->inheritedContracts) {
+        // Its code may be in another module: this is where it's checked.
+        locateAt(message->decl->selectorRange);
         beginContractTurn();
         run(contract);
         endContractTurn();

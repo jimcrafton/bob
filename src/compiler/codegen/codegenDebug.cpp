@@ -33,7 +33,19 @@ void Generator::describeFunction(llvm::Function* function, const std::string& na
         return;
     }
     debug_->describe(function, name, at, artificial, signature);
-    builder_.SetCurrentDebugLocation(debug_->at(function, at));
+    // Optimized code has no prologue of its own to hide, and an inlined one's lines can't be rewritten.
+    const unsigned line = debug_->optimized() ? DebugInfo::hiddenLine : DebugInfo::prologueLine;
+    builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, line, 0, function->getSubprogram()));
+}
+
+void Generator::locateNowhere()
+{
+    if (debug_ == nullptr) {
+        return;
+    }
+    if (llvm::DIScope* scope = debugScope()) {
+        builder_.SetCurrentDebugLocation(llvm::DILocation::get(context_, DebugInfo::hiddenLine, 0, scope));
+    }
 }
 
 void Generator::locateAt(SourceRange at)
@@ -65,6 +77,31 @@ void Generator::locateEnd(const std::vector<Node*>& statements)
     if (!statements.empty()) {
         locateEnd(statements.back()->parent);
     }
+}
+
+void Generator::placeHere(std::initializer_list<const llvm::BasicBlock*> blocks)
+{
+    if (debug_ == nullptr) {
+        return;
+    }
+    for (const llvm::BasicBlock* block : blocks) {
+        debug_->noteBlock(block);
+    }
+}
+
+void Generator::leaveBody(llvm::BasicBlock* step, const std::vector<Node*>& body)
+{
+    if (blockTerminated()) {
+        return;
+    }
+    KeepLocation keep(builder_);
+    if (builder_.GetInsertBlock()->empty()) {
+        locateEnd(body);
+    }
+    else {
+        locateNowhere();
+    }
+    builder_.CreateBr(step);
 }
 
 void Generator::noteInstruction(llvm::Instruction* added)
@@ -178,7 +215,7 @@ void Generator::describeLocal(const sema::LocalInfo* local)
     }
     using namespace llvm::dwarf;
     if (byReference) {
-        pointDebugSlot(local, addressOf(local));
+        pointDebugSlot(local);
         dib.insertDeclare(debugSlots_.at({function_, local}), variable, dib.createExpression(), at, builder_.GetInsertPoint());
         return;
     }
@@ -201,13 +238,15 @@ void Generator::describeLocal(const sema::LocalInfo* local)
     dib.insertDbgValueIntrinsic(environment_, variable, dib.createExpression(path), at, here);
 }
 
-void Generator::pointDebugSlot(const sema::LocalInfo* local, llvm::Value* address)
+void Generator::pointDebugSlot(const sema::LocalInfo* local)
 {
     llvm::AllocaInst*& slot = debugSlots_[{function_, local}];
     if (slot == nullptr) {
         slot = entryAlloca(builder_.getPtrTy(), local->name + ".debug");
     }
-    builder_.CreateStore(address, slot);
+    KeepLocation keep(builder_);
+    locateNowhere();
+    builder_.CreateStore(addressOf(local), slot);
 }
 
 llvm::DISubroutineType* Generator::debugSignature(const Type* result, const std::vector<const Type*>& params, bool firstByAddress)

@@ -180,6 +180,9 @@ private:
                 type->classInfo == model_.nativeThreadClass) {
                 return type->classInfo->name;
             }
+            if (type->classInfo->blankNumber != 0) {
+                return type->name + (forIdentity_ ? "#" + std::to_string(type->classInfo->blankNumber) : "");
+            }
             return qualified(type->classInfo->origin, type->classInfo->name);
         case TypeKind::payloadEnum:
             return qualified(type->enumInfo->origin, type->enumInfo->name);
