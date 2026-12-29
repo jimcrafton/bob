@@ -23,6 +23,8 @@ foreach(source ${BOB_BENCH_CPP_SOURCES})
     target_compile_definitions(${target} PRIVATE NDEBUG _ITERATOR_DEBUG_LEVEL=0 _CRT_SECURE_NO_WARNINGS)
     list(APPEND BOB_BENCH_CPP_TARGETS ${target})
 endforeach()
+# std::expected
+set_target_properties(benchCpp_errorsRare_expected benchCpp_errorsOften_expected PROPERTIES CXX_STANDARD 23)
 
 add_executable(bobBench runner/bobBench.cpp)
 target_compile_definitions(bobBench PRIVATE BOB_BENCH_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs" WIN32_LEAN_AND_MEAN NOMINMAX)

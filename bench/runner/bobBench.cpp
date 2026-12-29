@@ -1,5 +1,7 @@
 // Runs the bob vs C++ benchmarks in bench/ (see docs/benchmarks.md).
 
+#include "jsonInput.h"
+
 #include <Windows.h>
 #include <Psapi.h>
 
@@ -33,6 +35,7 @@ struct Implementation {
 struct Benchmark {
     std::string name;
     std::string description;
+    std::wstring arguments;
     std::vector<Implementation> implementations;
 };
 
@@ -89,13 +92,15 @@ std::vector<double> timesOf(const Implementation& implementation)
     return times;
 }
 
-std::string describe(const fs::path& source)
+// What follows `prefix` on the first line of `source` that starts with it.
+std::string headerValue(const fs::path& source, const std::string& prefix)
 {
     std::ifstream file(source);
     std::string line;
     while (std::getline(file, line)) {
-        if (line.rfind("# bench:", 0) == 0) {
-            return line.substr(line.find_first_not_of(' ', 8));
+        if (line.rfind(prefix, 0) == 0) {
+            size_t start = line.find_first_not_of(' ', prefix.size());
+            return start == std::string::npos ? "" : line.substr(start);
         }
     }
     return "";
@@ -190,7 +195,17 @@ int main(int argc, char** argv)
         }
         Benchmark benchmark;
         benchmark.name = name;
-        benchmark.description = describe(source);
+        benchmark.description = headerValue(source, "# bench:");
+        std::string input = headerValue(source, "# bench-input:");
+        if (input == "json") {
+            fs::path path = work / "input.json";
+            JsonInput::write(path, 20'000'000);
+            benchmark.arguments = L"\"" + path.wstring() + L"\"";
+        }
+        else if (!input.empty()) {
+            std::fprintf(stderr, "bobBench: %s asks for an unknown input '%s'\n", name.c_str(), input.c_str());
+            return 1;
+        }
         std::vector<fs::path> bobSources = {source};
         for (const fs::path& other : sources) {
             if (other.stem().string().rfind(name + ".", 0) == 0) {
@@ -227,15 +242,17 @@ int main(int argc, char** argv)
     bool failed = false;
     for (Benchmark& benchmark : benchmarks) {
         std::fprintf(stderr, "bobBench: %s", benchmark.name.c_str());
-        for (Implementation& implementation : benchmark.implementations) {
-            run(implementation.exe);
-            for (int i = 0; i < options.runs; ++i) {
-                Measurement m = run(implementation.exe);
+        // In turns, so that a busy moment on the machine doesn't fall on one implementation. Round 0 is the warm-up.
+        for (int round = 0; round <= options.runs; ++round) {
+            for (Implementation& implementation : benchmark.implementations) {
+                Measurement m = run(implementation.exe, benchmark.arguments);
                 if (!m.started) {
                     std::fprintf(stderr, "\nbobBench: could not start %s\n", implementation.exe.string().c_str());
                     return 1;
                 }
-                implementation.runs.push_back(m);
+                if (round > 0) {
+                    implementation.runs.push_back(m);
+                }
             }
             std::fputc('.', stderr);
         }

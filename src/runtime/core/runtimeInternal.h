@@ -129,5 +129,6 @@ void sumLiveCounts(int64_t& objects, int64_t& bytes);
 // Equality and hashing of one element, by its descriptor's `kind`.
 bool elementsEqual(const BobElementType* type, const void* a, const void* b);
 uint64_t elementHash(const BobElementType* type, const void* element);
+uint64_t hashBytes(const uint8_t* bytes, uint64_t count);
 
 }

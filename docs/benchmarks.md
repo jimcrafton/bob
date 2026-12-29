@@ -9,56 +9,118 @@ out\build\x64-Release\bin\bobBench.exe --runs=11 dictionary hashtable
 out\build\x64-Release\bin\bobBench.exe --markdown=results.md
 ```
 
-- `bobBench` compiles every `bench/programs/<name>.bob` with `bobc -O2`. It then runs the bob program and every `bench/cpp/<name>.<variant>.exe`: one warm-up run, then N timed runs.
+- `bobBench` compiles every `bench/programs/<name>.bob` with `bobc -O2`. It then runs the bob program and every `bench/cpp/<name>.<variant>.exe`: one warm-up run, then N timed runs, taking turns.
 - It prints median and minimum wall-clock time, `bob time / this` (above 1 means bob is slower), peak working set and the checksum. If the checksums differ it says so and exits 1.
 - Times are for the whole process, start-up included. `empty` shows what start-up costs on each side.
 - The C++ side is always built `/O2 /Ob2` with the static release CRT and `_ITERATOR_DEBUG_LEVEL=0`, in every preset. Use the release preset so `bobrt.lib` is optimised too; a Debug `bobBench` warns about this.
 - It isn't part of `bobTests`, because timing assertions would be flaky. Nothing here goes into the app.
 
-**Adding a benchmark:** write `bench/programs/<name>.bob` with a `# bench: <what it does>` line, and one or more `bench/cpp/<name>.<variant>.cpp` (or `<name>.cpp`). Re-run CMake (the C++ files are globbed) and build.
+**Adding a benchmark:** write `bench/programs/<name>.bob` with a `# bench: <what it does>` line, and one or more `bench/cpp/<name>.<variant>.cpp` (or `<name>.cpp`). Re-run CMake (the C++ files are globbed) and build. A program with a `# bench-input: json` line gets the path of a generated 20 MB file as its argument, the same bytes on every run (`bench/runner/jsonInput.h`).
 
 ## Results
 
 2026-11-28, x64-release, MSVC 19.50 `/O2 /Ob2` vs `bobc -O2` (LLVM 23.1.2), Windows 11, 9 runs. "First run" is the same benchmark before this round's runtime work.
 
-| benchmark | what | bob first run (ms) | bob now (ms) | C++ (ms) | bob now / C++ |
-|---|---|---:|---:|---:|---:|
-| empty | process start and exit | 2.6 | 2.3 | 2.6 | 0.91x |
-| arrayPush | 20M `add:` to an empty int64 array, then sum | 198.9 | 108.1 | 96.9 vector | 1.12x |
-| arrayIndex | 100M strided `at:` reads (bounds-checked) | 132.4 | 122.7 | 117.2 `[]`, 159.7 `at()` | 1.05x, 0.77x |
-| hashtable | 1M int64 inserts, 5 lookup passes | 444.4 | 277.0 | 456.9 unordered_map, 791.4 map | 0.61x, 0.35x |
-| dictionary | 200k `"key<n>"` string keys, 10 lookup passes | 123.8 | 76.8 | 60.2 unordered_map, 217.2 map | 1.28x, 0.35x |
-| stringAppend | `s := s + "ab"` ×50,000 | 550.3 | 3.3 | 3.3 `+=`, 82.2 `s = s + "ab"` | 1.00x, 0.04x |
-| stringBytes | walk a 1.5 MB string's bytes ×20 | 51.6 | 19.8 | 16.3 | 1.21x |
-| stringCompare | 4M `=` on strings with a 40-byte common prefix | 55.7 | 23.4 | 13.0 | 1.80x |
-| stringConcat | 2M `"item " + n printString + ";"` | 210.9 | 89.7 | 54.1 | 1.66x |
-| fileIo | write 64 MB in 64 KB chunks, read it back in chunks, then `readBytes:` it whole ×4 | — | 86.0 | 93.1 `fopen`/`fread`, 888.4 `fstream` | 0.92x, 0.10x |
+| benchmark | what | bob first run (ms) | bob now (ms) | bob 2026-12-29 (ms) | C++ (ms) | bob now / C++ | C++ 2026-12-29 (ms) | bob / C++ 2026-12-29 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| empty | process start and exit | 2.6 | 2.3 | 2.9 | 2.6 | 0.91x | 3.2 | 0.93x |
+| arrayPush | 20M `add:` to an empty int64 array, then sum | 198.9 | 108.1 | 110.1 | 96.9 vector | 1.12x | 103.7 | 1.06x |
+| arrayIndex | 100M strided `at:` reads (bounds-checked) | 132.4 | 122.7 | 122.6 | 117.2 `[]`, 159.7 `at()` | 1.05x, 0.77x | 117.8, 166.2 | 1.04x, 0.74x |
+| hashtable | 1M int64 inserts, 5 lookup passes | 444.4 | 277.0 | 317.4 | 456.9 unordered_map, 791.4 map | 0.61x, 0.35x | 525.4, 854.6 | 0.60x, 0.37x |
+| dictionary | 200k `"key<n>"` string keys, 10 lookup passes | 123.8 | 76.8 | 61.4 | 60.2 unordered_map, 217.2 map | 1.28x, 0.35x | 72.4, 227.0 | 0.85x, 0.27x |
+| stringAppend | `s := s + "ab"` ×50,000 | 550.3 | 3.3 | 3.9 | 3.3 `+=`, 82.2 `s = s + "ab"` | 1.00x, 0.04x | 3.9, 83.5 | 1.01x, 0.05x |
+| stringBytes | walk a 1.5 MB string's bytes ×20 | 51.6 | 19.8 | 12.6 | 16.3 | 1.21x | 16.1 | 0.78x |
+| stringCompare | 4M `=` on strings with a 40-byte common prefix | 55.7 | 23.4 | 23.8 | 13.0 | 1.80x | 13.4 | 1.78x |
+| stringConcat | 2M `"item " + n printString + ";"` | 210.9 | 89.7 | 45.9 | 54.1 | 1.66x | 52.1 | 0.88x |
+| fileIo | write 64 MB in 64 KB chunks, read it back in chunks, then `readBytes:` it whole ×4 | — | 86.0 | 92.8 | 93.1 `fopen`/`fread`, 888.4 `fstream` | 0.92x, 0.10x | 99.2, 923.2 | 0.94x, 0.10x |
 
 Peak memory is within a few MB of C++ on every row.
 
+**The 2026-12-29 columns** (here and in the next two tables): 5 runs, median, the same machine and flags. The C++ programs are the same binaries as before, so their change shows how much the machine itself moved. See [What moved since November](#what-moved-since-november).
+
 **Objects** (2026-11-29, same setup, 9 runs). The objects are kept in an array so escape analysis can't put them on the stack. "Old heap" is the allocator before this round's rewrite.
 
-| benchmark | what | bob old heap (ms) | bob now (ms) | C++ (ms) | bob now / C++ | peak MB: old heap / now / C++ |
-|---|---|---:|---:|---:|---:|---:|
-| objectsSmall | 5 × 1M one-field (`int64`) objects in an array, summed, dropped | 181.8 | 120.0 | 192.7 `unique_ptr`, 292.2 `shared_ptr` | 0.62x, 0.41x | 73.5 / 42.9 / 26.5, 49.4 |
-| objectsLarge | 5 × 10k objects of about 5 KB in an array, summed, dropped | 150.7 | 28.5 | 90.5 `unique_ptr` | 0.31x | 83.2 / 52.4 / 52.7 |
-| objectsThreads | 8 tasks at once, each 4 × 250k one-field objects in an array, summed, dropped | 4042.4 | 55.5 | 82.7 `unique_ptr`, 129.2 `shared_ptr` | 0.67x, 0.43x | 80.7 / 85.1 / 54.3, 99.9 |
+| benchmark | what | bob old heap (ms) | bob now (ms) | bob 2026-12-29 (ms) | C++ (ms) | bob now / C++ | C++ 2026-12-29 (ms) | bob / C++ 2026-12-29 | peak MB: old heap / now / C++ |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| objectsSmall | 5 × 1M one-field (`int64`) objects in an array, summed, dropped | 181.8 | 120.0 | 135.3 | 192.7 `unique_ptr`, 292.2 `shared_ptr` | 0.62x, 0.41x | 191.8, 299.5 | 0.71x, 0.45x | 73.5 / 42.9 / 26.5, 49.4 |
+| objectsLarge | 5 × 10k objects of about 5 KB in an array, summed, dropped | 150.7 | 28.5 | 34.6 | 90.5 `unique_ptr` | 0.31x | 94.0 | 0.37x | 83.2 / 52.4 / 52.7 |
+| objectsThreads | 8 tasks at once, each 4 × 250k one-field objects in an array, summed, dropped | 4042.4 | 55.5 | 72.9 | 82.7 `unique_ptr`, 129.2 `shared_ptr` | 0.67x, 0.43x | 79.8, 127.6 | 0.91x, 0.57x | 80.7 / 85.1 / 54.3, 99.9 |
 
 On 24 logical processors. `objectsThreads` was 50× slower than C++ with one global heap lock: every allocation and free fought for it, and for the leak report's two global atomic counters. With a heap per thread and per-thread counts it's ahead of `new`/`delete`. Dropping the global atomics also helped single-threaded code (`stringConcat` 91 → 86 ms min).
 
 **Floating point** (2026-11-29, same setup, 5 runs). `nbody` is the benchmarks game's n-body program: the Sun and the four gas giants, 5,000,000 steps of 0.01, energy before and after. The checksum is both energies to nine decimals, as the game prints them, so all three must agree on every digit.
 
-| benchmark | what | bob (ms) | C++ (ms) | bob / C++ |
-|---|---|---:|---:|---:|
-| nbody | 5M steps of the 5-body system | 206.4 | 215.8 scalar, 191.1 SSE | 0.96x, 1.08x |
-| nbody, bob simd (2026-11-29, 5 runs, after P12-24) | the same with `real64x2` | 200.2 | 214.4 scalar, 190.3 SSE | 0.93x, 1.05x |
+| benchmark | what | bob (ms) | bob 2026-12-29 (ms) | C++ (ms) | bob / C++ | C++ 2026-12-29 (ms) | bob / C++ 2026-12-29 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| nbody | 5M steps of the 5-body system | 206.4 | 207.4 | 215.8 scalar, 191.1 SSE | 0.96x, 1.08x | 217.5, 192.3 | 0.95x, 1.08x |
+| nbody, bob simd (2026-11-29, 5 runs, after P12-24) | the same with `real64x2` | 200.2 | 205.5 | 214.4 scalar, 190.3 SSE | 0.93x, 1.05x | 217.5, 192.3 | 0.94x, 1.07x |
 
 - **bob** (`bench/programs/nbody.bob`): a `Body` record in a fixed array indexed by `0 to: 4`, so `at:` has no bounds check, and `x sqrt` (one `sqrtsd`). Each body is read into a local, updated and written back with `at:put:`, since a record in an array can't be changed in place. At -O2 LLVM keeps those copies in registers.
 - **bob simd** (`nbody.simd.bob`, P12-23): a line-by-line port of the SSE program, with the same loops (`for j in i + 1 to: 4`, one running pair index `k`), with vector types in place of intrinsics. Each pair of squared distances gets `reciprocalSqrtEstimate` (one `rsqrtps`) and two Newton steps, then `dt / squared * distance`. The compiled vector loop is the same instructions MSVC gives the intrinsics (`mulpd`, `addpd`, `cvtpd2ps`, `rsqrtps`, `cvtps2pd`, `divpd`), with the same checksum. The runner times `bench/programs/<name>.<variant>.bob` as "bob <variant>" next to `<name>.bob`.
 - **What the 5% to C++ SSE is.** Before P12-24 the SIMD version took 215 ms, 13% behind. Adding bob's guarantees to scratch copies of `nbody.sse.cpp` (9 runs each) showed where that went. Zeroing `r` and `mag` added about 5 ms, range checks like bob's on `j` and `k` about 14 more, and bob then trailed that C++ by about 5 ms. Making C++ save and restore the six extra XMM registers bob's prologue saves changed nothing measurable. The checks can never fail, since the loop bounds keep the values in range, and neither compiler removed them. P12-24 ([Proven ranges](semantics.md#proven-ranges-p12-24)) drops the overflow test on `k + 1` (k is in `0 to: 10`). With that gone LLVM counts the loops and drops the `0 to: 10` checks too, which leaves `advance:` with no checks at all: 215 → 200 ms. The zeroing is mostly gone too: with constant indexes LLVM sees that `rx`, `ry` and `rz` are overwritten and drops their zeroing. Only `magnitudes` keeps a 88-byte `memset`, and deleting it by hand from the IR changed nothing measurable (195.2 → 195.0 ms). With `--cpu=v3` (AVX2) it's 199 ms (208 before P12-24). An earlier version that paired the deltas with a toggle and visited all 25 `(i, j)` with `if j > i` took 224 ms; it had 31 branches in `advance:` against MSVC's 8.
-- **Other benchmarks after P12-24:** the same within noise. `objectsLarge` runs at about 35 ms against the 28.5 in the objects table above. Turning the proven-range shortcuts or the alignment cap off doesn't change it, so it comes from somewhere before this session; not investigated yet.
+- **Other benchmarks after P12-24:** the same within noise. `objectsLarge` runs at about 35 ms against the 28.5 in the objects table above. Turning the proven-range shortcuts or the alignment cap off doesn't change it, so it comes from somewhere before this session: giving memory back ([What moved since November](#what-moved-since-november)).
 - **C++ scalar** (`nbody.scalar.cpp`): the same algorithm with `std::sqrt`.
 - **C++ SSE** (`nbody.sse.cpp`): the game's g++ #3, ported to MSVC (`_mm_*_pd` calls in place of GCC's vector operators). It computes two pairs at a time and replaces the square root and division with `rsqrtps` plus two Newton steps.
+
+## Dispatch, blocks, errors, text, sorting, tasks and a parser
+2026-12-28 (P12-51), 5 runs, median; bobc with the `hashtable` fix below, MSVC 19.51 `/O2 /Ob2`, and the same Ryzen 9 7900X. Every pair gives the same checksum. The runner takes the versions of a benchmark in turns, so a busy moment can't fall on one of them.
+
+| benchmark | what | bob (ms) | C++ (ms) | bob / C++ |
+|---|---|---:|---:|---:|
+| dispatchProtocol | 100M sends through a protocol to 1,000 objects of three classes | 753.3 | 464.9 virtual | 1.62x |
+| dispatchClassSide | 100M class-side sends, each using the last result | 247.4 | 285.1 static function | 0.87x |
+| dispatchAccessor | 100M reads of a field whose getter a subclass overrides | 562.3 | 404.8 virtual getter | 1.39x |
+| blockCalls | a block with a captured variable, run 100M times by the message it's passed to | 364.2 | 418.2 `std::function`, 278.3 template | 0.87x, 1.31x |
+| genericArray | the largest of 1M elements, by a generic `extends array of: T` message, ×50 for int64 and for real64 | 60.9 | 192.2 template | 0.32x |
+| errorsRare | 20M messages of which 1% fail, through one that passes the failure on, with `ifFailed` | 26.5 | 249.1 exceptions, 30.6 `std::expected` | 0.11x, 0.87x |
+| errorsOften | 2M of which 50% fail | 6.1 | 1100.4 exceptions, 6.7 `std::expected` | 0.01x, 0.91x |
+| printInts | `printString` of 20M int64s | 444.5 | 220.2 `to_chars`, 1004.1 `format` | 2.02x, 0.44x |
+| printReals | `printString` of 5M real64s with up to three decimals | 317.2 | 190.1 `to_chars`, 354.2 `format` | 1.67x, 0.90x |
+| splitJoin | `split:` a 1.4 MB line into 200k fields and `join:` them, ×20 | 89.0 | 78.6 `string_view` loop | 1.13x |
+| sortInts | sort 1M int64s | 137.8 | 60.1 `std::sort`, 56.9 the same quicksort | 2.29x, 2.42x |
+| sortStrings | sort 200k strings of 10 to 22 bytes | 92.0 | 64.0 `std::sort`, 57.5 the same quicksort | 1.44x, 1.60x |
+| tasksSmall | 100k small tasks on a `TaskPool` of 8 threads | 242.9 | 115.9 `std::async`, 186.0 thread pool | 2.10x, 1.31x |
+| executorRoundTrip | 100k times: send an `@[runsOn:, async]` message, wait for its answer | 911.7 | 93.2 queue and thread | 9.78x |
+| jsonParse | read 20 MB of JSON, tokenize and parse it into a tree, walk the tree | 317.9 | 837.9 `variant` and `unordered_map` | 0.38x |
+
+Peak memory is within a few MB of C++ or below it, and half of it for `jsonParse` (185 MB against 377).
+
+**Where bob is slower, and why.** The calls named here are still in the optimized machine code; their costs weren't measured one by one.
+- **`executorRoundTrip`** (9 µs against 0.9): each task creates a Windows event and each queue wakes its thread with a Windows semaphore, so a round trip goes through the kernel several times. `std::mutex`, `condition_variable` and `future` stay in user mode unless a thread really has to sleep. `tasksSmall` pays for the event too.
+- **`sortInts`, `sortStrings`:** bob has no sort of its own, so this is a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. Each read of `self` in such a message takes and drops a reference to the array. bobc removes those in a loop that only reads, but not here, where the array also changes. The same algorithm in C++ is as fast as `std::sort`, so it isn't the algorithm.
+  - **Worse: `self at: a put: (self at: b)` copies the whole array**, since the reference taken by the read is still held when the write asks whether the array is shared. 2,000 such writes to an array of 200,000 int64s took about a second. On a variable the same statement copies nothing. The benchmark reads into a variable first; not fixed yet.
+- **`dispatchProtocol`, `dispatchAccessor`:** `for shape in shapes` keeps each object alive while its turn runs, one retain and one release, both atomic. C++'s `const auto&` does nothing. A protocol send also calls `bobWitness` to find the class's table for the protocol.
+- **`printInts`, `printReals`** against `to_chars`: that writes into a buffer of the caller's; `printString` answers a string. `std::format`, which also answers a string, is slower than bob.
+- **`blockCalls`** against the template: both are inlined, and what's left are the checks for overflow and for dividing by zero.
+
+**Where bob is faster, and whether that's bob:**
+- **`genericArray`** is the compiler, not the language: the same C++ built with clang-cl 23.1.2, bob's LLVM, takes 53 ms.
+- **`jsonParse`** isn't: with clang-cl the C++ takes as long as with MSVC (844 ms). `std::unordered_map` allocates a node for every member, and bob's table doesn't.
+- **Errors** are ordinary results in bob, as with `std::expected`. A C++ exception costs about a microsecond each time it's thrown.
+
+**What bob couldn't say directly:** there's no sort, and no way to take part of a string (a `string` from a range of bytes), so the parser collects each string's bytes in an array first.
+
+## What moved since November
+bobc f8c2dfb (LLVM 23.1.2), MSVC 19.51.36263, AMD Ryzen 9 7900X, Windows 11. To tell a change in bob from a change in the machine, five versions of bob were built from git with that compiler and LLVM, and timed in alternating rounds with the C++ programs: b48c840 (the first table), a7616d1 (the new heap and 16-byte strings), aa7022b (giving memory back), 00464fb (P12-24) and today's.
+
+- **Nothing after 29 November changed a time.** Between 00464fb and today every row's median is within 7%, and the few larger differences in the minimum are under 1 ms. That covers phases 12 to 30, generics and the core.
+- **Rows that moved by more than 10%** all moved on 28 and 29 November, or with the machine (medians of 7 runs, in ms):
+
+  | benchmark | first table → 2026-12-29 | b48c840 | a7616d1 | aa7022b | today | why |
+  |---|---|---:|---:|---:|---:|---|
+  | dictionary | −20% | 76.6 | 59.6 | 62.6 | 64.5 | 16-byte strings: the keys are inline |
+  | stringBytes | −36% | 22.3 | 14.8 | 14.4 | 14.6 | came with 16-byte strings |
+  | stringConcat | −49% | 92.3 | 46.7 | 47.3 | 48.2 | 16-byte strings: neither string allocates |
+  | hashtable | +15% | 289.8 | 325.5 | 331.2 | 329.8 | slower key hashing, below |
+  | objectsSmall | +13% | — | 123.9 | 138.2 | 142.2 | giving memory back (P11-13): pages are faulted in again |
+  | objectsLarge | +21% | — | 32.5 | 39.1 | 38.8 | the same |
+  | objectsThreads | +31% | — | 58.3 | 74.4 | 74.0 | the same |
+  | empty, stringAppend | +26%, +18% (0.6 ms each) | 4.2, — | 4.4, — | 4.0, — | 4.2, — | the machine: the same C++ binaries moved +23% and +18% |
+
+- **`hashtable`: a few instructions, now fixed (P12-50).** Inserts cost the same as before; each lookup cost about 8 ns more. The table is 76 MB, far more than the cache, so a loop of lookups is fast only because the processor overlaps their cache misses. Every extra instruction between two misses lets it overlap fewer.
+  - `elementHash` handled every kind of key in one function. When strings became 16 bytes, the path for integers got a few more instructions (a register saved and loaded again).
+  - 4- and 8-byte keys now take a short path of their own at its start, with the same hash values. With 20 lookup passes: 894 ms for b48c840, 1033 before the fix, 884 after. The 2026-12-29 column is from before the fix; after it, `hashtable` takes 274.8 ms (0.59x `unordered_map`).
+- **`fileIo` peaks at 68 MB, not 131.** The time is the same. A loop's variables are now released at the end of each pass (phase 18), so two 64 MB arrays are no longer alive at once.
 
 ## The object heap
 How a heap object is laid out and allocated (`platform/common/pageHeap.cpp`, `core/objects.cpp`; rewritten 2026-11-29):
@@ -146,6 +208,6 @@ None of these is a limit of the design.
 - **Hash tables already win:** `std::unordered_map` must be node-based with chaining, because the standard requires stable element addresses and buckets. bob's open-addressed table isn't bound by that.
 
 **File I/O.** Both bob and `fread` are thin layers over `ReadFile`/`WriteFile`, so they're close. The `fstream` variant reads whole files with `istreambuf_iterator`, the common idiom, which goes through the stream buffer one character at a time.
-- bob's peak memory (131 MB vs 67 MB) comes from `whole := File readBytes: path` inside a loop. The previous iteration's 64 MB array is released when the variable is reassigned, after the new one is read, not at the end of the iteration. Releasing loop-body locals at the end of each iteration would fix it.
+- bob's peak memory was 131 MB against 67 MB for C++, because `whole := File readBytes: path` in a loop kept the previous pass's 64 MB array until the new one was read. Since phase 18 a loop's variables are released at the end of each pass, and the peak is 68 MB.
 
-Not measured yet: ARC traffic on its own, closures, and dynamic sends. (Object allocation: see "The object heap".)
+Not measured yet: ARC traffic on its own, and dynamic sends (`perform:`). (Object allocation: see "The object heap".)
