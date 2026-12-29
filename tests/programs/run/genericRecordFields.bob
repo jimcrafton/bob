@@ -1,0 +1,100 @@
+# expect-exit: 0
+# GN13: a record's field meets a required message with its name, no arguments and its type. Only a value of a
+# blank is read this way; elsewhere it's `r.start`.
+program genericRecordFields, 0.1.0
+{
+    record Run { start: int32; length: int32; }
+    record Styled inherits Run { style: uint8; }
+    record Flags { @[bits: 3] low: uint8; @[bits: 5] high: uint8; }
+    record Edge { at: Run; far: real64; }
+    @[packed] record Packed { tag: uint8; start: int32; }
+    class Mark { public { start: int32; } }
+    class Asked { private { n: int32; } msg start -> int32 { return n; } @[static] msg of: (n: int32) -> Asked { made: Asked; made.n := n; return made; } }
+
+    generic [T: type] {
+        record S { start: T; end: T; }
+        enum Found { run: T; none; }
+    }
+    @[alias] type Ints := S of: int32;
+
+    generic [T: type] {
+        requires T { msg start -> int32; }
+
+        class Sorted {
+            private { items: array of: T; asked: int32 := 0; }
+            msg add: (value: T) {
+                at := items count;
+                items add: value;
+                while at > 0 {
+                    before := items at: at - 1;
+                    if before start <= value start { break; }
+                    items at: at put: before;
+                    at := at - 1;
+                }
+                items at: at put: value;
+            }
+            msg next -> T { asked := asked + 1; return items at: asked - 1; }
+            msg asked -> int32 { return asked; }
+            # On a parameter, a result, an element, a narrowed optional, in a block, a tuple and text.
+            msg first -> int32 { return (items at: 0) start; }
+            msg firstOf: (value: T?) -> int32 { if value = nil { return -1; } return value start; }
+            msg sum -> int32 { total: int32 := 0; for each in items { total := total + each start; } return total; }
+            msg starts -> array of: int32 { found: array of: int32; items do: { [each] found add: each start; }; return found; }
+            msg pair: (value: T) -> int32 { both := [one: value, seven: 7]; return both.one start + both.seven; }
+            msg text: (value: T) -> string { return "at \(value start)"; }
+            msg nextStart -> int32 { return self next start; }
+            msg only: (value: T) -> int32 { value start; return 1; }
+        }
+        extends array of: T { msg lastStart -> int32 { return (self at: self count - 1) start; } }
+    }
+
+    # Another type of field, one that's a record itself, and a bit-field.
+    generic [T: type, V: type] {
+        requires T { msg at -> V; }
+        requires V { msg start -> int32; msg length -> int32; }
+        class Ends { msg of: (value: T) -> int32 { return value at start + value at length; } }
+    }
+    generic [T: type] {
+        requires T { msg low -> uint8; msg high -> uint8; }
+        class Bits { msg of: (value: T) -> int32 { return value high asInt32 * 10 + value low asInt32; } }
+    }
+    # One generic needing another.
+    generic [E: type] {
+        requires E { msg start -> int32; }
+        class Pair { private { sorted: Sorted of: E; } msg of: (a: E) with: (b: E) -> int32 { sorted add: a; sorted add: b; return sorted first; } }
+    }
+
+    msg main: (args: array) -> int32 {
+        runs: Sorted of: Run;
+        for n in [30, 10, 20] { runs add: (Run start: n length: 1); }
+        if runs first <> 10 or runs sum <> 60 or (runs starts at: 2) <> 30 { return 1; }
+        if (runs firstOf: nil) <> -1 or (runs firstOf: (Run start: 4 length: 0)) <> 4 { return 2; }
+        if (runs pair: (Run start: 5 length: 0)) <> 12 or (runs text: (Run start: 6 length: 0)) <> "at 6" { return 3; }
+        # The receiver is worked out once.
+        if runs nextStart <> 10 or runs asked <> 1 or (runs only: (Run start: 1 length: 1)) <> 1 { return 4; }
+
+        styled: Sorted of: Styled;
+        styled add: (Styled start: 9 length: 2 style: 1);
+        ints: Sorted of: [S of: int32];
+        ints add: (Ints start: 8 end: 9); ints add: (Ints start: 3 end: 9);
+        tight: Sorted of: Packed;
+        tight add: (Packed tag: 1 start: 77);
+        if styled first <> 9 or ints first <> 3 or tight first <> 77 { return 5; }
+
+        marks: Sorted of: Mark;
+        marks add: (Mark start: 12);
+        asked: Sorted of: Asked;
+        asked add: (Asked of: 13);
+        if marks first <> 12 or asked first <> 13 { return 6; }
+
+        list := [Run start: 1 length: 2, Run start: 41 length: 2];
+        if list lastStart <> 41 { return 7; }
+        ends: Ends of: [Edge, Run];
+        if (ends of: (Edge at: (list at: 1) far: 0.0)) <> 43 { return 8; }
+        bits: Bits of: Flags;
+        if (bits of: (Flags low: 5 high: 17)) <> 175 { return 9; }
+        both: Pair of: Run;
+        if (both of: (list at: 1) with: (list at: 0)) <> 1 { return 10; }
+        return 0;
+    }
+}
