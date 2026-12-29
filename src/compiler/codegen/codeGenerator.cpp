@@ -1124,7 +1124,7 @@ void Generator::emitCopy(const sema::MessageInfo* message)
 
 bool Generator::producesOwned(const Node* node) const
 {
-    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0) {
+    if (!sema::needsCleanup(model_.typeOf(node)) || heldReceivers_.count(node) != 0 || borrowedReads_.count(node) != 0) {
         return false;
     }
     // Embedded compile-time values are immortal constants or built fresh (+1).
@@ -1224,7 +1224,7 @@ void Generator::releaseLocals()
             builder_.CreateCall(releaseFunction_, {builder_.CreateLoad(builder_.getPtrTy(), slot)});
             continue;
         }
-        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local)) {
+        if (sema::needsCleanup(local->type) && !local->isParameter && !isStackOnly(local) && borrowedLocals_.count(local) == 0) {
             dropHeld(builder_.CreateLoad(llvmType(local->type), slot), local->type, local->ownership);
         }
     }
@@ -1302,7 +1302,7 @@ void Generator::cleanScope(size_t index, const FailingExit* failing)
             continue;
         }
         // A block on the stack reads it in place, possibly later: it lives until the function returns.
-        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || !sema::needsCleanup(local->type)) {
+        if (model_.stackCapturedLocals.count(local) != 0 || isStackOnly(local) || borrowedLocals_.count(local) != 0 || !sema::needsCleanup(local->type)) {
             continue;
         }
         llvm::Type* type = llvmType(local->type);
@@ -1939,7 +1939,7 @@ void Generator::emitStatement(const Node* statement)
     case NodeKind::assignment: {
         auto assignment = static_cast<const Assignment*>(statement);
         const sema::LocalInfo* local = model_.localOf(assignment->target);
-        if (local != nullptr && model_.implicitDeclarations.count(assignment->id) == 0 && emitStringAppend(assignment, local)) {
+        if (emitStringAppend(assignment)) {
             break;
         }
         if (local != nullptr) {
@@ -2668,7 +2668,7 @@ llvm::Value* Generator::emit(const Node* expression)
             if (field != nullptr && field->bitWidth != 0) {
                 return extractBits(value, field);
             }
-            if (sema::needsCleanup(type)) {
+            if (producesOwned(access)) {
                 retainValue(value, type);
             }
             return value;
@@ -2702,7 +2702,10 @@ llvm::Value* Generator::emit(const Node* expression)
         if (send == nullptr) {
             return nullptr;
         }
-        return send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
+        size_t mark = temporaries_.size();
+        llvm::Value* value = send->answers != nullptr ? emitAnsweringSend(expression, *send) : emitSendOrFail(expression, *send);
+        releaseContainersOf(expression, mark);
+        return value;
     }
     default:
         return nullptr;

@@ -46,6 +46,16 @@ TEST(DriverOptions, ParsesInputAndOutput)
     EXPECT_FALSE(options.compileOnly);
 }
 
+TEST(DriverOptions, TimePhases)
+{
+    DriverOptions plain;
+    EXPECT_FALSE(parse({"a.bob"}, plain));
+    EXPECT_FALSE(plain.timePhases);
+    DriverOptions timed;
+    EXPECT_FALSE(parse({"--time-phases", "a.bob"}, timed));
+    EXPECT_TRUE(timed.timePhases);
+}
+
 TEST(DriverOptions, Subsystem)
 {
     DriverOptions console;

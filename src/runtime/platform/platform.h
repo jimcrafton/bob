@@ -75,22 +75,16 @@ void platformThreadHandleClose(int64_t handle);
 // Joins the calling thread to an abi::ComApartment (false when it can't), and leaves it.
 bool platformApartmentOpen(int32_t apartment);
 void platformApartmentClose();
-// A manual-reset event, initially unset: created per task, set once when it's done.
-int64_t platformEventCreate();
-void platformEventSet(int64_t event);
-// Waits until set or `timeoutNanoseconds` pass (< 0: for ever); true when set.
-bool platformEventWait(int64_t event, int64_t timeoutNanoseconds);
-void platformEventClose(int64_t event);
-// Task pools: how many workers the default pool keeps runnable, a counting semaphore
-// (starting at 0) that idle workers sleep on, and one runtime-wide thread-local
+// Sleeping on a word (core/waiting.h): sleeps if `*word` is `value`, checked in one step with going to
+// sleep, until a wake of `word` or `timeoutNanoseconds` pass (< 0: for ever). It may also return for no
+// reason: the caller looks at the word again. A wake only uses the address, whose memory may be gone.
+void platformWaitWhile(const volatile uint32_t* word, uint32_t value, int64_t timeoutNanoseconds);
+void platformWakeOne(const volatile uint32_t* word);
+void platformWakeAll(const volatile uint32_t* word);
+// Task pools: how many workers the default pool keeps runnable, and one runtime-wide thread-local
 // value that names a worker's pool. The first set happens on the main thread before
 // any worker starts; reading it before then answers null.
 uint32_t platformProcessorCount();
-int64_t platformSemaphoreCreate();
-void platformSemaphoreRelease(int64_t semaphore);
-void platformSemaphoreWait(int64_t semaphore);
-// After the last worker of a released TaskPool has left.
-void platformSemaphoreClose(int64_t semaphore);
 void* platformThreadValue();
 void platformSetThreadValue(void* value);
 // Whether the calling thread's value is set, keeping the OS's error value for C code around the call.

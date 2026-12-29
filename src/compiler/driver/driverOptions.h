@@ -55,6 +55,8 @@ struct DriverOptions {
     bool explainDispatch = false;
     bool explainEffects = false;
     bool explainGenerics = false;
+    // `--time-phases`: how long each phase of the input's own compile took (not the modules --make builds).
+    bool timePhases = false;
     bool syntaxOnly = false;
     // `--lint` reports style findings as warnings and compiles on; `--lint=fix` rewrites
     // the source with their fixes and stops (docs/tooling.md "Lint").

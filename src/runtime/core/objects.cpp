@@ -83,6 +83,23 @@ bool sameProtocol(const BobProtocol* a, const BobProtocol* b)
     return a == b || (a != nullptr && b != nullptr && sameCString(a->qualifiedName, b->qualifiedName));
 }
 
+// By address first: only a protocol from another image that shares the runtime needs its name compared.
+const BobConformance* findConformance(const BobClass* cls, const BobProtocol* protocol)
+{
+    const uint32_t count = cls->conformanceCount;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (cls->conformances[i].protocol == protocol) {
+            return &cls->conformances[i];
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (sameProtocol(cls->conformances[i].protocol, protocol)) {
+            return &cls->conformances[i];
+        }
+    }
+    return nullptr;
+}
+
 bool sameText(const char* text, const BobStr* string)
 {
     uint64_t count = bobStrCount(string);
@@ -289,20 +306,13 @@ bool bobObjectIsOnStack(void* object)
 
 bool bobClassConforms(const BobClass* cls, const void* protocol)
 {
-    for (uint32_t i = 0; i < cls->conformanceCount; ++i) {
-        if (sameProtocol(cls->conformances[i].protocol, static_cast<const BobProtocol*>(protocol))) {
-            return true;
-        }
-    }
-    return false;
+    return findConformance(cls, static_cast<const BobProtocol*>(protocol)) != nullptr;
 }
 
 void* const* bobWitness(const BobClass* cls, const void* protocol)
 {
-    for (uint32_t i = 0; i < cls->conformanceCount; ++i) {
-        if (sameProtocol(cls->conformances[i].protocol, static_cast<const BobProtocol*>(protocol))) {
-            return cls->conformances[i].witness;
-        }
+    if (const BobConformance* found = findConformance(cls, static_cast<const BobProtocol*>(protocol))) {
+        return found->witness;
     }
     writeError("bob: '");
     writeClassName(cls);

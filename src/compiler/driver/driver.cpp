@@ -213,6 +213,7 @@ int Driver::run(const DriverOptions& options)
 
     primaryOutput_.clear();
     readFiles_.clear();
+    phases_ = {};
     llvm::StringRef input(options.inputPath);
     int result = 0;
     if (input.ends_with(".bob")) {
@@ -223,6 +224,9 @@ int Driver::run(const DriverOptions& options)
     }
     else {
         return fail("unsupported input '" + options.inputPath + "' (expected a .bob or .ll file)");
+    }
+    if (options.timePhases) {
+        phases_.print(err_);
     }
     if (result == 0 && !options.depFile.empty()) {
         return writeDepFile(options);
@@ -358,6 +362,7 @@ int Driver::applyFixIts(const DriverOptions& options, const DiagnosticEngine& di
 
 int Driver::runBobSource(const DriverOptions& options)
 {
+    phases_.begin("parsing");
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(options.inputPath, true);
     if (!buffer) {
         return fail("cannot read '" + options.inputPath + "': " + buffer.getError().message());
@@ -431,7 +436,9 @@ int Driver::runBobSource(const DriverOptions& options)
     analyzeOptions.source = &file;
     analyzeOptions.bobDll = options.bobDll;
     analyzeOptions.compilerId = compilerId();
+    phases_.begin("analysis");
     sema::analyze(parsed.unit, model, diagnostics, analyzeOptions);
+    phases_.split("the core", static_cast<double>(model.coreNanoseconds) / 1e6);
     for (const auto& imported : model.modules) {
         readFiles_.push_back(imported->interfacePath);
         if (!imported->libraryPath.empty()) {
@@ -453,6 +460,7 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     // Compile-time code (constants, @[compiletime] expressions and blocks) runs
     // now, so the code generator can embed its results.
+    phases_.begin("compile-time code");
     DiagnosticEngine compileTime;
     bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime);
     if (reportDiagnostics(compileTime, file) != 0 || !evaluated) {
@@ -508,6 +516,7 @@ int Driver::runBobSource(const DriverOptions& options)
     if (sharesRuntime && isFreestanding(options)) {
         return fail("a freestanding image can't share bobrt.dll, so it can't import bob DLLs; it loads them itself with 'Library loadImage:'");
     }
+    phases_.begin("code generation");
     std::unique_ptr<llvm::Module> module = codegen::generateModule(parsed.unit, model, context, dataLayout, generate);
     if (options.dumpLlvm) {
         if (std::optional<std::string> error = prepareModule(*module)) {
@@ -517,7 +526,8 @@ int Driver::runBobSource(const DriverOptions& options)
         return 0;
     }
     auto emit = [&](const std::string& objectPath) -> std::optional<std::string> {
-        std::optional<std::string> error = emitObjectFile(*module, objectPath, options.optLevel, options.cpu, options.debugInfo);
+        std::optional<std::string> error = emitObjectFile(*module, objectPath, options.optLevel, options.cpu, options.debugInfo, &phases_);
+        phases_.end();
         if (!error && options.explainGenerics) {
             std::string report;
             if (!explainGenerics(model, file, objectPath, report)) {
@@ -761,6 +771,7 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         }
         std::string commandLine;
         std::optional<std::string> linkError;
+        phases_.begin("link");
         if (job.debugInfo) {
             job.natvisPath = replaceExtension(outputPath, ".natvis");
             linkError = writeNatvis(job.objects, job.natvisPath);

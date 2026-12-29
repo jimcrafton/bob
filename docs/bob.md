@@ -2535,6 +2535,7 @@ What bob gives you without one:
 - **`--explain-dispatch`** prints how every send, block and object was compiled: direct call, vtable, protocol table, stack or heap (Part 8).
 - **`--explain-effects`** prints, for every message, whether it may allocate and the path to the first thing that does, or that it never does (declared or inferred).
 - **`--explain-generics`** prints how much code each filled-in generic class and extension adds (Part 8).
+- **`--time-phases`** prints how long each phase of the compile took: parsing, bob's own core, analysis, code generation, LLVM and the link. With `--make` that is the program itself, not the modules built for it.
 - **`obj isOnStack`** answers whether escape analysis put an object on the stack, without making it escape.
 - **The dumps:** `--dump-tokens`, `--dump-ast` (or `=json`), and `--dump-llvm` for the generated IR. `-v` prints the link command.
 

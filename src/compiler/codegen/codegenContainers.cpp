@@ -376,24 +376,58 @@ llvm::Value* Generator::emitInterpolatedString(const InterpolatedString* literal
     return callStringResult("bobStringConcatN", {ptr, builder_.getInt64Ty()}, {array, builder_.getInt64(values.size())});
 }
 
-bool Generator::emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local)
+bool Generator::isSamePlace(const Node* a, const Node* b) const
 {
-    if (!sema::isString(local->type) || local->ownership != sema::Ownership::strong || isStackOnly(local)) {
+    if (a == nullptr || b == nullptr || a->kind != b->kind) {
         return false;
     }
+    if (a->kind == NodeKind::identifier || a->kind == NodeKind::selfExpr) {
+        auto first = model_.selfFieldRefs.find(a->id);
+        auto second = model_.selfFieldRefs.find(b->id);
+        if (first != model_.selfFieldRefs.end() || second != model_.selfFieldRefs.end()) {
+            return first != model_.selfFieldRefs.end() && second != model_.selfFieldRefs.end() && first->second == second->second;
+        }
+        return model_.localOf(a) != nullptr && model_.localOf(a) == model_.localOf(b);
+    }
+    auto first = nodeCast<FieldAccess>(a);
+    return first != nullptr && model_.fieldOf(first) != nullptr && model_.fieldOf(first) == model_.fieldOf(b) &&
+           isSamePlace(first->receiver, static_cast<const FieldAccess*>(b)->receiver);
+}
+
+// `s := s + …`: grows the string where it is when nothing else holds it.
+bool Generator::emitStringAppend(const Assignment* assignment)
+{
+    const Node* target = assignment->target;
     auto binary = nodeCast<BinarySend>(assignment->value);
     const sema::SendInfo* send = binary != nullptr ? model_.sendOf(binary) : nullptr;
-    if (send == nullptr || send->kind != SendKind::stringConcat) {
+    if (send == nullptr || send->kind != SendKind::stringConcat || model_.implicitDeclarations.count(assignment->id) != 0) {
         return false;
     }
+    const Type* string = model_.types.string();
     std::vector<const Node*> parts;
     collectConcatParts(binary, parts);
-    if (model_.localOf(parts[0]) != local || nodeCast<Identifier>(parts[0]) == nullptr) {
+    if (!sema::isString(model_.typeOf(target)) || !canBorrow(target) || isStackOnlyValue(target) || throughPointer(target) ||
+        !isSamePlace(target, parts[0])) {
         return false;
     }
-    llvm::Value* array = emitStringParts(parts, 1);
+    llvm::Value* address = emitAddress(target);
+    llvm::Value* array = nullptr;
+    if (std::all_of(parts.begin() + 1, parts.end(), [&](const Node* part) { return changesNothing(part); })) {
+        array = emitStringParts(parts, 1);
+    }
+    else {
+        // The other parts may change the place: it gets back what was read before them, whose
+        // only reference that is again when they didn't.
+        llvm::Value* before = builder_.CreateLoad(llvmType(string), address, "before");
+        retainValue(before, string);
+        size_t mark = temporaries_.size();
+        addTemporary(before, string);
+        array = emitStringParts(parts, 1);
+        temporaries_.erase(temporaries_.begin() + static_cast<std::ptrdiff_t>(mark));
+        storeReference(address, before, string);
+    }
     builder_.CreateCall(runtimeFunction("bobStringAppend", builder_.getVoidTy(), {builder_.getPtrTy(), builder_.getPtrTy(), builder_.getInt64Ty()}),
-                        {addressOf(local), array, builder_.getInt64(parts.size() - 1)});
+                        {address, array, builder_.getInt64(parts.size() - 1)});
     return true;
 }
 
@@ -497,17 +531,17 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
             count = builder_.getInt64(type->count);
         }
         else if (isTable(type)) {
-            count = builder_.CreateCall(runtimeFunction("bobTableCount", i64, {ptr}), {emitAs(receiver, type)});
+            count = builder_.CreateCall(runtimeFunction("bobTableCount", i64, {ptr}), {emitReadContainer(receiver, type)});
         }
         else {
-            count = arrayCount(emitAs(receiver, type));
+            count = arrayCount(emitReadContainer(receiver, type));
         }
         return send.kind == SendKind::containerCount ? count : builder_.CreateICmpEQ(count, builder_.getInt64(0));
     }
     case SendKind::containerAt:
     case SendKind::containerAtIfAbsent: {
         if (type->kind == TypeKind::array) {
-            llvm::Value* array = emitAs(receiver, type);
+            llvm::Value* array = emitReadContainer(receiver, type, keyword->arguments);
             llvm::Value* index = checkedIndex(emitAs(keyword->arguments[0], model_.typeOf(keyword->arguments[0])), model_.typeOf(keyword->arguments[0]),
                                               arrayCount(array));
             return loadOwned(arrayElementAddress(array, index, type->inner), type->inner);
@@ -521,22 +555,32 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
             return loadOwned(builder_.CreateInBoundsGEP(llvmType(type), base, {builder_.getInt64(0), index}), type->inner);
         }
         const Type* value = type->inner;
-        llvm::Value* table = emitAs(receiver, type);
+        size_t tableMark = temporaries_.size();
+        llvm::Value* table = emitReadContainer(receiver, type, {keyword->arguments[0]});
         llvm::Value* key = spill(emitAs(keyword->arguments[0], keyType(type)), "key");
         llvm::Value* found = builder_.CreateCall(runtimeFunction("bobTableAt", ptr, {ptr, ptr}), {table, key});
         llvm::BasicBlock* hit = llvm::BasicBlock::Create(context_, "at.found", function_);
         llvm::BasicBlock* miss = llvm::BasicBlock::Create(context_, "at.missing", function_);
         llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "at.done", function_);
         builder_.CreateCondBr(builder_.CreateICmpNE(found, none), hit, miss);
+        // Before the block for a missing key, which may add it.
+        const std::vector<Temporary> containers = takeContainers(tableMark);
+        auto releaseContainers = [&] {
+            for (const Temporary& container : containers) {
+                releaseValue(container.value, container.type);
+            }
+        };
         const Type* result = sema::canonical(send.resultType);
         builder_.SetInsertPoint(hit);
         llvm::Value* loaded = loadOwned(found, value);
+        releaseContainers();
         if (send.kind == SendKind::containerAt && !sema::isOptional(value)) {
             loaded = makeOptional(builder_.getTrue(), loaded, result);
         }
         hit = builder_.GetInsertBlock();
         builder_.CreateBr(done);
         builder_.SetInsertPoint(miss);
+        releaseContainers();
         llvm::Value* fallback = nullptr;
         if (send.kind == SendKind::containerAtIfAbsent) {
             size_t mark = temporaries_.size();
@@ -591,7 +635,7 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
         return nullptr;
     }
     case SendKind::containerIncludes: {
-        llvm::Value* container = emitAs(receiver, type);
+        llvm::Value* container = emitReadContainer(receiver, type, keyword->arguments);
         if (type->kind == TypeKind::array) {
             llvm::Value* element = spill(emitAs(keyword->arguments[0], type->inner), "element");
             llvm::Value* found = builder_.CreateCall(runtimeFunction("bobArrayIncludes", builder_.getInt8Ty(), {ptr, ptr}), {container, element});
@@ -626,7 +670,7 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
     }
     case SendKind::arrayFirst:
     case SendKind::arrayLast: {
-        llvm::Value* array = emitAs(receiver, type);
+        llvm::Value* array = emitReadContainer(receiver, type);
         llvm::Value* count = arrayCount(array);
         trapIf(builder_.CreateICmpEQ(count, builder_.getInt64(0)), abi::TrapReason::indexOutOfRange);
         llvm::Value* index = send.kind == SendKind::arrayFirst ? builder_.getInt64(0) : builder_.CreateSub(count, builder_.getInt64(1));
@@ -680,10 +724,16 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
     auto bind = [&](const sema::LocalInfo* local, llvm::Value* owned, const Type* valueType) {
         storeReference(addressOf(local), widen(owned, valueType, local->type), local->type);
     };
-    auto loadOwned = [&](llvm::Value* address, const Type* element) {
+    auto bindElement = [&](const sema::LocalInfo* local, llvm::Value* address, const Type* element) {
         llvm::Value* value = builder_.CreateLoad(llvmType(element), address);
+        // A block may outlive the loop.
+        if (!local->captured) {
+            borrowedLocals_.insert(local);
+            builder_.CreateStore(widen(value, element, local->type), addressOf(local));
+            return;
+        }
         retainValue(value, element);
-        return value;
+        bind(local, value, element);
     };
 
     llvm::BasicBlock* condition = llvm::BasicBlock::Create(context_, "loop.cond", function_);
@@ -738,7 +788,7 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         llvm::Value* at = builder_.CreateLoad(i64, position);
         llvm::Value* address = type->kind == TypeKind::fixedArray ? builder_.CreateInBoundsGEP(llvmType(type), base, {builder_.getInt64(0), at})
                                                                    : arrayElementAddress(base, at, type->inner);
-        bind(locals[0], loadOwned(address, type->inner), type->inner);
+        bindElement(locals[0], address, type->inner);
         advance = [&] { builder_.CreateStore(builder_.CreateAdd(builder_.CreateLoad(i64, position), builder_.getInt64(1)), position); };
     }
     else if (type->kind == TypeKind::slice) {
@@ -766,16 +816,16 @@ void Generator::emitCollectionLoop(const Node* collection, const Type* type, con
         const Type* key = isSet ? type->inner : type->key;
         llvm::Value* keyAddress = builder_.CreateCall(runtimeFunction("bobTableKeyAt", ptr, {ptr, i64}), {source, at});
         if (isSet || selector == "keysDo:") {
-            bind(locals[0], loadOwned(keyAddress, key), key);
+            bindElement(locals[0], keyAddress, key);
         }
         else {
             llvm::Value* valueAddress = builder_.CreateCall(runtimeFunction("bobTableValueAt", ptr, {ptr, i64}), {source, at});
             if (selector == "keysAndValuesDo:") {
-                bind(locals[0], loadOwned(keyAddress, key), key);
-                bind(locals[1], loadOwned(valueAddress, type->inner), type->inner);
+                bindElement(locals[0], keyAddress, key);
+                bindElement(locals[1], valueAddress, type->inner);
             }
             else {
-                bind(locals[0], loadOwned(valueAddress, type->inner), type->inner);
+                bindElement(locals[0], valueAddress, type->inner);
             }
         }
         advance = [&, next] {

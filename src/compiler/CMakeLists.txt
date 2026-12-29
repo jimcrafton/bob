@@ -47,6 +47,7 @@ add_library(bobCompiler STATIC
     driver/linker.cpp
     driver/natvisFile.cpp
     driver/objectEmitter.cpp
+    driver/phaseTimes.cpp
     driver/toolchain.cpp
     "${bobCompilerIdSource}"
 )

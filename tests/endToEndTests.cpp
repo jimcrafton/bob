@@ -292,6 +292,46 @@ TEST_F(EndToEnd, ExplainDispatchReportsItablesAndClosures)
     EXPECT_NE(closures.find("captures count (boxed) -> heap closure (returned)"), std::string::npos) << closures;
 }
 
+TEST_F(EndToEnd, TimePhasesListsEachPhaseOnce)
+{
+    const auto phasesOf = [&](bool compileOnly, int optLevel) {
+        bob::driver::DriverOptions options;
+        options.inputPath = std::string(BOB_TEST_PROGRAMS_DIR) + "/run/bookGenerics.bob";
+        options.outputPath = workPath(compileOnly ? "phases.obj" : "phases.exe");
+        options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+        options.compileOnly = compileOnly;
+        options.optLevel = optLevel;
+        options.timePhases = true;
+        std::string output;
+        std::string diagnostics;
+        llvm::raw_string_ostream out(output);
+        llvm::raw_string_ostream err(diagnostics);
+        bob::driver::Driver driver(out, err);
+        EXPECT_EQ(driver.run(options), 0) << diagnostics;
+        EXPECT_EQ(output, "");
+        std::vector<std::string> names;
+        std::istringstream lines(diagnostics);
+        std::string line;
+        std::getline(lines, line);
+        EXPECT_EQ(line, "bobc: time by phase");
+        double sum = 0;
+        double total = 0;
+        while (std::getline(lines, line)) {
+            const std::string name = line.substr(2, line.find("  ", 2) - 2);
+            const double milliseconds = std::atof(line.c_str() + line.find_first_of("0123456789"));
+            EXPECT_GE(milliseconds, 0) << line;
+            (name == "total" ? total : sum) += milliseconds;
+            names.push_back(name);
+        }
+        EXPECT_NEAR(sum, total, 0.1);
+        return names;
+    };
+    EXPECT_EQ(phasesOf(false, 2), (std::vector<std::string>{"parsing", "the core", "analysis", "compile-time code", "code generation", "checking the IR",
+                                                            "LLVM optimization", "machine code", "writing the object", "link", "total"}));
+    EXPECT_EQ(phasesOf(true, 0), (std::vector<std::string>{"parsing", "the core", "analysis", "compile-time code", "code generation", "checking the IR",
+                                                           "machine code", "writing the object", "total"}));
+}
+
 TEST_F(EndToEnd, ExplainGenericsReportsSizes)
 {
     std::string output;

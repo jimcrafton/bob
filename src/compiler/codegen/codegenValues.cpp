@@ -5,6 +5,8 @@
 
 #include <llvm/Analysis/ConstantFolding.h>
 
+#include <algorithm>
+
 namespace bob::codegen::detail {
 
 llvm::Function* Generator::runtimeFunction(const char* name, llvm::Type* result, std::vector<llvm::Type*> params)
@@ -86,6 +88,169 @@ llvm::Constant* Generator::defaultValue(const Type* type)
 void Generator::addTemporary(llvm::Value* value, const Type* type)
 {
     temporaries_.push_back({value, type});
+}
+
+namespace {
+
+bool holdsContainer(const Type* type)
+{
+    type = sema::canonical(type);
+    if (type == nullptr) {
+        return false;
+    }
+    if (sema::isOptional(type) || type->kind == TypeKind::fixedArray) {
+        return holdsContainer(type->inner);
+    }
+    if (type->kind == TypeKind::record) {
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(), [](const sema::FieldInfo& field) { return holdsContainer(field.type); });
+    }
+    return sema::isDynamicContainer(type) && !sema::isBitSet(type);
+}
+
+// A pointer or slice may point into what the send that answered it was given.
+// `seen`: a type may hold itself through a container.
+bool holdsPointer(const Type* type, std::vector<const Type*>& seen)
+{
+    type = sema::canonical(type);
+    if (type == nullptr || std::find(seen.begin(), seen.end(), type) != seen.end()) {
+        return false;
+    }
+    if (sema::isPointer(type) || sema::isSlice(type) || sema::isOpaque(type)) {
+        return true;
+    }
+    seen.push_back(type);
+    if (type->kind == TypeKind::record) {
+        return std::any_of(type->record->fields.begin(), type->record->fields.end(),
+                           [&](const sema::FieldInfo& field) { return holdsPointer(field.type, seen); });
+    }
+    if (sema::isPayloadEnum(type)) {
+        return std::any_of(type->enumInfo->members.begin(), type->enumInfo->members.end(),
+                           [&](const sema::EnumMemberInfo& member) { return holdsPointer(member.payload, seen); });
+    }
+    const bool hasElements = sema::isOptional(type) || type->kind == TypeKind::fixedArray || sema::isDynamicContainer(type);
+    return hasElements && (holdsPointer(type->inner, seen) || holdsPointer(type->key, seen));
+}
+
+}
+
+std::vector<Generator::Temporary> Generator::takeContainers(size_t mark)
+{
+    auto first = std::stable_partition(temporaries_.begin() + static_cast<std::ptrdiff_t>(mark), temporaries_.end(),
+                                       [](const Temporary& temporary) { return !holdsContainer(temporary.type); });
+    std::vector<Temporary> containers(first, temporaries_.end());
+    temporaries_.erase(first, temporaries_.end());
+    return containers;
+}
+
+// A finished send needs its containers no more, and a reference kept until the statement ends
+// would make a change later in it copy them (`items at: i put: (items at: j)`).
+void Generator::releaseContainersOf(const Node* send, size_t mark)
+{
+    if (blockTerminated() || temporaries_.size() <= mark) {
+        return;
+    }
+    std::vector<const Type*> seen;
+    if (holdsPointer(model_.typeOf(send), seen)) {
+        return;
+    }
+    for (const Temporary& container : takeContainers(mark)) {
+        releaseValue(container.value, container.type);
+    }
+}
+
+bool Generator::canBorrow(const Node* read) const
+{
+    if (model_.sendOf(read) != nullptr || heldReceivers_.count(read) != 0 || model_.compileTimeNodes.count(read->id) != 0 ||
+        model_.constantRefs.count(read->id) != 0) {
+        return false;
+    }
+    if (read->kind == NodeKind::identifier || read->kind == NodeKind::selfExpr) {
+        if (auto field = model_.selfFieldRefs.find(read->id); field != model_.selfFieldRefs.end()) {
+            return field->second->ownership == sema::Ownership::strong && !field->second->isAtomic;
+        }
+        const sema::LocalInfo* local = model_.localOf(read);
+        return local != nullptr && local->ownership == sema::Ownership::strong;
+    }
+    auto access = nodeCast<FieldAccess>(read);
+    if (access == nullptr || model_.selfFieldRefs.count(access->id) != 0) {
+        return false;
+    }
+    const sema::FieldInfo* field = model_.fieldOf(access);
+    return field != nullptr && field->ownership == sema::Ownership::strong && !field->isAtomic &&
+           (sema::isClass(model_.typeOf(access->receiver)) || canBorrow(access->receiver));
+}
+
+// Whether evaluating it can't store anywhere or let go of anything: reads and arithmetic only.
+bool Generator::changesNothing(const Node* node) const
+{
+    if (node == nullptr || isTypeNode(node) || model_.compileTimeNodes.count(node->id) != 0) {
+        return true;
+    }
+    const sema::SendInfo* send = model_.sendOf(node);
+    switch (node->kind) {
+    case NodeKind::integerLiteral:
+    case NodeKind::realLiteral:
+    case NodeKind::boolLiteral:
+    case NodeKind::charLiteral:
+    case NodeKind::stringLiteral:
+        return true;
+    case NodeKind::identifier:
+    case NodeKind::selfExpr:
+        return send == nullptr;
+    case NodeKind::fieldAccess:
+    case NodeKind::attributedExpr:
+        break;
+    case NodeKind::unarySend:
+    case NodeKind::binarySend:
+    case NodeKind::keywordSend:
+        if (send == nullptr || send->answers != nullptr || model_.failureOf(node) != nullptr) {
+            return false;
+        }
+        switch (send->kind) {
+        case SendKind::arithmetic:
+        case SendKind::wrapArithmetic:
+        case SendKind::saturateArithmetic:
+        case SendKind::bitwise:
+        case SendKind::shift:
+        case SendKind::comparison:
+        case SendKind::logicalAnd:
+        case SendKind::logicalOr:
+        case SendKind::negate:
+        case SendKind::absolute:
+        case SendKind::conversion:
+        case SendKind::minimum:
+        case SendKind::maximum:
+        case SendKind::constant:
+        case SendKind::constantValue:
+        case SendKind::enumValue:
+        case SendKind::enumOrdinal:
+        case SendKind::charValue:
+        case SendKind::containerCount:
+        case SendKind::containerIsEmpty:
+        case SendKind::containerAt:
+        case SendKind::arrayFirst:
+        case SendKind::arrayLast:
+            break;
+        default:
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+    const std::vector<ChildRef> children = childrenOf(node);
+    return std::all_of(children.begin(), children.end(), [&](const ChildRef& child) { return changesNothing(child.node); });
+}
+
+llvm::Value* Generator::emitReadContainer(const Node* receiver, const Type* type, const std::vector<Node*>& arguments)
+{
+    if (!canBorrow(receiver) || !std::all_of(arguments.begin(), arguments.end(), [&](const Node* argument) { return changesNothing(argument); })) {
+        return emitAs(receiver, type);
+    }
+    borrowedReads_.insert(receiver);
+    llvm::Value* value = emitAs(receiver, type);
+    borrowedReads_.erase(receiver);
+    return value;
 }
 
 void Generator::retainValue(llvm::Value* value, const Type* type)

@@ -244,7 +244,22 @@ private:
     // The held receiver as the send's (owned) value, where the send has succeeded.
     llvm::Value* answerReceiver(const Node* node);
     llvm::Value* emitSendOrFail(const Node* node, const sema::SendInfo& send);
+    struct Temporary {
+        llvm::Value* value;
+        const Type* type;
+    };
     bool producesOwned(const Node* node) const;
+    // Variables and fields whose container is read without a reference of its own, while they're emitted.
+    std::unordered_set<const Node*> borrowedReads_;
+    bool canBorrow(const Node* read) const;
+    bool changesNothing(const Node* node) const;
+    // The container a send reads, borrowed when `arguments` can't change where it's stored.
+    llvm::Value* emitReadContainer(const Node* receiver, const Type* type, const std::vector<Node*>& arguments = {});
+    // Loop variables without a reference of their own: the loop's keeps its container, and so
+    // every element, as it was until the loop ends.
+    std::unordered_set<const sema::LocalInfo*> borrowedLocals_;
+    void releaseContainersOf(const Node* send, size_t mark);
+    std::vector<Temporary> takeContainers(size_t mark);
     llvm::Value* emitOwnedAs(const Node* expression, const Type* target);
     void storeReference(llvm::Value* address, llvm::Value* owned, const Type* type);
     // Locals that only ever hold stack objects get no retain/release at all.
@@ -508,8 +523,9 @@ private:
     llvm::Value* emitStringParts(const std::vector<const Node*>& parts, size_t first);
     // `"a \(x) b"`: each part converted as `printString` would, then one concatenation.
     llvm::Value* emitInterpolatedString(const InterpolatedString* string);
-    // `s := s + …` on a string local: append in place (bobStringAppend). False when the assignment isn't that shape.
-    bool emitStringAppend(const Assignment* assignment, const sema::LocalInfo* local);
+    // `s := s + …` on a string variable or field: append in place (bobStringAppend). False when the assignment isn't that shape.
+    bool emitStringAppend(const Assignment* assignment);
+    bool isSamePlace(const Node* a, const Node* b) const;
     // A string's byte count, from its value; byte `index` of the bytes at `bytes`.
     llvm::Value* stringCount(llvm::Value* string);
     llvm::Value* stringByte(llvm::Value* bytes, llvm::Value* index);
@@ -731,10 +747,6 @@ private:
     llvm::Function* allocFunction_ = nullptr;
     llvm::Function* msgSendFunction_ = nullptr;
 
-    struct Temporary {
-        llvm::Value* value;
-        const Type* type;
-    };
     std::vector<Temporary> temporaries_;
     std::unordered_map<const sema::ClassInfo*, llvm::StructType*> objectTypes_;
     std::unordered_map<const sema::ClassInfo*, llvm::GlobalVariable*> classGlobals_;

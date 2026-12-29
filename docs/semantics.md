@@ -465,10 +465,10 @@ There's no `new` (design §4.3a).
 **Reference counting (ARC)** (atomic counts)
 - Variables and fields own one reference. Parameters and `self` are borrowed.
 - Message results and `new` are owned (+1).
-- An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends.
+- An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends. A container, or a tuple or optional holding one, is let go sooner: as soon as the send that used it has its answer, unless that answer holds a pointer or slice. So `items at: i put: (items at: j)` finds nobody else holding `items` and changes it in place (`Generator::releaseContainersOf`).
 - Assignments retain the new value and release the old one.
 - A variable is released when its scope ends (phase 18, "Scope exit" below), by any route out of it. Variables declared in a loop are released at the end of each pass.
-- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source.
+- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source. Not so the container of a built-in read (`count`, `at:`, `first`, `includes:` …) whose arguments only read and calculate: nothing can change its source meanwhile, so it's read without a reference (`Generator::changesNothing`).
 - When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
 - An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
@@ -770,7 +770,9 @@ Element types are inferred. You write `array of: T` (or a similar type message) 
 - An empty container is a null pointer, so declaring one allocates nothing.
 - Mutating sends need a variable or field as the receiver (`sema.notAssignable`).
 - An argument or operand read before a later part of the same expression changes the variable keeps the value it had: `f: xs with: (xs add: 3) count` passes `xs` without the 3 (`SemanticModel::heldReads`).
-- `for` and `do:` keep their own reference to the container while they run, so the body can reassign the variable safely.
+- Reading a container in the statement that changes it doesn't make the change copy it: `items at: i put: (items at: i - 1)` and `items add: items count` work in place, whether `items` is a variable, a field, captured by a block, or `self` in a `@[mutating]` message.
+- `s := s + …` appends in place when nothing else holds the string, for a field (`text := text + line`) as for a variable. If a later part changes `s`, the result still starts with what `s` held before (`s := s + s cut`).
+- `for` and `do:` keep their own reference to the container while they run, so the body can reassign the variable safely, and a change to it copies it first. So the elements can't go away either, and the loop's variable has no reference of its own to one, unless a block captures it (`Generator::borrowedLocals_`).
 
 | Messages | Containers |
 |---|---|
@@ -1528,7 +1530,7 @@ class Stats {                                    # shareable: every field is @[a
   - `s release` hands a unit straight to the first waiter.
   - Other messages are `sema.unknownMessage`.
 - **Runtime** (`core/locks.cpp`): `bobMutexLock`/`bobMutexUnlock`/`bobMutexWait` and `bobSemaphoreCreate`/`Acquire`/`Release`.
-  - Waiters queue first in, first out, each on its own event.
+  - Waiters queue first in, first out, each on its own `Signal` (see Tasks, "Waiting").
   - A default-pool worker that waits is replaced, as in `wait`.
 - **Interfaces** write `@[atomic]`/`@[mutex]` on fields.
 - **Compile-time code** can't use them (`sema.invalidAtomic` / `sema.invalidMutex`).
@@ -1607,7 +1609,7 @@ sum2 := (async self total: more) wait;
 - **Runtime:**
   - `bobTurnEnter`/`bobTurnLeave` wrap each outside call.
   - `bobTaskStartOn` queues an async message.
-  - Leaving hands the turn straight to the first waiter: a thread's event is set, or a queued task goes to the pool.
+  - Leaving hands the turn straight to the first waiter: a waiting thread is signalled, or a queued task goes to the pool.
   - Waiting threads on pool workers are replaced, as in `wait`.
   - `platformCurrentThread` identifies the owner.
 - **Interfaces** write `@[…, shareable]` / `extensionsInside` on the class.
@@ -1800,13 +1802,15 @@ ui run: {                                                # this thread is `ui` f
 - As a distinct type it mixes only with itself.
 
 **Runtime.**
-- A compiler-generated thunk calls the block and stores its result in the task. Completion is a manual-reset event, so `wait: d` maps to `WaitForSingleObject` with the timeout rounded up to milliseconds.
+- A compiler-generated thunk calls the block and stores its result in the task. Completion is a word in the task (`Signal`).
+- **Waiting** (`core/waiting.h`): every wait, for a task, a turn, a lock, a `Semaphore`, or work for a pool or executor, is on a word in memory. A thread spins for up to 5 µs, then sleeps (`WaitOnAddress`), and the one that changes the word calls the OS only when somebody sleeps there. On one processor nobody spins. No task, pool or executor has a kernel object of its own. A timeout is measured with the monotonic clock and never ends early; it's rounded up to milliseconds.
 - **The default pool** (`bobTaskStart`): one worker per processor, started on the first `start`.
-  - Workers sleep on a semaphore that counts queued tasks, and take them first in, first out.
-  - When a worker blocks in `wait` (with a timeout other than 0), the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
+  - Idle workers sleep until a task is queued, and take them first in, first out. At most two of them spin at once.
+  - "Per processor" counts those the process may use (its affinity), not all the machine has.
+  - When a worker sleeps in `wait`, the pool adds a worker if fewer than one per processor would be left running. Surplus workers leave after their next task.
   - `group start:` and `@[async]` sends use the pool too, unless the group or the task names a `TaskPool`.
 - **`startOnNewThread`** (`bobTaskStartThread`, `bobTaskStartThreadWith` with options) creates one thread for the task, which ends with it, and traps if it can't.
-- Once a task has started, the allocator and method caches take a spin lock. Reference counts are atomic already.
+- Once a task has started, the allocator and method caches take a lock, which spins briefly and then sleeps. Reference counts are atomic already.
 - At exit, the runtime lets finished tasks complete their last release, and skips the leak report if any task is still running.
 - Freestanding programs have no threads: `start` runs the block in place, so `wait` finds it done.
 

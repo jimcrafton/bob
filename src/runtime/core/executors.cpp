@@ -6,6 +6,7 @@
 #include "objectModel.h"
 #include "platform.h"
 #include "runtimeInternal.h"
+#include "waiting.h"
 
 using namespace bob::runtime;
 
@@ -32,15 +33,8 @@ void writeError(const char* text)
 
 class Guard {
 public:
-    explicit Guard(BobExecutor* executor) : executor_(executor)
-    {
-        while (atomic::exchange(&executor_->guard, 1) != 0) {
-            while (executor_->guard != 0) {
-                atomic::spinPause();
-            }
-        }
-    }
-    ~Guard() { atomic::exchange(&executor_->guard, 0); }
+    explicit Guard(BobExecutor* executor) : executor_(executor) { lockWord(&executor_->guard); }
+    ~Guard() { unlockWord(&executor_->guard); }
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
 
@@ -96,6 +90,15 @@ BobTask* take(BobExecutor* executor)
     return task;
 }
 
+// What `runUntilStopped` waits for came.
+void arrived(BobExecutor* executor)
+{
+    atomic::fetchAdd(&executor->arrivals, 1);
+    if (executor->sleeping != 0) {
+        platformWakeOne(&executor->arrivals);
+    }
+}
+
 // Called with the guard held and the executor running; `wake` is run after the guard is let go.
 void push(BobExecutor* executor, BobTask* task, Wake& wake)
 {
@@ -108,7 +111,7 @@ void push(BobExecutor* executor, BobTask* task, Wake& wake)
     }
     executor->last = task;
     ++executor->count;
-    platformSemaphoreRelease(executor->semaphore);
+    arrived(executor);
 }
 
 void destroyLater(void* task)
@@ -166,7 +169,6 @@ void bobExecutorEnter(BobExecutor* executor, void (*wake)(void* environment), vo
         if (executor->state == neverRun || executor->state == ended) {
             executor->state = running;
             executor->owner = platformCurrentThread();
-            executor->semaphore = platformSemaphoreCreate();
             executor->stopped = 0;
             executor->wakeFunction = wake;
             executor->wakeEnvironment = environment;
@@ -192,8 +194,6 @@ void bobExecutorLeave(BobExecutor* executor)
             if (task == nullptr) {
                 executor->state = ended;
                 executor->owner = 0;
-                platformSemaphoreClose(executor->semaphore);
-                executor->semaphore = 0;
                 environment = executor->wakeEnvironment;
                 executor->wakeFunction = nullptr;
                 executor->wakeEnvironment = nullptr;
@@ -211,6 +211,7 @@ void bobExecutorRunUntilStopped(BobExecutor* executor)
 {
     requireRun(executor, "runUntilStopped");
     for (;;) {
+        const uint32_t seen = executor->arrivals;
         if (BobTask* task = takeUnlessStopped(executor)) {
             runQueuedTask(task);
             continue;
@@ -222,7 +223,7 @@ void bobExecutorRunUntilStopped(BobExecutor* executor)
                 return;
             }
         }
-        waitForSemaphore(executor->semaphore);
+        waitWhile(&executor->arrivals, seen, -1, &executor->sleeping);
     }
 }
 
@@ -262,7 +263,7 @@ void bobExecutorStop(BobExecutor* executor)
         Guard guard(executor);
         if (executor->state == running) {
             executor->stopped = 1;
-            platformSemaphoreRelease(executor->semaphore);
+            arrived(executor);
             wake.hold(executor);
         }
     }

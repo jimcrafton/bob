@@ -266,9 +266,8 @@ struct BobMutex {
 
 struct BobTask {
     BobObjectHeader header;
-    volatile uint32_t done;
+    uint32_t done;   // a Signal (core/waiting.h)
     uint32_t resultSize;
-    int64_t event;
     void (*run)(void* task);
     void* function;
     void* environment;
@@ -292,7 +291,8 @@ struct BobExecutor {
     volatile uint32_t guard;
     volatile uint32_t state;
     uint64_t owner;     // the thread in its `run:`
-    int64_t semaphore;  // counts what arrived, for `runUntilStopped`
+    volatile uint32_t arrivals;   // goes up with each task and `stop`, for `runUntilStopped`
+    volatile uint32_t sleeping;   // whether that waits for one
     void* first;        // the tasks waiting (BobTask)
     void* last;
     uint64_t count;
@@ -333,9 +333,9 @@ inline constexpr uint32_t stringCountOffset = 16;
 inline constexpr uint32_t stringBytesOffset = 24;
 inline constexpr uint32_t arrayCountOffset = 16;
 inline constexpr uint32_t arrayDataOffset = 40;
-inline constexpr uint32_t taskFunctionOffset = 40;
-inline constexpr uint32_t taskEnvironmentOffset = 48;
-inline constexpr uint32_t taskResultOffset = 112;
+inline constexpr uint32_t taskFunctionOffset = 32;
+inline constexpr uint32_t taskEnvironmentOffset = 40;
+inline constexpr uint32_t taskResultOffset = 104;
 inline constexpr uint32_t executorSize = 80;
 // A @[shareable] class's BobTurn sits between the header and the first field.
 inline constexpr uint32_t shareableTurnSize = 40;

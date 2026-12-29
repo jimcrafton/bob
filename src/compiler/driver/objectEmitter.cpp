@@ -1,4 +1,5 @@
 #include "driver/objectEmitter.h"
+#include "driver/phaseTimes.h"
 
 #include "codegen/codeGenerator.h"
 #include "codegen/debugInfo.h"
@@ -133,8 +134,15 @@ std::optional<std::string> prepareModule(llvm::Module& module)
     return std::nullopt;
 }
 
-std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo)
+std::optional<std::string> emitObjectFile(llvm::Module& module, const std::string& objectPath, int optLevel, const std::string& cpu, bool debugInfo,
+                                          PhaseTimes* phases)
 {
+    auto begin = [&](const char* name) {
+        if (phases != nullptr) {
+            phases->begin(name);
+        }
+    };
+    begin("checking the IR");
     std::string error;
     std::unique_ptr<llvm::TargetMachine> machine = createTargetMachine(optLevel, error, cpu, debugInfo);
     if (!machine) {
@@ -149,10 +157,12 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
         return "invalid IR: " + verifyMessage;
     }
     if (optLevel > 0) {
+        begin("LLVM optimization");
         optimize(module, *machine, optLevel);
         codegen::capMemoryAlignment(module);
     }
 
+    begin("machine code");
     std::error_code ec;
     llvm::raw_fd_ostream out(objectPath, ec, llvm::sys::fs::OF_None);
     if (ec) {
@@ -171,6 +181,7 @@ std::optional<std::string> emitObjectFile(llvm::Module& module, const std::strin
             return "can't read the object of '" + objectPath + "': " + llvm::toString(std::move(failed));
         }
     }
+    begin("writing the object");
     out << objectStream.str();
     out.close();
     if (out.has_error()) {

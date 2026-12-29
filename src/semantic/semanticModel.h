@@ -1265,6 +1265,8 @@ public:
     const RecordInfo* recordNamed(std::string_view name) const;
     ClassInfo* classNamed(std::string_view name) const;
     ConstantInfo* constantNamed(std::string_view name) const;
+    // How long this analysis spent on the core before the unit's own declarations (`bobc --time-phases`).
+    int64_t coreNanoseconds = 0;
     ModuleInfo* moduleNamed(std::string_view name) const;
     EnumInfo* enumNamed(std::string_view name) const;
     const NamedTypeInfo* namedType(std::string_view name) const;

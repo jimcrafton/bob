@@ -3,6 +3,7 @@
 #include "lint/lint.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string_view>
 
 namespace bob::sema::detail {
@@ -135,7 +136,9 @@ void Analyzer::run(const Unit* unit)
             linksAttribute(attribute, model_.links);
         }
     }
+    const auto coreStarted = std::chrono::steady_clock::now();
     loadCore(unit);
+    model_.coreNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - coreStarted).count();
     // Imported modules' declarations first (they come from their interfaces),
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);

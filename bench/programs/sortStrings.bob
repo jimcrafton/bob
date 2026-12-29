@@ -38,8 +38,7 @@ program sortStrings, 1.0.0
                     value := self at: next;
                     hole := next;
                     while hole > low and value < (self at: hole - 1) {
-                        before := self at: hole - 1;
-                        self at: hole put: before;
+                        self at: hole put: (self at: hole - 1);
                         hole := hole - 1;
                     }
                     self at: hole put: value;
@@ -47,8 +46,7 @@ program sortStrings, 1.0.0
             }
             @[mutating] msg swap: (a: int64) with: (b: int64) {
                 held := self at: a;
-                other := self at: b;
-                self at: a put: other;
+                self at: a put: (self at: b);
                 self at: b put: held;
             }
         }

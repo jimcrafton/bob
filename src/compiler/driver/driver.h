@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "driver/driverOptions.h"
+#include "driver/phaseTimes.h"
 
 #include <functional>
 #include <optional>
@@ -104,6 +105,7 @@ private:
     llvm::raw_ostream& out_;
     llvm::raw_ostream& err_;
     bool diagnosticsJson_ = false;
+    PhaseTimes phases_;
     // For --depfile: what this run wrote, and every file it read.
     std::string primaryOutput_;
     std::vector<std::string> readFiles_;
