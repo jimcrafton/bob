@@ -1,12 +1,13 @@
 # expect-exit: 0
 # The introsort of bench/programs (its source and licence are named below) on inputs of every size up to 120:
 # random, sorted, reversed and with many duplicates, and with the heap sort taking over at every depth.
-# from bench: sort 1,000,000 int64s with MSVC's std::sort, ported line by line, then check the order
+# from bench: sort 1,000,000 int64s with MSVC's std::sort, ported, but a branchless partition, then check the order
 #
 # The sort is ported from the MSVC STL, stl/inc/algorithm: _Sort_unchecked and what it calls.
 #   Copyright (c) Microsoft Corporation.
 #   SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Iterators became indices, and `last` is one past the end, as there.
+# The partition isn't from there: it makes no jump that depends on a comparison (docs/benchmarks.md "Sorting").
 program introsort, 1.0.0
 {
     generic [T: type] {
@@ -73,83 +74,60 @@ program introsort, 1.0.0
                 }
             }
 
-            # _Partition_by_median_guess_unchecked and _Partition_by_pivot_unchecked: partition [first, last).
-            # Answers where the elements equal to the pivot begin and end.
-            @[mutating] msg partitionFrom: (first: int64) to: (last: int64) -> tuple [int64, int64] {
-                pivotFirst := first + ((last - first) shr 1);
-                self guessMedianFrom: first at: pivotFirst to: last - 1;
-                pivotLast := pivotFirst + 1;
-
-                while first < pivotFirst and ((self at: pivotFirst - 1) < (self at: pivotFirst)) isFalse
-                      and ((self at: pivotFirst) < (self at: pivotFirst - 1)) isFalse {
-                    pivotFirst := pivotFirst - 1;
+            # Without a branch on a comparison, whose outcome can't be predicted (Lomuto's partition): each element is
+            # exchanged with the first one that isn't less than the pivot, itself perhaps. What's in place already at
+            # either end is left alone. The pivot is at `first`; answers where it belongs.
+            @[mutating] msg divideFrom: (first: int64) to: (last: int64) -> int64 {
+                pivot := self at: first;
+                border := first + 1;
+                end := last;
+                while border < end and (self at: border) < pivot {
+                    border := border + 1;
                 }
-                while pivotLast < last and ((self at: pivotLast) < (self at: pivotFirst)) isFalse
-                      and ((self at: pivotFirst) < (self at: pivotLast)) isFalse {
-                    pivotLast := pivotLast + 1;
+                while border < end and ((self at: end - 1) < pivot) isFalse {
+                    end := end - 1;
                 }
+                for i in border to: end - 1 {
+                    step: int64 := if (self at: i) < pivot { 1 } else { 0 };
+                    self swap: i with: border;
+                    border := border + step;
+                }
+                self swap: first with: border - 1;
+                return border - 1;
+            }
 
-                greaterFirst := pivotLast;
-                greaterLast := pivotFirst;
+            # The elements equal to the one at `first`, when none is less, go to the front
+            @[mutating] msg equalFrom: (first: int64) to: (last: int64) -> int64 {
+                pivot := self at: first;
+                low := first + 1;
+                high := last;
                 loop {
-                    while greaterFirst < last {
-                        if (self at: pivotFirst) < (self at: greaterFirst) {
-                            greaterFirst := greaterFirst + 1;
-                            continue;
-                        }
-                        if (self at: greaterFirst) < (self at: pivotFirst) {
-                            break;
-                        }
-                        if pivotLast <> greaterFirst {
-                            self swap: pivotLast with: greaterFirst;
-                        }
-                        pivotLast := pivotLast + 1;
-                        greaterFirst := greaterFirst + 1;
+                    while low < high and (pivot < (self at: low)) isFalse {
+                        low := low + 1;
                     }
-                    while first < greaterLast {
-                        previous := greaterLast - 1;
-                        if (self at: previous) < (self at: pivotFirst) {
-                            greaterLast := greaterLast - 1;
-                            continue;
-                        }
-                        if (self at: pivotFirst) < (self at: previous) {
-                            break;
-                        }
-                        pivotFirst := pivotFirst - 1;
-                        if pivotFirst <> previous {
-                            self swap: pivotFirst with: previous;
-                        }
-                        greaterLast := greaterLast - 1;
+                    while low < high and pivot < (self at: high - 1) {
+                        high := high - 1;
                     }
-                    if greaterLast = first and greaterFirst = last {
-                        return [pivotFirst, pivotLast];
+                    if low >= high {
+                        return low;
                     }
-                    if greaterLast = first {
-                        # no room at the bottom, rotate the pivot upward
-                        if pivotLast <> greaterFirst {
-                            self swap: pivotFirst with: pivotLast;
-                        }
-                        pivotLast := pivotLast + 1;
-                        self swap: pivotFirst with: greaterFirst;
-                        pivotFirst := pivotFirst + 1;
-                        greaterFirst := greaterFirst + 1;
-                    }
-                    else if greaterFirst = last {
-                        # no room at the top, rotate the pivot downward
-                        greaterLast := greaterLast - 1;
-                        pivotFirst := pivotFirst - 1;
-                        if greaterLast <> pivotFirst {
-                            self swap: greaterLast with: pivotFirst;
-                        }
-                        pivotLast := pivotLast - 1;
-                        self swap: pivotFirst with: pivotLast;
-                    }
-                    else {
-                        greaterLast := greaterLast - 1;
-                        self swap: greaterFirst with: greaterLast;
-                        greaterFirst := greaterFirst + 1;
-                    }
+                    high := high - 1;
+                    self swap: low with: high;
+                    low := low + 1;
                 }
+            }
+
+            # Divide [first, last) at the median. Answers where the elements equal to it that are in place begin and end.
+            @[mutating] msg partitionFrom: (first: int64) to: (last: int64) -> tuple [int64, int64] {
+                middle := first + ((last - first) shr 1);
+                self guessMedianFrom: first at: middle to: last - 1;
+                self swap: first with: middle;
+                # What's before `first` is in place already, so if it isn't less than this pivot, it's equal to it.
+                if first > 0 and ((self at: first - 1) < (self at: first)) isFalse {
+                    return [first, self equalFrom: first to: last];
+                }
+                place := self divideFrom: first to: last;
+                return [place, place + 1];
             }
 
             # _Push_heap_by_index: percolate `start` to `top` or where `value` belongs, in the heap from `first`
@@ -203,6 +181,7 @@ program introsort, 1.0.0
             }
 
             # _Sort_unchecked: order [from, to); `ideal` is how many divisions are left before it heap sorts
+            # `from` is 0 except in its own calls: partitionFrom:to: relies on what is before it.
             @[mutating] msg sortFrom: (from: int64) to: (to: int64) ideal: (divisions: int64) {
                 first := from;
                 last := to;

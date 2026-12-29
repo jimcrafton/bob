@@ -363,8 +363,11 @@ llvm::Value* Generator::uniqueArrayData(llvm::Value* address, llvm::Value* array
     llvm::Value* data = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), array, abi::arrayDataOffset);
     builder_.CreateCondBr(unique, done, shared, llvm::MDBuilder(context_).createLikelyBranchWeights());
     builder_.SetInsertPoint(shared);
-    llvm::CallInst* copied = makeUnique();
-    copied->addFnAttr(llvm::Attribute::Cold);
+    makeUnique()->addFnAttr(llvm::Attribute::Cold);
+    // Read again here, not taken from the call: LLVM can then keep the array in a register on the usual path.
+    llvm::LoadInst* now = builder_.CreateLoad(ptr, address);
+    noteArrayRead(now);
+    llvm::Value* copied = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), now, abi::arrayDataOffset);
     builder_.CreateBr(done);
     builder_.SetInsertPoint(done);
     llvm::PHINode* phi = builder_.CreatePHI(ptr, 2);

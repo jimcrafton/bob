@@ -86,7 +86,7 @@ On 24 logical processors. `objectsThreads` was 50× slower than C++ with one glo
 Peak memory is within a few MB of C++ or below it, and half of it for `jsonParse` (185 MB against 377).
 
 **Where bob is slower, and why.** The costs weren't measured one by one, except where a number says so.
-- **`sortStrings`:** bob has no sort of its own, so both sort rows are a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. They were 1.27x and 1.20x `std::sort` before the fixes in [Sorting](#sorting), which also times a port of `std::sort` itself. These two rows are from the run after those fixes, before the built-in `swap:with:`; with it the quicksort takes 56.3 and 49.3 ms.
+- **`sortStrings`:** bob has no sort of its own, so both sort rows are a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. They were 1.27x and 1.20x `std::sort` before the fixes in [Sorting](#sorting), which also times a port of `std::sort` itself. These two rows are from the run after those fixes, before the built-in `swap:with:`; with it, and P12-63, the quicksort takes 54.2 and 49.1 ms.
 - **`dispatchProtocol`:** the class's table for the protocol is found by comparing addresses, one compare for the first protocol a class implements. C++ reads its table pointer from the object.
   - A class with more protocols pays more. Finding the table takes about 15% of the time for the second one, 20% for the fourth and 28% for the eighth. For the fourth it was 48% when the names were compared first.
   - There's no cache for each send: this benchmark wouldn't gain, and a cache would make every protocol send write to memory that threads share.
@@ -118,11 +118,13 @@ The other rows of the first three tables, run again with this build, are within 
 | `std::sort` | 59.3 | 55.9 |
 | the port, before the fixes below | 96.4 | 90.0 |
 | the port, after them | 69.8 | 69.9 |
-| **the port, with the built-in `swap:with:`** | 70.3 (1.19x) | 57.3 (1.03x) |
+| the port, with the built-in `swap:with:` | 70.3 (1.19x) | 57.3 (1.03x) |
+| **with a branchless partition (P12-64)** | 28.4 (0.48x) | 43.5 (0.81x) |
 | the quicksort in C++ | 55.8 | 46.4 |
 | the quicksort in bob (`sortInts.bob`), before | 70 | 63 |
 | the quicksort in bob, after them | 53.6 | 55.9 |
-| **the quicksort in bob, with `swap:with:`** | 56.3 (0.95x) | 49.3 (0.88x) |
+| the quicksort in bob, with `swap:with:` | 56.3 (0.95x) | 49.3 (0.88x) |
+| **and with P12-63 below** | 54.2 (0.92x) | 49.1 (0.88x) |
 
 Making the array and checking the result, without sorting, is 7.9 ms of the first column and 20.3 of the second.
 
@@ -143,22 +145,34 @@ So without its checks the port is as fast as `std::sort` for strings, and 10% be
 - **The sharing check** is made inline, and once for as long as nothing can share the array, so a loop that only reads and writes elements checks on its first pass ([semantics.md](semantics.md)). `tests/programs/run/arraySharedWhileWriting.bob` shares an array in the middle of such loops in each way we could think of.
 - **LLVM knows that writing an element doesn't change the array's variable or its count**, so it needn't read them again after each write.
 - **Strings that are only compared aren't retained**, when nothing changes the place they're read from before the comparison.
-- **`swap:with:` is built in (P12-62)** for arrays and fixed arrays. The array holds both elements before and after, so no count changes. That saves 12.6 ms for strings in the port and 6.6 in the quicksort. For int64s, where there was nothing to save, the quicksort is 2.7 ms slower with it than with a swap written in bob, and the port 0.5. Why wasn't looked into.
+- **`swap:with:` is built in (P12-62)** for arrays and fixed arrays. The array holds both elements before and after, so no count changes. That saves 12.6 ms for strings in the port and 6.6 in the quicksort. For int64s, where there was nothing to save, the quicksort got 2.7 ms slower than with a swap written in bob.
+- **The array stays in a register (P12-63).** That was why. A write copies the array first if it's shared, and then the variable holds another array. LLVM therefore read the variable again after each exchange, though the copy almost never happens. The variable is now read again only after a copy. That gives back about 2.5 of the 2.7 ms.
 
 **What's left:**
 - **Bounds checks** (about 4 ms) stay. Proven ranges (P12-24) cover loop variables with known limits. Here the indexes are moved by comparisons of elements, and a wrong `<` can move them past the end, so the check can fail.
 - **Moving a string** other than by an exchange, as insertion sort does, still retains it at its new place and releases it at the old one.
 
-**For the core's sort.** On random input the quicksort is the faster of the two, but it has no depth limit, so some inputs take quadratic time. The port never does, and it's faster where there are many equal elements (1M int64s, minimum of 5 runs, before `swap:with:`):
+**A partition without branches (P12-64).** On random input a partition's comparisons can't be predicted, and each wrong guess costs more than the comparison. The `introsort` programs now add the comparison's result, 0 or 1, to an index and exchange every element (Lomuto's partition), so no jump depends on it. The rest of the port is unchanged: how the pivot is chosen, the insertion sort and the heap sort. `std::sort` has a partition with branches, so this compares two algorithms, not two compilers.
 
-| input | quicksort in bob (ms) | the port (ms) |
-|---|---:|---:|
-| sorted | 16.9 | 17.2 |
-| reversed | 17.0 | 19.6 |
-| ten different values | 26.7 | 19.8 |
-| rising, then falling | 48.1 | 36.8 |
+Whole program, minimum of 5 runs, in ms. 1M int64s except the last row, whose objects have a `<` of their own:
 
-The port is therefore the version to build on. It's inside 1.2x of `std::sort` for both. A partition without branches, as in pdqsort, is a later step.
+| input | quicksort in bob | the port, before | the port, now |
+|---|---:|---:|---:|
+| random | 56.4 | 71.8 | 29.4 |
+| sorted | 17.0 | 18.6 | 17.5 |
+| reversed | 17.5 | 20.4 | 26.4 |
+| ten different values | 30.0 | 21.0 | 14.4 |
+| all equal | 21.6 | 11.4 | 11.2 |
+| rising, then falling | 45.4 | 38.5 | 26.4 |
+| sorted, but 1% of it random | 28.0 | 29.2 | 24.6 |
+| rising from 0 to 999, again and again | 33.9 | 29.7 | 19.2 |
+| 200k objects | 34.7 | 52.4 | 32.8 |
+
+- **Reversed input is slower**, 26.4 ms against 20.4. Its comparisons can be predicted, and every element is moved.
+- **pdqsort's partition** collects the elements to exchange in blocks. It was tried too: 37.7 ms for random int64s, within 1 ms for strings, better only on reversed input (21.9). It's also three times as long.
+
+**For the core's sort (P33-05)** the port is the version to build on. The quicksort has no depth limit, so some inputs take quadratic time; the port never does.
+- Elements that can be compared today are at most 8 bytes. If a sort with a comparison block takes large records, exchanging every element may cost more than it saves: measure that first.
 
 ## Compile time
 2026-12-29 (P12-55 to P12-61). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.
