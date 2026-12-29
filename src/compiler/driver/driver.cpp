@@ -31,6 +31,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -65,6 +66,19 @@ std::string joined(const std::string& directory, const std::string& file)
     return std::string(path);
 }
 
+std::optional<llvm::sys::TimePoint<>> modifiedTime(const std::string& path)
+{
+    llvm::sys::fs::file_status status;
+    if (llvm::sys::fs::status(path, status) || !llvm::sys::fs::exists(status)) {
+        return std::nullopt;
+    }
+    return status.getLastModificationTime();
+}
+
+// The exit code of a compile that --make started before its imports' code was built, and whose
+// compile-time code runs some of that.
+constexpr int missingLibraryExit = 75;
+
 // The whole file, read rather than mapped, so it isn't held open (it may be rewritten next).
 std::optional<std::string> readWhole(const std::string& path)
 {
@@ -94,7 +108,7 @@ std::optional<std::string> writeIfChanged(const std::string& path, const std::st
 }
 
 std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, const std::string& outputPath, bool isModule,
-                                                sema::SemanticModel* model, std::vector<std::string>& libraries)
+                                                LinkNeeds* needs, std::vector<std::string>& libraries)
 {
     std::string outputDirectory = directoryOf(outputPath);
     std::string sourceDirectory = directoryOf(options.inputPath);
@@ -124,11 +138,11 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
             return error;
         }
         add(made[name]);
-        if (isModule && model != nullptr && std::find(model->links.begin(), model->links.end(), name) == model->links.end()) {
-            model->links.push_back(name);
+        if (isModule && needs != nullptr && std::find(needs->links.begin(), needs->links.end(), name) == needs->links.end()) {
+            needs->links.push_back(name);
         }
     }
-    if (model == nullptr) {
+    if (needs == nullptr) {
         return std::nullopt;
     }
 
@@ -166,7 +180,7 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     };
     std::vector<std::string> directories = {sourceDirectory};
     directories.insert(directories.end(), options.modulePaths.begin(), options.modulePaths.end());
-    for (const std::string& name : model->links) {
+    for (const std::string& name : needs->links) {
         if (std::optional<std::string> error = find(name, directories, "")) {
             return error;
         }
@@ -174,11 +188,11 @@ std::optional<std::string> Driver::resolveLinks(const DriverOptions& options, co
     if (isModule) {
         return std::nullopt;
     }
-    for (const auto& imported : model->modules) {
-        std::vector<std::string> moduleDirectories = {directoryOf(imported->interfacePath)};
+    for (const LinkNeeds::Module& imported : needs->modules) {
+        std::vector<std::string> moduleDirectories = {directoryOf(imported.interfacePath)};
         moduleDirectories.insert(moduleDirectories.end(), directories.begin(), directories.end());
-        for (const std::string& name : imported->links) {
-            if (std::optional<std::string> error = find(name, moduleDirectories, imported->name)) {
+        for (const std::string& name : imported.links) {
+            if (std::optional<std::string> error = find(name, moduleDirectories, imported.name)) {
                 return error;
             }
         }
@@ -213,6 +227,8 @@ int Driver::run(const DriverOptions& options)
 
     primaryOutput_.clear();
     readFiles_.clear();
+    keptObject_.clear();
+    keptRecord_.clear();
     phases_ = {};
     llvm::StringRef input(options.inputPath);
     int result = 0;
@@ -255,7 +271,100 @@ int Driver::buildBobInput(const DriverOptions& options)
     // The input reads exactly the interfaces just built (ones given on the command line win).
     DriverOptions input = options;
     input.moduleInterfaces.insert(input.moduleInterfaces.end(), made.interfaces.begin(), made.interfaces.end());
-    return runBobSource(input);
+    const bool links = !options.compileOnly && !options.dll && !options.dumpLlvm;
+    const bool reports = options.explainDispatch || options.explainEffects || options.explainGenerics || options.lint != LintMode::off || options.fix;
+    if (!links || reports) {
+        return runBobSource(input);
+    }
+    const std::string output = defaultOutputPath(options);
+    const std::string directory = options.unitOutputDir.empty() ? directoryOf(output) : options.unitOutputDir;
+    keptObject_ = programObjectPath(directory, output);
+    keptRecord_ = programRecordPath(directory, output);
+    const std::optional<std::string> kept = readWhole(keptRecord_);
+    const std::optional<ProgramRecord> record = kept ? parseProgramRecord(*kept) : std::nullopt;
+    const std::optional<std::string> reason = staleProgram(input, record);
+    if (options.verbose) {
+        const std::string name = std::string(llvm::sys::path::stem(options.inputPath));
+        err_ << "bobc: " << (reason ? "compiling '" + name + "' (" + *reason + ")" : "'" + name + "' is up to date") << "\n";
+    }
+    return reason ? runBobSource(input) : linkKeptProgram(input, *record);
+}
+
+std::optional<std::string> Driver::staleProgram(const DriverOptions& options, const std::optional<ProgramRecord>& record) const
+{
+    if (options.buildAll) {
+        return "--build-all";
+    }
+    const std::optional<llvm::sys::TimePoint<>> compiled = modifiedTime(keptObject_);
+    if (!record || !compiled || record->source != absolutePath(options.inputPath)) {
+        return "not built yet";
+    }
+    const std::optional<llvm::sys::TimePoint<>> edited = modifiedTime(options.inputPath);
+    if (!edited || edited->time_since_epoch().count() != record->edited) {
+        return "its source changed";
+    }
+    if (record->built != moduleStamp(options)) {
+        return "it was built with other options or by another bobc";
+    }
+    std::map<std::string, std::string> interfaces(options.moduleInterfaces.begin(), options.moduleInterfaces.end());
+    auto recorded = [&](const std::string& name) {
+        return std::any_of(record->modules.begin(), record->modules.end(), [&](const ProgramRecord::Module& module) { return module.name == name; });
+    };
+    for (const ProgramRecord::Module& module : record->modules) {
+        const InterfaceHeader header = readInterfaceHeader(interfaces[module.name]);
+        if (header.fingerprint != module.fingerprint || header.version != module.version || header.dll != module.dll) {
+            return "the interface of '" + module.name + "' changed";
+        }
+        // Its compile warns about that (sema.otherCompiler).
+        if (!llvm::StringRef(header.built).ends_with(std::string(" compiler=") + compilerId())) {
+            return "'" + module.name + "' was built by another bobc";
+        }
+        for (const auto& [name, fingerprint] : header.depends) {
+            if (!recorded(name)) {
+                return "'" + module.name + "' now imports '" + name + "'";
+            }
+        }
+    }
+    for (const std::string& name : record->runs) {
+        if (std::optional<llvm::sys::TimePoint<>> built = modifiedTime(replaceExtension(interfaces[name], ".lib")); !built || *built > *compiled) {
+            return "its compile-time code runs '" + name + "', which was built again";
+        }
+    }
+    return std::nullopt;
+}
+
+int Driver::linkKeptProgram(const DriverOptions& options, const ProgramRecord& record)
+{
+    const std::string outputPath = defaultOutputPath(options);
+    primaryOutput_ = outputPath;
+    std::map<std::string, std::string> interfaces(options.moduleInterfaces.begin(), options.moduleInterfaces.end());
+    LinkNeeds needs;
+    needs.links = record.links;
+    std::vector<std::string> libraries;
+    for (const ProgramRecord::Module& module : record.modules) {
+        const std::string& interfacePath = interfaces[module.name];
+        needs.modules.push_back({module.name, interfacePath, module.dll, readInterfaceHeader(interfacePath).links});
+        std::string library = replaceExtension(interfacePath, ".lib");
+        if (!llvm::sys::fs::exists(library)) {
+            library = replaceExtension(interfacePath, ".obj");
+        }
+        if (!llvm::sys::fs::exists(library)) {
+            return fail("module '" + module.name + "' has an interface (" + interfacePath + ") but no compiled code next to it; rebuild it with 'bobc'");
+        }
+        readFiles_.push_back(interfacePath);
+        readFiles_.push_back(library);
+        libraries.push_back(library);
+    }
+    std::vector<std::string> linkLibraries;
+    if (std::optional<std::string> error = resolveLinks(options, outputPath, false, &needs, linkLibraries)) {
+        return fail(*error);
+    }
+    libraries.insert(libraries.end(), linkLibraries.begin(), linkLibraries.end());
+    const int result = produceOutput(options, {}, libraries, [&](LinkJob& job) { job.sharedRuntime = record.sharesRuntime; });
+    if (result == 0 && record.sharesRuntime) {
+        return copySharedDlls(options, needs, outputPath);
+    }
+    return result;
 }
 
 int Driver::writeDepFile(const DriverOptions& options)
@@ -363,6 +472,7 @@ int Driver::applyFixIts(const DriverOptions& options, const DiagnosticEngine& di
 int Driver::runBobSource(const DriverOptions& options)
 {
     phases_.begin("parsing");
+    const std::optional<llvm::sys::TimePoint<>> edited = modifiedTime(options.inputPath);
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(options.inputPath, true);
     if (!buffer) {
         return fail("cannot read '" + options.inputPath + "': " + buffer.getError().message());
@@ -463,6 +573,9 @@ int Driver::runBobSource(const DriverOptions& options)
     phases_.begin("compile-time code");
     DiagnosticEngine compileTime;
     bool evaluated = compiletime::evaluate(parsed.unit, model, compileTime);
+    if (!options.interfaceReady.empty() && compiletime::needsMissingLibrary(model)) {
+        return missingLibraryExit;
+    }
     if (reportDiagnostics(compileTime, file) != 0 || !evaluated) {
         return 1;
     }
@@ -476,6 +589,11 @@ int Driver::runBobSource(const DriverOptions& options)
     // A DLL links like a program: its own libraries and its imports' (design §6.9).
     bool linksLikeProgram = !isModule || options.dll;
     std::vector<std::string> linkLibraries;
+    LinkNeeds needs;
+    needs.links = model.links;
+    for (const auto& imported : model.modules) {
+        needs.modules.push_back({imported->name, imported->interfacePath, imported->dll, imported->links});
+    }
     std::string outputPath = linksLikeProgram             ? defaultOutputPath(options)
                              : !options.outputPath.empty() ? options.outputPath
                                                            : replaceExtension(options.inputPath, options.compileOnly ? ".obj" : ".lib");
@@ -483,7 +601,13 @@ int Driver::runBobSource(const DriverOptions& options)
         primaryOutput_ = outputPath;
     }
     if (!options.dumpLlvm && (isModule || !options.compileOnly)) {
-        if (std::optional<std::string> error = resolveLinks(options, outputPath, !linksLikeProgram, &model, linkLibraries)) {
+        if (std::optional<std::string> error = resolveLinks(options, outputPath, !linksLikeProgram, &needs, linkLibraries)) {
+            return fail(*error);
+        }
+        model.links = needs.links;
+    }
+    if (isModule && !options.interfaceReady.empty()) {
+        if (std::optional<std::string> error = writeInterfaceFirst(options, parsed.unit, model, outputPath)) {
             return fail(*error);
         }
     }
@@ -551,9 +675,30 @@ int Driver::runBobSource(const DriverOptions& options)
     }
     libraries.insert(libraries.end(), linkLibraries.begin(), linkLibraries.end());
     if (!options.dll) {
+        if (!keptObject_.empty()) {
+            ProgramRecord record;
+            record.built = model.buildStamp;
+            record.source = absolutePath(options.inputPath);
+            record.edited = edited ? edited->time_since_epoch().count() : 0;
+            record.sharesRuntime = sharesRuntime;
+            record.links = model.links;
+            record.runs.assign(model.modulesRun.begin(), model.modulesRun.end());
+            for (const auto& imported : model.modules) {
+                record.modules.push_back({imported->name, imported->version, imported->fingerprint, imported->dll});
+            }
+            // The record goes first and comes back last, so an interrupted build leaves none.
+            llvm::sys::fs::remove(keptRecord_);
+            if (std::optional<std::string> error = emit(keptObject_)) {
+                llvm::sys::fs::remove(keptObject_);
+                return fail(*error);
+            }
+            if (std::optional<std::string> error = writeIfChanged(keptRecord_, formatProgramRecord(record))) {
+                return fail(*error);
+            }
+        }
         int result = produceOutput(options, emit, libraries, [&](LinkJob& job) { job.sharedRuntime = sharesRuntime; });
         if (result == 0 && sharesRuntime) {
-            return copySharedDlls(options, model, defaultOutputPath(options));
+            return copySharedDlls(options, needs, defaultOutputPath(options));
         }
         return result;
     }
@@ -596,7 +741,7 @@ int Driver::runBobSource(const DriverOptions& options)
         if (std::optional<std::string> error = writeIfChanged(interfacePath, interfaceText)) {
             return fail(*error);
         }
-        if (int copied = copySharedDlls(options, model, dllPath); copied != 0) {
+        if (int copied = copySharedDlls(options, needs, dllPath); copied != 0) {
             return copied;
         }
     }
@@ -651,16 +796,16 @@ int Driver::compareInterfaces(const DriverOptions& options, const sema::AnalyzeO
 
 // An image that shares the runtime needs bobrt.dll, and the bob DLLs it imports, where
 // Windows looks first: next to it.
-int Driver::copySharedDlls(const DriverOptions& options, const sema::SemanticModel& model, const std::string& outputPath)
+int Driver::copySharedDlls(const DriverOptions& options, const LinkNeeds& needs, const std::string& outputPath)
 {
     std::string directory = std::string(llvm::sys::path::parent_path(outputPath));
     if (directory.empty()) {
         directory = ".";
     }
     std::vector<std::string> sources = {joined(options.runtimeDir, abi::sharedRuntimeDllName)};
-    for (const auto& imported : model.modules) {
-        if (!imported->dll.empty()) {
-            sources.push_back(joined(directoryOf(imported->interfacePath), imported->dll));
+    for (const LinkNeeds::Module& imported : needs.modules) {
+        if (!imported.dll.empty()) {
+            sources.push_back(joined(directoryOf(imported.interfacePath), imported.dll));
         }
     }
     for (const std::string& source : sources) {
@@ -676,6 +821,24 @@ int Driver::copySharedDlls(const DriverOptions& options, const sema::SemanticMod
         }
     }
     return 0;
+}
+
+// Importers may start from the interface now. The old library goes first: --make reads what a module was built
+// with from its interface, so with a library left from before, an interrupted build would look finished.
+std::optional<std::string> Driver::writeInterfaceFirst(const DriverOptions& options, const ast::Unit* unit, const sema::SemanticModel& model,
+                                                       const std::string& libraryPath)
+{
+    if (std::error_code ec = llvm::sys::fs::remove(libraryPath)) {
+        return "cannot replace '" + libraryPath + "': " + ec.message();
+    }
+    std::string fingerprint;
+    if (std::optional<std::string> error =
+            writeIfChanged(replaceExtension(libraryPath, ".bobi"), sema::writeInterface(unit, model, fingerprint, absolutePath(options.inputPath)))) {
+        return error;
+    }
+    std::error_code ec;
+    llvm::raw_fd_ostream ready(options.interfaceReady, ec);
+    return ec ? std::optional<std::string>("cannot write '" + options.interfaceReady + "': " + ec.message()) : std::nullopt;
 }
 
 // A module or lib: its code as a static library (or, with -c, an object file),
@@ -746,14 +909,17 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         err_ << "bobc: note: using Windows SDK " << paths.kernel32Library << "\n";
     }
 
-    llvm::SmallString<260> objectPath;
-    if (std::error_code ec = llvm::sys::fs::createTemporaryFile("bobc", "obj", objectPath)) {
-        return fail("cannot create a temporary object file: " + ec.message());
+    std::string object = keptObject_;
+    if (object.empty()) {
+        llvm::SmallString<260> objectPath;
+        if (std::error_code ec = llvm::sys::fs::createTemporaryFile("bobc", "obj", objectPath)) {
+            return fail("cannot create a temporary object file: " + ec.message());
+        }
+        object = std::string(objectPath);
     }
-    std::string object = std::string(objectPath);
 
     int result = 0;
-    if (std::optional<std::string> error = emitObject(object)) {
+    if (std::optional<std::string> error = keptObject_.empty() ? emitObject(object) : std::nullopt) {
         result = fail(*error);
     }
     else {
@@ -787,9 +953,12 @@ int Driver::produceOutput(const DriverOptions& options, const std::function<std:
         }
     }
 
-    llvm::sys::fs::remove(object);
+    if (keptObject_.empty()) {
+        llvm::sys::fs::remove(object);
+    }
     return result;
 }
+
 // ---------------------------------------------------------------------------
 // Make mode (`bobc --make`, docs/building.md "Make mode")
 
@@ -840,6 +1009,13 @@ InterfaceHeader readInterfaceHeader(const std::string& path)
                 value.split(names, ' ', -1, false);
                 for (llvm::StringRef name : names) {
                     header.links.push_back(name.str());
+                }
+            }
+            else if (key == "runs") {
+                llvm::SmallVector<llvm::StringRef> names;
+                value.split(names, ' ', -1, false);
+                for (llvm::StringRef name : names) {
+                    header.runs.push_back(name.str());
                 }
             }
             else if (key == "depends") {
@@ -914,6 +1090,9 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
     for (const auto& [name, interfacePath] : module.moduleInterfaces) {
         arguments.push_back("--module-interface=" + name + "=" + interfacePath);
     }
+    if (!module.interfaceReady.empty()) {
+        arguments.push_back("--interface-ready=" + module.interfaceReady);
+    }
     if (module.verbose) {
         arguments.push_back("-v");
     }
@@ -922,17 +1101,10 @@ std::vector<std::string> moduleArguments(const DriverOptions& module)
 
 namespace {
 
-std::optional<llvm::sys::TimePoint<>> modifiedTime(const std::string& path)
-{
-    llvm::sys::fs::file_status status;
-    if (llvm::sys::fs::status(path, status) || !llvm::sys::fs::exists(status)) {
-        return std::nullopt;
-    }
-    return status.getLastModificationTime();
-}
-
-// Runs a child bobc with its output (stdout and stderr) captured into `output`.
-int runCompiler(const std::string& compiler, const std::vector<std::string>& arguments, std::mutex& starting, std::string& output)
+// Runs a child bobc with its output (stdout and stderr) captured into `output`. `interfaceWritten`
+// runs once the file `ready` is there, which the child makes when others can import the module.
+int runCompiler(const std::string& compiler, const std::vector<std::string>& arguments, const std::string& ready, std::mutex& starting,
+                std::string& output, const std::function<void()>& interfaceWritten)
 {
     llvm::SmallString<260> capture;
     if (std::error_code ec = llvm::sys::fs::createTemporaryFile("bobc-module", "txt", capture)) {
@@ -956,7 +1128,18 @@ int runCompiler(const std::string& compiler, const std::vector<std::string>& arg
         output = "bobc: error: could not run '" + compiler + "': " + message + "\n";
     }
     else {
-        llvm::sys::ProcessInfo ended = llvm::sys::Wait(process, std::nullopt, &message);
+        llvm::sys::ProcessInfo ended;
+        while (!ready.empty() && ended.Pid == 0) {
+            if (llvm::sys::fs::exists(ready)) {
+                interfaceWritten();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ended = llvm::sys::Wait(process, 0, &message);
+        }
+        if (ended.Pid == 0) {
+            ended = llvm::sys::Wait(process, std::nullopt, &message);
+        }
         exitCode = ended.ReturnCode;
         output = readWhole(std::string(capture)).value_or("");
         if (exitCode < 0) {
@@ -964,6 +1147,9 @@ int runCompiler(const std::string& compiler, const std::vector<std::string>& arg
         }
     }
     llvm::sys::fs::remove(capture);
+    if (!ready.empty()) {
+        llvm::sys::fs::remove(ready);
+    }
     return exitCode;
 }
 
@@ -1012,7 +1198,11 @@ private:
         std::string dllPath;  // built with --dll=bob: --make keeps it a DLL
         std::vector<size_t> imports;
         State state = State::waiting;
-        std::string fingerprint;  // once done
+        bool hasInterface = false;     // written, though its code may still be compiling
+        std::string fingerprint;       // once it has
+        bool needsLibraries = false;   // compiles only once its imports' code is there
+        bool isEarly = false;          // started before that
+        bool isRepeated = false;       // it was, and has to start again
     };
 
     static constexpr size_t notFound = static_cast<size_t>(-1);
@@ -1083,6 +1273,7 @@ private:
         if (module.source.empty()) {
             module.libraryPath = replaceExtension(module.interfacePath, ".lib");
             module.state = State::done;
+            module.hasInterface = true;
             module.fingerprint = readInterfaceHeader(module.interfacePath).fingerprint;
             readFiles_.push_back(module.interfacePath);
             if (llvm::sys::fs::exists(module.libraryPath)) {
@@ -1141,7 +1332,7 @@ private:
     }
 
     // Why a module with source needs compiling, or nothing when it's up to date. Its imports
-    // are done, so their fingerprints are the ones it will be compiled against.
+    // have their interfaces, so their fingerprints are the ones it will be compiled against.
     std::optional<std::string> staleReason(const Module& module) const
     {
         if (!module.dllPath.empty() && isFreestanding(options_)) {
@@ -1184,6 +1375,13 @@ private:
                 return "the interface of '" + name + "' changed";
             }
         }
+        for (const std::string& name : header.runs) {
+            auto it = byName_.find(name);
+            if (std::optional<llvm::sys::TimePoint<>> changed = it != byName_.end() ? modifiedTime(modules_[it->second].libraryPath) : std::nullopt;
+                changed && *changed > *built) {
+                return "its compile-time code runs '" + name + "', which was built again";
+            }
+        }
         for (const std::string& link : header.links) {
             std::string def = joined(directoryOf(module.source), link + ".def");
             if (std::optional<llvm::sys::TimePoint<>> edited = modifiedTime(def); edited && *edited > *built) {
@@ -1211,6 +1409,47 @@ private:
         return interfaces;
     }
 
+    // Whether everything the module reaches is compiled, not only its interface written.
+    bool librariesReady(size_t index) const
+    {
+        std::set<size_t> seen;
+        std::vector<size_t> pending = modules_[index].imports;
+        while (!pending.empty()) {
+            const size_t next = pending.back();
+            pending.pop_back();
+            if (!seen.insert(next).second) {
+                continue;
+            }
+            if (modules_[next].state != State::done) {
+                return false;
+            }
+            pending.insert(pending.end(), modules_[next].imports.begin(), modules_[next].imports.end());
+        }
+        return true;
+    }
+
+    // A module compiles against its imports' interfaces. One that links their code (a DLL), or whose
+    // compile-time code runs some of it, as it did when last built, waits for that too.
+    bool canStart(size_t index) const
+    {
+        const Module& module = modules_[index];
+        const bool readable = std::all_of(module.imports.begin(), module.imports.end(), [&](size_t imported) { return modules_[imported].hasInterface; });
+        return readable && ((module.dllPath.empty() && !module.needsLibraries) || librariesReady(index));
+    }
+
+    void takeInterface(size_t index)
+    {
+        Module& module = modules_[index];
+        const InterfaceHeader header = readInterfaceHeader(module.interfacePath);
+        module.hasInterface = true;
+        module.fingerprint = header.fingerprint;
+        for (const std::string& link : header.links) {
+            if (std::string def = joined(directoryOf(module.source), link + ".def"); llvm::sys::fs::exists(def)) {
+                readFiles_.push_back(def);
+            }
+        }
+    }
+
     void finish(size_t index, bool ok)
     {
         Module& module = modules_[index];
@@ -1220,104 +1459,120 @@ private:
             return;
         }
         module.state = State::done;
-        InterfaceHeader header = readInterfaceHeader(module.interfacePath);
-        module.fingerprint = header.fingerprint;
-        for (const std::string& link : header.links) {
-            if (std::string def = joined(directoryOf(module.source), link + ".def"); llvm::sys::fs::exists(def)) {
-                readFiles_.push_back(def);
-            }
+        if (!module.hasInterface) {
+            takeInterface(index);
         }
     }
 
-    // Compiles each module once its imports are done: up to `jobs` child processes at once,
-    // or one after another in this process. After a failure, the running ones finish and no
-    // more start.
+    // What a child compile tells the scheduler: that its interface is written, or that it ended.
+    struct Event {
+        size_t index = 0;
+        bool ended = false;
+        int exitCode = 1;
+        std::string output;
+    };
+
+    // Compiles each module once its imports' interfaces are written: up to `jobs` child processes
+    // at once, or one after another in this process. After a failure, the running ones finish and
+    // no more start.
     void build()
     {
-        unsigned jobs = options_.jobs != 0 ? options_.jobs : std::max(1u, std::thread::hardware_concurrency());
-        bool parallel = jobs > 1 && !options_.compilerPath.empty();
-
-        struct Finished {
-            size_t index;
-            int exitCode;
-            std::string output;
-        };
+        const unsigned jobs = options_.jobs != 0 ? options_.jobs : std::max(1u, std::thread::hardware_concurrency());
+        const bool parallel = jobs > 1 && !options_.compilerPath.empty();
         std::mutex mutex;
         std::condition_variable changed;
-        std::vector<Finished> finished;
+        std::vector<Event> events;
         std::mutex starting;
         std::vector<std::thread> workers;
         size_t running = 0;
         bool dllRunning = false;  // one at a time: each copies bobrt.dll next to its output
+        auto tell = [&](Event event) {
+            std::lock_guard<std::mutex> lock(mutex);
+            events.push_back(std::move(event));
+            changed.notify_one();
+        };
 
+        for (Module& module : modules_) {
+            module.needsLibraries = !module.source.empty() && !readInterfaceHeader(module.interfacePath).runs.empty();
+        }
         bool progressed = true;
         while (true) {
             while (progressed) {
                 progressed = false;
                 for (size_t i = 0; i < modules_.size(); ++i) {
-                    if (modules_[i].state != State::waiting) {
+                    Module& next = modules_[i];
+                    if (next.state != State::waiting) {
                         continue;
                     }
-                    bool ready = true;
-                    bool blocked = false;
-                    for (size_t imported : modules_[i].imports) {
-                        blocked = blocked || modules_[imported].state == State::failed;
-                        ready = ready && modules_[imported].state == State::done;
-                    }
-                    if (blocked) {
-                        modules_[i].state = State::failed;  // its import didn't build: neither can it
+                    if (std::any_of(next.imports.begin(), next.imports.end(), [&](size_t imported) { return modules_[imported].state == State::failed; })) {
+                        next.state = State::failed;  // its import didn't build: neither can it
                         progressed = true;
                         continue;
                     }
-                    const bool isDll = !modules_[i].dllPath.empty();
-                    if (!ready || failed_ || (parallel && running >= jobs) || (isDll && dllRunning)) {
+                    const bool isDll = !next.dllPath.empty();
+                    if (failed_ || (parallel && running >= jobs) || (isDll && dllRunning) || !canStart(i)) {
                         continue;
                     }
-                    std::optional<std::string> reason = staleReason(modules_[i]);
+                    const std::optional<std::string> reason = next.isRepeated ? "its compile-time code runs a module it imports" : staleReason(next);
                     progressed = true;
                     if (!reason) {
                         if (options_.verbose) {
-                            err_ << "bobc: '" << modules_[i].name << "' is up to date\n";
+                            err_ << "bobc: '" << next.name << "' is up to date\n";
                         }
                         finish(i, true);
                         continue;
                     }
                     if (options_.verbose) {
-                        err_ << "bobc: compiling '" << modules_[i].name << "' (" << *reason << ")\n";
+                        err_ << "bobc: compiling '" << next.name << "' (" << *reason << ")\n";
                     }
-                    DriverOptions module = moduleOptions(options_, modules_[i].source, isDll ? modules_[i].dllPath : modules_[i].libraryPath, interfacesFor(i));
+                    DriverOptions module = moduleOptions(options_, next.source, isDll ? next.dllPath : next.libraryPath, interfacesFor(i));
                     module.dll = isDll;
                     module.bobDll = isDll;
                     if (!parallel) {
                         finish(i, compileHere_(module) == 0);
                         continue;
                     }
-                    modules_[i].state = State::running;
+                    next.state = State::running;
+                    next.isEarly = !librariesReady(i);
                     ++running;
                     dllRunning = dllRunning || isDll;
-                    workers.emplace_back([&, i, arguments = moduleArguments(module)]() {
-                        Finished done{i, 1, {}};
-                        done.exitCode = runCompiler(options_.compilerPath, arguments, starting, done.output);
-                        std::lock_guard<std::mutex> lock(mutex);
-                        finished.push_back(std::move(done));
-                        changed.notify_one();
+                    workers.emplace_back([&, i, module = std::move(module)]() mutable {
+                        llvm::SmallString<260> ready;
+                        if (!module.dll && !llvm::sys::fs::getPotentiallyUniqueTempFileName("bobc-interface", "", ready)) {
+                            module.interfaceReady = std::string(ready);
+                        }
+                        Event ended{i, true, 1, {}};
+                        ended.exitCode = runCompiler(options_.compilerPath, moduleArguments(module), module.interfaceReady, starting, ended.output,
+                                                     [&]() { tell({i, false, 0, {}}); });
+                        tell(std::move(ended));
                     });
                 }
             }
             if (running == 0) {
                 break;
             }
-            std::vector<Finished> ended;
+            std::vector<Event> taken;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                changed.wait(lock, [&] { return !finished.empty(); });
-                ended.swap(finished);
+                changed.wait(lock, [&] { return !events.empty(); });
+                taken.swap(events);
             }
-            for (Finished& done : ended) {
+            for (Event& event : taken) {
+                Module& module = modules_[event.index];
+                if (!event.ended) {
+                    takeInterface(event.index);
+                    continue;
+                }
                 --running;
-                dllRunning = dllRunning && modules_[done.index].dllPath.empty();
-                err_ << done.output;
-                finish(done.index, done.exitCode == 0);
+                dllRunning = dllRunning && module.dllPath.empty();
+                if (module.isEarly && !module.hasInterface && (event.exitCode == missingLibraryExit || event.exitCode < 0)) {
+                    module.state = State::waiting;
+                    module.needsLibraries = true;
+                    module.isRepeated = true;
+                    continue;
+                }
+                err_ << event.output;
+                finish(event.index, event.exitCode == 0);
             }
             progressed = true;
         }

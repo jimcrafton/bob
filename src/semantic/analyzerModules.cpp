@@ -417,47 +417,37 @@ bool Analyzer::namespaceExists(const ModuleInfo* module, const std::string& spac
     return space.empty() || namespaces_.count({module, space}) != 0;
 }
 
+void Analyzer::indexNames() const
+{
+    size_t list = 0;
+    auto add = [&](const auto& declared, auto Declaration::* kind) {
+        for (size_t& next = nameIndex_.read[list]; next < declared.size(); ++next) {
+            Declaration declaration;
+            declaration.*kind = declared[next].get();
+            declaration.origin = &declared[next]->origin;
+            auto& entries = nameIndex_.entries[declared[next]->name];
+            auto after = std::find_if(entries.begin(), entries.end(), [&](const NameIndex::Entry& entry) { return entry.list > list; });
+            entries.insert(after, {list, declaration});
+        }
+        ++list;
+    };
+    add(model_.records, &Declaration::record);
+    add(model_.classes, &Declaration::classInfo);
+    add(model_.enums, &Declaration::enumInfo);
+    add(model_.namedTypes, &Declaration::named);
+    add(model_.constants, &Declaration::constant);
+    add(generics_, &Declaration::generic);
+    add(model_.threadLocals, &Declaration::threadLocal);
+    add(model_.executors, &Declaration::executor);
+}
+
 std::vector<Analyzer::Declaration> Analyzer::declarationsNamed(const std::string& name) const
 {
+    indexNames();
     std::vector<Declaration> found;
-    for (const auto& r : model_.records) {
-        if (r->name == name) {
-            found.push_back({.record = r.get(), .origin = &r->origin});
-        }
-    }
-    for (const auto& c : model_.classes) {
-        if (c->name == name) {
-            found.push_back({.classInfo = c.get(), .origin = &c->origin});
-        }
-    }
-    for (const auto& e : model_.enums) {
-        if (e->name == name) {
-            found.push_back({.enumInfo = e.get(), .origin = &e->origin});
-        }
-    }
-    for (const auto& n : model_.namedTypes) {
-        if (n->name == name) {
-            found.push_back({.named = n.get(), .origin = &n->origin});
-        }
-    }
-    for (const auto& k : model_.constants) {
-        if (k->name == name) {
-            found.push_back({.constant = k.get(), .origin = &k->origin});
-        }
-    }
-    for (const auto& g : generics_) {
-        if (g->name == name) {
-            found.push_back({.generic = g.get(), .origin = &g->origin});
-        }
-    }
-    for (const auto& variable : model_.threadLocals) {
-        if (variable->name == name) {
-            found.push_back({.threadLocal = variable.get(), .origin = &variable->origin});
-        }
-    }
-    for (const auto& executor : model_.executors) {
-        if (executor->name == name) {
-            found.push_back({.executor = executor.get(), .origin = &executor->origin});
+    if (auto known = nameIndex_.entries.find(name); known != nameIndex_.entries.end()) {
+        for (const NameIndex::Entry& entry : known->second) {
+            found.push_back(entry.declaration);
         }
     }
     return found;
@@ -740,44 +730,8 @@ void Analyzer::checkUseNames()
 
 bool Analyzer::declaredHere(const std::string& name) const
 {
-    auto here = [&](const Origin& origin) { return origin.module == unitModule_ && origin.space == space_; };
-    for (const auto& g : generics_) {
-        if (g->name == name && here(g->origin)) {
-            return true;
-        }
-    }
-    for (const auto& r : model_.records) {
-        if (r->name == name && here(r->origin)) {
-            return true;
-        }
-    }
-    for (const auto& c : model_.classes) {
-        if (c->name == name && here(c->origin)) {
-            return true;
-        }
-    }
-    for (const auto& e : model_.enums) {
-        if (e->name == name && here(e->origin)) {
-            return true;
-        }
-    }
-    for (const auto& n : model_.namedTypes) {
-        if (n->name == name && here(n->origin)) {
-            return true;
-        }
-    }
-    for (const auto& k : model_.constants) {
-        if (k->name == name && here(k->origin)) {
-            return true;
-        }
-    }
-    for (const auto& variable : model_.threadLocals) {
-        if (variable->name == name && here(variable->origin)) {
-            return true;
-        }
-    }
-    for (const auto& executor : model_.executors) {
-        if (executor->name == name && here(executor->origin)) {
+    for (const Declaration& declaration : declarationsNamed(name)) {
+        if (declaration.origin->module == unitModule_ && declaration.origin->space == space_) {
             return true;
         }
     }

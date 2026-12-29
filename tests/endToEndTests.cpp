@@ -949,6 +949,159 @@ TEST_F(Modules, MakeCompilesModulesInParallel)
     EXPECT_NE(output.find("nope"), std::string::npos) << output;
 }
 
+// The program is compiled again only when something it was compiled from changed; otherwise its kept object is linked.
+TEST_F(Modules, MakeKeepsTheProgramsObject)
+{
+    writeModuleProgram();
+    std::string output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'app' (not built yet)"), std::string::npos) << output;
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("'app' is up to date"), std::string::npos) << output;
+
+    // A body in a module: the program isn't compiled, and has the new code.
+    std::string geometry = readProgramFile("geometry.bob");
+    const std::string body = "(a.x - b.x) abs";
+    geometry.replace(geometry.find(body), body.size(), "((a.x - b.x) abs + 1)");
+    write("geometry.bob", geometry);
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("'app' is up to date"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 2);   // app's check 2 is that distance
+
+    // A module's interface.
+    const std::string name = "@[constant] NAME := \"geometry\";";
+    geometry.replace(geometry.find(name), name.size(), "@[constant] NAME := \"geometry2\";");
+    write("geometry.bob", geometry);
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'app' (the interface of 'geometry' changed)"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 5);
+
+    // The program's source, with a time that isn't later: a file put back from elsewhere.
+    write("geometry.bob", readProgramFile("geometry.bob"));
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    const llvm::sys::TimePoint<> before = modified("app.bob") - std::chrono::hours(1);
+    std::string app = readProgramFile("app.bob");
+    app.replace(app.find("failures := 0;"), 14, "failures := 40;");
+    write("app.bob", app);
+    int file = 0;
+    ASSERT_FALSE(llvm::sys::fs::openFileForReadWrite(workPath("app.bob"), file, llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None));
+    ASSERT_FALSE(llvm::sys::fs::setLastAccessAndModificationTime(file, before));
+    llvm::sys::fs::file_t handle = llvm::sys::fs::convertFDToNativeFile(file);
+    ASSERT_FALSE(llvm::sys::fs::closeFile(handle));
+    ASSERT_EQ(make("app.bob", output), 0) << output;
+    EXPECT_NE(output.find("compiling 'app' (its source changed)"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 40);
+
+    // Other options, --build-all, and a record cut short.
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) { options.optLevel = 2; }), 0) << output;
+    EXPECT_NE(output.find("compiling 'app' (it was built with other options"), std::string::npos) << output;
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) {
+                  options.optLevel = 2;
+                  options.buildAll = true;
+              }),
+              0)
+        << output;
+    EXPECT_NE(output.find("compiling 'app' (--build-all)"), std::string::npos) << output;
+    const std::string record = readWork("app.bobp");
+    write("app.bobp", record.substr(0, record.size() - 6));
+    ASSERT_EQ(make("app.bob", output, [](bob::driver::DriverOptions& options) { options.optLevel = 2; }), 0) << output;
+    EXPECT_NE(output.find("compiling 'app' (not built yet)"), std::string::npos) << output;
+
+    // A program that doesn't compile leaves nothing to link.
+    write("app.bob", app + "}");
+    EXPECT_NE(make("app.bob", output), 0);
+    EXPECT_NE(make("app.bob", output), 0) << output;
+}
+
+// A module used only inside another's code: the interface of that one stays, and the program links the new one.
+TEST_F(Modules, MakeLinksAModuleAnImplementationStartsToUse)
+{
+    write("inner.bob", "module inner, 1.0.0\n{\n    interface {\n        msg seven -> int32 { return 7; }\n    }\n}\n");
+    write("outer.bob", "module outer, 1.0.0\n{\n    interface {\n        msg value -> int32 { return 1; }\n    }\n}\n");
+    write("user.bob", "program user, 1.0.0\nimport outer;\n{\n    msg main: (args: array) -> int32 { return outer value; }\n}\n");
+    std::string output;
+    ASSERT_EQ(make("user.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("user.exe")).exitCode, 1);
+    write("outer.bob", "module outer, 1.0.0\nimport inner;\n{\n    interface {\n        msg value -> int32 { return inner seven; }\n    }\n}\n");
+    ASSERT_EQ(make("user.bob", output), 0) << output;
+    EXPECT_EQ(runExe(workPath("user.exe")).exitCode, 7);
+}
+
+// Compile-time code runs an imported module's code, so it needs that compiled, and a new body
+// there changes what it computed though no interface of that module says so.
+TEST_F(Modules, MakeFollowsCompileTimeCodeIntoModules)
+{
+    auto writeBase = [&](const std::string& answer) {
+        write("base.bob", "module base, 1.0.0\n{\n    interface {\n        msg twice: (n: int32) -> int32 { return " + answer + "; }\n    }\n}\n");
+    };
+    writeBase("n * 2");
+    write("table.bob", "module table, 1.0.0\nimport base;\n{\n    interface {\n        @[constant] SIZE := base twice: 10;\n    }\n}\n");
+    write("plain.bob", "module plain, 1.0.0\nimport base;\n{\n    interface {\n        @[constant] LIMIT := 2 + 3;\n"
+                       "        msg four -> int32 { return base twice: 2; }\n    }\n}\n");
+    write("ct.bob", "program ct, 1.0.0\nimport table;\nimport base;\nimport plain;\n{\n    @[constant] MORE := base twice: 3;\n"
+                    "    msg main: (args: array) -> int32 { return SIZE + MORE + plain four; }\n}\n");
+    std::string output;
+    for (const bool parallel : {false, true}) {
+        const auto configure = [&](bob::driver::DriverOptions& options) {
+            options.unitOutputDir = workPath(parallel ? "together" : "apart");
+            if (parallel) {
+                options.jobs = 4;
+                options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+            }
+        };
+        const std::string folder = parallel ? "together/" : "apart/";
+        writeBase("n * 2");
+        ASSERT_EQ(make("ct.bob", output, configure), 0) << output;
+        EXPECT_EQ(output.find("error"), std::string::npos) << output;
+        EXPECT_EQ(runExe(workPath("ct.exe")).exitCode, 30);
+        EXPECT_NE(readWork((folder + "table.bobi").c_str()).find("runs: \"base\""), std::string::npos);
+        EXPECT_EQ(readWork((folder + "plain.bobi").c_str()).find("runs:"), std::string::npos);
+        ASSERT_EQ(make("ct.bob", output, configure), 0) << output;
+        EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
+
+        writeBase("n * 3");
+        ASSERT_EQ(make("ct.bob", output, configure), 0) << output;
+        EXPECT_NE(output.find("compiling 'table' (its compile-time code runs 'base', which was built again)"), std::string::npos) << output;
+        EXPECT_NE(output.find("'plain' is up to date"), std::string::npos) << output;
+        EXPECT_EQ(runExe(workPath("ct.exe")).exitCode, 45);
+        // Only the program's own compile-time code runs `base`; `table` comes out the same.
+        ASSERT_EQ(make("ct.bob", output, configure), 0) << output;
+        EXPECT_EQ(output.find("compiling"), std::string::npos) << output;
+    }
+}
+
+// An importer starts from an interface that's written before the code. If the code never comes, the next build
+// makes it, whatever the interface says it was built with.
+TEST_F(Modules, MakeFinishesAnInterruptedBuild)
+{
+    writeModuleProgram();
+    std::string output;
+    const auto parallel = [&](bob::driver::DriverOptions& options) {
+        options.jobs = 4;
+        options.compilerPath = std::string(BOB_TEST_RUNTIME_DIR) + "/bobc.exe";
+    };
+    ASSERT_EQ(make("app.bob", output, parallel), 0) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+
+    // What a build leaves when it's stopped between the two: the marker is made last, and the library is gone.
+    bob::driver::DriverOptions options;
+    options.inputPath = workPath("geometry.bob");
+    options.outputPath = workPath("geometry.lib");
+    options.runtimeDir = BOB_TEST_RUNTIME_DIR;
+    options.interfaceReady = workPath("missing/ready");
+    std::string ignored;
+    llvm::raw_string_ostream out(ignored);
+    bob::driver::Driver driver(out, out);
+    EXPECT_NE(driver.run(options), 0);
+    EXPECT_TRUE(llvm::sys::fs::exists(workPath("geometry.bobi")));
+    EXPECT_FALSE(llvm::sys::fs::exists(workPath("geometry.lib")));
+
+    ASSERT_EQ(make("app.bob", output, parallel), 0) << output;
+    EXPECT_NE(output.find("compiling 'geometry' (not built yet)"), std::string::npos) << output;
+    EXPECT_NE(output.find("'shapes' is up to date"), std::string::npos) << output;
+    EXPECT_EQ(runExe(workPath("app.exe")).exitCode, 0);
+}
+
 TEST_F(Modules, MakeReportsImportCycles)
 {
     write("a.bob", "module a, 1.0.0\nimport b;\n{\n}\n");

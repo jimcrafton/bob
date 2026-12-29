@@ -1,6 +1,8 @@
 #include "ast/ast.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace bob::ast {
 
@@ -19,14 +21,14 @@ const char* visibilityName(Visibility visibility)
 
 namespace {
 
-void addAll(std::vector<ChildRef>& out, const char* role, const std::vector<Node*>& nodes)
+void addAll(ChildList& out, const char* role, const std::vector<Node*>& nodes)
 {
     for (Node* node : nodes) {
         out.push_back({role, node});
     }
 }
 
-void addOne(std::vector<ChildRef>& out, const char* role, Node* node)
+void addOne(ChildList& out, const char* role, Node* node)
 {
     if (node != nullptr) {
         out.push_back({role, node});
@@ -72,12 +74,55 @@ const char* messageKindName(MessageKind kind)
 
 }
 
+AstArena::~AstArena()
+{
+    for (Node* node : nodes_) {
+        if (node != nullptr) {
+            node->~Node();
+        }
+    }
+}
+
+AstArena::AstArena(AstArena&& other)
+    : firstId_(other.firstId_), nodes_(std::exchange(other.nodes_, {})), chunks_(std::exchange(other.chunks_, {})),
+      used_(std::exchange(other.used_, 0)), chunkSize_(std::exchange(other.chunkSize_, 0))
+{
+}
+
+AstArena& AstArena::operator=(AstArena&& other)
+{
+    AstArena taken(std::move(other));
+    std::swap(firstId_, taken.firstId_);
+    nodes_.swap(taken.nodes_);
+    chunks_.swap(taken.chunks_);
+    std::swap(used_, taken.used_);
+    std::swap(chunkSize_, taken.chunkSize_);
+    return *this;
+}
+
+// Chunks grow with the arena, so the many small units (an interface, an editor's snippet) stay small.
+void* AstArena::place(size_t size)
+{
+    constexpr size_t alignment = alignof(std::max_align_t);
+    constexpr size_t smallest = 4096;
+    constexpr size_t largest = 1024 * 1024;
+    size = (size + alignment - 1) / alignment * alignment;
+    if (used_ + size > chunkSize_) {
+        chunkSize_ = std::min(largest, std::max(smallest, chunkSize_ * 2));
+        chunks_.push_back(std::make_unique_for_overwrite<std::byte[]>(chunkSize_));
+        used_ = 0;
+    }
+    void* at = chunks_.back().get() + used_;
+    used_ += size;
+    return at;
+}
+
 Node* AstArena::byId(NodeId id) const
 {
     if (id < firstId_ || id - firstId_ >= nodes_.size()) {
         return nullptr;
     }
-    return nodes_[id - firstId_].get();
+    return nodes_[id - firstId_];
 }
 
 const char* nodeKindName(NodeKind kind)
@@ -219,9 +264,9 @@ const char* nodeKindName(NodeKind kind)
     return "Unknown";
 }
 
-std::vector<ChildRef> childrenOf(const Node* node)
+ChildList childrenOf(const Node* node)
 {
-    std::vector<ChildRef> out;
+    ChildList out;
     if (node == nullptr) {
         return out;
     }

@@ -304,7 +304,7 @@ int Parser::measure(Node* node)
 {
     struct Visit {
         Node* node;
-        std::vector<ChildRef> children;
+        ChildList children;
         size_t next = 0;
         int below = 0;
     };

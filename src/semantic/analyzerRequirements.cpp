@@ -115,7 +115,7 @@ bool Analyzer::checkBlankNames(const GenericDecl* block)
                 declare(target->name, target->range);
             }
         }
-        const std::vector<ChildRef> children = childrenOf(node);
+        const ChildList children = childrenOf(node);
         for (auto child = children.rbegin(); child != children.rend(); ++child) {
             pending.push_back({child->node, message});
         }

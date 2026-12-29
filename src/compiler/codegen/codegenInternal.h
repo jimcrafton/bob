@@ -729,6 +729,12 @@ private:
     // The address of a container variable/field for a mutating send; null if none.
     llvm::Value* arrayCount(llvm::Value* array);
     llvm::Value* arrayElementAddress(llvm::Value* array, llvm::Value* index, const Type* element);
+    void noteStringCount(llvm::CallInst* call);
+    llvm::MDNode* memoryTag(const char* kind);
+    void noteArrayRead(llvm::Value* array);
+    void noteElementAccess(llvm::Value* access, const Type* element);
+    llvm::Value* uniqueArrayData(llvm::Value* address, llvm::Value* array, const Type* element);
+    llvm::Value* emitCompared(const Node* node, const Node* next, const Type* type);
     llvm::Value* checkedIndex(llvm::Value* index, const Type* indexType, llvm::Value* count);
     llvm::Value* fixedIndex(llvm::Value* index, const Type* fixedType);
     llvm::Value* spill(llvm::Value* value, const std::string& name);
@@ -779,6 +785,8 @@ private:
         const sema::ClassInfo* classInfo;
     };
     std::unordered_map<ast::NodeId, StackSlot> stackSlots_;
+    // The model's stack objects by the block or message they live in.
+    std::unordered_map<const void*, std::vector<std::pair<ast::NodeId, const sema::StackObject*>>> stackObjectsOf_;
     std::unordered_map<const sema::BlockInfo*, llvm::StructType*> environmentTypes_;
     std::unordered_map<const sema::BlockInfo*, llvm::GlobalVariable*> environmentClasses_;
     std::unordered_map<const sema::LocalInfo*, llvm::GlobalVariable*> boxClasses_;
@@ -808,6 +816,9 @@ private:
         size_t scopes;
     };
     std::vector<LoopTargets> loops_;
+    // From trapIf; they move to the end of their functions, so that without optimization a check that passes
+    // goes straight on instead of jumping over its trap.
+    std::vector<llvm::BasicBlock*> trapBlocks_;
 };
 
 }

@@ -238,7 +238,7 @@ bool Generator::changesNothing(const Node* node) const
     default:
         return false;
     }
-    const std::vector<ChildRef> children = childrenOf(node);
+    const ChildList children = childrenOf(node);
     return std::all_of(children.begin(), children.end(), [&](const ChildRef& child) { return changesNothing(child.node); });
 }
 
@@ -253,6 +253,13 @@ llvm::Value* Generator::emitReadContainer(const Node* receiver, const Type* type
     return value;
 }
 
+void Generator::noteStringCount(llvm::CallInst* call)
+{
+    if (shared_.optimized) {
+        call->setMetadata(stringCountKind, llvm::MDNode::get(context_, {}));
+    }
+}
+
 void Generator::retainValue(llvm::Value* value, const Type* type)
 {
     type = sema::canonical(type);
@@ -263,7 +270,7 @@ void Generator::retainValue(llvm::Value* value, const Type* type)
     if (sema::isString(type) || sema::isStringView(type)) {
         // A literal is inline or immortal; otherwise only a heap buffer is counted.
         if (!llvm::isa<llvm::Constant>(value)) {
-            builder_.CreateCall(retainFunction_, {stringObject(value)});
+            noteStringCount(builder_.CreateCall(retainFunction_, {stringObject(value)}));
         }
         return;
     }
@@ -292,7 +299,7 @@ void Generator::releaseValue(llvm::Value* value, const Type* type)
     }
     if (sema::isString(type) || sema::isStringView(type)) {
         if (!llvm::isa<llvm::Constant>(value)) {
-            builder_.CreateCall(releaseFunction_, {stringObject(value)});
+            noteStringCount(builder_.CreateCall(releaseFunction_, {stringObject(value)}));
         }
         return;
     }

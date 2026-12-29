@@ -1,6 +1,7 @@
 #include "bob/tooling/version.h"
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "driver/programRecord.h"
 
 #include <llvm/Support/raw_ostream.h>
 
@@ -44,6 +45,31 @@ TEST(DriverOptions, ParsesInputAndOutput)
     EXPECT_EQ(options.inputPath, "hello.ll");
     EXPECT_EQ(options.outputPath, "out/hello.exe");
     EXPECT_FALSE(options.compileOnly);
+}
+
+TEST(ProgramRecord, ReadsWhatItWrote)
+{
+    bob::driver::ProgramRecord record;
+    record.built = "O2 cpu=baseline compiler=12";
+    record.source = "C:/my programs/app.bob";
+    record.edited = -5;
+    record.sharesRuntime = true;
+    record.links = {"user32", "gdi32"};
+    record.modules = {{"geometry", "1.4.11", "ab12", ""}, {"ui", "0.0.0", "cd34", "ui.dll"}};
+    const std::string text = bob::driver::formatProgramRecord(record);
+    const std::optional<bob::driver::ProgramRecord> read = bob::driver::parseProgramRecord(text);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(bob::driver::formatProgramRecord(*read), text);
+    EXPECT_EQ(read->source, record.source);
+    EXPECT_EQ(read->edited, -5);
+    EXPECT_TRUE(read->sharesRuntime);
+    EXPECT_EQ(read->links, record.links);
+    EXPECT_TRUE(read->runs.empty());
+    ASSERT_EQ(read->modules.size(), 2u);
+    EXPECT_EQ(read->modules[1].dll, "ui.dll");
+    for (const std::string& broken : {std::string(), text.substr(0, text.size() - 4), "bob program record 0" + text.substr(20)}) {
+        EXPECT_FALSE(bob::driver::parseProgramRecord(broken)) << broken;
+    }
 }
 
 TEST(DriverOptions, TimePhases)

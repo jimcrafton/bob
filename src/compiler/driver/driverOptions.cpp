@@ -155,6 +155,8 @@ std::optional<std::string> parseDriverArguments(std::span<const std::string> arg
             }
             options.moduleInterfaces.emplace_back(std::string(value.substr(0, equals)), std::string(value.substr(equals + 1)));
         }
+        else if (takeValue(arg, "--interface-ready=", options.interfaceReady)) {
+        }
         else if (takeValue(arg, "--compare-interface=", options.compareInterface)) {
         }
         else if (arg == "--make") {

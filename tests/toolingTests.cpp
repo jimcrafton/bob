@@ -567,6 +567,10 @@ TEST(ToolingDeep, LongChainsOfDeclarations)
                  Chain{"@[constant] K0 := 1;", "@[constant] K# := K^ + 1;", ""},
                  Chain{"msg m0 -> int32 { return 1; }", "msg m# -> int32 { return p m^; }", ""},
                  Chain{"@[noalloc] msg m0 -> int32 { return 1; }", "@[noalloc] msg m# -> int32 { return p m^; }", ""},
+                 // One name for every message of the chain, then two in turns.
+                 Chain{"class C0 { @[static] msg next -> int32 { return 1; } }", "class C# { @[static] msg next -> int32 { return C^ next; } }", ""},
+                 Chain{"class C0 { @[static] msg a -> int32 { return 1; } @[static] msg b -> int32 { return 2; } }",
+                       "class C# { @[static] msg a -> int32 { return C^ b; } @[static] msg b -> int32 { return C^ a; } }", ""},
              }) {
             const auto each = [&](int i) { return numbered(chain.each, i); };
             EXPECT_EQ(codesOf(unitOf(chainOf(300, false, chain.first, each))), "") << chain.each;

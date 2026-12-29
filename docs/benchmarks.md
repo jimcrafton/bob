@@ -77,8 +77,8 @@ On 24 logical processors. `objectsThreads` was 50× slower than C++ with one glo
 | printInts | `printString` of 20M int64s | 444.5 | 446.8 | 222.8 `to_chars`, 1008.8 `format` | 2.01x, 0.44x |
 | printReals | `printString` of 5M real64s with up to three decimals | 317.2 | 322.1 | 191.5 `to_chars`, 356.0 `format` | 1.68x, 0.90x |
 | splitJoin | `split:` a 1.4 MB line into 200k fields and `join:` them, ×20 | 89.0 | 90.9 | 80.6 `string_view` loop | 1.13x |
-| sortInts | sort 1M int64s | 137.8 | 76.9 | 60.6 `std::sort`, 57.1 the same quicksort | 1.27x, 1.35x |
-| sortStrings | sort 200k strings of 10 to 22 bytes | 92.0 | 78.8 | 65.6 `std::sort`, 58.1 the same quicksort | 1.20x, 1.36x |
+| sortInts | sort 1M int64s | 137.8 | 54.6 | 59.9 `std::sort`, 56.2 the same quicksort | 0.91x, 0.97x |
+| sortStrings | sort 200k strings of 10 to 22 bytes | 92.0 | 56.9 | 56.3 `std::sort`, 50.4 the same quicksort | 1.01x, 1.13x |
 | tasksSmall | 100k small tasks on a `TaskPool` of 8 threads | 242.9 | 78.9 | 118.6 `std::async`, 191.3 thread pool | 0.67x, 0.41x |
 | executorRoundTrip | 100k times: send an `@[runsOn:, async]` message, wait for its answer | 911.7 | 30.0 | 122.2 queue and thread | 0.25x |
 | jsonParse | read 20 MB of JSON, tokenize and parse it into a tree, walk the tree | 317.9 | 238.1 | 870.0 `variant` and `unordered_map` | 0.27x |
@@ -86,7 +86,7 @@ On 24 logical processors. `objectsThreads` was 50× slower than C++ with one glo
 Peak memory is within a few MB of C++ or below it, and half of it for `jsonParse` (185 MB against 377).
 
 **Where bob is slower, and why.** The costs weren't measured one by one, except where a number says so.
-- **`sortInts`, `sortStrings`:** bob has no sort of its own, so this is a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. Every write asks whether the array is shared, and every index is checked. The same algorithm in C++ is as fast as `std::sort`, so it isn't the algorithm.
+- **`sortStrings`:** bob has no sort of its own, so both sort rows are a generic quicksort written in bob, as a `@[mutating]` message on `array of: T`. They were 1.27x and 1.20x `std::sort` before the fixes in [Sorting](#sorting), which also times a port of `std::sort` itself. These two rows are from the run after those fixes.
 - **`dispatchProtocol`:** the class's table for the protocol is found by comparing addresses, one compare for the first protocol a class implements. C++ reads its table pointer from the object.
   - A class with more protocols pays more. Finding the table takes about 15% of the time for the second one, 20% for the fourth and 28% for the eighth. For the fourth it was 48% when the names were compared first.
   - There's no cache for each send: this benchmark wouldn't gain, and a cache would make every protocol send write to memory that threads share.
@@ -110,10 +110,57 @@ Three things the first run showed, all fixed 2026-12-28:
 
 The other rows of the first three tables, run again with this build, are within about 10% of their 2026-12-29 columns, except `dictionary` (73.8 ms, but the C++ side also moved, so the ratio is 0.91x against 0.85x).
 
-## Compile time
-2026-12-29 (P12-55). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.
+## Sorting
+2026-12-29 (P12-60). MSVC's `std::sort` ported to bob line by line (`_Sort_unchecked` and what it calls: median of three or nine, partition, insertion sort up to 32 elements, heap sort when the depth limit is reached), as a generic `@[mutating]` message on `array of: T`: `bench/programs/sortInts.introsort.bob` and `sortStrings.introsort.bob`. Same input and checksum as the other versions. Whole program, minimum of 11 runs, in ms:
 
-- bobc 0.1.0 (front end d44269a749e7750f)
+| version | 1M int64s | 200k strings |
+|---|---:|---:|
+| `std::sort` | 59.3 | 54.4 |
+| the port, before the fixes below | 96.4 | 90.0 |
+| **the port, now** | 69.3 (1.17x) | 69.8 (1.28x) |
+| the quicksort in C++ | 55.8 | 46.4 |
+| the quicksort in bob (`sortInts.bob`), before | 70 | 63 |
+| **the quicksort in bob, now** | 53.3 (0.90x) | 56.1 (1.03x) |
+
+Making the array and checking the result, without sorting, is 7.9 ms of the first column and 20.3 of the second.
+
+**Where the difference went.** The port's IR was edited by hand, one thing at a time, before any fix:
+
+| taken out | int64s: saved (ms) | strings: saved (ms) |
+|---|---:|---:|
+| the check that the array isn't shared, on each `at:put:` | 26 | 5 |
+| bounds checks | 4.5 | 3.5, with overflow |
+| overflow checks on indexes | nothing measurable | |
+| retain and release of strings that are only compared | | 22 |
+| retain and release of strings that are moved | | 10 |
+| all of them | 31 (65.1 left) | 36 (53.7 left) |
+
+So without its checks the port is as fast as `std::sort` for strings, and 10% behind for int64s. That last part wasn't looked into.
+
+**What was fixed in bobc.** No check was dropped where it can fail:
+- **The sharing check** is made inline, and once for as long as nothing can share the array, so a loop that only reads and writes elements checks on its first pass ([semantics.md](semantics.md)). `tests/programs/run/arraySharedWhileWriting.bob` shares an array in the middle of such loops in each way we could think of.
+- **LLVM knows that writing an element doesn't change the array's variable or its count**, so it needn't read them again after each write.
+- **Strings that are only compared aren't retained**, when nothing changes the place they're read from before the comparison.
+
+**What's left:**
+- **Bounds checks** (about 4 ms) stay. Proven ranges (P12-24) cover loop variables with known limits. Here the indexes are moved by comparisons of elements, and a wrong `<` can move them past the end, so the check can fail.
+- **Moving a string** retains it at its new place and releases it at the old one, about 10 ms. An exchange that leaves both counts alone, as a built-in `swap:with:`, would save that.
+
+**For the core's sort.** On random input the quicksort is the faster of the two, but it has no depth limit, so some inputs take quadratic time. The port never does, and it's faster where there are many equal elements (1M int64s, minimum of 5 runs):
+
+| input | quicksort in bob (ms) | the port (ms) |
+|---|---:|---:|
+| sorted | 16.9 | 17.2 |
+| reversed | 17.0 | 19.6 |
+| ten different values | 26.7 | 19.8 |
+| rising, then falling | 48.1 | 36.8 |
+
+The port is therefore the version to build on. It's inside 1.2x of `std::sort` for int64s and just outside for strings. A partition without branches, as in pdqsort, is a later step.
+
+## Compile time
+2026-12-29 (P12-55 to P12-59). `python tools/bench/compileBench.py` generates the programs, compiles them, checks that all three compilers' programs give the same result, and prints every table below. It takes about half an hour; `--sizes=1000,10000 --runs=2` takes a few minutes, and `--only=` picks sections.
+
+- bobc 0.1.0 (front end c7fbdbb9c14dacf8)
 - clang version 23.1.2 (https://github.com/llvm/llvm-project.git 85ac560262434c9ccfc0c183ec22d4138ed647fb)
 - Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36263 for x64
 - 3 runs and one uncounted, median; seed 20261228
@@ -121,95 +168,155 @@ The other rows of the first three tables, run again with this build, are within 
 - The generated programs (`tools/bench/generateSources.py`, a fixed seed) are classes with fields and messages that call each other, and use strings and arrays. C++ needs about 1.55 lines for each line of bob, because of its declarations, so compare the totals rather than the times per line.
 
 **In short:**
-- **bobc is far ahead on small units**, and at -O0 on 10,000 lines still ahead of clang-cl (0.46x) but not of MSVC (1.12x). That's because it has no headers to read. The standard library's headers cost clang-cl 0.6 s for every source file, and bob's core costs 1.5 ms. The 30 programs of `bench/` take 0.6 s in all at -O0, against 18.5 for clang-cl and 9.7 for MSVC.
-- **At -O2 a large unit takes as long as with clang-cl.** 93% of bobc's time is LLVM's optimizer and code generator, and clang spends nearly as long there on the same program (60 s against 55 for 100,000 lines).
-- **MSVC is 4.6 to 7.6 times faster than both at -O2** on 10,000 lines and more in one unit. That is LLVM against MSVC's back end.
+- **bobc is far ahead on small units**, and at -O0 ahead of clang-cl at every size (0.10x to 0.78x). Against MSVC at -O0 it's ahead up to 10,000 lines (0.95x) and takes twice as long for 100,000 in one unit. bob has no headers to read: the standard library's headers cost clang-cl 0.6 s for every source file, and bob's core costs 1.5 ms. The 30 programs of `bench/` take 0.6 s in all at -O0, against 18.5 for clang-cl and 9.7 for MSVC.
+- **Builds of modules are faster than both** when most modules can be compiled at once: 0.22x to 0.54x clang-cl for a clean build of 10,000 and 100,000 lines, and 0.39x to 0.88x MSVC.
+- **At -O2 a large unit takes as long as with clang-cl.** 97% of bobc's time is LLVM's optimizer and code generator, and clang spends nearly as long there on the same program (57 s against 54 for 100,000 lines).
+- **MSVC is 4.4 to 7 times faster than both at -O2** on 10,000 lines and more in one unit. That is LLVM against MSVC's back end.
 
 **Where bobc is slower, and why:**
-- **100,000 lines in one unit at -O0: 1.20x clang-cl and 3.10x MSVC.** Analysis grows faster than the program: 64 ms for 10,000 lines and 2.4 s for 100,000. Stack samples show two causes, neither fixed yet:
-  - `checkLongChains` (the largest) links every use of a name to every message of that name in the program.
-  - `declarationsNamed` looks through every declaration for each name.
-  - Code generation grows too fast as well (49 → 968 ms); the cause wasn't looked for.
-- **The same file in an editor: 1.16x libclang to open, 1.42x after an edit.** It's the same analysis, and bob::tooling analyzes the whole file again after each edit, where libclang keeps the headers. Up to 10,000 lines bob takes under 100 ms.
-- **A clean -O2 build of 11 modules: 1.57x clang-cl and 2.64x MSVC.** A bob module waits until the modules it imports are compiled, since that's when their interfaces are written; C++ compiles every source at once. With 94 modules there's enough to do meanwhile, and bob is ahead (0.68x and 0.96x). Modules that each import the one before are the worst case: nothing runs at the same time, and 10,000 lines took 5.2 s, no less than with `-j1`.
-- **After a change to one body, bobc also compiles the program again**, though no other module; C++ compiles only the changed source and links. bob is still faster than clang-cl, but slower than MSVC at -O2, and at -O0 with 94 modules.
-- **The link of 100,000 lines: 320 ms against 55.** bob's program is 8.6 MB at -O0 and clang's 3.9 MB, with the same linker.
-- **Memory:** 580 MB for 100,000 lines at -O0, twice clang-cl.
+- **100,000 lines in one unit at -O0: 2.04x MSVC.** 70% of it is LLVM making machine code.
+- **After a change to one body at -O2: 1.05x to 1.23x MSVC**, the back end again.
+- **A long chain of modules** (each imports the one before; 94 of them) at -O0: 1.25x clang-cl and 2.22x MSVC. C++ compiles every source at once. A bob module waits for the interface of the one it imports, and it reads the interfaces of every module before it, not only of the one it names: analysis takes 5 ms in the 2nd module and 109 in the 93rd. Not fixed.
+- **The link of 100,000 lines: 227 ms against 53.** bob's program is twice the size of clang's ([Code size](#code-size)).
+- **Memory:** 536 MB for 100,000 lines at -O0, 1.9x clang-cl ([below](#memory)).
 
-Times of small module builds vary by up to 20% from one run to the next. The 100,000-line -O0 row in the first table was measured again (three rounds): during the full run something else was using the machine, and bobc's time there didn't match its own phases.
+Times of small module builds vary by up to 20% from one run to the next. The tables are from the build with the changes below, except the two for generics and for `bench/`, which weren't run again and are from before them.
+
+### What made it faster
+2026-12-29, after the first run of these tables (P12-56 to P12-59). Before is ae80c9a, measured the same way; the chain's rows were timed by hand, one build each for 94 modules.
+
+| what | before (ms) | now (ms) |
+|---|---:|---:|
+| analysis, 10,000 lines | 63.6 | 27.3 |
+| analysis, 100,000 lines | 2,377 | 368 |
+| code generation, 10,000 lines | 49.0 | 39.4 |
+| code generation, 100,000 lines | 968 | 526 |
+| compile 100,000 lines, -O0 | 7,226 | 4,682 |
+| open 100,000 lines in an editor | 2,682 | 699 |
+| clean build, 11 modules, -O2 | 2,486 | 841 |
+| clean build, 94 modules, -O2 | 6,235 | 4,387 |
+| one body changed, 94 modules, -O0 | 601 | 275 |
+| chain of 11 modules, -O2 | 5,500 | 950 |
+| chain of 94 modules, -O0 | 18,800 | 7,700 |
+| chain of 94 modules, -O2 | 62,200 | 9,400 |
+
+- **Analysis (P12-56).** `checkLongChains` linked every use of a name to every message of that name; it now links them through the name. `declarationsNamed` looks a name up in an index built once. The model's tables, keyed by syntax node, became arrays indexed by the node's number, and nodes are allocated in chunks.
+  - 100,000 lines now take 13.5 times as long as 10,000, not the 10 aimed for. From 25,000 lines up the growth is linear; the rest is the cost of a program that no longer fits the processor's cache.
+- **Code generation (P12-56).** The superlinear part was a search through all of the program's stack objects for each message. They're now kept by message.
+- **Interfaces first (P12-57).** A module's `.bobi` is written as soon as it's analyzed, and `bobc --make` starts its importers then.
+- **Only what changed (P12-58).** An importer, the program included, isn't compiled again when the interfaces it reads are the same; the program's object is kept and linked again ([Make mode](building.md#make-mode)).
+
+### Code size
+The program of 100,000 lines in one unit, against clang's from the same classes. Sections in KB, before these changes:
+
+| section | bob -O0 | clang-cl -O0 | MSVC -O0 | bob -O2 | clang-cl -O2 | MSVC -O2 |
+|---|---:|---:|---:|---:|---:|---:|
+| .text (code) | 6,321 | 3,278 | 2,719 | 5,717 | 4,709 | 2,280 |
+| .rdata (constants) | 1,513 | 321 | 290 | 1,508 | 287 | 125 |
+| .data | 290 | 3 | 3 | | | |
+| .pdata (unwind) | 241 | 245 | 224 | | | |
+| .reloc | 199 | 2 | | | | |
+
+- **Code at -O0** was twice clang's. The largest functions were those that make stack objects, which zero, fill and destroy them inline.
+  - Fixed (P12-59): checks that can never fail aren't emitted (dividing by a constant), neither is the test whether a stack object was built before outside a loop, and traps sit at the end of their function. The object's code went from 6,309 to 5,363 KB (−15%), and the program from 8,567 to 7,620 KB. At -O2 LLVM did most of this already (5,706 → 5,685).
+- **Metadata** is most of `.rdata`: 1,331 KB, of which the messages' names and argument types, for reflection, are 1,040. `--reflect-max=none` leaves it all out.
+- **`.data` and `.reloc`** are the class objects: they hold pointers, which Windows has to adjust when it loads the program.
+- **Unwind data** is the same size as clang's.
+
+### Memory
+Peak for 100,000 lines at -O0, by stopping after each step:
+
+| up to | before (MB) | now (MB) |
+|---|---:|---:|
+| analysis | 128 | 123 |
+| LLVM IR (and its text) | 438 | 399 |
+| the object | 580 | 536 |
+
+Most of it is LLVM's: the whole unit's IR is in memory at once, then the object is built next to it. clang-cl works the same way but has about half the code at -O0 (281 MB). Splitting the program into modules avoids it, since each is a process of its own.
 
 ### One unit, compile only (ms)
 
 | lines (bob / C++) | level | bobc | clang-cl | MSVC | bob / clang-cl | bob / MSVC | bobc per 1k lines | clang-cl per 1k lines | MSVC per 1k lines | bobc peak MB | clang-cl peak MB | MSVC peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1,030 / 1,601 | -O0 | 68.8 | 689 | 339 | 0.10x | 0.20x | 66.8 | 430.4 | 211.6 | 31 | 80 | 73 |
-| 1,030 / 1,601 | -O2 | 605 | 1,197 | 571 | 0.51x | 1.06x | 587.0 | 747.4 | 356.5 | 48 | 80 | 77 |
-| 10,048 / 15,608 | -O0 | 545 | 1,176 | 486 | 0.46x | 1.12x | 54.2 | 75.4 | 31.2 | 83 | 96 | 80 |
-| 10,048 / 15,608 | -O2 | 5,967 | 6,104 | 1,293 | 0.98x | 4.62x | 593.9 | 391.1 | 82.8 | 109 | 115 | 216 |
-| 100,564 / 156,217 | -O0 | 7,226 | 6,011 | 2,333 | 1.20x | 3.10x | 71.9 | 38.5 | 14.9 | 580 | 282 | 193 |
-| 100,564 / 156,217 | -O2 | 63,655 | 56,959 | 8,409 | 1.12x | 7.57x | 633.0 | 364.6 | 53.8 | 698 | 505 | 331 |
+| 1,030 / 1,601 | -O0 | 65.1 | 671 | 333 | 0.10x | 0.20x | 63.2 | 418.9 | 208.1 | 31 | 80 | 73 |
+| 1,030 / 1,601 | -O2 | 585 | 1,175 | 556 | 0.50x | 1.05x | 567.9 | 733.8 | 347.5 | 48 | 80 | 77 |
+| 10,048 / 15,608 | -O0 | 445 | 1,139 | 467 | 0.39x | 0.95x | 44.2 | 73.0 | 29.9 | 79 | 96 | 80 |
+| 10,048 / 15,608 | -O2 | 5,622 | 5,908 | 1,271 | 0.95x | 4.42x | 559.5 | 378.5 | 81.4 | 107 | 115 | 222 |
+| 100,564 / 156,217 | -O0 | 4,682 | 6,020 | 2,295 | 0.78x | 2.04x | 46.6 | 38.5 | 14.7 | 536 | 281 | 193 |
+| 100,564 / 156,217 | -O2 | 58,405 | 55,107 | 8,357 | 1.06x | 6.99x | 580.8 | 352.8 | 53.5 | 675 | 507 | 333 |
 
 ### The link (ms)
 
 | bob lines | level | bobc (lld-link) | clang-cl (lld-link) | MSVC (link) | bob KB | clang-cl KB | MSVC KB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1,030 | -O0 | 23.8 | 43.8 | 43.6 | 125 | 162 | 162 |
-| 1,030 | -O2 | 23.7 | 41.8 | 42.4 | 116 | 165 | 148 |
-| 10,048 | -O0 | 45.0 | 43.8 | 45.2 | 888 | 496 | 441 |
-| 10,048 | -O2 | 56.2 | 46.3 | 46.7 | 815 | 613 | 363 |
-| 100,564 | -O0 | 320.3 | 55.0 | 86.1 | 8,567 | 3,853 | 3,240 |
-| 100,564 | -O2 | 429.9 | 60.4 | 105.7 | 7,827 | 5,118 | 2,453 |
+| 1,030 | -O0 | 22.1 | 41.9 | 42.1 | 116 | 162 | 162 |
+| 1,030 | -O2 | 24.7 | 39.7 | 42.9 | 116 | 165 | 148 |
+| 10,048 | -O0 | 38.6 | 40.7 | 45.9 | 794 | 496 | 441 |
+| 10,048 | -O2 | 49.0 | 44.2 | 47.1 | 814 | 613 | 363 |
+| 100,564 | -O0 | 226.8 | 52.5 | 85.9 | 7,620 | 3,853 | 3,240 |
+| 100,564 | -O2 | 361.6 | 59.5 | 99.9 | 7,806 | 5,118 | 2,453 |
 
 ### Where bobc's time goes, link included (ms)
 
 | phase | 1,000 -O0 | 1,000 -O2 | 10,000 -O0 | 10,000 -O2 | 100,000 -O0 | 100,000 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| parsing | 2.1 | 2.0 | 15.4 | 15.1 | 144.3 | 162.0 |
-| the core | 2.1 | 1.5 | 1.3 | 1.3 | 1.5 | 1.4 |
-| analysis | 4.6 | 4.7 | 63.6 | 64.5 | 2377.3 | 2422.8 |
-| compile-time code | 0.3 | 0.3 | 0.4 | 0.4 | 0.4 | 0.4 |
-| code generation | 5.7 | 6.1 | 49.0 | 46.9 | 968.3 | 1008.2 |
-| checking the IR | 1.4 | 1.4 | 16.9 | 17.9 | 201.2 | 208.0 |
-| LLVM optimization | 0.0 | 267.2 | 0.0 | 2725.3 | 0.0 | 28665.4 |
-| machine code | 39.9 | 309.2 | 354.6 | 3032.4 | 3633.2 | 31480.6 |
-| writing the object | 0.4 | 0.7 | 0.7 | 1.0 | 3.9 | 3.5 |
-| link | 23.8 | 23.7 | 45.0 | 56.2 | 320.3 | 429.9 |
-| process start and end | 12.4 | 12.8 | 12.2 | 13.7 | 14.2 | 18.0 |
-| total | 93.0 | 634.6 | 559.6 | 5977.1 | 7649.5 | 64400.2 |
+| parsing | 1.9 | 2.3 | 12.3 | 12.9 | 113.5 | 112.9 |
+| the core | 1.5 | 1.7 | 1.1 | 1.2 | 1.2 | 1.3 |
+| analysis | 3.2 | 3.6 | 27.3 | 27.0 | 368.0 | 376.2 |
+| compile-time code | 0.3 | 0.3 | 0.3 | 0.4 | 0.3 | 0.4 |
+| code generation | 5.7 | 5.5 | 39.4 | 42.1 | 526.4 | 530.8 |
+| checking the IR | 1.2 | 1.4 | 11.7 | 14.5 | 178.8 | 180.4 |
+| LLVM optimization | 0.0 | 260.3 | 0.0 | 2587.6 | 0.0 | 27300.2 |
+| machine code | 36.9 | 304.4 | 321.8 | 2906.2 | 3270.3 | 29385.4 |
+| writing the object | 0.4 | 0.7 | 0.8 | 1.2 | 3.3 | 3.4 |
+| link | 22.1 | 24.7 | 38.6 | 49.0 | 226.8 | 361.6 |
+| process start and end | 11.8 | 13.8 | 11.6 | 14.4 | 14.3 | 16.3 |
+| total | 84.6 | 617.4 | 465.2 | 5651.4 | 4703.5 | 58268.8 |
 
 ### Where clang-cl's time goes, without a link (`-ftime-trace`, ms)
 
 | phase | 1,000 -O0 | 1,000 -O2 | 10,000 -O0 | 10,000 -O2 | 100,000 -O0 | 100,000 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| standard headers | 598.9 | 612.7 | 605.0 | 598.4 | 609.1 | 606.8 |
-| the rest of the front end, with IR generation | 62.3 | 64.5 | 346.2 | 364.2 | 3143.7 | 3259.8 |
-| LLVM optimization | 0.8 | 305.2 | 6.1 | 2714.9 | 86.8 | 28744.8 |
-| machine code | 38.7 | 265.8 | 267.1 | 2582.7 | 2657.0 | 26420.9 |
-| process start and end, the trace | 28.6 | 27.6 | 27.6 | 38.1 | 62.7 | 157.0 |
-| total | 729.8 | 1279.1 | 1265.4 | 6280.8 | 6556.5 | 59189.3 |
+| standard headers | 588.3 | 587.5 | 588.4 | 584.3 | 597.2 | 596.4 |
+| the rest of the front end, with IR generation | 60.1 | 62.1 | 338.2 | 347.3 | 3103.1 | 3186.5 |
+| LLVM optimization | 0.6 | 293.7 | 6.1 | 2668.7 | 86.8 | 28561.9 |
+| machine code | 38.1 | 264.2 | 266.0 | 2538.5 | 2613.6 | 25678.1 |
+| process start and end, the trace | 24.4 | 27.8 | 28.2 | 37.7 | 58.9 | 144.7 |
+| total | 710.1 | 1235.6 | 1225.5 | 6173.7 | 6447.5 | 58167.6 |
 
 ### Modules, link included, 24 at once (ms, and units compiled)
 
 | lines, units | level | build | bobc | clang-cl | MSVC | bob / clang-cl | bob / MSVC |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1,000 in 2 | -O0 | everything | 122 (2) | 743 (2) | 397 (2) | 0.16x | 0.31x |
-| 1,000 in 2 | -O0 | one body changed | 123 (2) | 737 (1) | 400 (1) | 0.17x | 0.31x |
-| 1,000 in 2 | -O0 | one interface changed | 127 (2) | 751 (2) | 405 (2) | 0.17x | 0.31x |
-| 1,000 in 2 | -O2 | everything | 680 (2) | 1,453 (2) | 631 (2) | 0.47x | 1.08x |
-| 1,000 in 2 | -O2 | one body changed | 854 (2) | 1,256 (1) | 634 (1) | 0.68x | 1.35x |
-| 1,000 in 2 | -O2 | one interface changed | 782 (2) | 1,260 (2) | 628 (2) | 0.62x | 1.25x |
-| 10,000 in 11 | -O0 | everything | 448 (11) | 1,003 (11) | 526 (11) | 0.45x | 0.85x |
-| 10,000 in 11 | -O0 | one body changed | 166 (2) | 794 (1) | 408 (1) | 0.21x | 0.41x |
-| 10,000 in 11 | -O0 | one interface changed | 439 (11) | 1,014 (11) | 531 (11) | 0.43x | 0.83x |
-| 10,000 in 11 | -O2 | everything | 2,486 (11) | 1,586 (11) | 940 (11) | 1.57x | 2.64x |
-| 10,000 in 11 | -O2 | one body changed | 735 (2) | 1,264 (1) | 626 (1) | 0.58x | 1.17x |
-| 10,000 in 11 | -O2 | one interface changed | 2,494 (11) | 1,558 (11) | 1,031 (11) | 1.60x | 2.42x |
-| 100,000 in 94 | -O0 | everything | 1,593 (94) | 5,934 (94) | 3,247 (94) | 0.27x | 0.49x |
-| 100,000 in 94 | -O0 | one body changed | 601 (2) | 773 (1) | 475 (1) | 0.78x | 1.27x |
-| 100,000 in 94 | -O0 | one interface changed | 1,585 (94) | 5,591 (94) | 3,204 (94) | 0.28x | 0.49x |
-| 100,000 in 94 | -O2 | everything | 6,235 (94) | 9,118 (94) | 6,529 (94) | 0.68x | 0.96x |
-| 100,000 in 94 | -O2 | one body changed | 1,244 (2) | 1,326 (1) | 712 (1) | 0.94x | 1.75x |
-| 100,000 in 94 | -O2 | one interface changed | 6,245 (94) | 8,993 (94) | 6,365 (94) | 0.69x | 0.98x |
+| 1,000 in 2 | -O0 | everything | 120 (2) | 743 (2) | 397 (2) | 0.16x | 0.30x |
+| 1,000 in 2 | -O0 | one body changed | 109 (1) | 722 (1) | 391 (1) | 0.15x | 0.28x |
+| 1,000 in 2 | -O0 | one interface changed | 122 (2) | 751 (2) | 405 (2) | 0.16x | 0.30x |
+| 1,000 in 2 | -O2 | everything | 658 (2) | 1,233 (2) | 621 (2) | 0.53x | 1.06x |
+| 1,000 in 2 | -O2 | one body changed | 646 (1) | 1,212 (1) | 616 (1) | 0.53x | 1.05x |
+| 1,000 in 2 | -O2 | one interface changed | 660 (2) | 1,225 (2) | 620 (2) | 0.54x | 1.07x |
+| 10,000 in 11 | -O0 | everything | 256 (11) | 969 (11) | 514 (11) | 0.26x | 0.50x |
+| 10,000 in 11 | -O0 | one body changed | 125 (1) | 725 (1) | 390 (1) | 0.17x | 0.32x |
+| 10,000 in 11 | -O0 | one interface changed | 267 (11) | 944 (11) | 516 (11) | 0.28x | 0.52x |
+| 10,000 in 11 | -O2 | everything | 841 (11) | 1,552 (11) | 955 (11) | 0.54x | 0.88x |
+| 10,000 in 11 | -O2 | one body changed | 698 (1) | 1,249 (1) | 623 (1) | 0.56x | 1.12x |
+| 10,000 in 11 | -O2 | one interface changed | 849 (11) | 1,583 (11) | 932 (11) | 0.54x | 0.91x |
+| 100,000 in 94 | -O0 | everything | 1,219 (94) | 5,501 (94) | 3,116 (94) | 0.22x | 0.39x |
+| 100,000 in 94 | -O0 | one body changed | 275 (1) | 754 (1) | 453 (1) | 0.37x | 0.61x |
+| 100,000 in 94 | -O0 | one interface changed | 1,227 (94) | 5,535 (94) | 3,043 (94) | 0.22x | 0.40x |
+| 100,000 in 94 | -O2 | everything | 4,387 (94) | 8,803 (94) | 6,330 (94) | 0.50x | 0.69x |
+| 100,000 in 94 | -O2 | one body changed | 859 (1) | 1,285 (1) | 700 (1) | 0.67x | 1.23x |
+| 100,000 in 94 | -O2 | one interface changed | 4,445 (94) | 8,827 (94) | 6,333 (94) | 0.50x | 0.70x |
+
+### Modules that each import the one before, everything built (ms)
+
+| lines, units | level | bobc | clang-cl | MSVC | bob / clang-cl | bob / MSVC |
+|---|---:|---:|---:|---:|---:|---:|
+| 1,000 in 2 | -O0 | 119 | 727 | 412 | 0.16x | 0.29x |
+| 1,000 in 2 | -O2 | 660 | 1,236 | 634 | 0.53x | 1.04x |
+| 10,000 in 11 | -O0 | 408 | 969 | 536 | 0.42x | 0.76x |
+| 10,000 in 11 | -O2 | 950 | 1,553 | 960 | 0.61x | 0.99x |
+| 100,000 in 94 | -O0 | 7,736 | 6,165 | 3,481 | 1.25x | 2.22x |
+| 100,000 in 94 | -O2 | 9,437 | 9,566 | 6,849 | 0.99x | 1.38x |
 
 ### A generic container with 50 element types, compile only (ms; 594 lines of bob, 703 of C++)
 
@@ -258,9 +365,9 @@ Times of small module builds vary by up to 20% from one run to the next. The 100
 
 | lines (bob / C++) | opened: bob::tooling | opened: libclang | bob / libclang | after an edit: bob::tooling | after an edit: libclang | bob / libclang | bob peak MB | libclang peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1,030 / 1,601 | 10.2 | 558 | 0.02x | 8.7 | 75.3 | 0.12x | 16 | 151 |
-| 10,048 / 15,608 | 92.2 | 715 | 0.13x | 96.2 | 245 | 0.39x | 47 | 159 |
-| 100,564 / 156,217 | 2,682 | 2,304 | 1.16x | 2,776 | 1,954 | 1.42x | 382 | 251 |
+| 1,030 / 1,601 | 8.9 | 563 | 0.02x | 6.4 | 75.3 | 0.09x | 16 | 151 |
+| 10,048 / 15,608 | 56.5 | 714 | 0.08x | 58.0 | 246 | 0.24x | 45 | 159 |
+| 100,564 / 156,217 | 699 | 2,294 | 0.30x | 733 | 1,974 | 0.37x | 325 | 250 |
 
 ## What moved since November
 bobc f8c2dfb (LLVM 23.1.2), MSVC 19.51.36263, AMD Ryzen 9 7900X, Windows 11. To tell a change in bob from a change in the machine, five versions of bob were built from git with that compiler and LLVM, and timed in alternating rounds with the C++ programs: b48c840 (the first table), a7616d1 (the new heap and 16-byte strings), aa7022b (giving memory back), 00464fb (P12-24) and today's.

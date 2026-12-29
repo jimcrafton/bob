@@ -51,4 +51,10 @@ uint64_t llvmSizeOf(const sema::Type* type, const sema::SemanticModel& model, co
 // after generating, and again after optimizing, which can raise it.
 void capMemoryAlignment(llvm::Module& module);
 
+// Before optimizing: checks once, not for each element written, that an array isn't shared (uniqueArrays.cpp).
+void checkArraysOnce(llvm::Module& module);
+
+// Marks a retain or release of a string's buffer, which runs no code of the program's and is never an array.
+inline constexpr const char* stringCountKind = "bob.string";
+
 }

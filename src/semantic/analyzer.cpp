@@ -143,7 +143,7 @@ void Analyzer::run(const Unit* unit)
     // then the unit's own, which shadow them.
     loadImports(unit->imports, "", nullptr);
     collect(unit);
-    std::unordered_set<const Node*> seenAttributes;
+    NodeSet seenAttributes;
     checkAttributeNames(unit, seenAttributes);
     checkUseNames();
     exporting_ = false;
@@ -1173,9 +1173,9 @@ void Analyzer::misplacedAttribute(const Attribute* attribute, const std::string&
 
 // An attribute nothing reads would be silently ignored, so a misspelling (or one bob
 // doesn't have) is an error.
-void Analyzer::checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen)
+void Analyzer::checkAttributeNames(const Node* node, NodeSet& seen)
 {
-    if (node == nullptr || !seen.insert(node).second) {
+    if (node == nullptr || !seen.insert(node->id)) {
         return;
     }
     if (node->kind == NodeKind::attribute) {

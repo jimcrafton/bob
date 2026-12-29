@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 import generateSources as sources  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-SECTIONS = ["unit", "phases", "modules", "generics", "programs", "editor"]
+SECTIONS = ["unit", "phases", "modules", "chain", "generics", "programs", "editor"]
 LEVELS = ["-O0", "-O2"]
 CL_LEVEL = {"-O0": "/Od", "-O2": "/O2"}
 CPP_FLAGS = ["/nologo", "/c", "/EHsc", "/permissive-", "/std:c++latest", "/MT", "/DNDEBUG", "/bigobj"]
@@ -312,7 +312,21 @@ class Bench:
         self.add(f"Modules, link included, {os.cpu_count()} at once (ms, and units compiled)",
                  table(["lines, units", "level", "build", *COMPILERS, "bob / clang-cl", "bob / MSVC"], rows))
 
-    def moduleBuilds(self, tree, folder, level):
+    def chain(self):
+        """The least that can be built at once: each module imports the one before it."""
+        rows = []
+        for size in self.options.sizes:
+            folder = self.work / f"chain{size}"
+            shutil.rmtree(folder, ignore_errors=True)
+            tree = sources.writeModules(folder, sources.classesFor(size), chained=True)
+            for level in LEVELS:
+                found = self.moduleBuilds(tree, folder, level, changes=False)["clean"]
+                rows.append([f"{size:,} in {tree.modules}", level, *(seconds(found[name][0]) for name in COMPILERS)] +
+                            [ratio(found["bobc"][0], found[name][0]) for name in COMPILERS[1:]])
+        self.add("Modules that each import the one before, everything built (ms)",
+                 table(["lines, units", "level", *COMPILERS, "bob / clang-cl", "bob / MSVC"], rows))
+
+    def moduleBuilds(self, tree, folder, level, changes=True):
         times = {"clean": {}, "body": {}, "interface": {}}
         bobOut = folder / f"bobOut{level}"
         make = [self.bobc, "--make", "-v", level, f"--unit-output-dir={bobOut}", tree.bobApp, "-o", bobOut / "app.exe"]
@@ -323,9 +337,9 @@ class Bench:
             builds[name] = ([self.tool("ninja"), "-C", out], out, tree.cppSharedSource, tree.cppSharedHeader)
         for name, (command, out, bodyFile, interfaceFile) in builds.items():
             def compiled(result, isBob=name == "bobc"):
-                # ninja counts the link as a step; `bobc -v` has a line for each module, and the program is one more.
+                # ninja counts the link as a step.
                 if isBob:
-                    return len(re.findall(r"^bobc: compiling ", result.output, re.M)) + 1
+                    return len(re.findall(r"^bobc: compiling ", result.output, re.M))
                 return len(re.findall(r"^\[\d+/\d+\]", result.output, re.M)) - 1
 
             def clean(_):
@@ -336,7 +350,7 @@ class Bench:
             out.mkdir(parents=True, exist_ok=True)
             result = self.median(command, before=clean)
             times["clean"][name] = (result.ms, compiled(result))
-            for what, file, change in (("body", bodyFile, sources.changeBody), ("interface", interfaceFile, sources.changeInterface)):
+            for what, file, change in () if not changes else (("body", bodyFile, sources.changeBody), ("interface", interfaceFile, sources.changeInterface)):
                 original = file.read_text(encoding="utf-8")
                 result = self.median(command, before=lambda i: file.write_text(change(original, i + 2), encoding="utf-8", newline="\n"))
                 times[what][name] = (result.ms, compiled(result))
@@ -430,7 +444,7 @@ def main():
         bench = Bench(options)
         versions = bench.versions()
         print(versions)
-        steps = {"unit": bench.unit, "phases": bench.timePhases, "modules": bench.modules, "generics": bench.generics, "programs": bench.programs,
+        steps = {"unit": bench.unit, "phases": bench.timePhases, "modules": bench.modules, "chain": bench.chain, "generics": bench.generics, "programs": bench.programs,
                  "editor": bench.editor}
         for name in SECTIONS:
             if name in chosen:

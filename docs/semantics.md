@@ -468,7 +468,7 @@ There's no `new` (design §4.3a).
 - An owned value that's only used within a statement (an argument, a receiver, a result that's ignored) is released when the statement ends. A container, or a tuple or optional holding one, is let go sooner: as soon as the send that used it has its answer, unless that answer holds a pointer or slice. So `items at: i put: (items at: j)` finds nobody else holding `items` and changes it in place (`Generator::releaseContainersOf`).
 - Assignments retain the new value and release the old one.
 - A variable is released when its scope ends (phase 18, "Scope exit" below), by any route out of it. Variables declared in a loop are released at the end of each pass.
-- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source. Not so the container of a built-in read (`count`, `at:`, `first`, `includes:` …) whose arguments only read and calculate: nothing can change its source meanwhile, so it's read without a reference (`Generator::changesNothing`).
+- Values loaded from fields, or from variables captured by a block, are retained while in use, because the callee could overwrite their source. Not so the container of a built-in read (`count`, `at:`, `first`, `includes:` …) whose arguments only read and calculate: nothing can change its source meanwhile, so it's read without a reference (`Generator::changesNothing`). The same goes for a string that's only compared (`a < b`, `(xs at: i) = name`): read from a variable, a field or an array element that nothing changes before the comparison, it isn't retained (`Generator::emitCompared`).
 - When the count reaches 0, the object is marked destroyed, each class's `msg destroy` runs (subclass first, below), then the generated destroy function releases the object's reference fields and the memory is freed. Once marked, retain and release on it do nothing, so a `destroy` that sends to `self` or holds it in a local can't revive it or destroy it twice.
 - Cycles aren't collected; break them with `weak` or `unowned` references (below).
 - An `ifNotNil:` binding, a case payload binding and an `ifFailed { }` error are released when their block ends, like any variable of that scope.
@@ -799,6 +799,8 @@ Every type that can be a key (`canBeKey`) answers `hash -> uint64`: integers and
 
 **Runtime representation**
 - Strings, arrays and tables are runtime buffers with an object header (`src/shared/objectModel.h`), counted by the leak report.
+- **Writing an element** (`xs at: i put: v`) copies the array first when something else holds it too. At -O1 and above the usual case, an array nobody else holds, is checked inline, and only once for as long as nothing can share the array (`uniqueArrays.cpp`): after a write, the next ones to the same variable skip the check until the code calls another message or a block, counts a reference that isn't a string's, or stores a reference somewhere. So a loop that only reads and writes elements checks on its first pass. What a program does is the same; only the repeated question goes.
+- **Array memory in the IR.** Reads of an array's variable, of its header, and element accesses of numbers (over one byte) and strings carry TBAA tags as three kinds of memory that don't overlap, so LLVM needn't read the variable and the count again after each write. Accesses through pointers have no tag. Bytes don't either: an array of them may be a pool that other things are placed in.
 - Generated code describes each element type to the runtime with a `BobElementType`: its size, retain/release callbacks, and whether equality and hashing use the raw bytes (kind 0), string contents (kind 1) or its own `equals` and `hash` callbacks (kind 2, payload enums).
 
 ## Compile time (phase 6)
@@ -882,7 +884,7 @@ The model is Object Pascal's units (design §11.5).
   - field initializers marked `@[initialized]`;
   - protocol defaults marked `@[default]`;
   - generic blocks as source (§ Generics, "In modules");
-  - a header with its own fingerprint and those of the interfaces it was compiled against.
+  - a header with its own fingerprint and those of the interfaces it was compiled against, and outside the fingerprint what `--make` needs: `built:` (options and compiler) and `runs:` (the modules whose code its compile-time code ran).
 - Importers read it with the ordinary parser and analyzer. It never needs editing.
 
 **Importing**

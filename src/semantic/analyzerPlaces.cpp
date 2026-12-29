@@ -39,7 +39,7 @@ public:
     // Answers the variables the node changes.
     Changed visit(const Node* node)
     {
-        std::vector<ChildRef> children = childrenOf(node);
+        ChildList children = childrenOf(node);
         std::vector<Changed> changes;
         for (const ChildRef& child : children) {
             changes.push_back(child.node != nullptr ? visit(child.node) : Changed{});

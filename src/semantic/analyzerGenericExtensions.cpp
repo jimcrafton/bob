@@ -50,7 +50,7 @@ bool namesParam(const GenericDecl* block, const Node* node)
     if (paramNamed(block, node) != nullptr) {
         return true;
     }
-    const std::vector<ChildRef> children = childrenOf(node);
+    const ChildList children = childrenOf(node);
     return std::any_of(children.begin(), children.end(), [&](const ChildRef& child) { return namesParam(block, child.node); });
 }
 

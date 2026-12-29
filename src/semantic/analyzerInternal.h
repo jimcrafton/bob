@@ -8,6 +8,7 @@
 #include "analyzer.h"
 #include "builtinMessages.h"
 
+#include <array>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -242,7 +243,7 @@ private:
     // Whether `message` may replace `inherited`; reports why not.
     void checkOverride(const MessageInfo* message, const MessageInfo* inherited);
     bool protocolExtends(const ClassInfo* protocol, const ClassInfo* base) const;
-    void checkAttributeNames(const Node* node, std::unordered_set<const Node*>& seen);
+    void checkAttributeNames(const Node* node, NodeSet& seen);
     // Construction (analyzerConstruction.cpp).
     MessageInfo* declareInit(ClassInfo* info, const MessageDecl* decl, bool isStatic);
     MessageInfo* declareDestroy(ClassInfo* info, const MessageDecl* decl, bool isStatic);
@@ -768,7 +769,9 @@ private:
     // Reports an ambiguous name at `range` unless it's empty; null when nothing matches.
     Declaration lookupName(const std::string& name, SourceRange range);
     Declaration lookupName(const std::string& name) { return lookupName(name, SourceRange{}); }
+    // Records first, then classes, enums and so on; those of one kind in the order they were declared.
     std::vector<Declaration> declarationsNamed(const std::string& name) const;
+    void indexNames() const;
     const Type* declarationValue(const Declaration& declared, const Node* node);
     static const Node* declarationNode(const Declaration& declared);
     // An exported generic block's code is compiled in other modules, which don't see what this unit keeps to itself.
@@ -1246,6 +1249,17 @@ private:
     ModuleInfo* unitModule_ = nullptr;
     std::vector<PendingExtension> pendingExtensions_;
     std::vector<std::unique_ptr<GenericType>> generics_;
+    // What declarationsNamed answers. The lists it's read from only grow, and a name in one doesn't
+    // change, so each call adds what is new since the last.
+    struct NameIndex {
+        struct Entry {
+            size_t list = 0;
+            Declaration declaration;
+        };
+        std::unordered_map<std::string, std::vector<Entry>> entries;
+        std::array<size_t, 8> read{};
+    };
+    mutable NameIndex nameIndex_;
     std::vector<std::unique_ptr<GenericExtension>> genericExtensions_;
     std::unordered_map<std::string, std::vector<const GenericExtension*>> extensionsBySelector_;
     std::unordered_set<const GenericCopy*> reportedUnfit_;

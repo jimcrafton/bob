@@ -405,25 +405,26 @@ def writeLines(path, lines):
     return len(lines) - 1
 
 
-def moduleShapes(classes):
+def moduleShapes(classes, chained):
     """Each class sends to a class of its own module or of one earlier module, and to one of module 0.
 
-    A module imports two others, so many can be built at once. With each importing the one before it, none could.
+    A module imports two others, so many can be built at once. Chained, it imports only the one before it.
     """
     rng = random.Random(SEED + 1)
     shapes = makeShapes(classes)
     for module in range(1, (classes + CLASSES_PER_MODULE - 1) // CLASSES_PER_MODULE):
         start = module * CLASSES_PER_MODULE
-        other = rng.randrange(0, module) * CLASSES_PER_MODULE
+        other = (module - 1 if chained else rng.randrange(0, module)) * CLASSES_PER_MODULE
         for s in shapes[start:start + CLASSES_PER_MODULE]:
             own = s.index > start and rng.random() < 0.7
             s.first = rng.randrange(start, s.index) if own else rng.randrange(other, other + CLASSES_PER_MODULE)
-            s.second = rng.randrange(0, CLASSES_PER_MODULE)
+            second = other if chained else 0
+            s.second = rng.randrange(second, second + CLASSES_PER_MODULE)
     return shapes
 
 
-def writeModules(directory, classes):
-    shapes = moduleShapes(classes)
+def writeModules(directory, classes, chained=False):
+    shapes = moduleShapes(classes, chained)
     bob, cpp = directory / "bob", directory / "cpp"
     bob.mkdir(parents=True, exist_ok=True)
     cpp.mkdir(parents=True, exist_ok=True)

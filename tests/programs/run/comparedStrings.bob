@@ -1,0 +1,37 @@
+# expect-exit: 0
+# A compared string is read without a reference, unless the other side can change where it's kept.
+program comparedStrings, 1.0.0
+{
+    class Named {
+        public { name: string; names: array of: string; }
+
+        msg rename -> string {
+            name := "another name, long enough for the heap \(names count)";
+            return name;
+        }
+        msg refill -> string {
+            names := [];
+            names add: "a refilled name, long enough for the heap";
+            return names at: 0;
+        }
+        # The left side is read first; then the right side drops the last reference to it.
+        msg nameDiffers -> bool { return name <> self rename; }
+        msg firstDiffers -> bool { return (names at: 0) <> self refill; }
+        msg nameIsFirst -> bool { return name = (names at: 0); }
+    }
+
+    msg main: (args: array) -> int32 {
+        for i in 1 to: 100 {
+            named := Named name: "a first name, long enough for the heap \(i)" names: [];
+            named names add: "unused";
+            if (named nameDiffers) isFalse { return 1; }
+            holder := Named name: "x" names: ["an old name, long enough for the heap \(i)"];
+            if (holder firstDiffers) isFalse { return 2; }
+            same := "the same words, long enough for the heap \(i)";
+            both := Named name: same names: [same];
+            if (both nameIsFirst) isFalse { return 3; }
+            if same <> "the same words, long enough for the heap \(i)" { return 4; }
+        }
+        return 0;
+    }
+}

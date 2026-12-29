@@ -1,0 +1,201 @@
+# expect-exit: 0
+# An array becomes shared in the middle of a loop that writes it, in every way there is: the copy taken then
+# must keep its elements. (The compiler checks only once for as long as nothing can share the array.)
+program arraySharedWhileWriting, 1.0.0
+{
+    @[alias] type Numbers := array of: int64;
+
+    class Keeper {
+        public { kept: array of: Numbers; items: array of: int64; }
+
+        msg keepItems { kept add: items; }
+        # Its own field is what's written.
+        msg refillFrom: (source: array of: int64) { items fillFrom: source asking: self; }
+        msg refillReleasing: (source: array of: int64) { items fillFrom: source releasing: self; }
+        msg keep: (values: array of: int64) { kept add: values; }
+    }
+
+    # Comparing one keeps the array it's in.
+    class Ranked {
+        public { rank: int64; keeper: Keeper; }
+        msg < (other: Ranked) -> bool {
+            keeper keepItems;
+            return rank < other.rank;
+        }
+    }
+
+    # Destroying one keeps the keeper's array.
+    class Noisy {
+        public { keeper: Keeper; }
+        msg destroy { keeper keepItems; }
+    }
+
+    generic [T: type] {
+    extends array of: T {
+        @[mutating] msg fillFrom: (source: array of: T) andKeep: (keep: block { }) {
+            for i in 0 to: self count - 1 {
+                self at: i put: (source at: i);
+                if i = 2 {
+                    keep run;
+                }
+            }
+        }
+        @[mutating] msg fillAndCopyFrom: (source: array of: T) -> array of: T {
+            copied: array of: T;
+            for i in 0 to: self count - 1 {
+                self at: i put: (source at: i);
+                if i = 1 {
+                    copied := self;
+                }
+            }
+            return copied;
+        }
+        # The variable it's sent to is the keeper's own field, which the keeper reads.
+        @[mutating] msg fillFrom: (source: array of: T) asking: (keeper: Keeper) {
+            for i in 0 to: self count - 1 {
+                self at: i put: (source at: i);
+                keeper keepItems;
+            }
+        }
+        @[mutating] msg fillFrom: (source: array of: T) releasing: (keeper: Keeper) {
+            for i in 0 to: self count - 1 {
+                self at: i put: (source at: i);
+                noisy: Noisy? := Noisy keeper: keeper;
+                noisy := nil;
+            }
+        }
+        @[mutating] msg fillFrom: (source: array of: T) then: (other: array of: T) {
+            for i in 0 to: self count - 1 {
+                self at: i put: (source at: i);
+                if i = 1 {
+                    self := other;
+                }
+            }
+        }
+    }
+    }
+
+    generic [T: type] {
+        requires T { msg < (other: T) -> bool; }
+        extends array of: T {
+            @[mutating] msg arrange {
+                for next in 1 to: self count - 1 {
+                    hole := next;
+                    while hole > 0 and (self at: hole) < (self at: hole - 1) {
+                        held := self at: hole;
+                        self at: hole put: (self at: hole - 1);
+                        self at: hole - 1 put: held;
+                        hole := hole - 1;
+                    }
+                }
+            }
+        }
+    }
+
+    msg numbers: (count: int64) -> array of: int64 {
+        result: array of: int64;
+        for i in 1 to: count {
+            result add: 0;
+        }
+        return result;
+    }
+
+    msg is: (values: array of: int64) sameAs: (expected: array of: int64) -> bool {
+        if values count <> expected count {
+            return false;
+        }
+        for i in 0 to: values count - 1 {
+            if (values at: i) <> (expected at: i) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    msg main: (args: array) -> int32 {
+        keeper: Keeper;
+
+        a := self numbers: 5;
+        a fillFrom: [0, 10, 20, 30, 40] andKeep: { keeper keep: a; };
+        if (self is: a sameAs: [0, 10, 20, 30, 40]) isFalse or (self is: (keeper kept at: 0) sameAs: [0, 10, 20, 0, 0]) isFalse { return 1; }
+
+        b := self numbers: 4;
+        copied := b fillAndCopyFrom: [7, 7, 7, 7];
+        if (self is: b sameAs: [7, 7, 7, 7]) isFalse or (self is: copied sameAs: [7, 7, 0, 0]) isFalse { return 2; }
+
+        # Shared before the loop.
+        c := self numbers: 3;
+        d := c;
+        d fillFrom: [0, 10, 20] andKeep: { };
+        if (self is: c sameAs: [0, 0, 0]) isFalse or (self is: d sameAs: [0, 10, 20]) isFalse { return 3; }
+
+        keeper kept := [];
+        keeper items := self numbers: 3;
+        keeper refillFrom: [100, 101, 102];
+        if (self is: keeper items sameAs: [100, 101, 102]) isFalse or keeper kept count <> 3 { return 4; }
+        if (self is: (keeper kept at: 0) sameAs: [100, 0, 0]) isFalse or (self is: (keeper kept at: 1) sameAs: [100, 101, 0]) isFalse { return 5; }
+
+        keeper kept := [];
+        keeper items := self numbers: 3;
+        keeper refillReleasing: [200, 201, 202];
+        if (self is: keeper items sameAs: [200, 201, 202]) isFalse or (self is: (keeper kept at: 0) sameAs: [200, 0, 0]) isFalse or (self is: (keeper kept at: 1) sameAs: [200, 201, 0]) isFalse { return 6; }
+
+        e := self numbers: 4;
+        f := self numbers: 4;
+        e fillFrom: [1, 1, 1, 1] then: f;
+        if (self is: e sameAs: [0, 0, 1, 1]) isFalse or (self is: f sameAs: [0, 0, 0, 0]) isFalse { return 7; }
+
+        # A local, shared by a block and by an assignment.
+        g := self numbers: 4;
+        seen: array of: Numbers;
+        for i in 0 to: 3 {
+            g at: i put: i + 1;
+            if i % 2 = 0 {
+                seen add: g;
+            }
+        }
+        if (self is: g sameAs: [1, 2, 3, 4]) isFalse or (self is: (seen at: 0) sameAs: [1, 0, 0, 0]) isFalse or (self is: (seen at: 1) sameAs: [1, 2, 3, 0]) isFalse { return 8; }
+
+        # An array of arrays: writing the outer one's element may share the inner one, and the other way round.
+        rows: array of: Numbers;
+        rows add: (self numbers: 2);
+        rows add: (self numbers: 2);
+        row := rows at: 0;
+        for i in 0 to: 1 {
+            row at: i put: 5;
+            rows at: i put: row;
+        }
+        if (self is: (rows at: 0) sameAs: [5, 0]) isFalse or (self is: (rows at: 1) sameAs: [5, 5]) isFalse or (self is: row sameAs: [5, 5]) isFalse { return 9; }
+
+        # A comparison that keeps the array: its left side's `<` runs between two writes.
+        ranked: array of: Ranked;
+        for i in 0 to: 3 {
+            ranked add: (Ranked rank: 3 - i keeper: keeper);
+        }
+        keeper kept := [];
+        ranked arrange;
+        for i in 0 to: 3 {
+            if (ranked at: i) rank <> i { return 10; }
+        }
+
+        # Strings: a compared element isn't retained, and an exchanged one is.
+        words: array of: string;
+        for i in 0 to: 9 {
+            words add: "a word long enough for the heap \(9 - i)";
+        }
+        first := words;
+        for i in 0 to: 8 {
+            for j in 0 to: 8 - i {
+                if (words at: j + 1) < (words at: j) {
+                    held := words at: j;
+                    words at: j put: (words at: j + 1);
+                    words at: j + 1 put: held;
+                }
+            }
+        }
+        for i in 0 to: 9 {
+            if (words at: i) <> "a word long enough for the heap \(i)" or (first at: i) <> (words at: 9 - i) { return 11; }
+        }
+        return 0;
+    }
+}

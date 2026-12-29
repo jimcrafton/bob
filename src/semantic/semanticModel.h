@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast/ast.h"
+#include "nodeMap.h"
 #include "parser/parser.h"
 #include "source/sourceFile.h"
 #include "types.h"
@@ -1129,28 +1130,28 @@ public:
     // In declaration order (imported modules' first), so interfaces are written stably.
     std::vector<std::unique_ptr<ExtensionInfo>> extensions;
 
-    std::unordered_map<ast::NodeId, const Type*> expressionTypes;
+    NodeMap<const Type*> expressionTypes;
     // What each written type (and each part of one) stands for; the error type when it didn't resolve.
-    std::unordered_map<ast::NodeId, const Type*> typeNodes;
+    NodeMap<const Type*> typeNodes;
     // The unit's own written names of types and constants (a TypeName, an Identifier, a qualified FieldAccess): the
     // declaration each resolved to, an alias's own and not what it stands for. It may be in an imported interface.
-    std::unordered_map<ast::NodeId, const ast::Node*> nameDeclarations;
+    NodeMap<const ast::Node*> nameDeclarations;
     // A class's name (or a class-side `self`) used as a value, a `Class of: C`: the class it names.
     std::unordered_map<ast::NodeId, const ClassInfo*> classValues;
     // The same for a `use x { A, B }` line's names, in order; null for one that isn't there.
     std::unordered_map<ast::NodeId, std::vector<const ast::Node*>> useDeclarations;
-    std::unordered_map<ast::NodeId, const BlockInfo*> blocks;
-    std::unordered_map<ast::NodeId, const LocalInfo*> localRefs;
+    NodeMap<const BlockInfo*> blocks;
+    NodeMap<const LocalInfo*> localRefs;
     // Reads of an optional local that the flow proves holds a value (docs/semantics.md
     // "Optionals"): typed as the value, unwrapped by codegen.
     std::unordered_set<ast::NodeId> narrowedReads;
     // Reads of a local that `supports:` narrowed: every type its object is known to have there. The read's own
     // type is the one its use needs, else the first.
     std::unordered_map<ast::NodeId, std::vector<const Type*>> supportedReads;
-    std::unordered_map<ast::NodeId, SendInfo> sends;
-    std::unordered_map<ast::NodeId, const FieldInfo*> fieldRefs;
+    NodeMap<SendInfo> sends;
+    NodeMap<const FieldInfo*> fieldRefs;
     // Bare identifiers inside instance messages that name a field of self.
-    std::unordered_map<ast::NodeId, const FieldInfo*> selfFieldRefs;
+    NodeMap<const FieldInfo*> selfFieldRefs;
     std::unordered_map<ast::NodeId, std::vector<CaseRange>> caseRanges;
     std::unordered_set<ast::NodeId> implicitDeclarations;
     // `case` statements that cover every value of their subject (no `else` needed).
@@ -1206,6 +1207,10 @@ public:
     // Set by the driver: the options the unit was built with (driver::moduleStamp), which its
     // interface records as `built:` (outside the fingerprint) so `bobc --make` can tell.
     std::string buildStamp;
+    // The imported modules whose code the unit's compile-time code ran, with every module those were
+    // compiled against: a change to one's code, not only to its interface, can change this unit's
+    // (`runs:` in an interface, outside the fingerprint). Set by compiletime::evaluate.
+    std::set<std::string> modulesRun;
     // Locals that only ever hold stack objects (or nil): no retain/release on them.
     std::unordered_set<const LocalInfo*> stackOnlyLocals;
     // Block functions whose environment lives in the creating frame, because the

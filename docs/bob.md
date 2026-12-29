@@ -280,7 +280,7 @@ The version in an import is a minimum with the same major version: `1.4` accepts
 `geometry.bobi` is the module's interface, written by the compiler in ordinary bob syntax: the exported declarations without bodies, every inferred type written out, constants as literal values, and facts the compiler needs across the boundary (which messages keep their arguments, which can fail). It plays the role of Delphi's `.dcu`, except it's text you can read, and the code itself is in the `.lib`.
 
 Each interface carries a fingerprint, and records the fingerprints of the interfaces it was compiled against. So:
-- If you change only a module's implementation, its fingerprint doesn't change. Rebuild that module and relink; nothing else recompiles.
+- If you change only a module's implementation, its fingerprint doesn't change. Rebuild that module and relink; nothing else recompiles, unless its compile-time code runs that module.
 - If its interface changes, importers built against the old one are stale, and `bobc` says which: `'shapes' was compiled against a different interface of 'geometry'`.
 - With `bobc --make`, you don't track any of this: it recompiles exactly the stale modules, using the same fingerprints (`docs/building.md` "Make mode").
 

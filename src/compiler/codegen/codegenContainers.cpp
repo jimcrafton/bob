@@ -6,6 +6,8 @@
 
 #include "codegenInternal.h"
 
+#include <llvm/IR/MDBuilder.h>
+
 namespace bob::codegen::detail {
 
 namespace {
@@ -190,8 +192,8 @@ llvm::Value* Generator::emitStringSend(const Node* node, const sema::SendInfo& s
         return callStringResult("bobStringConcatN", {ptr, i64}, {array, builder_.getInt64(parts.size())});
     }
     case SendKind::stringCompare: {
-        llvm::Value* left = stringRef(emitAs(receiver, string));
-        llvm::Value* right = stringRef(emitAs(binary->argument, string));
+        llvm::Value* left = stringRef(emitCompared(receiver, binary->argument, string));
+        llvm::Value* right = stringRef(emitCompared(binary->argument, nullptr, string));
         if (send.op == "=" || send.op == "<>") {
             llvm::Value* same = builder_.CreateCall(runtimeFunction("bobStringEquals", i8(builder_), {ptr, ptr}), {left, right});
             return send.op == "=" ? builder_.CreateICmpNE(same, builder_.getInt8(0)) : builder_.CreateICmpEQ(same, builder_.getInt8(0));
@@ -299,13 +301,96 @@ llvm::Value* Generator::arrayCount(llvm::Value* array)
     builder_.CreateCondBr(builder_.CreateICmpEQ(array, llvm::ConstantPointerNull::get(builder_.getPtrTy())), done, load);
     builder_.SetInsertPoint(load);
     llvm::Value* address = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), array, abi::arrayCountOffset);
-    llvm::Value* count = builder_.CreateLoad(builder_.getInt64Ty(), address, "count");
+    llvm::LoadInst* count = builder_.CreateLoad(builder_.getInt64Ty(), address, "count");
+    count->setMetadata(llvm::LLVMContext::MD_tbaa, memoryTag("array header"));
     builder_.CreateBr(done);
     builder_.SetInsertPoint(done);
     llvm::PHINode* phi = builder_.CreatePHI(builder_.getInt64Ty(), 2);
     phi->addIncoming(builder_.getInt64(0), before);
     phi->addIncoming(count, load);
     return phi;
+}
+
+// Three kinds of memory that never overlap, so that LLVM needn't read an array's variable and its header again
+// after each element that's written. Everything else has no tag, and may overlap any of them.
+llvm::MDNode* Generator::memoryTag(const char* kind)
+{
+    llvm::MDBuilder metadata(context_);
+    llvm::MDNode* type = metadata.createTBAAScalarTypeNode(kind, metadata.createTBAARoot("bob arrays"));
+    return metadata.createTBAAStructTagNode(type, type, 0);
+}
+
+// `array` as just read from its variable (or a field or element that holds it).
+void Generator::noteArrayRead(llvm::Value* array)
+{
+    if (auto load = llvm::dyn_cast<llvm::LoadInst>(array); load != nullptr && !load->isAtomic()) {
+        load->setMetadata(llvm::LLVMContext::MD_tbaa, memoryTag("array variable"));
+    }
+}
+
+// Numbers and strings only: another element may hold an array itself. And not bytes, which may be a pool that
+// anything is placed in through pointers.
+void Generator::noteElementAccess(llvm::Value* access, const Type* element)
+{
+    element = sema::decay(sema::canonical(element));
+    const bool isNumber = (sema::isInteger(element) || sema::isFloating(element)) && module_->getDataLayout().getTypeStoreSize(llvmType(element)) > 1;
+    if (isNumber || sema::isString(element)) {
+        llvm::cast<llvm::Instruction>(access)->setMetadata(llvm::LLVMContext::MD_tbaa, memoryTag("array element"));
+    }
+}
+
+// Where the elements of the array in the variable at `address` start, once it's the only one holding it. `array` is
+// what the variable holds, and isn't empty. bobArrayMakeUnique with its usual case inline, when that's worth the code.
+llvm::Value* Generator::uniqueArrayData(llvm::Value* address, llvm::Value* array, const Type* element)
+{
+    llvm::Type* ptr = builder_.getPtrTy();
+    llvm::Type* i64 = builder_.getInt64Ty();
+    auto makeUnique = [&] {
+        return builder_.CreateCall(runtimeFunction("bobArrayMakeUnique", ptr, {ptr, ptr}), {address, elementDescriptor(element)});
+    };
+    if (!shared_.optimized) {
+        return makeUnique();
+    }
+    // The count and the flags after it in one read. Other threads may count while it's shared.
+    static_assert(offsetof(BobObjectHeader, refCount) == 8 && offsetof(BobObjectHeader, flags) == 12 && bobObjectImmortal == 1);
+    llvm::LoadInst* word = builder_.CreateAlignedLoad(i64, builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), array, 8), llvm::Align(8), "references");
+    word->setAtomic(llvm::AtomicOrdering::Unordered);
+    word->setMetadata(llvm::LLVMContext::MD_tbaa, memoryTag("array header"));
+    llvm::Value* unique = builder_.CreateICmpEQ(builder_.CreateAnd(word, builder_.getInt64(0x1FFFFFFFF)), builder_.getInt64(1));
+    llvm::BasicBlock* before = builder_.GetInsertBlock();
+    llvm::BasicBlock* shared = llvm::BasicBlock::Create(context_, "array.shared", function_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(context_, "array.unique", function_);
+    llvm::Value* data = builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), array, abi::arrayDataOffset);
+    builder_.CreateCondBr(unique, done, shared, llvm::MDBuilder(context_).createLikelyBranchWeights());
+    builder_.SetInsertPoint(shared);
+    llvm::CallInst* copied = makeUnique();
+    copied->addFnAttr(llvm::Attribute::Cold);
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    llvm::PHINode* phi = builder_.CreatePHI(ptr, 2);
+    phi->addIncoming(data, before);
+    phi->addIncoming(copied, shared);
+    return phi;
+}
+
+// A string that's only looked at by a comparison. Read from where it stays until then, it isn't retained: `next`,
+// evaluated after it, can't change that place.
+llvm::Value* Generator::emitCompared(const Node* node, const Node* next, const Type* type)
+{
+    bool stays = canBorrow(node);
+    if (auto at = nodeCast<KeywordSend>(node); at != nullptr && !stays) {
+        const sema::SendInfo* send = model_.sendOf(at);
+        stays = send != nullptr && send->kind == SendKind::containerAt && send->answers == nullptr && model_.failureOf(at) == nullptr &&
+                model_.compileTimeNodes.count(at->id) == 0 && sema::canonical(model_.typeOf(at->receiver))->kind == TypeKind::array &&
+                canBorrow(at->receiver) && changesNothing(at->arguments[0]);
+    }
+    if (!stays || (next != nullptr && !changesNothing(next))) {
+        return emitAs(node, type);
+    }
+    borrowedReads_.insert(node);
+    llvm::Value* value = emitAs(node, type);
+    borrowedReads_.erase(node);
+    return value;
 }
 
 // From the value alone: inline, the top byte's low seven bits; else the info word.
@@ -542,9 +627,15 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
     case SendKind::containerAtIfAbsent: {
         if (type->kind == TypeKind::array) {
             llvm::Value* array = emitReadContainer(receiver, type, keyword->arguments);
+            noteArrayRead(array);
             llvm::Value* index = checkedIndex(emitAs(keyword->arguments[0], model_.typeOf(keyword->arguments[0])), model_.typeOf(keyword->arguments[0]),
                                               arrayCount(array));
-            return loadOwned(arrayElementAddress(array, index, type->inner), type->inner);
+            llvm::Value* element = builder_.CreateLoad(llvmType(type->inner), arrayElementAddress(array, index, type->inner));
+            noteElementAccess(element, type->inner);
+            if (borrowedReads_.count(node) == 0) {
+                retainValue(element, type->inner);
+            }
+            return element;
         }
         if (type->kind == TypeKind::fixedArray) {
             llvm::Value* index = fixedIndex(emitAs(keyword->arguments[0], type->key), type);
@@ -620,9 +711,19 @@ llvm::Value* Generator::emitContainerSend(const Node* node, const sema::SendInfo
             llvm::Value* value = emitOwnedAs(keyword->arguments[1], type->inner);
             beginChange(place);
             // Checked last: the value's code may have made the array shorter.
-            llvm::Value* index = checkedIndex(position, indexType, arrayCount(builder_.CreateLoad(ptr, place.address)));
-            llvm::Value* data = builder_.CreateCall(runtimeFunction("bobArrayMakeUnique", ptr, {ptr, ptr}), {place.address, elementDescriptor(type->inner)});
-            storeReference(builder_.CreateInBoundsGEP(llvmType(type->inner), data, {index}), value, type->inner);
+            llvm::Value* array = builder_.CreateLoad(ptr, place.address);
+            noteArrayRead(array);
+            llvm::Value* index = checkedIndex(position, indexType, arrayCount(array));
+            llvm::Value* element = builder_.CreateInBoundsGEP(llvmType(type->inner), uniqueArrayData(place.address, array, type->inner), {index});
+            if (sema::needsCleanup(type->inner)) {
+                llvm::Value* old = builder_.CreateLoad(llvmType(type->inner), element, "old");
+                noteElementAccess(old, type->inner);
+                noteElementAccess(builder_.CreateStore(value, element), type->inner);
+                releaseValue(old, type->inner);
+            }
+            else {
+                noteElementAccess(builder_.CreateStore(value, element), type->inner);
+            }
             endChange(place, receiver);
             return nullptr;
         }

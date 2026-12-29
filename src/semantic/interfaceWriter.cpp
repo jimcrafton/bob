@@ -779,6 +779,10 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
     for (const std::string& name : model.links) {
         links += (links.empty() ? "" : " ") + name;
     }
+    std::string runs;
+    for (const std::string& name : model.modulesRun) {
+        runs += (runs.empty() ? "" : " ") + name;
+    }
     // What the DLL's layout symbols say, for the next version to compare with (breakingChanges).
     std::string layouts;
     for (const auto& info : model.classes) {
@@ -790,6 +794,7 @@ std::string writeInterface(const ast::Unit* unit, const SemanticModel& model, st
               (model.buildStamp.empty() ? "" : ", built: \"" + model.buildStamp + "\"") + (sourcePath.empty() ? "" : ", source: " + escaped) +
               (lines.empty() ? "" : ", lines: \"" + lines + "\"") +
               (model.needsReflector ? ", reflector: \"needed\"" : "") + (links.empty() ? "" : ", links: \"" + links + "\"") +
+              (runs.empty() ? "" : ", runs: \"" + runs + "\"") +
               (model.dllName.empty() ? "" : ", dll: \"" + model.dllName + "\"") +
               (layouts.empty() ? "" : ", layouts: \"" + layouts + "\"") + "] " +
               (unit->unitKind == ast::UnitKind::library ? "lib " : "module ") + unit->name + ", " +

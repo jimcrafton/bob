@@ -14,4 +14,7 @@ namespace bob::compiletime {
 // error with `compiler error:`.
 bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics);
 
+// Whether compile-time code ran, or would have run, a module with no compiled code next to its interface.
+bool needsMissingLibrary(const sema::SemanticModel& model);
+
 }

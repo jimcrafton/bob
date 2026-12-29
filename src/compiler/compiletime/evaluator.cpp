@@ -71,7 +71,8 @@ const char* trapText(int32_t reason)
 // imported module's library supplies come from objects or libraries given to the
 // final link: each stands in as a function that stops the evaluation and names itself.
 // So do an imported bob DLL's symbols (`bob.M.…`, `class.M.…`): its code runs against
-// bobrt.dll, so the JIT doesn't load it.
+// bobrt.dll, so the JIT doesn't load it. And those of a module whose library isn't there,
+// which `--make` may still be compiling.
 class LinkedLaterGenerator : public llvm::orc::DefinitionGenerator {
 public:
     LinkedLaterGenerator(llvm::orc::LLJIT& jit, std::set<std::string> imports, std::vector<std::string> dllPrefixes)
@@ -308,6 +309,7 @@ private:
                 if (!classes.insert(c).second) {
                     continue;
                 }
+                addModule(c->origin.module);
                 pending.push_back(c->initializer);
                 pending.push_back(c->initMessage);
                 for (const sema::FieldInfo& field : c->fields) {
@@ -324,6 +326,9 @@ private:
             if (message == nullptr || !seen.insert(message).second) {
                 continue;
             }
+            addModule(message->origin.module != nullptr ? message->origin.module
+                      : message->owner != nullptr       ? message->owner->origin.module
+                                                        : nullptr);
             for (sema::ConstantInfo* constant : message->constantsUsed) {
                 result.push_back(constant->item);
             }
@@ -347,6 +352,18 @@ private:
             }
         }
         return result;
+    }
+
+    void addModule(const sema::ModuleInfo* module)
+    {
+        // The core is part of the compiler.
+        if (module == nullptr || model_.moduleNamed(module->name) != module) {
+            return;
+        }
+        model_.modulesRun.insert(module->name);
+        for (const auto& [name, fingerprint] : module->dependencies) {
+            model_.modulesRun.insert(name);
+        }
     }
 
     std::string describe(const CompileTimeItem* item) const
@@ -411,6 +428,9 @@ private:
         if (llvm::Error error = (*jit)->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)))) {
             return fail(item, llvm::toString(std::move(error)));
         }
+        if (needsMissingLibrary(model_)) {
+            return fail(item, "it runs code of an imported module that has an interface but no compiled code next to it");
+        }
         // Compile-time code may call into imported modules: load their code too.
         for (const auto& module : model_.modules) {
             // A bob DLL's code runs against bobrt.dll, not the compiler's runtime.
@@ -439,7 +459,7 @@ private:
         }
         std::vector<std::string> dllPrefixes;
         for (const auto& module : model_.modules) {
-            if (!module->dll.empty()) {
+            if (!module->dll.empty() || module->libraryPath.empty()) {
                 dllPrefixes.push_back("bob." + module->name + ".");
                 dllPrefixes.push_back("class." + module->name + ".");
             }
@@ -505,6 +525,12 @@ private:
     std::map<const CompileTimeItem*, int> state_;
 };
 
+}
+
+bool needsMissingLibrary(const sema::SemanticModel& model)
+{
+    return std::any_of(model.modules.begin(), model.modules.end(),
+                       [&](const auto& module) { return module->dll.empty() && module->libraryPath.empty() && model.modulesRun.count(module->name) != 0; });
 }
 
 bool evaluate(const ast::Unit* unit, sema::SemanticModel& model, DiagnosticEngine& diagnostics)
