@@ -2,10 +2,10 @@
 # built with clang on Linux (WSL for everyday work), not part of bob's Windows build. bobc on Windows links
 # programs for --target=linux against what this builds.
 #
-# Step 0 (LX-01, LX-02): the shared code only, the core, the CRT pieces and the page heap, so a CI job proves
-# they compile for Linux. The Linux platform layer (platform/linux) and libbobrt.a come with step 1.
+# It makes two files in <build>/lib, which is what `bobc --runtime-dir=` wants: libbobrt.a, and libc.so.6, a
+# stub that stands in for the system's libc in a link. ctest runs programs linked with them as bobc links one.
 cmake_minimum_required(VERSION 3.30)
-project(bobRuntimeLinux LANGUAGES CXX)
+project(bobRuntimeLinux LANGUAGES CXX ASM)
 
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR MSVC OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "bob's Linux runtime builds with clang on Linux (src/runtime/linux/CMakePresets.json)")
@@ -40,16 +40,45 @@ set(bobSharedPlatformSources
     crt/crtSupport.cpp
     platform/common/pageHeap.cpp
 )
+# Files, console input, clocks and libraries (linuxIo.cpp) come with LX-07, and bob_msgSend and the class
+# registry with LX-05: until then a program that needs them doesn't link.
+set(bobLinuxSources
+    platform/linux/linuxConsole.cpp
+    platform/linux/linuxEntry.cpp
+    platform/linux/linuxMemory.cpp
+    platform/linux/linuxStart.S
+    platform/linux/linuxThreads.cpp
+)
 list(TRANSFORM bobCoreSources PREPEND "${bobRuntime}/")
 list(TRANSFORM bobSharedPlatformSources PREPEND "${bobRuntime}/")
+list(TRANSFORM bobLinuxSources PREPEND "${bobRuntime}/")
 
-add_library(bobrtCommon OBJECT ${bobCoreSources} ${bobSharedPlatformSources})
-target_include_directories(bobrtCommon PRIVATE
+add_library(bobrt STATIC ${bobCoreSources} ${bobSharedPlatformSources} ${bobLinuxSources})
+target_include_directories(bobrt PRIVATE
     "${bobRuntime}/include" "${bobShared}" "${bobRuntime}/core" "${bobRuntime}/platform"
 )
+set_target_properties(bobrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 # As the Windows runtime is built (/GS- /GR- /EHs-c- /Zc:threadSafeInit-): no stack cookies, RTTI,
-# exceptions or guarded statics, which would all need the C++ runtime.
-target_compile_options(bobrtCommon PRIVATE
-    -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics
-    -Wall -Wextra -Wno-missing-field-initializers -Werror
+# exceptions or guarded statics, which would all need the C++ runtime. Loops that count a string's bytes
+# stay loops, as the stub libc has no strlen. A section each, so a link drops what the program doesn't use.
+target_compile_options(bobrt PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics
+        -fno-builtin-strlen -fno-builtin-wcslen -ffunction-sections -fdata-sections
+        -Wall -Wextra -Wno-missing-field-initializers -Werror>
 )
+
+# The stub (docs/bob-proposal-linux-port.md §3.1).
+set(bobLibcMap "${bobRuntime}/platform/linux/libc.map")
+add_library(bobLibcStub SHARED "${bobRuntime}/platform/linux/libcStub.cpp")
+set_target_properties(bobLibcStub PROPERTIES
+    PREFIX "" OUTPUT_NAME "libc" SUFFIX ".so.6" NO_SONAME ON
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    LINK_DEPENDS "${bobLibcMap}"
+)
+target_compile_options(bobLibcStub PRIVATE -fno-builtin -fno-exceptions -g0)
+target_link_options(bobLibcStub PRIVATE
+    -nostdlib "LINKER:-soname,libc.so.6" "LINKER:--version-script,${bobLibcMap}" "LINKER:--no-undefined-version"
+)
+
+enable_testing()
+add_subdirectory(tests)

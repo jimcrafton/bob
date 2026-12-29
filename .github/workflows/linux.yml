@@ -1,6 +1,6 @@
-# Linux, step 0 of the port (docs/bob-proposal-linux-port.md, LX-02): the shared runtime code and the tooling
-# libraries build with clang on Linux, and the tooling tests pass there. The Windows suites run on the
-# developer's machine (docs/building.md).
+# The Linux port (docs/bob-proposal-linux-port.md): the runtime for Linux programs and the tooling libraries
+# build with clang on Linux, and their tests pass there. The Windows suites run on the developer's machine
+# (docs/building.md).
 name: linux
 
 on:
@@ -38,6 +38,12 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
         working-directory: src/runtime/linux
+      - name: Test
+        run: ctest --test-dir out/build/${{ matrix.preset }} --output-on-failure
+      - name: Test with the oldest glibc (2.34, design.md 11.7 LD2)
+        run: >
+          docker run --rm -v "$PWD/out/build/${{ matrix.preset }}/tests:/tests:ro" almalinux:9
+          /tests/bobRuntimeTests /tests/bobRuntimeProgram
 
   tooling:
     name: tooling libraries and tests (clang)

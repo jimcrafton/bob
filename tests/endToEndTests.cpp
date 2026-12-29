@@ -1,5 +1,6 @@
 #include "driver/driver.h"
 #include "driver/driverOptions.h"
+#include "driver/linker.h"
 #include "driver/objectEmitter.h"
 #include "driver/toolchain.h"
 
@@ -17,6 +18,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 
 #include <cstdint>
@@ -846,6 +848,15 @@ TEST_F(LinuxTarget, LinksWithLdLld)
     EXPECT_EQ(image.substr(0, 6), "\x7F" "ELF\x02\x01");
     EXPECT_EQ(image.substr(16, 4), std::string("\x03\0\x3E\0", 4));   // ET_DYN: position-independent
     EXPECT_NE(image.find("/lib64/ld-linux-x86-64.so.2"), std::string::npos);
+
+    // The runtime is built with debug info, which only a program with -g wants.
+    bob::driver::LinkJob job;
+    job.target = bob::TargetSystem::linuxGnu;
+    for (bool debugInfo : {false, true}) {
+        job.debugInfo = debugInfo;
+        const std::vector<std::string> args = job.buildArguments({});
+        EXPECT_EQ(std::count(args.begin(), args.end(), "--strip-debug"), debugInfo ? 0 : 1);
+    }
 }
 
 TEST_F(LinuxTarget, ImportsForTheOtherSystemAreErrors)

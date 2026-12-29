@@ -95,7 +95,7 @@ A freestanding image has no such entry: it starts at the program's own C export 
 The compiler generates the `bobPlatform*` C functions from `extends Platform { … }` (design §6.4).
 
 ### 3.3 Linux x86-64 (sketch, superseded)
-**Superseded by `bob-proposal-linux-port.md`**, which is being built (roadmap, "Linux port (LX)"): hosted programs link libc as the way into the OS, with a generated `libc.so.6` stub, bob's own `_start` and `-pie`. This section is rewritten when step 1 is done. The original sketch follows.
+**Superseded by `bob-proposal-linux-port.md`**, which is being built (roadmap, "Linux port (LX)"): hosted programs link libc as the way into the OS, with a generated `libc.so.6` stub, bob's own `_start` and `-pie`. What's built so far is in `platform/linux/`: `linuxStart.S`, `linuxEntry.cpp`, `linuxConsole.cpp`, `linuxMemory.cpp` (`mmap`, `mremap`, `madvise`), `linuxThreads.cpp` (no threads yet), and `libc.map` with `libcStub.cpp`, the stub. This section is rewritten when step 1 is done. The original sketch follows.
 
 Linux's syscall interface is stable, so the runtime needs no libc at all, as on Windows with kernel32.
 

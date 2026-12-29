@@ -18,6 +18,9 @@ std::vector<std::string> LinkJob::buildElfArguments(const ToolchainPaths& paths)
                                      "--entry", abi::linuxEntrySymbol,
                                      "--defsym=bobCompilerDiagnostic=bobRuntimeTrap",   // as /alternatename below
                                      "-o", outputPath};
+    if (!debugInfo) {
+        args.push_back("--strip-debug");   // the runtime's own: lld-link leaves it out too, without /debug
+    }
     args.insert(args.end(), objects.begin(), objects.end());
     args.push_back(paths.runtimeLibrary);
     args.push_back(paths.libcStub);

@@ -1,0 +1,22 @@
+/* The libc functions bob's Linux runtime calls, by the version of glibc that introduced each: what the stub
+   libc.so.6 offers a link (libcStub.cpp has the same list). A program asks for exactly these versions when
+   it starts, so nothing here may be newer than GLIBC_2.34, the oldest glibc bob supports (LD2). */
+GLIBC_2.2.5 {
+    global:
+        __errno_location;
+        _exit;
+        exit;
+        madvise;
+        mmap;
+        mremap;
+        munmap;
+        signal;
+        write;
+    local:
+        *;
+};
+
+GLIBC_2.34 {
+    global:
+        __libc_start_main;
+} GLIBC_2.2.5;

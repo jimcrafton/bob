@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // What the runtime core needs from an operating system: everything a port
-// (win64/, freestanding/, a future linux/) implements. See docs/porting.md.
+// (win64/, linux/, freestanding/) implements. See docs/porting.md.
 //
 // Besides these, a platform defines the C functions
 //   void bobRuntimeWrite(int32_t stream, const uint8_t* bytes, uint64_t count);  // stream: abi::StreamId

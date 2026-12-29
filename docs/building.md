@@ -79,20 +79,27 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
   ```
   With GCC or Clang, warnings are `-Wall -Wextra` (less `-Wmissing-field-initializers`) and the checked copies use
   `_GLIBCXX_ASSERTIONS`.
-- **The runtime's shared code** (the core, `crtSupport.cpp`, `pageHeap.cpp`), a project of its own in `src/runtime/linux`,
-  built with `-Werror`. The Linux platform layer and `libbobrt.a` come with step 1:
+- **The runtime for Linux programs**, a project of its own in `src/runtime/linux`. It makes `libbobrt.a` and `libc.so.6`
+  (a stub that only stands in for the system's libc in a link) in `out/build/linux-release/lib`, which is what
+  `bobc --runtime-dir=` wants. Its tests link a small program as `bobc` does and check how it starts, prints and ends:
   ```
   cd src/runtime/linux && cmake --preset linux-release && cmake --build --preset linux-release
+  ctest --test-dir ../../../out/build/linux-release --output-on-failure
   ```
+  A libc function the runtime starts to use goes in both `platform/linux/libc.map`, under the glibc version that
+  introduced it (at most 2.34), and `libcStub.cpp`.
 
 - **Programs for Linux: `bobc --target=linux`.** `bobc` itself still runs on Windows only. It writes ELF objects and
-  static libraries and links with `ld.lld`, which comes with LLVM. Linking needs `libbobrt.a` and `libc.so.6` (a stub for
-  the system's libc) in `--runtime-dir`, and **nothing builds those yet** (LX-04), so for now use `-c`:
+  static libraries and links with `ld.lld`, which comes with LLVM, against the runtime above. The program runs on any
+  x86-64 Linux with glibc 2.34 or later, WSL included:
   ```
   bobc --target=linux -c app.bob          # → app.o
   bobc --target=linux geometry.bob        # → libgeometry.a + geometry.bobi
-  bobc --target=linux --make --unit-output-dir=out/linux app.bob   # → app, once there's a runtime
+  bobc --target=linux --runtime-dir=out/build/linux-release/lib app.bob    # → app
   ```
+  - The runtime isn't complete. A program that uses files, console input, clocks or the class registry (`Class named:`
+    and the like) doesn't link yet: `ld.lld` names what's missing (LX-05, LX-07). There are no threads (LX-08): a
+    started task runs in place, so a program that needs a second thread traps, or waits for ever.
   - A module is compiled for one system, which its interface's `built:` records. Importing it for the other is
     `sema.otherTarget`, so give each system its own `--unit-output-dir`: in one folder, `--make` rebuilds the modules each
     time the target changes.
@@ -101,9 +108,9 @@ clang 18 or later, Ninja and CMake 3.30 or later (Ubuntu 24.04's CMake is 3.28: 
     bit-fields and integers smaller than 32 bits (`sema.unsupported`).
   - `--profile=freestanding` and `uefi` images have no system: they're the same whatever `bobc` runs on.
 
-`.github/workflows/linux.yml` does the first two on every push, and fails if anything in `src/runtime/core` other than
-`atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the runtime for Windows and `bobTests` still need
-MSVC.
+`.github/workflows/linux.yml` does the first two on every push, with the runtime's tests also on glibc 2.34. It fails if
+anything in `src/runtime/core` other than `atomics.h` and `intrinsics.h` tests the compiler or the OS. The compiler, the
+runtime for Windows and `bobTests` still need MSVC.
 
 ## Outputs (`out/build/<preset>/bin`)
 | File | What |
