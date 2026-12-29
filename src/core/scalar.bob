@@ -7,7 +7,7 @@
 # What the compiler does before it looks a message up:
 # - `int32 + int64` widens the smaller side first, when no value can be lost, so each type takes only itself.
 # - A subrange uses its base type's messages. So does a distinct type, and where its base answers itself, it answers the
-#   distinct type; conversions (`asInt32`) answer the type they name. Only a plain integer makes a Duration.
+#   distinct type; conversions (`asInt32`) and `hash` answer the type they name. Only a plain integer makes a Duration.
 # - `shl` and `shr` take an amount of any integer type.
 #
 # `+`, `-`, `*`, `shl`, `negated`, `abs`, `incr` and `decr` follow the overflow mode of the code that sends them
@@ -39,6 +39,7 @@ module core.scalar, 1.0.0
 
             @[intrinsic: "int.negate"] msg negated -> int8;
             @[intrinsic: "int.abs"] msg abs -> int8;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: int8) -> int8 {
                 if self < other {
@@ -104,6 +105,7 @@ module core.scalar, 1.0.0
 
             @[intrinsic: "int.negate"] msg negated -> int16;
             @[intrinsic: "int.abs"] msg abs -> int16;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: int16) -> int16 {
                 if self < other {
@@ -169,6 +171,7 @@ module core.scalar, 1.0.0
 
             @[intrinsic: "int.negate"] msg negated -> int32;
             @[intrinsic: "int.abs"] msg abs -> int32;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: int32) -> int32 {
                 if self < other {
@@ -234,6 +237,7 @@ module core.scalar, 1.0.0
 
             @[intrinsic: "int.negate"] msg negated -> int64;
             @[intrinsic: "int.abs"] msg abs -> int64;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: int64) -> int64 {
                 if self < other {
@@ -298,6 +302,7 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.ge"] msg >= (other: uint8) -> bool;
 
             @[intrinsic: "int.abs"] msg abs -> uint8;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: uint8) -> uint8 {
                 if self < other {
@@ -362,6 +367,7 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.ge"] msg >= (other: uint16) -> bool;
 
             @[intrinsic: "int.abs"] msg abs -> uint16;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: uint16) -> uint16 {
                 if self < other {
@@ -426,6 +432,7 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.ge"] msg >= (other: uint32) -> bool;
 
             @[intrinsic: "int.abs"] msg abs -> uint32;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: uint32) -> uint32 {
                 if self < other {
@@ -490,6 +497,7 @@ module core.scalar, 1.0.0
             @[intrinsic: "int.ge"] msg >= (other: uint64) -> bool;
 
             @[intrinsic: "int.abs"] msg abs -> uint64;
+            @[intrinsic: "int.hash"] msg hash -> uint64;
 
             msg min: (other: uint64) -> uint64 {
                 if self < other {
@@ -634,6 +642,7 @@ module core.scalar, 1.0.0
 
             @[intrinsic: "bool.eq"] msg = (other: bool) -> bool;
             @[intrinsic: "bool.ne"] msg <> (other: bool) -> bool;
+            @[intrinsic: "bool.hash"] msg hash -> uint64;
 
             msg isFalse -> bool {
                 return self = false;
@@ -652,6 +661,7 @@ module core.scalar, 1.0.0
             @[intrinsic: "char.le"] msg <= (other: char) -> bool;
             @[intrinsic: "char.gt"] msg > (other: char) -> bool;
             @[intrinsic: "char.ge"] msg >= (other: char) -> bool;
+            @[intrinsic: "char.hash"] msg hash -> uint64;
         }
     }
 }

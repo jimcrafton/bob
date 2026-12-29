@@ -786,7 +786,7 @@ TEST(References, ConstantsOfAnOpenModuleKeepTheirTypes)
 TEST(References, EveryNameInTheTestProgramsIsFound)
 {
     const std::set<std::string> builtin{"add", "address", "at", "bits", "block", "by", "bytes", "check", "class", "count", "destroy", "do", "fields", "graphemes",
-                                        "name", "named", "none", "of", "parameters", "protocol", "put", "run", "size", "start", "text", "to", "tuple", "with", "x", "y", "rip"};
+                                        "hash", "name", "named", "none", "of", "parameters", "protocol", "put", "run", "size", "start", "text", "to", "tuple", "with", "x", "y", "rip"};
     Workspace workspace;
     std::map<std::string, std::string> texts;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(BOB_TEST_PROGRAMS_DIR)) {

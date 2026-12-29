@@ -42,6 +42,14 @@ bool isIntegerLike(const Type* type)
     return isInteger(numberOf(type));
 }
 
+// The core declares `hash` for integers, bool and char, and a blank has what `requires` lists. A distinct type doesn't
+// answer its base's messages if that is bool.
+bool isKeyBeyondCore(const Type* type)
+{
+    const bool inCore = isIntegerLike(type) || isKind(type, TypeKind::character) || (isKind(type, TypeKind::boolType) && type->distinctOf == nullptr);
+    return canBeKey(type) && !inCore && !isBlank(type);
+}
+
 bool isRunnable(const Type* type)
 {
     return isBlock(type) || isCFunction(type) || (isOptional(type) && isCFunction(type->inner));
@@ -307,6 +315,7 @@ std::vector<BuiltinMessages> makeTable()
          {{"error:", "string", ""}, {"warning:", "string", ""}, {"note:", "string", ""}}},
 
         {"printable value", kInstance, kGroup, [](const Type* t) { return isPrintable(t); }, {{"printString", "", "string"}}},
+        {"value that can be a key", kInstance, kGroup, isKeyBeyondCore, {{"hash", "", "uint64"}}},
     };
 }
 

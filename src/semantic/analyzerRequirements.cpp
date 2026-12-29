@@ -349,7 +349,9 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
                 return requirement != nullptr && requirement->base != nullptr && requirement->param == param->name;
             });
             ++blanks;
-            argument.type = argument.isValue ? valueParams_[param] : hasClass ? addBlankClass(param->name, blanks) : types_.addBlank(param->name, blanks);
+            argument.type = argument.isValue ? valueParams_[param]
+                            : hasClass       ? addBlankClass(param->name, blanks)
+                                             : types_.addBlank(param->name, blanks, missingForKey(block, param->name).empty());
             argument.text = param->name;
         }
         bool first = true;
@@ -373,6 +375,43 @@ void Analyzer::copyBlocks(const std::vector<UnitItem>& items)
             first = false;
         }
     }
+}
+
+std::vector<std::string> Analyzer::missingForKey(const GenericDecl* block, const std::string& param)
+{
+    const bool wasMuted = diagnostics_.isMuted();
+    diagnostics_.mute(true);   // the types are read again by readRequirement, which reports
+    auto answers = [&](const MessageDecl* message, const Type* type) { return message->returnType != nullptr && canonical(resolveType(message->returnType)) == type; };
+    bool hasEquals = false;
+    bool hasHash = false;
+    for (const Node* item : block->items) {
+        auto requirement = nodeCast<RequiresDecl>(item);
+        if (requirement == nullptr || requirement->param != param) {
+            continue;
+        }
+        for (const Node* node : requirement->messages) {
+            auto message = static_cast<const MessageDecl*>(node);
+            if (message->selector == "=") {
+                auto other = nodeCast<TypeName>(static_cast<const MessageParam*>(message->params[0])->type);
+                hasEquals = other != nullptr && other->name == param && answers(message, types_.boolType());
+            }
+            else if (message->selector == "hash") {
+                hasHash = answers(message, types_.integer(64, false));
+            }
+        }
+    }
+    diagnostics_.mute(wasMuted);
+    if (!wasMuted) {
+        diagnostics_.forgetMuted();
+    }
+    std::vector<std::string> missing;
+    if (!hasEquals) {
+        missing.push_back("msg = (other: " + param + ") -> bool;");
+    }
+    if (!hasHash) {
+        missing.push_back("msg hash -> uint64;");
+    }
+    return missing;
 }
 
 const Type* Analyzer::addBlankClass(const std::string& name, uint64_t number)
@@ -720,6 +759,11 @@ std::string Analyzer::whyUnfit(const GenericCopy* copy)
                 why = "a '" + name + "', or a class that inherits it, and '" + typeName(type) + "' " +
                       (isBlank(given) ? "may not be one; write 'requires " + given->name + ": " + name + " { … }' too" : "isn't one");
             }
+        }
+        // An object or a record isn't a key, even with a `hash` of its own.
+        if (requirement->base == nullptr && why.empty() && type != types_.error() && !isBlank(type) && !canBeKey(type) &&
+            missingForKey(copy->block, requirement->param).empty()) {
+            why = "'" + requirement->param + "' to be a key, and " + whyNotKey(type);
         }
         for (const Node* node : requirement->messages) {
             const RequiredMessage required = readRequirement(static_cast<const MessageDecl*>(node));

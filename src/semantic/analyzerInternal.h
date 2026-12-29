@@ -714,6 +714,9 @@ private:
     void copyBlocks(const std::vector<UnitItem>& items);
     void copyRequirements(GenericCopy* copy);
     const Type* filledIn(const GenericCopy* copy, const std::string& param);
+    // What `requires` doesn't list yet for the blank to be a key (GN10); empty if it can be one.
+    std::vector<std::string> missingForKey(const GenericDecl* block, const std::string& param);
+    std::string whyNotKey(const Type* type);
     RequiredMessage readRequirement(const MessageDecl* decl);
     void readRequirements();
     bool baseHas(const ClassInfo* base, const RequiredMessage& required);

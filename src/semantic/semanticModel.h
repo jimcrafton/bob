@@ -760,6 +760,7 @@ enum class SendKind : uint8_t {
     stringUtf16Into,   // s utf16Into: buffer -> int64: writes it and a NUL into a fixed array of uint16 or a slice
     stringFromC,       // string fromCString: p / fromUtf16: p [count: n]; operandType: the unit (uint8 or uint16)
     printString,       // operandType: the receiver's type
+    hashValue,         // `k hash` -> uint64, on what can be a key; operandType: the receiver's type
     charValue,         // c value -> uint32
     charFromValue,     // char fromValue: n -> char?
     stringFromChar,    // c asString
