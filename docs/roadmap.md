@@ -32,7 +32,7 @@ Task IDs match `project-tracker.xlsx` (Tracker sheet). A phase marked **gate** c
 | 28 ✅ | Subclassing across modules: `@[open]` | PC 1.1 | D15 | 24, 27 |
 | 29 ✅ | `core.scalar`: built-in types defined in bob, loaded into the compiler | PC Part 4 | — | 23 |
 | 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, foreign threads | TH §4, §8 | D13 | 26 |
-| LX | Hosted Linux x86-64 (steps 0–7, tracker LX-01 to LX-22) | `bob-proposal-linux-port.md` | LD2, LD4, LD5 (steps 1–3); LD3, LD6 (step 4) | — |
+| LX | Hosted Linux x86-64 (steps 0–7, tracker LX-01 to LX-22) | `bob-proposal-linux-port.md` | LD2, LD4, LD5 (steps 1–3); LD3, LD6 (step 4) | TG-01, TG-02 from main (step 1: TG-06 goes with LX-03) |
 
 Why this order:
 - **14 first:** no decisions needed, and the `CreateWindowExW` hang affects unattended test runs.
@@ -279,8 +279,8 @@ The editor server and JSON diagnostics were built for the codetools++ IDE, outsi
 | D15 | `@[open]`: its shape (per class and per message), the DLL versioning rule, which composition helpers to build | P28 | **Decided 2026-12-27** (user, with the phase 28 plan): as in Swift, per class and per message; a subclass elsewhere may use private members on `self`; in an open class, abstract messages and overrides of open messages are open; open messages are assumed to keep their arguments; no composition helpers now (P28-04); no overriding a public field's accessor from another module, and no changing an open class's layout without rebuilding its users |
 | LD1 | libc for hosted Linux? | LX | **Decided 2026-12-28** (user): yes, only as the way into the OS; bob keeps its own allocator, strings, containers, formatting and `memcpy` |
 | LD2 | Oldest glibc | LX-04 | **Decided 2026-12-28** (user): 2.34 (threads and `dlopen` inside `libc.so.6`, one stub); a 2.34 container in CI |
-| LD3 | One program for both systems | LX-12 | A module per system with the same interface, chosen by a target folder on the module path; no conditional code in a file |
-| LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user): `apartment:` a compile error; `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
+| LD3 | One program for both systems | LX-12 | **Decided 2026-12-28** (user, revised): a module per system in `platform/windows/` and `platform/linux/`; for a few lines an ordinary `if` or `case` on the built-in `Target`; no `#if`. `Target`, the folder search and build options come from main (`bob-proposal-target-and-build-options.md`, TG-01 to TG-05), not this branch |
+| LD4 | Windows-only features on Linux | LX-08 | **Decided 2026-12-28** (user, revised): a Windows-only feature such as `apartment:` is `sema.notOnTarget` on Linux, later only in code the target keeps, with every "not on this target" error sent through one function (TG-02, TG-06); `nativeHandle` answers the `pthread_t`, joined only once no task or `NativeThread` holds it; any priority the system refuses traps (design.md §11.7) |
 | LD5 | Imported compile-time messages when cross-compiling | LX-03 | **Decided 2026-12-28** (user): importing is allowed; `compiletime.otherTarget` only where compile-time evaluation reaches the other system's code; `--make` building a host copy is later (§4) |
 | LD6 | Finding C libraries | LX-12 | `links: "x"` is `libx.so`; on Linux the system's folders, from Windows only folders given to `bobc` |
 
