@@ -95,6 +95,7 @@ Everything lands in `out/build/<preset>/bin`. The parts you'll use:
 | `bobrt.dll` | the runtime shared by bob DLLs and the programs that use them |
 | `bobimport.exe` | turns C headers into a bob module |
 | `bobTests.exe` | the test suite |
+| `bobToolingTests.exe` | the tests of the editor library alone, which `bobTests` has too |
 | `bobBench.exe` | the bob vs C++ benchmarks |
 
 `bobc` finds the runtime next to itself, and links with `lld-link`.
@@ -128,7 +129,7 @@ bobc prog.bob                  # → prog.exe, unoptimised
 bobc -O2 prog.bob -o fast.exe  # optimised
 bobc -c prog.bob               # just the object file
 ```
-Building one that uses modules is in Part 3, and `building.md` lists every option.
+Building one that uses modules is in Part 3. `building.md` lists the options, and so does `bobc --help`.
 
 ### How do I run the tests?
 `out\build\x64-release\bin\bobTests.exe` runs everything: unit tests, and every program in `tests/programs/run`, each compiled at `-O0` and at `-O2`. Each of those programs states what should happen in a header comment:
@@ -1085,7 +1086,7 @@ There are no variables that all threads share. A unit-level declaration is eithe
 
 ## Part 8: Objects and messages
 
-> **Provisional.** This part is the one most likely to change. Planned: built-in types defined in bob. `proposals-classes.md` has the details. What follows is what's built today.
+> **Provisional.** This part is the one most likely to change. `proposals-classes.md` has what's still proposed. What follows is what's built today.
 
 ### Does bob support OO programming?
 Yes: classes with fields and messages, single inheritance, protocols (interfaces), extensions, and polymorphism. What bob adds is that you can see, and usually avoid, the cost of each send.
@@ -1675,7 +1676,7 @@ Build with `-O2` to see what a finished program has.
 
 They're smaller than C++ templates on purpose. A block can't ask what `T` is, and can't have a special version for one type. A running program can use only the classes that were compiled in.
 
-**Not yet:** protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
+**Not yet:** a blank as a hashtable key or set element, a blank that must be a certain class or inherit from it, `@[weak]` and `@[unowned]` fields of a blank's type, and a record's field meeting a requirement (all four are decided, `bob-proposal-generics.md` GN10–GN13); protocols that require a generic message; default blanks; naming a `requires` list to use it again. `semantics.md` § Generics has the exact rules.
 
 ### When is a message send resolved at compile time, and when at run time?
 Every send is checked at compile time. Then the compiler picks one of these, per send:
@@ -2534,7 +2535,10 @@ The code's prefix says which stage found it: `lex.` (characters), `parse.` (gram
 `bobc --lint prog.bob` reports style findings as warnings and keeps compiling; `bobc --lint=fix prog.bob` rewrites the file. The rules are about one canonical spelling: one attribute group in a fixed order (`@[static, noalloc]`), and no parentheses around a whole `if` or `while` condition. Everything else is kept byte for byte, comments and line endings included.
 
 ### How do I write a tool against bob's own libraries?
-The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, definition, hover, completion, references and rename, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
+The compiler's front end is three libraries with no LLVM dependency: `bobSyntax` (a lossless, error-tolerant parser), `bobSemantic` (the analyzer and its model of types, names and sends) and `bobTooling` (open documents: problems, outline, semantic tokens, definition, hover, completion, references and rename, for editors). Formatters, linters, editors and documentation generators built on them understand bob exactly as the compiler does. `tooling.md` describes them and how the compiler is put together; `bobc --dump-ast=json` gives the syntax tree to tools in other languages.
+
+### Can my editor check bob code while I type?
+Yes, if it can talk to `bobc --serve`. That runs the front end as a server: requests come in on stdin and answers go out on stdout, one JSON object per line. It reports problems as the text changes, and answers outline, semantic colouring, definition, hover, completion, references and rename. The protocol is bob's own, not the Language Server Protocol; `serve.md` describes it. For tools that only run builds, `bobc --diagnostics=json` writes errors and warnings as JSON lines with exact ranges and fixes.
 
 ### Can I drive the compiler from Python?
 The `bob` Python module gives read-only access to the semantic model (`python.md`):
@@ -2576,7 +2580,7 @@ It parses and analyzes but doesn't generate code. It's built when a Python 3.13 
 Reserved words: `return fail defer self super nil true false and or xor shl shr if else while for in loop break continue case`. Words such as `class`, `msg`, `type` and `of` are only special in their positions, so they can still name things.
 
 ### B. Diagnostic code reference
-There are more than 250 codes. `semantics.md` gives each one's exact rule, next to the feature it belongs to. The ones you'll meet most:
+There are about 300 codes. `semantics.md` gives the exact rule for the `sema.` and `compiletime.` ones, next to the feature each belongs to; `tooling.md` lists the `lex.`, `parse.` and `lint.` ones. The ones you'll meet most:
 
 | Code | Means |
 |---|---|
@@ -2671,6 +2675,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 | Attribute | On | Effect | Part |
 |---|---|---|---|
+| `open` | class, message | other modules may inherit the class, or override the message | 8 |
 | `static` | message | class-side | 8 |
 | `override` | message | replaces an inherited message or a protocol's default; required there | 8 |
 | `compiletime` | message, expression, block | runs while compiling | 13 |
@@ -2684,6 +2689,7 @@ In canonical order (the order `--lint=fix` writes them):
 | `deferred` | message | queued from an interrupt, run later | 15 |
 | `protocol` | class | a protocol | 8 |
 | `shareable` | class | usable from many tasks, one message at a time | 12 |
+| `extensionsInside` | `@[shareable]` class | messages added with `extends` take the object's turn too, and can use its fields | 12 |
 | `alias` | type | another name, not a distinct type | 7 |
 | `extern: "C"` | message | import or export a C function | 15 |
 | `symbol: "X"` | extern message | another C symbol name | 15 |
@@ -2705,7 +2711,7 @@ In canonical order (the order `--lint=fix` writes them):
 
 `unsafe` isn't an attribute: it's a keyword before `msg`, `{` or `(` (Part 14).
 
-`keeps`, `initialized`, `default`, `abstract`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them.
+`keeps`, `initialized`, `default`, `abstract`, `private`, `lines`, `abiFails`, `contract`, `contractFrame`, `receiver`, `unbuildable`, `subclassed`, `unsendable`, `interface`, `depends`, `built`, `source`, `reflector` and `dll` are written by the compiler into interface files; you don't write them. `intrinsic` is for bob's own core (`sema.coreOnly`).
 
 ### D. bob for Smalltalk programmers
 - **Static types.** Every variable has one, inferred for locals. Sends are checked at compile time; there's no `doesNotUnderstand:`.
@@ -2741,15 +2747,16 @@ In canonical order (the order `--lint=fix` writes them):
 - **Unlike Objective-C:** sends to `nil` aren't allowed (optionals must be unwrapped), method swizzling and adding methods at run time don't exist, and nearly every send is resolved at compile time.
 
 ### G. What's not built yet
-As of 2026-12-28, after phase 27 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
+As of 2026-12-28, after phase 30 and generics. This list goes out of date with every phase: `project-tracker.xlsx` and the "not yet" lines in `semantics.md` are the record, and `proposals.md` and `proposals-classes.md` hold the plans.
 - **Language:** `int128`; opening a namespace for one message or block; distinct record and class types; intervals as values (`k := 1 to: 3`); format specifiers in interpolation; `=` on records; `fail` inside a `for … in` over your own class, and walking two collections in step; blocks that fail; mutable globals (by design, maybe never).
-- **Classes (decided or proposed, Part 8):** user-defined `=` and hashing.
+- **Classes (proposed, Part 8):** user-defined `=` and hashing; forwarding a protocol to a field; class-side messages in protocols.
+- **Generics:** what Part 8 lists under "What do generics cost, and what can't they do?"; inheriting a class of another module's generic block.
 - **Memory:** aligned container elements above 8 bytes.
 - **Errors:** catching foreign (C++ or SEH) exceptions at the C-to-bob edge.
 - **Library:** parsing numbers from strings, environment variables, binary stdin.
 - **Compile time:** generating code from `meta` (splicing, synthesising messages or classes), `compiler target`, `compiler readFile:`, calling into a bob DLL.
 - **Vectors:** integer vectors, comparisons and masks, shuffles, `at:put:`, printing, vectors in C signatures, run-time CPU dispatch.
 - **Ranges:** proving divisors non-zero, dynamic array indexes, ranges learned from `if` conditions.
-- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations; a check that a new DLL interface is compatible with the old.
-- **Systems:** COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
+- **Tools:** DWARF, so no source debugging of freestanding or UEFI programs; bob expressions in a debugger; trap locations.
+- **Systems:** `@[threadLocal]` in freestanding programs; COM through headers and COM interfaces written in bob; user-mode entry (`swapgs`), IST stacks; page protection for DLLs a kernel loads.
 - **Platforms:** Linux, macOS, Android, ARM and RISC-V microcontrollers (sketched in `porting.md`).

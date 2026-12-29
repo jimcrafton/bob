@@ -70,6 +70,7 @@ makes it (`cmake/frontEndId.cmake`), again whenever one of those files changes. 
 | File | What |
 |---|---|
 | `bobc.exe` | compiler driver |
+| `bobimport.exe`, `libclang.dll` | the importer of C headers and Windows metadata (`docs/bobimport.md`), and the libclang it reads headers with |
 | `bobrt.lib` | runtime for Windows programs (no CRT, only `kernel32`) |
 | `bobrtFreestanding.lib` | the same core for `--profile=freestanding` and `--profile=uefi`: no OS, memory and output through the program's `extends Platform` hooks |
 | `bobrt.dll`, `bobrtShared.lib`, `bobrtImage.lib` | the runtime as a DLL, its import library, and what each image that shares it links of its own (`mem*`, `__chkstk`): used by bob DLLs (`--dll=bob`) and the programs that use them. `bobc` copies `bobrt.dll` next to such an image |
@@ -82,7 +83,7 @@ makes it (`cmake/frontEndId.cmake`), again whenever one of those files changes. 
 `bobc` looks for `bobrt.lib` and `kernel32.lib` next to itself by default (`--runtime-dir=` overrides this). If the generated `kernel32.lib` is missing, it falls back to the newest Windows SDK `kernel32.lib`, or to `--sdk-lib-path=`.
 
 ## Using bobc on bob source
-A `program` unit compiles to an executable (phase 2: primitives, records, static messages, control statements, see `docs/semantics.md`):
+A `program` unit compiles to an executable. `bobc --help` lists every option:
 ```
 bobc prog.bob                      # → prog.exe
 bobc -O2 prog.bob -o fast.exe      # optimize (-O0 default, -O1..-O3)
@@ -108,6 +109,9 @@ bobc --profile=freestanding --entry=kernelStart kernel.bob   # no OS layer, /sub
 bobc --syntax-only prog.bob        # report syntax errors only (exit 1 if any)
 bobc --lint --syntax-only prog.bob # also warn about style (docs/tooling.md "Lint")
 bobc --lint=fix prog.bob           # rewrite prog.bob with the style fixes
+bobc --fix prog.bob                # rewrite prog.bob with the fixes its errors suggest
+bobc --diagnostics=json prog.bob   # errors and warnings as JSON lines (docs/serve.md)
+bobc --serve                       # answer an editor's requests on stdin (docs/serve.md)
 bobc --dump-tokens prog.bob        # token stream
 bobc --dump-ast prog.bob           # syntax tree, text
 bobc --dump-ast=json prog.bob      # syntax tree, JSON (see docs/tooling.md)
@@ -173,7 +177,7 @@ Porting the runtime or the compiler to another OS: see `docs/porting.md`.
 
 ## Fuzzing
 `tests/fuzz` is a CMake project of its own: a libFuzzer target over `bob::tooling` (open, diagnostics, classes, outline,
-complete, hover, definition, references, rename). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
+semantic tokens, complete, hover, definition, references, rename). It compiles its own copies of the three libraries with AddressSanitizer and the checked STL
 (`_MSVC_STL_HARDENING=1`), which the libraries that tools link must not have: a failed check is a `__fastfail`, which
 nothing can catch. It needs LLVM's `clang-cl` (19 is tested) and no LLVM libraries. From a VS developer prompt, with
 `clang-cl` on the path:
@@ -213,7 +217,8 @@ Programs are linked with `/entry:bobStart /nodefaultlib` against `bobrt.lib` and
 ml64 /c /Fo switch.obj switch.asm
 bobc kernel.bob switch.obj      # a program: linked into kernel.exe
 bobc tasks.bob switch.obj       # a module: switch.obj goes into tasks.lib
-``` Runtime functions available to IR in phase 0:
+```
+Runtime functions available to IR in phase 0:
 ```
 declare void @bobRuntimeWrite(i32 %stream, ptr %bytes, i64 %count)   ; stream 1 = stdout, 2 = stderr; UTF-8 bytes
 ```

@@ -1,6 +1,6 @@
 # bob — Language & Implementation Design (draft 0.1)
 
-Status: first draft for discussion. Items marked **[Proposed]** are recommendations; items marked **[Open]** need a decision.
+Status (2026-12-28): the record of what was decided and why. Phases 0–30 and generics are built, and `semantics.md` and `grammar.md` say what the compiler does today. Older examples here keep the syntax of their time, such as `msg at: i:int64` for `msg at: (i: int64)`. Items marked **[Proposed]** are recommendations; items marked **[Open]** need a decision.
 Source material: `docs/bob-plan.txt`, `D:\code\scratch-lang` (grammar_ideas.txt, syntax_ideas.txt, tests/*.scratch, src/scratch_runtime.*).
 
 ---
@@ -400,7 +400,7 @@ import core.io;
 
 ### 4.3 Classes (reference types)
 - Objects with a header (§6.2): on the heap by default, on the stack when they provably don't escape (§4.3a). Single inheritance (`inherits`), plus any number of `@[protocol]` classes (`implements`).
-- **[Decided]** A concrete class can only be subclassed inside its own module. That gives the compiler complete class-hierarchy knowledge, which is what makes most sends static (§5). Extension across modules goes through protocols (§4.4). See §5.4 for the full rationale.
+- **[Decided]** A concrete class can only be subclassed inside its own module. That gives the compiler complete class-hierarchy knowledge, which is what makes most sends static (§5). A class marked `@[open]` is the exception (phase 28, §5.4). Extension across modules goes through protocols (§4.4). See §5.4 for the full rationale.
 - **Private messages [decided 2026-11-28, to be built with §10.4 stage 4].** A message declared in the class's `private { }` section can only be sent to `self` or `super` (Ruby's definition: it's about the receiver, not where the code sits). **Changed 2026-12-27 (P27-01): the class that declares it can send it to any instance, as for private fields; only subclasses are held to `self`, and everyone for a `@[shareable]` class.** Any other send is `sema.privateMessage`.
   - Subclasses can send it to `self`, since that's the same object, so there's no separate `protected`.
   - An override of a private message stays private. Overriding a public message with a private one is an error, because base-typed callers rely on it.
@@ -521,7 +521,7 @@ h: hashtable keys: int32 values: Part;
   - **Why.** Kernels, drivers and ordinary programs need their own containers: ring buffers, slab pools, vectors with predicates. The alternatives are duplicated code, protocols (dynamic dispatch, and impossible for records) or raw pointers (giving up memory safety).
   - **What it replaces.** Until 2026-12-26 this section said there would be no generic syntax, and planned type-returning compile-time messages (Zig-style, `@[compiletime] msg RingBuffer of: T:type -> type`) for containers. It also planned a version of `msg sum: nums:array` for each element type. Neither was built.
   - **The non-goal stands:** C++'s templates grew into a second, accidental programming language. So:
-    1. A block holds only `requires`, classes and `extends`. Nothing in it can branch on what `T` is.
+    1. A block holds only `requires`, classes, records, enums and `extends`. Nothing in it can branch on what `T` is.
     2. Blanks are types, or constants of a stated type (whole numbers, `bool`, enums).
     3. What `T` must have is a list of messages in `requires`, and any type that has them fits. The old plan asked for a protocol, which would have left out numbers and records. The block's code is checked where it's *defined*, so its errors are there and not at each use.
     4. No specialisation, and no choosing between blocks by type. A type that doesn't fit is always an error, never a silent fallback (no SFINAE).
@@ -554,7 +554,7 @@ k: PciClass := PciClass network;
   Color meta members         # compile-time list of members (§8.3)
   ```
   Equality and ordering (`=`, `<`) compare values within the same enum type only.
-- No data attached to enumerators (Swift/Rust-style payloads). There are no sum types; a protocol with one class per case covers them (§4.5).
+- No data attached to enumerators (Swift/Rust-style payloads). There are no sum types; a protocol with one class per case covers them (§4.5). **[Changed 2026-12-09, built in phase 13]** An enum's members can carry payloads, `enum Token { number: int64; open; }` (`semantics.md`, "Payload enums").
 
 **[Decided] Pascal-style ordinal features.** Enums are *ordinal types*, a finite, ordered set of members, and the language builds on that:
 
@@ -715,7 +715,7 @@ Modelled on `objc_msgSend` (see the zhengdong.me article):
 4. On a miss, save argument registers and call the C++ slow path: walk the method lists up the superclass chain, fill the cache, restore registers, `jmp imp`.
 5. If no method is found: call `doesNotUnderstand:` if defined, else a runtime fatal error. This can only happen through reflection or stale dynamic libraries, because static typing rules it out otherwise.
 
-Written in MASM (`src/runtime/win64/msgSend.asm`, CMake `enable_language(ASM_MASM)`). scratch-lang already has an `.asm` file for memcpy. Variants: `bob_msgSend` and `bob_msgSendSuper`. Struct returns go through a hidden pointer arg on Win64, so no `_stret` variant is needed.
+Written in MASM (`src/runtime/platform/win64/msgSend.asm`, CMake `enable_language(ASM_MASM)`). scratch-lang already has an `.asm` file for memcpy. Variants: `bob_msgSend` and `bob_msgSendSuper`. Struct returns go through a hidden pointer arg on Win64, so no `_stret` variant is needed.
 
 ### 5.4 Closed class hierarchies **[Decided]**
 
@@ -1488,13 +1488,13 @@ c qualifiedName                     // "ui.Button" (introspect)
 ### 10.2 Structure
 ```
 src/runtime/
-  core/        object header, ARC, selector table, class registry, msgSend slow path
-  memory/      tracked allocator
-  containers/  array, dictionary (hashtable), set
-  text/        string, UTF-8 codec, views, unicode tables (generated)
-  reflect/     reflection API
-  platform/    platform.h (the OS contract), win64/ (console, memory, args, exit, msgSend.asm, chkstk.asm),
-               freestanding/ (allocator over Platform hooks)
+  include/     bobRuntime.h: the C ABI that generated code calls
+  core/        OS-independent: objects (ARC, classes, witness tables, msgSend's slow path), strings and Unicode
+               (tables generated), arrays, tables (dictionary, hashtable, set), C strings, io, tasks, locks,
+               executors, thread-locals, error traces, traps
+  platform/    platform.h (the OS contract), common/ (the page heap), win64/ (entry, console, files, memory, threads,
+               DLLs, kernel32.def, msgSend.asm, chkstk.asm), freestanding/ (Platform hooks, the PE loader)
+  hosted/      the runtime inside bobc, for compile-time code
   crt/         memcpy/memset/memmove/memcmp, _fltused
 ```
 - The core reaches the OS only through `platform/platform.h` and `bobRuntimeWrite`, and compiler intrinsics only through `core/atomics.h`. What a new platform (Linux, say) implements, and where the compiler assumes Windows x64, is listed in `docs/porting.md`.
@@ -1669,7 +1669,7 @@ Sources: [Pony actors](https://tutorial.ponylang.io/types/actors.html), [Swift c
 ### 11.1 Pipeline
 ```
 source → Lexer → Parser → AST
-       → Sema (names, types, protocols, class hierarchy, definite init)
+       → Sema (bob's core first, then the unit: names, types, generics, protocols, class hierarchy, escape, effects)
        ↔ CompileTime (ORC JIT; interleaved with Sema by dependency order)
        → Typed AST with resolved sends (tier + target per send)
        → [later] BIR: mid-level IR with explicit ARC ops, for ARC optimisation & devirtualisation
@@ -1685,7 +1685,7 @@ Drive `lld-link` (ships with LLVM) instead of MSVC `link.exe`.
 - User code that calls other Win32 APIs through `@[extern: "C"]` either adds its own `.def` file to the build (`bobc --import-def user32.def`) or links an SDK lib. **[Built 2026-11-29 (P12-05), without a flag: a `.def` is an input like an `.obj` (`bobc app.bob user32.def`), and `@[links: "user32"]` on a unit names its libraries. bobc makes each import library in process (LLVM's COFF import-library writer, no `llvm-dlltool` at run time), from a `.def` input or one beside the source, else finds a `.lib` (module paths, then the SDK). Interfaces keep a module's links, so its importers link them. See docs/semantics.md "Import libraries".]**
 
 ### 11.3 Diagnostics
-Errors carry file/line/column ranges and notes. `--explain-dispatch`, `--dump-ast`, `--dump-llvm` flags on `bobc`. (Per CLAUDE.md, these are product features of the compiler, not test hooks. Tests live in `bobTests`.)
+Errors carry a stable code, file/line/column ranges, notes and, where the fix is known, fix-its (`bobc --fix`); `--diagnostics=json` writes them for tools. `--explain-dispatch`, `--explain-effects`, `--explain-generics`, `--dump-ast` and `--dump-llvm` are flags on `bobc`. (Per CLAUDE.md, these are product features of the compiler, not test hooks. Tests live in `bobTests`.)
 
 ### 11.4 Scriptability (Python)
 The semantic model (modules, types, classes, messages, send sites) is designed so it can be exposed to Python later (nanobind/pybind11) and to compile-time bob code through `compiler`:
@@ -1695,7 +1695,7 @@ The semantic model (modules, types, classes, messages, send sites) is designed s
 - **Built (phase 10):** the query API is `src/semantic/query.h` (a `Session` owning one analyzed unit). The `bob` Python module (`src/python`, pybind11) wraps it read-only, and `docs/python.md` documents it. Compile-time code's `meta` and `compiler` still use their own path through code generation; moving them onto `query.h` is left for when they need more of the model.
 
 ### 11.4a Tooling **[Decided]**
-The lexer, parser and AST are a separate library, `bobSyntax`, with no LLVM dependency, so tools for bob code (formatters, linters, language servers, doc generators, refactoring tools, Python bindings) can be built on the same front end as the compiler. The library is lossless (tokens plus trivia reproduce the source), error-tolerant (always a complete tree, with `Error` nodes), position-precise (node and name ranges), and generically walkable (`childrenOf` / `propertiesOf` / parent links / stable ids). It also has a JSON dump for tools in other languages. The contract is in `docs/tooling.md`. Later phases (semantic model, compile-time `compiler` object) follow the same rules.
+The lexer, parser and AST are a separate library, `bobSyntax`, with no LLVM dependency, so tools for bob code (formatters, linters, language servers, doc generators, refactoring tools, Python bindings) can be built on the same front end as the compiler. The library is lossless (tokens plus trivia reproduce the source), error-tolerant (always a complete tree, with `Error` nodes), position-precise (node and name ranges), and generically walkable (`childrenOf` / `propertiesOf` / parent links / stable ids). It also has a JSON dump for tools in other languages. The contract is in `docs/tooling.md`. **Built since (phase 12):** `bobTooling` (`src/tooling`) answers an editor's questions about open documents, over `bobSyntax` and `bobSemantic`, and `bobc --serve` (`src/serve`) offers the same as JSON lines (`docs/serve.md`). Later phases (semantic model, compile-time `compiler` object) follow the same rules.
 
 ### 11.5 Modules and libraries **[Decided 2026-11-27: the Object Pascal unit model]**
 A `module` or `lib` unit is compiled on its own, like a Pascal unit. Its compiled form carries its interface, so importers never read its source, and nobody writes a header by hand.
@@ -1724,7 +1724,7 @@ import core, 1.0;
     - the fingerprint of every interface it was compiled against.
 
   `.bobi` corresponds to Delphi's `.dcu`, except that it's text, and the code is in the `.lib`.
-- **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options (the interface's `built:` attribute, outside the fingerprint). Independent modules compile in parallel, each in its own `bobc` process (`-j`). `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
+- **Make mode.** `bobc --make app.bob` builds the modules a unit imports first, as Delphi's compiler does, but only the out-of-date ones: those whose source is newer than their `.lib`, whose recorded fingerprints no longer match, or that were built with other options or by another `bobc` (the interface's `built:` attribute, outside the fingerprint). Independent modules compile in parallel, each in its own `bobc` process (`-j`). `--unit-output-dir` puts their outputs elsewhere, and `--depfile` lets Ninja and CMake track them. Details are in `docs/building.md` "Make mode".
 - **Importing.** `import geometry, 1.4;` finds `geometry.bobi` in the importing file's directory, then in each `--module-path=` directory. `core.io` becomes `core.io.bobi`. Imports are transitive: an interface lists its own imports. Linking a program adds the `.lib` (or `.obj`) next to each interface it imported.
 - **Names.** Imported names are used unqualified (`p := Point x: 1 y: 2;`).
   - A unit's own declarations shadow imported ones, as in Pascal.
@@ -1736,7 +1736,7 @@ import core, 1.0;
   - Versions are for people and package tools; fingerprints are what guarantee consistency.
 - **No initialization sections.** Pascal units could run code at program start. bob doesn't, for the reasons constants are compile-time (§8).
 - **Classes across modules** follow §5.4:
-  - Concrete classes are closed to their module, so an importer can't subclass them. Importers can implement imported protocols.
+  - Concrete classes are closed to their module, so an importer can't subclass them, unless they're marked `@[open]` (phase 28). Importers can implement imported protocols.
   - `extends` on an imported class adds statically dispatched messages (§4.8). An extension in a module's interface section reaches every importer; one in its implementation section stays private.
   - Selectors are merged across modules at link time, so protocol sends work across the boundary.
 - Compile-time code may use imported declarations. The JIT loads the imported libraries.
@@ -1779,30 +1779,29 @@ use rpc := io.net.rpc;              # an alias:               rpc.Call
 - **The rule, stated once (decided 2026-12-12, D8.3, the user's call; built 2026-12-12, P19-06: the hints on `sema.unknownNamespace` and `sema.importNotFound`):** `import` brings a module into the program; `use` only shortens names. `use` never loads anything, and `import` never opens a namespace. The rule goes at the top of the book's modules chapter and next to both productions in grammar.md. Two diagnostics point the other way: `use x;` where no import provides `x` adds "did you mean `import x`?", and `import x;` where `x` is one of the unit's own namespaces adds "namespaces are opened with `use`". Not chosen: renaming `use` to `open` (OCaml, F#), which would give "open" two unrelated meanings next to `@[open]` (D15) and collide with `File open:`.
 - **Rejected:** opening a namespace for one message or block (C++'s block-scoped `using`): lookup that changes from message to message makes it hard to tell where a name comes from, and it can be added later without breaking anything. Reusing `import` to open a namespace: one statement would both load a module and change lookup, and `import kernel.mm` would be ambiguous between a dotted module and a namespace. Open by default (option (b)), which is how imports work: the user preferred C++'s explicit opening.
 ### 11.6 Repository layout
-As built through phase 1 (build instructions: `docs/building.md`):
+As of 2026-12-28 (build instructions: `docs/building.md`):
 ```
-CMakeLists.txt, CMakePresets.json
-src/shared/abi.h          compiler/runtime shared symbol names & ids
-src/syntax/               bobSyntax (no LLVM): source/, diagnostics/, lexer/, ast/, parser/
-src/semantic/             bobSemantic (no LLVM): types, semantic model, analyzer
-src/compiler/codegen/     AST + semantic model → LLVM IR
-src/compiler/driver/      driver options, .bob pipeline, optimization + object emission, toolchain lookup, lld-link → bobCompiler
-src/runtime/              bobrt: crt/ (mem*, _fltused), platform/win64/ (bobStart, console, chkstk.asm, kernel32.def)
-src/tools/bobc/           bobc.exe (thin main over bobCompiler)
-tests/                    bobTests: lexer, parser, ast, syntax corpus, semantic, driver, end-to-end, run programs (tests/programs/run, at -O0 and -O2)
+CMakeLists.txt, CMakePresets.json, cmake/   the build, and scripts for the LLVM check, the compiler and front end ids
+src/shared/          abi.h, objectModel.h: names, ids and layouts the compiler and runtime share
+src/core/            scalar.bob: the scalar types' messages in bob, compiled into the front end
+src/syntax/          bobSyntax (no LLVM): source, diagnostics, lexer, ast, parser, lint
+src/semantic/        bobSemantic (no LLVM): types, semantic model, analyzer, interface files, query API
+src/tooling/         bobTooling (no LLVM): open documents and what an editor asks about them
+src/serve/           bobServe: `bobc --serve`, JSON lines over bobTooling
+src/compiler/        bobCompiler: codegen/ (semantic model → LLVM IR), compiletime/ (ORC JIT), driver/ (options, make mode,
+                     object emission, linking, Natvis)
+src/import/          bobImport: C headers (libclang) and Windows metadata → bob modules
+src/runtime/         bobrt in its several builds (§10.2)
+src/python/          the `bob` Python module
+src/tools/           bobc.exe and bobimport.exe, thin mains
+tests/               bobTests and bobToolingTests; programs/ (bob programs they compile and run), fuzz/, python/
+bench/               bob vs C++ benchmarks and bobBench
+examples/            Win32 and Direct2D programs
+tools/               unicodegen/ (generates the Unicode tables), python/ (example scripts)
+3rdparty/            pybind11, winmd; Python and the Win32 metadata go here, untracked
 ```
-Planned additions:
-```
-src/shared/abi.h          compiler/runtime shared layouts & type ids
-src/compiler/             lexer, parser, ast, sema, ctfe, codegen, driver  → bobCompiler (static lib)
-src/runtime/              → bobrt (static lib, freestanding flags)
-src/tools/bobc/           bobc.exe (thin main over bobCompiler)
-tools/unicodegen/         generates Unicode tables
-lib/core/                 bob standard library sources (core.io, collections...)
-tests/                    bobTests (GoogleTest): unit tests for lexer/parser/sema/codegen, plus
-                          end-to-end tests that compile tests/programs/*.bob and run the exe
-docs/
-```
+Still planned: more of the core in bob, and a standard library in modules (`bob-proposal-compiletime-core.md`, `bob-proposal-streams.md`).
+
 Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sources in a *hosted* configuration (same sources, a different platform shim). End-to-end tests cover the real freestanding build.
 
 ---
@@ -1830,11 +1829,25 @@ Runtime unit tests: gtest needs the CRT, so `bobTests` compiles the runtime sour
 | 16 ✅ | `@[noalloc]` (`proposals.md` §1): a proven promise that a message never allocates or touches a reference count; class and unit defaults; protocol and override contracts; interrupt handlers and Platform hooks are noalloc; pass-through block parameters and `@[noalloc]` block types (D2) | A fixed-array ring, a driver callback and a pass-through iterator, clean at -O0 and -O2, across modules. **Done 2026-12-11** (tracker P16-01..05): clean messages compile with no retain or release (borrow mode), `bobc --explain-effects`; 466/466 tests |
 | 17 ✅ | Tuples and multiple results (§3.6 D1): `tuple [count: int32, name: string]` and `tuple [int32, string]` as types and literals, the context rule for unnamed literals, `.name` access, destructuring `[x, y] := v` and `for [k, v] in …`, named converts to unnamed | Several results from one message, swapping, tuples in containers, as keys and across a bob DLL, leak-free at -O0 and -O2. **Done 2026-12-11** (tracker P17-01..05): tuples are interned anonymous records; `=`, printing, hashing, compile-time constants, reflection `perform:`; C signatures refuse them; 471/471 tests |
 | 18 ✅ | Scoped cleanup: `msg destroy` (proposals-classes §1.5), scope-exit release (§6.1) and `defer { }` / `defer ifFailed { [e] }` (§5.6 item 4.6, D3) | Destroy order through three levels, stack objects destroyed on every exit, defers on every exit kind, across a static module and a bob DLL, leak-free at -O0 and -O2. **Done 2026-12-11** (tracker P18-01..06): every local is released and every stack object destroyed when its scope ends; `bobRetain`/`bobRelease` ignore destroyed objects; no generated `copy` with a `destroy`; COM-shaped test rewritten with `defer` |
-| 19–30 (planned) | See `docs/roadmap.md`: syntax revisions (19), errors (20), bobimport ownership (21), freestanding showcase (22), `@[mutating]` (23), class-side inheritance and `@[override]` (24), `supports:` and class `case` (25), threads (26, 30), privacy (27), `@[open]` across modules (28), `core.scalar` (29) | Per phase in the roadmap; the tracker has a row per task |
+| 19 ✅ | Syntax revisions: every block is a function, `unsafe` keyword, unit-level `msg`, parenthesised parameters, `if` and `case` as expressions, `async` mark, `run`/`run:`, `for … in` over own classes | **Done 2026-12-21** (`docs/roadmap.md`, phase 19; tracker P19) |
+| 20 ✅ | Errors: payload enums as error types, several error types in one section, `@[fails: E]` on any message, bare `fail;` | **Done 2026-12-21** (`docs/roadmap.md`, phase 20; tracker P20) |
+| 21 ✅ | bobimport ownership: COM classes and handles that release themselves, factory wrappers, agile references, `utf16Into:` | **Done 2026-12-24** (`docs/roadmap.md`, phase 21; tracker P21) |
+| 22 ✅ | Freestanding showcase rewritten: shared boot modules, checked PE loader, `LoadError` | **Done 2026-12-25** (`docs/roadmap.md`, phase 22; tracker P22) |
+| 23 ✅ | `@[mutating]` messages, write-back through accessors, `incr`/`decr` | **Done 2026-12-26** (`docs/roadmap.md`, phase 23; tracker P23) |
+| 24 ✅ | Class-side inheritance, `-> Self`, mandatory `@[override]`, overridable accessors, class values | **Done 2026-12-26** (`docs/roadmap.md`, phase 24; tracker P24) |
+| 25 ✅ | `supports:` with narrowing, `case` over classes, narrowing in `defer` | **Done 2026-12-27** (`docs/roadmap.md`, phase 25; tracker P25) |
+| 26 ✅ | Threads, part 1: `Thread current`, thread options, native handles, `@[threadLocal]` | **Done 2026-12-27** (`docs/roadmap.md`, phase 26; tracker P26) |
+| 27 ✅ | Privacy rules, `readable { }` fields, abstract messages; `@[final]` dropped | **Done 2026-12-27** (`docs/roadmap.md`, phase 27; tracker P27) |
+| 28 ✅ | `@[open]`: subclassing across modules, new versions of a bob DLL, `--compare-interface` | **Done 2026-12-27** (`docs/roadmap.md`, phase 28; tracker P28) |
+| 29 ✅ | The core: the scalar types' messages declared in bob (`src/core/scalar.bob`) | **Done 2026-12-27** (`docs/roadmap.md`, phase 29; tracker P29) |
+| 30 ✅ | Threads, part 2: executors, `@[runsOn:]`, threads that C started. `@[threadLocal]` in freestanding programs is postponed | **Done 2026-12-27** (`docs/roadmap.md`, phase 30; tracker P30) |
+| Generics ✅ | `generic [T: type] { … }` blocks: classes, records, enums and extensions, `requires`, value blanks (§4.5), outside the phases | **Done 2026-12-28** (`bob-proposal-generics.md`; tracker GN) |
 
 ---
 
 ## 13. Open questions (summary)
+The paragraphs below were written phase by phase, and some of it has changed since. The current state: a program's messages need no `@[static]` (D6); results are written with `->`; a setter is `p x := v`; records still can't hold references, but protocol messages can return records; classes are closed unless `@[open]` (D15); generics are built.
+
 Decided 2026-11-29: results are written `-> T` after the selector, for messages, block types and `cFunction` types, replacing `[T]`; brackets after the arrow only group or form a tuple; `^T` rejected; old spelling is `parse.oldResultType` (§3.6, built the same day).
 
 Decided: `x := 4;` implicit declaration with inference (§3.3); block parameters are bracketed, `{ [a, b] … }`, and `|` is gone from the language (§3.5); phase 4 choices (confirm or change): object creation without `new` (§4.3a: `p: Point;`, constructor messages from public fields, required fields must be passed, automatic per-class `init`, `copy`, stack placement by escape analysis and checked `@[stack]`, records stay values), outside code reaches public fields through synthesized accessors `p x`/`p x: v`, `=`/`<>` on references compare identity, records can't hold references, every instance message gets a vtable slot, protocol messages can't return records yet (docs/semantics.md); `<>` for not equal and `shl`/`shr` word operators, no `<< >> == ~= ??` (§3.2); parameters and `for` variables are read-only, `and`/`or` short-circuit, runtime traps exit with code 101, program messages must be `@[static]` (docs/semantics.md); no `@` on keyword parts (§3.4); conventional operator precedence (§3.4); no symbol literals (§9); `@[protocol] class` replaces a `protocol` keyword (§4.4); concrete classes are closed to their module and there's no `@[open]` (§4.3, §5.4); unary binds tightest, no `->` (§3.4); no cascades (§3.4); compact message declarations with optional rename (§3.6); records allow both layout-prefix inheritance and embedding (§4.2); overflow traps by default, `@[overflow:]` at any level (§4.1); byte-wise string equality (§7.2); reflection access by capabilities, header declarations later (§9); generated import libs with SDK fallback (§11.2); inferred container element types, mixed contents only through a shared class or protocol (inferred unions removed 2026-11-27), `array of: T` annotation (§4.5); compile-time reflection via `meta` (§8.3); records can't implement protocols (§4.4); `generic` blocks for classes and extensions, compile time only (§4.5; until 2026-12-26 the plan was type-returning compile-time messages); enums `enum Name : type { a := 1; }`, no implicit integer conversion, Pascal ordinal features, `set of: Enum` bitsets instead of flags, enum-indexed arrays, `case x of { … } else { … }` statement with Pascal labels (§4.6); formal control statements `if/else if/else`, `while`, `for … in`, `loop`, `break`, `continue`, braces always required, `whileTrue:`/`caseOf:` removed (§3.5); Pascal subranges, `type Name := ...`, `[ ]`-only grouping in type positions; named types are distinct by default, with `@[alias]` (§4.7).
@@ -1849,4 +1862,4 @@ Phase 5 choices (confirm or change): arrays are **0-based**; an empty string or 
 
 Still open:
 1. ~~Can records have messages?~~ **Decided 2026-11-28:** yes, through `extends` only (§4.8). The record declaration stays a pure field layout.
-2. Blocks as a unifying concept (§5.6): non-escaping closures are built (phase 3). Pre/post conditions, error-trapping blocks and thread blocks are still ideas only.
+2. Blocks as a unifying concept (§5.6): non-escaping closures are built (phase 3). Pre/post conditions, error handling and tasks were built since, as sections and messages of their own (§5.6 items 3 and 4, §10.4).

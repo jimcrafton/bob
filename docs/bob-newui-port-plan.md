@@ -2,9 +2,9 @@
 
 Written 2026-12-12; revised the same day to fold in `bob-newui-simplifications.md` (translate the domain logic, redesign the plumbing), and again to make the translation a **one-time stepping stone**: the bob framework is expected to diverge from C++ newui, and that's fine. Builds on `bob-port-newui.md` (gaps, design, §6 revised order) and `bob-cpp2bob.md` (the two tools). Baselines: newui `b06869f`, bob `a96131c`.
 
-**Status 2026-12-27 (bob `07908ec`).** Phases 18–27 are done (`@[final]` was dropped). Changes that affect this plan:
+**Status 2026-12-28 (bob `98059ad`).** Phases 18–30 are done (`@[final]` was dropped; `@[threadLocal]` in freestanding programs is postponed), and generics are built. Changes that affect this plan:
 - `deinit` was built as **`destroy`**. Read `deinit` as `destroy` below.
-- **P31 has a new form.** Type-returning messages are replaced by `generic` blocks (`bob-proposal-generics.md`), being worked on now on their own branch. A delegate becomes a generic class filled with a tuple.
+- **P31 has a new form.** Type-returning messages are replaced by `generic` blocks (`bob-proposal-generics.md`), built 2026-12-28. A delegate becomes a generic class filled with a tuple.
 - **The target form `connect: target do: { [me, …] … }` needs a generic message,** which that design allows only on a type or class. `bob-review-generics.md` §8 has the options; settle it before NB-5-2.
 
 **Timing.** The port starts after bob's current roadmap is finished (phase 30; bob was at phase 19 when this was written). So every existing roadmap phase (P18–P30: `deinit`/`defer`, syntax revisions including `case` as an expression, errors, owned COM and handles, mutating messages, class-side inheritance and overridable accessors, `supports:`, threads, privacy, `@[open]`, `core.scalar`, executors) is assumed done. What the port still needs from bob is the new phases **31–40** in §3, which come first.

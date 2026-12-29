@@ -1,6 +1,6 @@
 # bob: built-in types as bob classes, and mutating messages
 
-> **Superseded.** Merged into `bob-classes-and-core-types.md`; the core's detailed design is `bob-proposal-compiletime-core.md`. As of 2026-12-26, `@[mutating]` and `incr`/`decr` are built (phase 23, "Order" step 1). The bob-coded core is phase 29. Kept for the reasoning.
+> **Superseded.** Merged into `bob-classes-and-core-types.md`; the core's detailed design is `bob-proposal-compiletime-core.md`. As of 2026-12-28, `@[mutating]` and `incr`/`decr` are built (phase 23, "Order" step 1), and so is the bob-coded core for the scalar types (phase 29; `semantics.md`, "The core"). Kept for the reasoning.
 
 Written 2026-12-09 against `main` at `1ac0fe8`. Captures the user's original intent for primitives, and what it takes to get there. Nothing compiled.
 

@@ -2,7 +2,7 @@
 
 Status: proposals from a design discussion on 2026-12-09, reviewed against `main` at `5d86b46` (2026-12-19). Code was read, not built or run. Each phase should start by re-checking its references and the "likely bug" findings with a test.
 
-**Phase numbers live in `roadmap.md`.** This document no longer has its own phase plan; the status table names the roadmap task that builds each item. Built so far: 1.4 (first half) and 1.6 in phase 14, 2.6 in phase 15, 1.5 in phase 18. Code examples use the phase 19 syntax (`label: (name: Type)`, `unsafe`, `ifFailed { }`).
+**Phase numbers live in `roadmap.md`.** This document no longer has its own phase plan; the status table names the roadmap task that builds each item. As of 2026-12-28 everything scheduled is built (phases 14–29); the table says where. Code examples use the phase 19 syntax (`label: (name: Type)`, `unsafe`, `ifFailed { }`).
 
 Conventions:
 - **Decided (user)** marks the user's calls. Copy them into `design.md` as `[Decided]` when the phase that builds them starts.
@@ -28,12 +28,12 @@ Related: Phase 13 (proposals.md §3, enums with payloads) is built. How it settl
 | 2.2 | Private fields: any instance of the declaring class, subclasses only on `self` | **Decided (user).** **Built in P27-01** |
 | 2.3 | Private messages follow the same rule | **Built in P27-01**; on a `@[shareable]` object only `self` |
 | 2.4 | Read-only public fields | **Decided (user, D12):** `readable { }`. **Built in P27-02** |
-| 2.5 | Accessor shadowed by a subclass message | Likely bug; **pinned by a test in P14-08**, fixed in **P24-03** |
+| 2.5 | Accessor shadowed by a subclass message | **Fixed in P24-03**: accessors can be overridden |
 | 2.6 | Keyword setter `p count: 5` | **Decided (user):** removed. **Built in phase 15** (`p count := 5`, `bobc --fix` migrated the repository) |
 | 2.7 | `+=` family | **Decided (user):** none |
 | 3 | Sends the static type doesn't declare | `supports:` (**name decided, user**). Implicit dynamic fallback **rejected (user)**. **Built in P25-01** |
 | 3.1 | Testing for a concrete class | Recommended: a complete `case` over the closed hierarchy, and `supports:` accepting classes. No unchecked downcast. **Built in P25-02** |
-| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user).** `@[mutating]` and `incr`/`decr`: **P23**. The core: **P29** |
+| 4 | Built-in types defined in bob, loaded into the compiler; `@[mutating]` messages; `incr`/`decr` as ordinary messages | **Direction decided (user).** **Built:** `@[mutating]` and `incr`/`decr` in P23, the core for the scalar types in P29 |
 | 6.1–6.5 | Capabilities, proving no traps, record/replay, compiler explanations, units of measure | **Of interest (user)**; backlog. `--explain-effects` (part of 6.4) built in phase 16 |
 | 6.6 | Signed, verifiable bob modules | **Wanted (user)**; backlog, reproducible builds first (`/Brepro` still not passed) |
 | 6.7 | Live editing | **Not planned.** Only acceptable with no executable produced |

@@ -1,6 +1,6 @@
 # bob: streams
 
-Written 2026-12-14 against `main` at `7599f71` (P19-06). A companion to `bob-proposal-compiletime-core.md`, which places the stream protocols in the core (`core.streams`, §2.3 there) because the `printOn:` hook takes one. Code uses the D7 parameter syntax. Nothing is built (still true 2026-12-26). Since then, blocks run with `run:`, `ifFailed` lost its colon (`ifFailed { … }`), and there's no `new` for ordinary objects, so the examples need those changes.
+Written 2026-12-14 against `main` at `7599f71` (P19-06). A companion to `bob-proposal-compiletime-core.md`, which places the stream protocols in the core (`core.streams`, §2.3 there) because the `printOn:` hook takes one. Code uses the D7 parameter syntax. Nothing is built (still true 2026-12-28). Since then, blocks run with `run:`, `ifFailed` lost its colon (`ifFailed { … }`), and there's no `new` for ordinary objects, so the examples need those changes.
 
 ---
 

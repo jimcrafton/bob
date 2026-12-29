@@ -4,7 +4,7 @@ Nov 29, 2026
 
 A list of topics for a programmer's guide to bob. Each part names the docs in the bob repo (`docs/`) that already cover it.
 
-> Provisional: tagged unions, error handling, `@[noalloc]` and itables are still proposals (proposals.md); object creation changed on 2026-11-27; C-header import (phase 12) is marked proposed.
+> **Superseded.** The book is written: [bob.md](bob.md). This is the plan it started from, kept for reference. What it calls a proposal (tagged unions, error handling, `@[noalloc]`, itables, C-header import) is built.
 
 ## Part 1: Introduction
 
